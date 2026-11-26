@@ -59,6 +59,9 @@ In the signed retry build at `d27aed1`, a known destination conflict produced on
 
 The fixture-enabled Swift suite passed 647 tests. The independent Local Folder suite passed 15 tests. Two additional regressions reproduced a retry that missed an in-place helper edit and a retry that erased accepted entries from the receipt while reporting all frames exported. The app now checks the installed helper files before retry and preserves the previous results and staging when a new receipt changes or omits any accepted entry. [Swift test log](../Build/Benchmarks/export-retry-2026-11-26/configured-verified-tests.log) · [Exporter retry contract](export-extensions.md#version-1-declaration-and-files)
 
+
+The three Neon follow-up fixes passed 654 fixture-enabled Swift tests. A disposable APFS image verified that the same folder could return under a different device number. Destination tests verify the bookmark identity rule and the exact snapshot check during preflight. The signed end-to-end retry above used the internal volume. [Follow-up Swift test log](../Build/Benchmarks/export-retry-2026-11-26/configured-final-neon19-tests.log) · [Remount readback](../Build/Benchmarks/export-retry-2026-11-26/apfs-remount.json)
+
 ## Standalone Ingest window
 
 The signed Ingest window resized from 680 × 640 to 1,028 × 1,290 points. The taller window displayed the sources, both destinations, expanded Options, and Review Plan without scrolling. Add Folder stayed at the upper right. The plus opened the second destination picker and each destination had its own minus. Removing the primary promoted the remaining destination and restored the singular heading. An applied job-local template displayed only the Apply Metadata checkbox and edit pencil in the main form.

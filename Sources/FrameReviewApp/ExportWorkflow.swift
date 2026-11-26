@@ -13,17 +13,37 @@ struct ExportRetryDestination: Codable, Sendable {
     let bookmark: Data
     let volumeUUID: String?
 
-    func open() throws -> FolderLease {
-        let lease = try FolderAccess.openScopedFolderBookmark(bookmark)
-        try validate(lease)
-        return lease
+    struct Opened: Sendable {
+        let lease: FolderLease
+        let snapshot: IngestDirectorySnapshot
+        let volumeUUID: String?
+
+        func validate() throws {
+            guard IngestDirectorySnapshot(lease.url) == snapshot, lease.currentVolumeUUID == volumeUUID else {
+                throw ExportRetryDestination.changedFolder
+            }
+        }
     }
 
-    func validate(_ lease: FolderLease) throws {
-        guard let visible = IngestDirectorySnapshot(lease.url),
-              visible == snapshot, lease.currentVolumeUUID == volumeUUID else {
-            throw ExportProtocolError.invalidManifest("The original export folder changed.")
+    func open() throws -> Opened {
+        let lease = try FolderAccess.openScopedFolderBookmark(bookmark)
+        let currentVolumeUUID = lease.currentVolumeUUID
+        guard let visible = IngestDirectorySnapshot(lease.url), matchesRestored(visible, volumeUUID: currentVolumeUUID) else {
+            throw Self.changedFolder
         }
+        return Opened(lease: lease, snapshot: visible, volumeUUID: currentVolumeUUID)
+    }
+
+    func matchesRestored(_ visible: IngestDirectorySnapshot, volumeUUID currentVolumeUUID: String?) -> Bool {
+        guard currentVolumeUUID == volumeUUID else { return false }
+        if visible == snapshot { return true }
+        // macOS may give the same volume a different device number each time it mounts.
+        return volumeUUID?.isEmpty == false && visible.url == snapshot.url && visible.inode == snapshot.inode &&
+            visible.createdSeconds == snapshot.createdSeconds && visible.createdNanoseconds == snapshot.createdNanoseconds
+    }
+
+    private static var changedFolder: ExportProtocolError {
+        .invalidManifest("The original export folder changed.")
     }
 }
 
@@ -306,8 +326,8 @@ final class ExportWorkflow {
                 do {
                     try await launch(plugin, jobID: id) {
                         try retry.staging.revalidate(jobsRoot: store.jobsRoot, jobID: id)
-                        if let destination { try retry.destination?.validate(destination) }
                         try store.validateRetryReceipt(id)
+                        try destination?.validate()
                     }
                 } catch let error as ExportPluginRunner.BeforeLaunch {
                     upsert(try await store.finishRetryBeforeLaunch(id, message: error.localizedDescription))
