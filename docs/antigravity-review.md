@@ -261,3 +261,14 @@ Antigravity’s **Orchestrator Gemini 4 Neon Extra High** reviewed `cc84a53..282
 
 - **Preview and Compare.** The original pinch used an estimated range before it knew the photo’s dimensions. This could change the apparent zoom scale when the header arrived and send a pinch in the wrong direction on a small image. The updated viewer keeps the current image visible and applies the accumulated gesture against measured dimensions. Pinch starts from the visible scale, including when a previous 100% request is still showing a Fit rendition. Older view updates cannot overwrite a newer unacknowledged pinch. [Preview regressions](../Tests/FrameReviewAppTests/NativePreviewTests.swift)
 - **Contact Sheet and interaction guards.** Contact Sheet uses one AppKit magnification responder. A blocked gesture clears its pending resize and requires a new gesture. Preview also checks the review window, dialog state, and quit state before accepting a pinch. Tests exercise both direct image and gutter anchoring in a scrolled grid. [Contact Sheet regressions](../Tests/FrameReviewAppTests/ReviewWindowTests.swift)
+
+## JPEG metadata precedence review
+
+Antigravity’s **Orchestrator Gemini 4 Neon Extra High** completed turn 16 in **Frame Review Alpha Code Review**, conversation `b44e4e2d-7580-4c58-8c21-57c7b1e309ce`. It reviewed the committed range `a18a5d4..aaa892a`. The review traced the historical reader version through Copy and Ingest replay and found that the earlier branches and JPEG publication checks retained their prior behavior in this range.
+
+- A stored Caption, Copyright, or Title with an empty language alternative or only a non-default language may fall through to stale legacy IPTC. This can feed the old caption into template Append.
+- Physical IIM can surface trailing NUL or illegal XML characters, empty list members and invalid integers that should be resolved before metadata is inherited or written.
+- Repeated matching UTF-8 declarations and mixed decodable and undecodable IIM fields need separate tests. The reviewer found cases where ImageIO could return a partial list after physical parsing declined the field.
+- A malformed optional XMP value should not let ImageIO synthesize unrelated metadata or let an unsupported stored property revive older IIM. The reviewer recommended tracking property presence independently of its decoded value and applying the same precedence across mapped fields.
+
+These are source review findings. Reproduction and any publisher changes are tracked separately from the verified first-author preservation work. [JPEG verification](verification.md#local-verification)
