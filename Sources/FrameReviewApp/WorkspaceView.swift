@@ -504,7 +504,7 @@ struct WorkspaceOperationStatus: View {
                 }
                 .buttonStyle(.plain)
             } else if workspace.runningTransfer {
-                Button { workspace.showHistory() } label: {
+                Button(action: workspace.showCurrentTransfer) {
                     HStack(spacing: 6) {
                         if let progress = workspace.liveTransferProgress {
                             ProgressView(value: Double(progress.completedCount), total: Double(max(1, progress.totalCount)))

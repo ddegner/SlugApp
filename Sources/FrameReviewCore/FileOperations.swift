@@ -63,6 +63,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     fileprivate var expectedNoSidecar: URL?
     fileprivate var verifiedOutputByteCount: Int64?
     fileprivate var manualPhotoCopy: Bool?
+    fileprivate var manualIngest: Bool?
     fileprivate var copyFinishAction: PhotoCopyFinishAction?
     fileprivate var ingestFinishAction: IngestFinishAction?
     fileprivate var autoIngestRuleID: UUID?
@@ -193,6 +194,7 @@ public struct FileJob: Identifiable, Sendable {
     public let kind: FileJobKind
     public let createdAt: Date
     public fileprivate(set) var items: [FileJobItem]
+    fileprivate var recordedManualIngest = false
 
     public var isComplete: Bool { items.allSatisfy { $0.status == .complete } }
     public var completedCount: Int { items.count { $0.status == .complete } }
@@ -201,6 +203,27 @@ public struct FileJob: Identifiable, Sendable {
     public var copyFinishAction: PhotoCopyFinishAction? { items.first?.copyFinishAction }
     public var ingestFinishAction: IngestFinishAction? { items.first?.ingestFinishAction }
     public var autoIngestRuleID: UUID? { items.first?.autoIngestRuleID }
+
+    public var summary: FileJobSummary {
+        var completed = 0
+        var failed = 0
+        var primary: URL?
+        var backup: URL?
+        for item in items {
+            if item.status == .complete { completed += 1 }
+            if item.status == .failed { failed += 1 }
+            if item.role == .backup {
+                if backup == nil { backup = item.destination.deletingLastPathComponent() }
+            } else if primary == nil {
+                primary = item.destination.deletingLastPathComponent()
+            }
+        }
+        return FileJobSummary(id: id, kind: kind, createdAt: createdAt, completedCount: completed, failedCount: failed,
+                              totalCount: items.count, primaryDirectory: primary, backupDirectory: backup,
+                              isPhotoCopy: isPhotoCopy, copyFinishAction: copyFinishAction,
+                              ingestFinishAction: ingestFinishAction, autoIngestRuleID: autoIngestRuleID,
+                              manualIngest: recordedManualIngest || items.first?.manualIngest == true)
+    }
 
     public var copyDestinations: CopyDestinations {
         guard kind == .copy else { return .empty }
@@ -236,6 +259,54 @@ public struct FileJob: Identifiable, Sendable {
             captureIDs.insert(CopyDestinations.captureID(for: item.destination))
         }
         return captureIDs
+    }
+}
+
+public struct FileJobSummary: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let kind: FileJobKind
+    public let createdAt: Date
+    public let completedCount: Int
+    public let failedCount: Int
+    public let totalCount: Int
+    public let primaryDirectory: URL?
+    public let backupDirectory: URL?
+    public let isPhotoCopy: Bool
+    public let copyFinishAction: PhotoCopyFinishAction?
+    public let ingestFinishAction: IngestFinishAction?
+    public let autoIngestRuleID: UUID?
+    fileprivate let manualIngest: Bool
+
+    public var isComplete: Bool { completedCount == totalCount }
+    public var isIngest: Bool {
+        kind == .copy && !isPhotoCopy && (manualIngest || ingestFinishAction != nil || autoIngestRuleID != nil)
+    }
+    public var isManualIngest: Bool { isIngest && autoIngestRuleID == nil }
+}
+
+/// Committed history on its own read-only connection, independent of the transfer executor.
+public actor FileTransferHistoryReader {
+    private nonisolated let queue = DispatchSerialQueue(label: "FrameReview.TransferHistory", qos: .utility)
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+    @TaskLocal static var onJournalWait: (@Sendable () -> Void)?
+
+    private let journalURL: URL
+    private var connection: OperationJournal?
+
+    fileprivate init(journalURL: URL) { self.journalURL = journalURL }
+
+    public func job(id: UUID) throws -> FileJob? {
+        try Task.checkCancellation()
+        return try journal().load(id)
+    }
+
+    public func jobSummaries() throws -> [FileJobSummary] { try journal().summaries(migrating: false) }
+
+    private func journal() throws -> OperationJournal {
+        if let connection { return connection }
+        let connection = try OperationJournal(url: journalURL, readOnly: true)
+        self.connection = connection
+        return connection
     }
 }
 
@@ -431,6 +502,7 @@ public actor FileOperations {
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     private let journal: OperationJournal
+    public nonisolated let historyReader: FileTransferHistoryReader
     private let fault: FaultInjection
     private let templateClock: @Sendable () -> (Date, TimeZone)
 
@@ -443,6 +515,7 @@ public actor FileOperations {
         fault: @escaping FaultInjection = { _, _ in }
     ) throws {
         journal = try OperationJournal(url: journalURL)
+        historyReader = FileTransferHistoryReader(journalURL: journalURL)
         self.fault = fault
         self.templateClock = templateClock
     }
@@ -670,6 +743,7 @@ public actor FileOperations {
                 guard let identity = folders[parent.path] else { throw FileOperationError.changed(parent) }
                 job.items[index].folderIdentity = identity
             }
+            job.items[0].manualIngest = autoIngestRuleID == nil ? true : nil
             job.items[0].ingestFinishAction = finish
             job.items[0].autoIngestRuleID = autoIngestRuleID
             try persist(job)
@@ -748,6 +822,11 @@ public actor FileOperations {
     }
 
     public func jobs() throws -> [FileJob] { try journal.list() }
+
+    public func jobSummaries() throws -> [FileJobSummary] { try journal.summaries(migrating: true) }
+
+    /// Loads only unfinished jobs. Verified siblings within those jobs remain available for recovery.
+    public func unfinishedJobs() throws -> [FileJob] { try journal.unfinished() }
 
     public func job(id: UUID) throws -> FileJob? { try journal.load(id) }
 
@@ -2561,18 +2640,28 @@ private func ioError(_ url: URL, _ code: Int32 = errno) -> FileOperationError {
 private final class OperationJournal {
     let connection: OpaquePointer
     let leaseURL: URL
+    private let isReadOnly: Bool
+    private var hasSummaryProjection = false
 
-    init(url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    init(url: URL, readOnly: Bool = false) throws {
+        if !readOnly {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
         var pointer: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        let flags = access | SQLITE_OPEN_FULLMUTEX
         guard sqlite3_open_v2(url.path, &pointer, flags, nil) == SQLITE_OK, let pointer else {
             if let pointer { sqlite3_close(pointer) }
             throw FileOperationError.journal("Could not open the database.")
         }
         connection = pointer
         leaseURL = url.appendingPathExtension("lock")
+        isReadOnly = readOnly
         do {
+            if readOnly {
+                try configureCancellableReads()
+                return
+            }
             try execute("PRAGMA busy_timeout = 5000")
             try execute("PRAGMA journal_mode = DELETE")
             try execute("PRAGMA synchronous = FULL")
@@ -2600,28 +2689,100 @@ private final class OperationJournal {
 
     deinit { sqlite3_close(connection) }
 
+    private func configureCancellableReads() throws {
+        // SQLite calls both handlers synchronously on the task performing this read.
+        try check(sqlite3_busy_handler(connection, { _, attempts in
+            guard !Task.isCancelled, attempts < 500 else { return 0 }
+            if attempts == 0 { FileTransferHistoryReader.onJournalWait?() }
+            sqlite3_sleep(10)
+            return Task.isCancelled ? 0 : 1
+        }, nil))
+        sqlite3_progress_handler(connection, 1_000, { _ in Task.isCancelled ? 1 : 0 }, nil)
+    }
+
     func acquireExecutionLease() throws -> JournalExecutionLease {
         try JournalExecutionLease(url: leaseURL)
     }
 
     func list() throws -> [FileJob] {
-        try statement("SELECT id, kind, created FROM file_jobs ORDER BY created DESC") { stmt in
+        let marker = try manualIngestColumn()
+        return try list("SELECT id, kind, created, \(marker) FROM file_jobs ORDER BY created DESC, rowid")
+    }
+
+    func unfinished() throws -> [FileJob] {
+        try ensureSummaryProjection()
+        return try list("""
+            SELECT j.id, j.kind, j.created, s.manual_ingest FROM file_job_summaries AS s JOIN file_jobs AS j ON j.id = s.job_id
+            WHERE s.completed_count < s.total_count ORDER BY j.created DESC, j.rowid
+            """)
+    }
+
+    private func list(_ sql: String) throws -> [FileJob] {
+        try statement(sql) { stmt in
             var results: [FileJob] = []
             while try next(stmt) {
-                results.append(try job(stmt))
+                results.append(try decodedJob(header(stmt), manualIngest: sqlite3_column_int(stmt, 3) != 0))
             }
             return results
         }
     }
 
     func load(_ id: UUID) throws -> FileJob? {
-        try statement("SELECT id, kind, created FROM file_jobs WHERE id = ?") { stmt in
+        let marker = try manualIngestColumn()
+        let sql = "SELECT id, kind, created, \(marker) FROM file_jobs WHERE id = ?"
+        if !isReadOnly {
+            return try statement(sql) { stmt in
+                try bind(id.uuidString, to: stmt, at: 1)
+                return try next(stmt) ? decodedJob(header(stmt), manualIngest: sqlite3_column_int(stmt, 3) != 0) : nil
+            }
+        }
+        let record = try statement(sql) { stmt -> (JobHeader, Bool, [Data])? in
             try bind(id.uuidString, to: stmt, at: 1)
-            return try next(stmt) ? job(stmt) : nil
+            guard try next(stmt) else { return nil }
+            let header = try header(stmt)
+            return (header, sqlite3_column_int(stmt, 3) != 0, try readPayloads(for: header.id) { $0 })
+        }
+        // Release the SQLite read lock before decoding the selected job.
+        guard let (header, manualIngest, payloads) = record else { return nil }
+        let decoder = JSONDecoder()
+        let items = try payloads.map { payload in
+            try Task.checkCancellation()
+            return try decoder.decode(FileJobItem.self, from: payload)
+        }
+        return FileJob(id: header.id, kind: header.kind, createdAt: header.createdAt, items: items,
+                       recordedManualIngest: manualIngest)
+    }
+
+    private func manualIngestColumn() throws -> String {
+        // An older writer can omit this item field when it re-encodes a status update.
+        if try summaryProjectionExists() {
+            return "COALESCE((SELECT manual_ingest FROM file_job_summaries WHERE job_id = file_jobs.id), 0)"
+        }
+        return "0"
+    }
+
+    func summaries(migrating: Bool) throws -> [FileJobSummary] {
+        try Task.checkCancellation()
+        if migrating { try ensureSummaryProjection() }
+        let projection = try summaryProjectionExists() ? "file_job_summaries" : "(\(Self.summaryBackfillSQL))"
+        return try statement("""
+            SELECT j.id, j.kind, j.created, p.total_count, p.completed_count, p.failed_count,
+                   p.primary_destination, p.backup_destination, p.manual_photo_copy, p.copy_finish_action,
+                   p.ingest_finish_action, p.auto_ingest_rule_id, p.manual_ingest
+            FROM file_jobs AS j JOIN \(projection) AS p ON j.id = p.job_id
+            ORDER BY j.created DESC, j.rowid
+            """) { stmt in
+            var results: [FileJobSummary] = []
+            while try next(stmt) {
+                try Task.checkCancellation()
+                results.append(try summary(stmt))
+            }
+            return results
         }
     }
 
     func insert(_ job: FileJob) throws {
+        try ensureSummaryProjection()
         try transaction {
             try statement("INSERT INTO file_jobs(id, kind, created) VALUES (?, ?, ?)") { stmt in
                 try bind(job.id.uuidString, to: stmt, at: 1)
@@ -2646,6 +2807,7 @@ private final class OperationJournal {
     private static let updateItemSQL = "UPDATE file_job_items SET payload = ? WHERE id = ? AND job_id = ?"
 
     func update(_ item: FileJobItem, jobID: UUID) throws {
+        try ensureSummaryProjection()
         try statement(Self.updateItemSQL) { stmt in
             try update(item, jobID: jobID, using: stmt)
         }
@@ -2656,6 +2818,7 @@ private final class OperationJournal {
             try update(item, jobID: jobID)
             return
         }
+        try ensureSummaryProjection()
         try transaction {
             try statement(Self.updateItemSQL) { stmt in
                 for item in items {
@@ -2675,6 +2838,117 @@ private final class OperationJournal {
         guard sqlite3_changes(connection) == 1 else { throw FileOperationError.journal("Missing job item.") }
     }
 
+    private func summaryProjectionExists() throws -> Bool {
+        if !hasSummaryProjection {
+            hasSummaryProjection = try statement("""
+                SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'file_job_summaries'
+                """) { try next($0) }
+        }
+        return hasSummaryProjection
+    }
+
+    private func ensureSummaryProjection() throws {
+        guard try !summaryProjectionExists() else { return }
+        try transaction {
+            // Another writer can complete the migration while we wait for its transaction.
+            guard try !summaryProjectionExists() else { return }
+            try execute(Self.summarySchema)
+            try execute("INSERT INTO file_job_summaries \(Self.summaryBackfillSQL)")
+            try execute(Self.summaryTriggers)
+        }
+        hasSummaryProjection = true
+    }
+
+    private static let summarySchema = """
+        CREATE TABLE file_job_summaries (
+            job_id TEXT PRIMARY KEY REFERENCES file_jobs(id),
+            total_count INTEGER NOT NULL DEFAULT 0,
+            completed_count INTEGER NOT NULL DEFAULT 0,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            primary_destination TEXT,
+            backup_destination TEXT,
+            manual_photo_copy INTEGER NOT NULL DEFAULT 0,
+            copy_finish_action TEXT,
+            ingest_finish_action TEXT,
+            auto_ingest_rule_id TEXT,
+            manual_ingest INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX file_job_summaries_unfinished ON file_job_summaries(job_id)
+            WHERE completed_count < total_count;
+        """
+
+    private static let summaryBackfillSQL = """
+        WITH item_counts AS (
+            SELECT job_id, COUNT(*) AS total,
+                   SUM(json_extract(CAST(payload AS TEXT), '$.status') = 'complete') AS completed,
+                   SUM(json_extract(CAST(payload AS TEXT), '$.status') = 'failed') AS failed,
+                   MIN(CASE WHEN json_extract(CAST(payload AS TEXT), '$.role') IN ('primary', 'rename')
+                            THEN ordinal END) AS primary_ordinal,
+                   MIN(CASE WHEN json_extract(CAST(payload AS TEXT), '$.role') = 'backup'
+                            THEN ordinal END) AS backup_ordinal
+            FROM file_job_items GROUP BY job_id
+        )
+        SELECT j.id AS job_id, COALESCE(c.total, 0) AS total_count, COALESCE(c.completed, 0) AS completed_count,
+               COALESCE(c.failed, 0) AS failed_count,
+               json_extract(CAST(p.payload AS TEXT), '$.destination') AS primary_destination,
+               json_extract(CAST(b.payload AS TEXT), '$.destination') AS backup_destination,
+               COALESCE(json_extract(CAST(f.payload AS TEXT), '$.manualPhotoCopy'), 0) AS manual_photo_copy,
+               json_extract(CAST(f.payload AS TEXT), '$.copyFinishAction') AS copy_finish_action,
+               json_extract(CAST(f.payload AS TEXT), '$.ingestFinishAction') AS ingest_finish_action,
+               json_extract(CAST(f.payload AS TEXT), '$.autoIngestRuleID') AS auto_ingest_rule_id,
+               COALESCE(json_extract(CAST(f.payload AS TEXT), '$.manualIngest'), 0) AS manual_ingest
+        FROM file_jobs AS j
+        LEFT JOIN item_counts AS c ON c.job_id = j.id
+        LEFT JOIN file_job_items AS p ON p.job_id = j.id AND p.ordinal = c.primary_ordinal
+        LEFT JOIN file_job_items AS b ON b.job_id = j.id AND b.ordinal = c.backup_ordinal
+        LEFT JOIN file_job_items AS f ON f.job_id = j.id AND f.ordinal = 0
+        """
+
+    // Item roles and finish actions are fixed at insertion. Only the item status changes while a job runs.
+    // Triggers keep summary updates in the same transaction, including writes from older app builds.
+    private static let summaryTriggers = """
+        CREATE TRIGGER file_job_summary_insert AFTER INSERT ON file_jobs
+        BEGIN
+            INSERT INTO file_job_summaries(job_id) VALUES (NEW.id);
+        END;
+        CREATE TRIGGER file_job_summary_item_insert AFTER INSERT ON file_job_items
+        BEGIN
+            UPDATE file_job_summaries
+            SET total_count = total_count + 1,
+                completed_count = completed_count + COALESCE(json_extract(CAST(NEW.payload AS TEXT), '$.status') = 'complete', 0),
+                failed_count = failed_count + COALESCE(json_extract(CAST(NEW.payload AS TEXT), '$.status') = 'failed', 0),
+                primary_destination = COALESCE(primary_destination, CASE
+                    WHEN json_extract(CAST(NEW.payload AS TEXT), '$.role') IN ('primary', 'rename')
+                    THEN json_extract(CAST(NEW.payload AS TEXT), '$.destination') END),
+                backup_destination = COALESCE(backup_destination, CASE
+                    WHEN json_extract(CAST(NEW.payload AS TEXT), '$.role') = 'backup'
+                    THEN json_extract(CAST(NEW.payload AS TEXT), '$.destination') END),
+                manual_photo_copy = CASE WHEN NEW.ordinal = 0
+                    THEN COALESCE(json_extract(CAST(NEW.payload AS TEXT), '$.manualPhotoCopy'), 0) ELSE manual_photo_copy END,
+                manual_ingest = CASE WHEN NEW.ordinal = 0
+                    THEN COALESCE(json_extract(CAST(NEW.payload AS TEXT), '$.manualIngest'), 0) ELSE manual_ingest END,
+                copy_finish_action = CASE WHEN NEW.ordinal = 0
+                    THEN json_extract(CAST(NEW.payload AS TEXT), '$.copyFinishAction') ELSE copy_finish_action END,
+                ingest_finish_action = CASE WHEN NEW.ordinal = 0
+                    THEN json_extract(CAST(NEW.payload AS TEXT), '$.ingestFinishAction') ELSE ingest_finish_action END,
+                auto_ingest_rule_id = CASE WHEN NEW.ordinal = 0
+                    THEN json_extract(CAST(NEW.payload AS TEXT), '$.autoIngestRuleID') ELSE auto_ingest_rule_id END
+            WHERE job_id = NEW.job_id;
+        END;
+        CREATE TRIGGER file_job_summary_item_status AFTER UPDATE OF payload ON file_job_items
+        WHEN json_extract(CAST(OLD.payload AS TEXT), '$.status') IS NOT json_extract(CAST(NEW.payload AS TEXT), '$.status')
+        BEGIN
+            UPDATE file_job_summaries
+            SET completed_count = completed_count
+                    + COALESCE(json_extract(CAST(NEW.payload AS TEXT), '$.status') = 'complete', 0)
+                    - COALESCE(json_extract(CAST(OLD.payload AS TEXT), '$.status') = 'complete', 0),
+                failed_count = failed_count
+                    + COALESCE(json_extract(CAST(NEW.payload AS TEXT), '$.status') = 'failed', 0)
+                    - COALESCE(json_extract(CAST(OLD.payload AS TEXT), '$.status') = 'failed', 0)
+            WHERE job_id = NEW.job_id;
+        END;
+        """
+
     private func transaction(_ body: () throws -> Void) throws {
         try execute("BEGIN IMMEDIATE")
         do {
@@ -2686,26 +2960,65 @@ private final class OperationJournal {
         }
     }
 
-    private func job(_ stmt: OpaquePointer) throws -> FileJob {
+    private typealias JobHeader = (id: UUID, kind: FileJobKind, createdAt: Date)
+
+    private func header(_ stmt: OpaquePointer) throws -> JobHeader {
         guard let rawID = sqlite3_column_text(stmt, 0), let id = UUID(uuidString: String(cString: rawID)),
               let rawKind = sqlite3_column_text(stmt, 1), let kind = FileJobKind(rawValue: String(cString: rawKind)) else {
             throw FileOperationError.journal("Invalid job record.")
         }
         let date = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
-        let items = try statement("SELECT payload FROM file_job_items WHERE job_id = ? ORDER BY ordinal") { itemStmt in
+        return (id, kind, date)
+    }
+
+    private func readPayloads<Value>(for id: UUID, transform: (Data) throws -> Value) throws -> [Value] {
+        try statement("SELECT payload FROM file_job_items WHERE job_id = ? ORDER BY ordinal") { itemStmt in
             try bind(id.uuidString, to: itemStmt, at: 1)
-            var items: [FileJobItem] = []
+            var items: [Value] = []
             while try next(itemStmt) {
+                if isReadOnly { try Task.checkCancellation() }
                 guard let bytes = sqlite3_column_blob(itemStmt, 0) else {
                     throw FileOperationError.journal("Invalid job item.")
                 }
                 let size = Int(sqlite3_column_bytes(itemStmt, 0))
-                let item = try JSONDecoder().decode(FileJobItem.self, from: Data(bytes: bytes, count: size))
-                items.append(item)
+                items.append(try transform(Data(bytes: bytes, count: size)))
             }
             return items
         }
-        return FileJob(id: id, kind: kind, createdAt: date, items: items)
+    }
+
+    private func decodedJob(_ header: JobHeader, manualIngest: Bool) throws -> FileJob {
+        let decoder = JSONDecoder()
+        let items = try readPayloads(for: header.id) { try decoder.decode(FileJobItem.self, from: $0) }
+        return FileJob(id: header.id, kind: header.kind, createdAt: header.createdAt, items: items,
+                       recordedManualIngest: manualIngest)
+    }
+
+    private func summary(_ stmt: OpaquePointer) throws -> FileJobSummary {
+        let header = try header(stmt)
+        let total = Int(sqlite3_column_int64(stmt, 3))
+        let completed = Int(sqlite3_column_int64(stmt, 4))
+        let failed = Int(sqlite3_column_int64(stmt, 5))
+        let primary = try optionalColumn(stmt, 6) { URL(string: $0)?.deletingLastPathComponent() }
+        let backup = try optionalColumn(stmt, 7) { URL(string: $0)?.deletingLastPathComponent() }
+        let copyFinish = try optionalColumn(stmt, 9, PhotoCopyFinishAction.init(rawValue:))
+        let ingestFinish = try optionalColumn(stmt, 10, IngestFinishAction.init(rawValue:))
+        let ruleID = try optionalColumn(stmt, 11, UUID.init(uuidString:))
+        guard completed >= 0, failed >= 0, total >= completed, total - completed >= failed else {
+            throw FileOperationError.journal("Invalid transfer summary counts.")
+        }
+        return FileJobSummary(id: header.id, kind: header.kind, createdAt: header.createdAt,
+                              completedCount: completed, failedCount: failed, totalCount: total,
+                              primaryDirectory: primary, backupDirectory: backup,
+                              isPhotoCopy: sqlite3_column_int(stmt, 8) != 0 || copyFinish != nil,
+                              copyFinishAction: copyFinish, ingestFinishAction: ingestFinish, autoIngestRuleID: ruleID,
+                              manualIngest: sqlite3_column_int(stmt, 12) != 0)
+    }
+
+    private func optionalColumn<Value>(_ stmt: OpaquePointer, _ column: Int32, _ parse: (String) -> Value?) throws -> Value? {
+        guard let raw = sqlite3_column_text(stmt, column) else { return nil }
+        guard let value = parse(String(cString: raw)) else { throw FileOperationError.journal("Invalid transfer summary.") }
+        return value
     }
 
     private func statement<T>(_ sql: String, _ body: (OpaquePointer) throws -> T) throws -> T {
@@ -2746,6 +3059,9 @@ private final class OperationJournal {
 
     private func check(_ status: Int32, expected: Int32 = SQLITE_OK) throws {
         guard status == expected else {
+            if isReadOnly, status == SQLITE_BUSY || status == SQLITE_INTERRUPT {
+                try Task.checkCancellation()
+            }
             throw FileOperationError.journal(String(cString: sqlite3_errmsg(connection)))
         }
     }

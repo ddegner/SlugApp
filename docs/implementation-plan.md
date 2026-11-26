@@ -144,6 +144,12 @@ Give the photograph room and keep the next decision within reach. Start each wor
 
 For photo arrival, use the FSEvents file names to reread affected top-level capture groups after a stable complete scan. Match rename endpoints by file ID and refresh both groups. Use full reconciliation for unmatched renames, incomplete events, changed roots, hard links, and manual or activation refresh. Keep RAW, JPEG, and sidecar matching on the existing capture path. [Apple File System Events guide](https://developer.apple.com/library/archive/documentation/Darwin/Conceptual/FSEvents_ProgGuide/UsingtheFSEventsFramework/UsingtheFSEventsFramework.html)
 
+### Transfer History
+
+Transfer History lives in a resizable window. Its job list keeps the running transfer first, then failures, other unfinished jobs, and completed jobs. The selected transfer shows its recorded destination, verified counts, and file issues. Keep Contact Sheet and Preview available during transfers. Reconnect grants access to the original folder or an ancestor, then Resume Unfinished Files rechecks the recorded file and volume identity. Copy Photos keeps the repeat-copy workflow and verifies files against the actual destination.
+
+Read lightweight job summaries and load file details for the selected job on a separate read-only SQLite connection. Startup restores only unfinished jobs needed for reservations and automatic Ingest recovery. SQLite records durable progress. The worker verifies the photo files and preserves completed copies when a transfer stops or a volume becomes unavailable.
+
 ### Ingest naming and metadata
 
 Photo Mechanic allows literal text and variables in both filename and folder patterns. It supports nested folders, a folder counter that advances by ingest, and a filename counter that advances by image. Ingest offers a job-local IPTC template as well as the shared template. [Camera Bits Ingest guide](https://docs.camerabits.com/support/solutions/articles/48000207409-ingesting-photos) · [Camera Bits variable guide](https://docs.camerabits.com/support/solutions/articles/48000207639-introduction-to-variables-in-photo-mechanic)

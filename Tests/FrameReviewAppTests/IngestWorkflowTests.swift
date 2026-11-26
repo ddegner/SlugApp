@@ -801,7 +801,9 @@ struct IngestWorkflowTests {
         await commit.value
         await workspace.transferTask?.value
         await workspace.historyTask?.value
-        let job = try #require(workspace.history.first)
+        let jobID = try #require(workspace.currentJob?.id)
+        let operations = try #require(workspace.operations)
+        let job = try #require(try await operations.job(id: jobID))
         #expect(job.isComplete)
         #expect(job.items.count == 4)
         #expect(job.items.allSatisfy { $0.verifiedSHA256 != nil })

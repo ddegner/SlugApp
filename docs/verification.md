@@ -2,6 +2,14 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Transfer History
+
+A signed candidate opened a journal in the previous alpha schema. Transfer History showed an interrupted Ingest above an older verified Copy Photos result. Contact Sheet still accepted Right Arrow and `T`, and Preview accepted Left Arrow while History stayed open. Returning to History preserved the selected older job. The Backup reconnect picker accepted the recorded folder. Resume verified 4 of 4 files across two APFS destinations. Independent SHA-256 readback matched the originals and both destinations. The originals and verified primary copies retained their inodes and modification times.
+
+History tests cover a canceled read while a writer holds SQLite’s exclusive lock, preservation of old job selection when a new transfer starts, and a rejected reconnect to an unrelated folder. An executable built from the previous alpha reopened the migrated journal and recorded new writes. The new app read those writes and retained the workflow label for an Ingest. [Signed candidate](<../Build/Release/FrameReview History QA.app>) · [History benchmark](benchmark-method.md#transfer-history-reads) · [Neon review](antigravity-review.md#transfer-history-review)
+
+The reviewed signed build opened Contact Sheet on the live destination. The first frame was visible with 110 of 7,000 files verified. Clicking the footer opened the running Ingest and selected its History row with 3,574 verified. The screenshot shows 4,642 verified and the Stop button. All 7,000 JPEG and XMP files eventually matched their originals by SHA-256. The complete Swift suite passed 570 tests. [Live verification](../Build/Benchmarks/transfer-history-native-2026-11-26/live-verification.txt) · [Swift test log](../Build/Benchmarks/transfer-history-native-2026-11-26/swift-test.log)
+
 ## Export extensions
 
 The signed app found the independent Local Folder helper in Application Scripts. Contact Sheet showed a RAW/JPEG pair and a second frame. Export reviewed one selected frame and three files. The local destination contained exactly the selected RAW, JPEG, and XMP. All three SHA-256 hashes matched their originals. The saved receipt reported one accepted capture and reopened from Export Results after relaunch. A second export in the reviewed signed build repeated the checks in a fresh destination. Both jobs kept the manifest and receipt after releasing their verified staged copies. [Signed candidate](<../Build/Release/FrameReview Export QA.app>)

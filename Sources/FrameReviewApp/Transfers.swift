@@ -415,21 +415,18 @@ extension Workspace {
         historyTask = Task {
             defer { if !Task.isCancelled { historyTask = nil } }
             do {
-                let jobs = try await operations.jobs()
+                let jobs = try await operations.unfinishedJobs()
                 let reservations = await Task.detached(priority: .utility) {
                     var reservations: [UUID: TransferReservation] = [:]
-                    for job in jobs where !job.isComplete && !job.isPhotoCopy {
+                    for job in jobs where !job.isPhotoCopy {
                         reservations[job.id] = TransferReservation(job: job)
                     }
                     return reservations
                 }.value
                 guard !Task.isCancelled else { return }
                 let wasCheckingHistory = transferReservations == nil
-                history = jobs
+                unfinishedTransferJobs = jobs
                 transferReservations = reservations
-                if let currentJob, let persisted = history.first(where: { $0.id == currentJob.id }) {
-                    self.currentJob = persisted
-                }
                 if wasCheckingHistory { startQueuedAutoIngest() }
             }
             catch {
@@ -497,25 +494,23 @@ extension Workspace {
         tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock(for: capture) == nil
     }
 
-    func showHistory() {
-        refreshHistory()
-        showTransferHistory = true
-    }
-
     func retry(_ job: FileJob) {
-        guard dialog == nil, !isQuitting, !runningTransfer, !exports.isWorking, transferCommitTask == nil else { return }
+        guard canResumeTransfers else { return }
         guard metadataPending.isEmpty else {
-            operationMessage = "Wait for the current metadata saves to finish, then resume the transfer."
+            reportResumeBlock("Wait for the current metadata saves to finish, then resume the transfer.", for: job.id)
             return
         }
         if let block = transferPlanBlock(for: job) {
-            operationMessage = block
+            reportResumeBlock(block, for: job.id)
             return
         }
-        var leases = jobLeases[job.id] ?? []
-        let urls = Set(job.items.flatMap { [$0.source.deletingLastPathComponent(), $0.destination.deletingLastPathComponent()] })
-        for folder in urls {
-            if let lease = try? access.authorization(for: folder) { leases.append(lease) }
+        let incompleteGroups = Set(job.items.lazy.filter { $0.status != .complete }.map(\.group))
+        let folders = Set(job.items.lazy.filter { incompleteGroups.contains($0.group) }.flatMap {
+            [$0.source.deletingLastPathComponent(), $0.destination.deletingLastPathComponent()]
+        })
+        let leases = access.authorizations(for: folders, retaining: jobLeases[job.id] ?? [])
+        if historyDetailID == job.id {
+            historyActionMessage = nil
         }
         transferTask = start(job: job, leases: leases, firstRun: false) { [weak self] folder in
             self?.openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: nil)
@@ -536,6 +531,11 @@ extension Workspace {
             }
             recheckAfterActivation()
         }
+    }
+
+    private func reportResumeBlock(_ message: String, for jobID: UUID) {
+        operationMessage = message
+        if historyDetailID == jobID { historyActionMessage = message }
     }
 
     private func start(
@@ -561,6 +561,9 @@ extension Workspace {
         historyTask?.cancel()
         historyTask = nil
         transferReservations?[job.id] = TransferReservation(job: job)
+        if let currentJob, currentJob.id != job.id, historyDetailID == currentJob.id {
+            loadedHistoryDetail = currentJob
+        }
         currentJob = job
         liveTransferProgress = nil
         runningTransferItems.removeAll()
@@ -578,6 +581,7 @@ extension Workspace {
                 }
                 transferTask = nil
                 refreshHistory()
+                if historyVisible { refreshHistoryIndex() }
             }
             let mailbox = TransferProgressMailbox()
             // The stream coalesces wakeups. The mailbox retains every release and latest durable item status.

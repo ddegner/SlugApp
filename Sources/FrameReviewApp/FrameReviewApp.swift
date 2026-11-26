@@ -42,10 +42,10 @@ struct FrameReviewApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…", action: workspace.openFolder)
                     .keyboardShortcut("o")
-                    .disabled(workspace.hasReviewModal)
+                    .disabled(workspace.hasReviewModal || workspace.historyReconnectIsKey)
                 Button("Ingest…", action: workspace.beginIngest)
                     .keyboardShortcut("g")
-                    .disabled(workspace.hasReviewModal || workspace.exports.isWorking)
+                    .disabled(workspace.hasReviewModal || workspace.historyReconnectIsKey || workspace.exports.isWorking)
             }
             ReviewCommands(workspace: workspace)
         }
@@ -66,6 +66,23 @@ struct FrameReviewApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentSize)
+        .commandsRemoved()
+
+        Window("Transfer History", id: "transfer-history") {
+            TransferHistoryView(workspace: workspace)
+                .frame(minWidth: 640, minHeight: 395)
+                .background {
+                    HistoryWindowRegistration(workspace: workspace)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .onAppear(perform: workspace.historyWindowDidAppear)
+                .onDisappear(perform: workspace.historyWindowDidClose)
+        }
+        .defaultSize(width: 850, height: 575)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentMinSize)
         .commandsRemoved()
 
         Window("Export", id: "export") {
@@ -122,9 +139,6 @@ private struct ContactSheetScene: View {
             .disabled(workspace.dialog?.purpose == .copyPhotos)
             .sheet(item: renameDraft) { draft in
                 TransferSheet(workspace: workspace, draft: draft)
-            }
-            .sheet(isPresented: $workspace.showTransferHistory) {
-                TransferHistoryView(workspace: workspace)
             }
             .sheet(isPresented: $workspace.showTemplateEditor) {
                 TemplateEditor(workspace: workspace)
@@ -212,6 +226,7 @@ private struct ReviewScene: ViewModifier {
                 applicationDelegate.workspace = workspace
                 workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
                 workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
+                workspace.presentHistoryWindow = { [openWindow] in openWindow(id: "transfer-history") }
                 workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
                 workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
                 workspace.startReviewMonitoring()
@@ -286,7 +301,7 @@ private struct ReviewCommands: Commands {
     var body: some Commands {
         CommandMenu("Review") {
             reviewActions
-                .disabled(workspace.hasReviewModal || workspace.ingestWindowIsKey)
+                .disabled(workspace.hasReviewModal || workspace.ingestWindowIsKey || workspace.historyWindowIsKey)
         }
     }
 

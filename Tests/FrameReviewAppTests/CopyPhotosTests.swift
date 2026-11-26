@@ -374,7 +374,9 @@ struct CopyPhotosTests {
         #expect(outputTab.captures.map(\.filename) == ["Pair_007.JPG"])
         #expect(tab.selection.count == 2)
 
-        let ledger = try #require(workspace.history.first)
+        let jobID = try #require(workspace.currentJob?.id)
+        let operations = try #require(workspace.operations)
+        let ledger = try #require(try await operations.job(id: jobID))
         #expect(ledger.isComplete)
         #expect(ledger.items.count == 2)
         #expect(ledger.items.allSatisfy { $0.verifiedSHA256 != nil })
@@ -611,7 +613,9 @@ struct CopyPhotosTests {
         await preparing.value
         await workspace.transferTask?.value
         await workspace.historyTask?.value
-        #expect(workspace.history.first?.isComplete == true)
+        let jobID = try #require(workspace.currentJob?.id)
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.job(id: jobID)?.isComplete == true)
         let copied = try await workspace.metadata.read(preview.destination.appending(path: "Frame.xmp"))
         #expect(copied.metadata.caption == "Editorial: Source caption")
         #expect(copied.metadata.headline == "")

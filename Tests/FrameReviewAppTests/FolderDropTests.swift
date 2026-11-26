@@ -33,7 +33,7 @@ struct FolderDropTests {
         try await withWorkspace { workspace, root in
             let folder = try makeFolder("Photos", in: root)
             let lease = try #require(FolderLease.droppedFolder(folder))
-            workspace.showTransferHistory = true
+            workspace.showTemplateEditor = true
 
             workspace.openDroppedFolders([lease])
 
@@ -41,11 +41,36 @@ struct FolderDropTests {
             #expect(workspace.activeID == nil)
             #expect(workspace.recents.isEmpty)
 
-            workspace.showTransferHistory = false
+            workspace.showTemplateEditor = false
             workspace.openDroppedFolders([lease])
             let tab = try #require(workspace.activeTab)
             await tab.scanTask?.value
             #expect(tab.lease.url.path == folder.path)
+            #expect(workspace.recents.map(\.path) == [folder.path])
+        }
+    }
+
+    @Test func pendingFolderDropOpensWhileTransferHistoryStaysOpen() async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("Photos", in: root)
+            let provider = DeferredFileURLProvider()
+            var presentations = 0
+            workspace.presentHistoryWindow = { presentations += 1 }
+
+            try #require(workspace.receiveFolderDrop([provider.provider]))
+            workspace.showHistory()
+            #expect(presentations == 1)
+            workspace.historyWindowDidAppear()
+            defer { workspace.historyWindowDidClose() }
+            #expect(workspace.historyVisible)
+            #expect(!workspace.hasReviewModal)
+
+            try #require(await eventually { provider.isWaiting })
+            try #require(provider.deliver(folder))
+            try #require(await eventually { workspace.activeTab?.lease.url.path == folder.path })
+            await workspace.activeTab?.scanTask?.value
+
+            #expect(workspace.historyVisible)
             #expect(workspace.recents.map(\.path) == [folder.path])
         }
     }
@@ -138,7 +163,7 @@ struct FolderDropTests {
             }
 
             try #require(workspace?.receiveFolderDrop([provider.provider]) == true)
-            workspace?.showTransferHistory = true
+            workspace?.showTemplateEditor = true
             try #require(await eventually { provider.isWaiting })
             try #require(provider.deliver(folder))
             workspace = nil

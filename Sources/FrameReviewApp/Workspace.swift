@@ -105,19 +105,25 @@ final class Workspace {
             if dialog == nil { startQueuedAutoIngest() }
         }
     }
-    var showTransferHistory = false {
-        didSet {
-            if showTransferHistory, keyReviewWindow == .preview { showGrid() }
-            if !showTransferHistory { startQueuedAutoIngest() }
-        }
-    }
     var showTemplateEditor = false {
         didSet { if !showTemplateEditor { startQueuedAutoIngest() } }
     }
     var filenameFindRequest = UUID()
-    var history: [FileJob] = []
+    var unfinishedTransferJobs: [FileJob] = []
+    var historySummaries: [FileJobSummary] = []
+    var historyVisible = false
+    var historyLoading = false
+    var historyIndexError: String?
+    var historyDetailID: UUID?
+    var historyDetailLoading = false
+    var historyDetailError: String?
+    var historyActionMessage: String?
+    var loadedHistoryDetail: FileJob?
     var transferReservations: [UUID: TransferReservation]?
-    var currentJob: FileJob?
+    var currentJob: FileJob? {
+        didSet { currentJobSummary = currentJob?.summary }
+    }
+    private(set) var currentJobSummary: FileJobSummary?
     var liveTransferProgress: LiveTransferProgress?
     var runningTransferItems: [UUID: FileJobItem] = [:]
     var operationMessage: String?
@@ -141,6 +147,8 @@ final class Workspace {
     @ObservationIgnored var activeAutoIngestMount: URL?
     @ObservationIgnored var autoIngestTask: Task<Void, Never>?
     @ObservationIgnored var historyTask: Task<Void, Never>?
+    @ObservationIgnored var historyIndexTask: Task<Void, Never>?
+    @ObservationIgnored var historyDetailTask: Task<Void, Never>?
     @ObservationIgnored var jobLeases: [UUID: [FolderLease]] = [:]
     @ObservationIgnored var ratingVersions: [String: String] = [:]
     @ObservationIgnored var draftVersions: [String: String] = [:]
@@ -151,10 +159,18 @@ final class Workspace {
     var requestedRatings: [String: RatingRequest] = [:]
     @ObservationIgnored var presentReviewWindow: ((ReviewWindow) -> Void)?
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
+    @ObservationIgnored var presentHistoryWindow: (() -> Void)?
     @ObservationIgnored var presentExportWindow: (() -> Void)?
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
     @ObservationIgnored weak var contactSheetWindow: NSWindow?
     @ObservationIgnored weak var previewWindow: NSWindow?
+    @ObservationIgnored weak var historyWindow: NSWindow?
+    var historyWindowIsKey = false
+    var historyReconnectPanel: NSOpenPanel? {
+        didSet {
+            if historyReconnectPanel == nil { startQueuedAutoIngest() }
+        }
+    }
     @ObservationIgnored private weak var transferWindow: NSWindow?
     @ObservationIgnored private var reviewNotifications: Set<AnyCancellable> = []
 
@@ -179,7 +195,7 @@ final class Workspace {
     var hasReviewModal: Bool {
         let hasIngest = dialog?.purpose == .ingest
         let hasReviewPicker = lastPicker != nil && !(hasIngest && transferPickerDraftID == dialog?.id)
-        return (dialog != nil && !hasIngest) || notice != nil || hasReviewPicker || showTransferHistory || showTemplateEditor
+        return (dialog != nil && !hasIngest) || notice != nil || hasReviewPicker || showTemplateEditor
             || metadataEmbeddingRequest != nil
     }
 
@@ -189,7 +205,7 @@ final class Workspace {
     }
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
-        !hasReviewModal && window !== transferWindow && window.attachedSheet == nil
+        !hasReviewModal && window !== transferWindow && window !== historyWindow && window.attachedSheet == nil
             && window.sheetParent == nil && NSApp?.modalWindow == nil
     }
 
@@ -749,6 +765,13 @@ final class Workspace {
                 }
             }
         }
+        .store(in: &reviewNotifications)
+        Publishers.Merge(
+            NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification),
+            NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.updateHistoryKeyWindow(NSApp?.keyWindow) }
         .store(in: &reviewNotifications)
         refreshHistory()
     }

@@ -116,7 +116,7 @@ extension Workspace {
 
     private var canStartAutomaticTransfer: Bool {
         !isQuitting && dialog == nil && !hasReviewModal && !runningTransfer && transferCommitTask == nil && !exports.isWorking
-            && transferReservations != nil && metadataPending.isEmpty
+            && historyReconnectPanel == nil && transferReservations != nil && metadataPending.isEmpty
     }
 
     /// Returns false when a foreground operation needs to finish before trying this mount again.
@@ -126,7 +126,7 @@ extension Workspace {
         guard canStartAutomaticTransfer else { return false }
         do {
             let leases = try autoIngestDependencies?.openRule(rule, mount) ?? access.openAutoIngestRule(rule, on: mount)
-            if let pending = history.last(where: { !$0.isComplete && $0.autoIngestRuleID == rule.id }) {
+            if let pending = unfinishedTransferJobs.last(where: { $0.autoIngestRuleID == rule.id }) {
                 try validateAutomaticIngest(leases: leases, rule: rule, mount: mount)
                 guard leases.covers(pending) else { throw AutoIngestError.changedRecoveryPaths }
                 jobLeases[pending.id] = [leases.source, leases.primary] + [leases.backup].compactMap { $0 }

@@ -440,3 +440,15 @@ These timings cover preview planning. Copy throughput and photo presentation hav
 The signed app updates the footer and Transfer History with counts and changed file statuses. It releases a capture when every associated group at that destination verifies. A separate signal opens the first verified primary folder, and the journal supplies the final state after Stop.
 
 The isolated Release benchmark replayed 2,000 status changes with 65 progress callbacks. Across 15 passes per variant, median reporting time fell from 35.62 to 8.30 ms. Nine whole transfers varied reporting implementations and launch order. Each copied 2,000 generated JPEG and XMP files on APFS, and every independently recomputed source, output, and journal hash matched. Median first verified primary stayed near 65 ms. Whole-transfer medians were 12.28 s for the previous reporter and 10.59 s for the incremental reporter, with overlapping ranges. [Methods, raw data, and reproduction script](../Build/Benchmarks/transfer-progress-deltas-2026-11-25/README.md)
+
+## Transfer History reads
+
+Seven warm passes alternated read order against one synthetic APFS journal with 65 jobs and 24,577 items. One unfinished job contained 384 items. The benchmark compared all three APIs in the same Release build and checked that the summaries and unfinished jobs agreed with full history. [Raw runs](../Build/Benchmarks/transfer-history-summaries-2026-11-26/raw.json) · [Source hash](../Build/Benchmarks/transfer-history-summaries-2026-11-26/source.sha256)
+
+| Journal read | Median |
+| --- | ---: |
+| Load all jobs and their files | 605.24 ms |
+| Load sidebar summaries on the read-only connection | 0.52 ms |
+| Load unfinished jobs for recovery | 10.57 ms |
+
+These timings cover warm journal reads. First-time migration, status writes, and window rendering have separate costs. Run `Build/Benchmarks/transfer-history-summaries-2026-11-26/run.sh` from the repository to build the harness, generate a disposable journal, and print the result JSON. [Reproduction script](../Build/Benchmarks/transfer-history-summaries-2026-11-26/run.sh)

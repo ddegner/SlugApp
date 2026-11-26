@@ -144,20 +144,51 @@ final class FolderAccess {
     }
 
     func authorization(for url: URL) throws -> FolderLease {
-        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-        func contains(_ root: String) -> Bool {
+        if let lease = authorizations(for: [url]).first { return lease }
+        throw FolderAccessError.reconnect(url.deletingLastPathComponent().lastPathComponent)
+    }
+
+    func authorizations(for folders: Set<URL>, retaining existing: [FolderLease] = []) -> [FolderLease] {
+        guard !folders.isEmpty else { return existing }
+        func covers(_ path: String, under root: String) -> Bool {
             path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
         }
-        let candidates = load("authorizedFolders").filter {
-            contains(URL(filePath: $0.path, directoryHint: .isDirectory).resolvingSymlinksInPath().standardizedFileURL.path)
-        }.sorted { $0.path.count > $1.path.count }
-        for reference in candidates {
-            if let lease = try? open(reference), reference.path == lease.url.path,
-               contains(lease.url.resolvingSymlinksInPath().standardizedFileURL.path) {
-                return lease
+        let candidates = load("authorizedFolders").sorted { $0.path.count > $1.path.count }.map { reference in
+            (reference, URL(filePath: reference.path, directoryHint: .isDirectory).resolvingSymlinksInPath().path)
+        }
+        var leases = existing
+        var opened = Set<String>()
+        var unavailable = Set<String>()
+        for folder in folders {
+            let path = folder.resolvingSymlinksInPath().standardizedFileURL.path
+            for (reference, root) in candidates where covers(path, under: root) {
+                if opened.contains(reference.path) { break }
+                guard !unavailable.contains(reference.path) else { continue }
+                guard let lease = try? openExactAuthorization(reference) else {
+                    unavailable.insert(reference.path)
+                    continue
+                }
+                leases.append(lease)
+                opened.insert(reference.path)
+                break
             }
         }
-        throw FolderAccessError.reconnect(url.deletingLastPathComponent().lastPathComponent)
+        return leases
+    }
+
+    private func openExactAuthorization(_ reference: FolderReference) throws -> FolderLease {
+        let url = URL(filePath: reference.path, directoryHint: .isDirectory)
+        guard let bookmark = reference.bookmark else {
+            try requireReadableDirectory(url)
+            return FolderLease(url)
+        }
+        let (lease, stale) = try Self.resolveBookmark(bookmark)
+        guard lease.url.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path else {
+            throw FolderAccessError.reconnect(reference.name)
+        }
+        try requireReadableDirectory(lease.url)
+        if stale { refreshSavedBookmark(reference, at: reference.path, bookmark: try? lease.bookmarkData()) }
+        return lease
     }
 
     func restoredDestination(at path: String) throws -> FolderLease {
