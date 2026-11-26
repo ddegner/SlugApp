@@ -691,7 +691,7 @@ struct WorkspaceOperationStatus: View {
                             .monospacedDigit()
                             .foregroundStyle(additional.contains { $0.phase == .needsAttention || $0.phase == .awaitingResult }
                                              ? Color.orange : Color.secondary)
-                            .accessibilityLabel("\(additional.count) more jobs")
+                            .accessibilityLabel(additional.count == 1 ? "1 more job" : "\(additional.count) more jobs")
                     }
                 }
                 .foregroundStyle(status.phase == .needsAttention ? Color.orange : Color.secondary)
