@@ -522,7 +522,7 @@ private struct PreviewPane: View {
     }
 
     private var viewport: some View {
-        GeometryReader { geometry in
+        GeometryReader { [workspace] geometry in
             let width = max(1, geometry.size.width)
             let height = max(1, geometry.size.height)
             let physical = Int(max(width, height) * backingScale)
