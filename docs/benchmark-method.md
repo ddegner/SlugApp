@@ -322,6 +322,12 @@ The drag pilot held the original bounds and its capture stream stopped. The scor
 
 Both output counters rose across each measured active interval. The two destinations were distinct APFS volumes on the same Mac's storage. The Log reported 20,144 file actions verified, and the separate receipt for each destination matched 10,072 files and 2,800,514,842 bytes by SHA-256. [Screenshots, raw traces, scorers, and copy receipts](../Build/Benchmarks/native-contact-sheet-2026-11-26/README.md)
 
+#### Timing the menu, sort, and grid separately
+
+A separate Release diagnostic build at `77e8e16` used the same 10,000-photo fixture and selected frame. In two warm idle trials, native Return reached the app's sort handler after 466 and 537 ms. From there, the existing cached-order projection took 9–14 ms, AppKit snapshot preparation and application took 12–14 ms, and the first 10,000-item layout build took about 3 ms. The detached 73–79 ms re-sort ran after the cached order was already submitted. Return to independently matched settled pixels measured 570–635 and 680–741 ms. The time before the handler was the largest measured interval. The trace leaves the cause within that interval unresolved.
+
+One diagnostic 2,000-photo Window → Move & Resize → Left pass changed the window from 1,380 × 880 to 1,028 × 1,290 points. The capture bracketed visible geometry to settled pixels at 480–585 ms using its own final samples. Eight measured row builds totaled 3.9 ms. These are idle diagnostic traces. They leave thumbnail delivery and window animation to be isolated in a separate comparison. [Timeline, raw traces, and diagnostic patch](../Build/Benchmarks/native-sort-profile-2026-11-26/README.md)
+
 ### Three grid workers in the signed release
 
 The installed release now allows up to three simultaneous grid ImageIO jobs and four total ImageIO jobs. With three grid jobs active, the fourth slot is available to Preview within the existing memory reservation. Preview-only concurrency stays at three. Speculative work starts only when the grid has no active worker.
