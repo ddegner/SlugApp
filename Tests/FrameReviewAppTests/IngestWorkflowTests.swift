@@ -463,6 +463,94 @@ struct IngestWorkflowTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
 
+    @Test func ingestMetadataCheckboxRemembersTemplateWhileUnchecked() throws {
+        struct LegacyOptions: Decodable {
+            let metadata: IngestMetadataChoice
+        }
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let templateID = UUID()
+        var named = IngestOptions(metadata: .saved, captionTemplateID: templateID)
+        #expect(named.appliesMetadata)
+        named.appliesMetadata = false
+        let namedData = try encoder.encode(named)
+        #expect(try decoder.decode(LegacyOptions.self, from: namedData).metadata == .none)
+        var restored = try decoder.decode(IngestOptions.self, from: namedData)
+        #expect(!restored.appliesMetadata)
+        #expect(restored.selectedMetadataTemplate == .saved)
+        #expect(restored.captionTemplateID == templateID)
+        restored.appliesMetadata = true
+        #expect(restored.metadata == .saved)
+        #expect(restored.captionTemplateID == templateID)
+
+        var job = IngestOptions()
+        let template = CaptionTemplate(caption: "This ingest only")
+        job.selectedMetadataTemplate = .job
+        job.jobTemplate = template
+        let jobData = try encoder.encode(job)
+        #expect(try decoder.decode(LegacyOptions.self, from: jobData).metadata == .none)
+        restored = try decoder.decode(IngestOptions.self, from: jobData)
+        #expect(!restored.appliesMetadata)
+        #expect(restored.selectedMetadataTemplate == .job)
+        #expect(restored.jobTemplate == template)
+        restored.appliesMetadata = true
+        #expect(restored.metadata == .job)
+        #expect(restored.jobTemplate == template)
+    }
+
+    @Test(arguments: [false, true])
+    func ingestMetadataCheckboxControlsTransferOutput(apply: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let existing = try fixture.write("Frame.xmp", under: card, contents: Self.sourceXMP)
+        _ = try fixture.write("Frame.JPG", under: card, contents: "photo with a sidecar")
+        _ = try fixture.write("Other.JPG", under: card, contents: "photo without a sidecar")
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        let named = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Desk caption"), named: "Desk")
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+
+        var options = IngestOptions(metadata: .saved, captionTemplateID: named.id, completion: .closed)
+        workspace.setIngestOptions(options, in: draft)
+        await (try #require(workspace.previewTransfer(draft))).value
+        #expect(draft.previewCaptionTemplateName == "Desk")
+        options.appliesMetadata = false
+        workspace.setIngestOptions(options, in: draft)
+        #expect(draft.ingestPreview == nil)
+        #expect(draft.ingestOptions.captionTemplateID == named.id)
+        if apply {
+            options.appliesMetadata = true
+            workspace.setIngestOptions(options, in: draft)
+        }
+
+        await (try #require(workspace.previewTransfer(draft))).value
+        let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest review unavailable"))
+        #expect(draft.previewCaptionTemplateName == (apply ? "Desk" : nil))
+        #expect(draft.previewCaptionTemplateHasChanges == apply)
+        await (try #require(workspace.commitTransfer(draft))).value
+        await workspace.transferTask?.value
+
+        let copied = preview.primary.appending(path: "Frame.xmp")
+        let generated = preview.primary.appending(path: "Other.xmp")
+        if apply {
+            let result = try await workspace.metadata.read(copied)
+            #expect(result.metadata.caption == "Desk caption")
+            #expect(result.metadata.keywords == ["from card"])
+            #expect(try await workspace.metadata.read(generated).metadata.caption == "Desk caption")
+        } else {
+            #expect(try Data(contentsOf: copied) == Data(contentsOf: existing))
+            #expect(!FileManager.default.fileExists(atPath: generated.path))
+        }
+        #expect(try String(contentsOf: existing, encoding: .utf8) == Self.sourceXMP)
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
     @Test(arguments: [false, true])
     func inactiveIngestTemplateIsNamedInReviewAndKeepsExistingMetadata(useNamedTemplate: Bool) async throws {
         let fixture = try Fixture()

@@ -33,12 +33,7 @@ struct CopyPhotoOptionsView: View {
                 Divider()
                 TransferOptionSection("Naming", summary: namingSummary) { namingOptions }
                 Divider()
-                TransferOptionSection("Metadata", summary: metadataSummary) {
-                    TransferCaptionTemplatePicker(
-                        selection: templateSelection, currentAvailable: templateAvailable, named: captionTemplates
-                    )
-                    .labelsHidden()
-                }
+                TransferOptionSection("Metadata", summary: metadataSummary) { metadataOptions }
                 Divider()
                 TransferOptionSection("After Copying", summary: completionSummary) {
                     Picker("After Copying", selection: $options.completion) {
@@ -223,33 +218,36 @@ struct CopyPhotoOptionsView: View {
     }
 
     private var metadataSummary: String? {
-        switch templateSelection.wrappedValue {
-        case .none, .job: nil
-        case .current: templateAvailable ? "Current Template" : "Current Template unavailable"
-        case .named(let id): captionTemplates.first(where: { $0.id == id })?.name ?? "Template unavailable"
+        guard options.applyTemplate else { return nil }
+        if let id = options.captionTemplateID {
+            return captionTemplates.first(where: { $0.id == id })?.name ?? "Template unavailable"
         }
+        return templateAvailable ? "Current Template" : "Current Template unavailable"
     }
 
     private var completionSummary: String? {
         options.completion == .none ? nil : options.completion.rawValue
     }
 
-    private var templateSelection: Binding<TransferCaptionTemplateChoice> {
-        Binding {
-            guard options.applyTemplate else { return .none }
-            return options.captionTemplateID.map(TransferCaptionTemplateChoice.named) ?? .current
-        } set: { selection in
-            var updated = options
-            updated.captionTemplateID = nil
-            switch selection {
-            case .none: updated.applyTemplate = false
-            case .current: updated.applyTemplate = true
-            case .named(let id):
-                updated.applyTemplate = true
-                updated.captionTemplateID = id
-            case .job: return
+    @ViewBuilder private var metadataOptions: some View {
+        Toggle("Apply Metadata", isOn: $options.applyTemplate)
+            .toggleStyle(.checkbox)
+        if options.applyTemplate {
+            if !captionTemplates.isEmpty || options.captionTemplateID != nil {
+                Picker("Template", selection: $options.captionTemplateID) {
+                    Text("Current Template").tag(nil as UUID?)
+                        .disabled(!templateAvailable)
+                    ForEach(captionTemplates) { template in
+                        Text(template.name).tag(Optional(template.id))
+                    }
+                    if let id = options.captionTemplateID, !captionTemplates.contains(where: { $0.id == id }) {
+                        Text("Unavailable Template").tag(Optional(id))
+                            .disabled(true)
+                    }
+                }
+            } else if let metadataSummary {
+                Text(metadataSummary).font(.caption).foregroundStyle(.secondary)
             }
-            options = updated
         }
     }
 

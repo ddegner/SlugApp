@@ -69,9 +69,35 @@ struct IngestOptions: Codable, Equatable {
     var metadata: IngestMetadataChoice = .none
     var captionTemplateID: UUID?
     var jobTemplate = CaptionTemplate()
+    var usesPausedJobTemplate: Bool?
     var completion: IngestCompletion = .firstVerified
     var openInBackground = false
     var ejectWhenComplete = false
+
+    var appliesMetadata: Bool {
+        get { metadata != .none }
+        set {
+            guard newValue != appliesMetadata else { return }
+            if newValue {
+                metadata = selectedMetadataTemplate
+                usesPausedJobTemplate = nil
+            } else {
+                usesPausedJobTemplate = metadata == .job ? true : nil
+                metadata = .none
+            }
+        }
+    }
+
+    var selectedMetadataTemplate: IngestMetadataChoice {
+        get { metadata == .none ? (usesPausedJobTemplate == true ? .job : .saved) : metadata }
+        set {
+            if metadata == .none {
+                usesPausedJobTemplate = newValue == .job ? true : nil
+            } else {
+                metadata = newValue
+            }
+        }
+    }
 
     private static let captureDateVariables = ["capturedate", "datesortdash", "dtsd", "datesort", "dats", "year4", "yr4", "month0", "mn0", "day0"]
     private static let jobSequenceVariables = ["sequence", "ingestsequence", "ingestseq", "iseq"]

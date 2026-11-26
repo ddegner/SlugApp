@@ -78,15 +78,9 @@ struct IngestOptionsView: View {
         }
         .sheet(isPresented: $editingTemplate) {
             TransferMetadataTemplateEditor(
-                selection: templateSelection.wrappedValue, current: currentTemplate,
-                named: captionTemplates, job: options.jobTemplate
-            ) { template in
-                var updated = options
-                updated.metadata = .job
-                updated.captionTemplateID = nil
-                updated.jobTemplate = template
-                options = updated
-            }
+                selection: templateSelection, current: currentTemplate,
+                named: captionTemplates, job: options.jobTemplate, onUse: useMetadataTemplate
+            )
         }
     }
 
@@ -261,44 +255,54 @@ struct IngestOptionsView: View {
 
     @ViewBuilder private var metadataFields: some View {
         HStack(spacing: 8) {
-            TransferCaptionTemplatePicker(
-                selection: templateSelection, currentAvailable: currentTemplate.hasStoredValues,
-                named: captionTemplates, allowsJobTemplate: true, label: "Metadata"
-            )
+            Toggle("Apply Metadata", isOn: $options.appliesMetadata)
+                .toggleStyle(.checkbox)
             Button("Edit Template", systemImage: "pencil") { editingTemplate = true }
                 .labelStyle(.iconOnly)
                 .help("Edit Metadata Template")
                 .fixedSize()
-        }
-        if options.metadata == .saved && options.captionTemplateID == nil && !currentTemplate.hasStoredValues {
-            Text("Current Template has no saved fields.")
-                .font(.caption).foregroundStyle(.secondary)
+            if options.appliesMetadata, let templateName {
+                Text(templateName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
         }
         if let invalid = jobTemplateError {
             Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
         }
     }
 
-    private var templateSelection: Binding<TransferCaptionTemplateChoice> {
-        Binding {
-            switch options.metadata {
-            case .none: .none
-            case .saved: options.captionTemplateID.map(TransferCaptionTemplateChoice.named) ?? .current
-            case .job: .job
-            }
-        } set: { selection in
-            var updated = options
-            updated.captionTemplateID = nil
-            switch selection {
-            case .none: updated.metadata = .none
-            case .current: updated.metadata = .saved
-            case .named(let id):
-                updated.metadata = .saved
-                updated.captionTemplateID = id
-            case .job: updated.metadata = .job
-            }
-            options = updated
+    private var templateSelection: TransferCaptionTemplateChoice {
+        switch options.selectedMetadataTemplate {
+        case .none: .none
+        case .saved: options.captionTemplateID.map(TransferCaptionTemplateChoice.named) ?? .current
+        case .job: .job
         }
+    }
+
+    private var templateName: String? {
+        switch templateSelection {
+        case .none: nil
+        case .current: currentTemplate.hasStoredValues ? "Current Template" : "No template fields"
+        case .named(let id): captionTemplates.first(where: { $0.id == id })?.name ?? "Template unavailable"
+        case .job: "This Ingest"
+        }
+    }
+
+    private func useMetadataTemplate(_ selection: TransferCaptionTemplateChoice, _ template: CaptionTemplate) {
+        var updated = options
+        switch selection {
+        case .none: return
+        case .current:
+            updated.selectedMetadataTemplate = .saved
+            updated.captionTemplateID = nil
+        case .named(let id):
+            updated.selectedMetadataTemplate = .saved
+            updated.captionTemplateID = id
+        case .job:
+            updated.selectedMetadataTemplate = .job
+            updated.captionTemplateID = nil
+            updated.jobTemplate = template
+        }
+        options = updated
     }
 
     private var completionOptions: some View {
@@ -507,7 +511,7 @@ struct TransferMetadataTemplateEditor: View {
     }
 
     private let choices: [TemplateChoice]
-    let onUse: (CaptionTemplate) -> Void
+    let onUse: (TransferCaptionTemplateChoice, CaptionTemplate) -> Void
     @State private var source: TemplateChoice
     @State private var replacement: TemplateChoice?
     @State private var editing: CaptionTemplateEditSession
@@ -516,7 +520,7 @@ struct TransferMetadataTemplateEditor: View {
     @Environment(\.dismiss) private var dismiss
 
     init(selection: TransferCaptionTemplateChoice, current: CaptionTemplate, named: [CaptionTemplatePreset],
-         job: CaptionTemplate, onUse: @escaping (CaptionTemplate) -> Void) {
+         job: CaptionTemplate, onUse: @escaping (TransferCaptionTemplateChoice, CaptionTemplate) -> Void) {
         let blank = TemplateChoice(id: .none, name: "Blank Template", template: CaptionTemplate())
         var choices = [blank, TemplateChoice(id: .current, name: "Current Template", template: current)]
         choices += named.map { TemplateChoice(id: .named($0.id), name: $0.name, template: $0.template) }
@@ -534,6 +538,7 @@ struct TransferMetadataTemplateEditor: View {
         let draft = editing.draft
         let patch = draft.xmpPatch
         let invalid = draft.validationError
+        let useSavedTemplate = !editing.hasChanges && source.id != .job && source.id != .none
         VStack(alignment: .leading, spacing: 12) {
             MetadataTemplateHeader(title: "Ingest Metadata Template", layout: $fieldLayout)
             MetadataTemplateForm(template: $editing.draft, layout: fieldLayout)
@@ -558,13 +563,13 @@ struct TransferMetadataTemplateEditor: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Use Template") {
-                    onUse(draft)
+                Button("Done") {
+                    onUse(useSavedTemplate ? source.id : .job, draft)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .disabled(invalid != nil || patch == XMPPatch())
+                .disabled(invalid != nil || (patch == XMPPatch() && !(useSavedTemplate && draft.hasStoredValues)))
             }
         }
         .padding(20)

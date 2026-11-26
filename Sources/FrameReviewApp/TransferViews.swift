@@ -5,36 +5,6 @@ enum TransferCaptionTemplateChoice: Hashable {
     case none, current, named(UUID), job
 }
 
-struct TransferCaptionTemplatePicker: View {
-    @Binding var selection: TransferCaptionTemplateChoice
-    let currentAvailable: Bool
-    let named: [CaptionTemplatePreset]
-    var allowsJobTemplate = false
-    var label = "Caption Template"
-
-    var body: some View {
-        Picker(label, selection: $selection) {
-            Text("Keep Existing").tag(TransferCaptionTemplateChoice.none)
-            Text("Current Template").tag(TransferCaptionTemplateChoice.current)
-                .disabled(!currentAvailable)
-            if !named.isEmpty {
-                Section("Saved Templates") {
-                    ForEach(named) { template in
-                        Text(template.name).tag(TransferCaptionTemplateChoice.named(template.id))
-                    }
-                }
-            }
-            if case .named(let id) = selection, !named.contains(where: { $0.id == id }) {
-                Text("Unavailable Template").tag(TransferCaptionTemplateChoice.named(id))
-                    .disabled(true)
-            }
-            if allowsJobTemplate {
-                Text("This Ingest").tag(TransferCaptionTemplateChoice.job)
-            }
-        }
-    }
-}
-
 struct TransferOptionSection<Content: View>: View {
     let title: String
     let summary: String?

@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum ReviewToolbarSize: String, CaseIterable {
+enum ReviewToolbarSize: String {
     case small = "Small"
     case large = "Large"
 
@@ -77,15 +77,13 @@ struct ReviewToolbarCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .toolbar) {
-            Menu("Toolbar Size") {
-                Picker("Toolbar Size", selection: reviewWindow == .preview ? $previewSize : $contactSheetSize) {
-                    ForEach(ReviewToolbarSize.allCases, id: \.self) { size in
-                        Text(size.rawValue).tag(size)
-                    }
-                }
-                .pickerStyle(.inline)
-            }
-            .disabled(reviewWindow == nil)
+            Toggle("Large Toolbar", isOn: largeToolbar)
+                .disabled(reviewWindow == nil)
         }
+    }
+
+    private var largeToolbar: Binding<Bool> {
+        let size = reviewWindow == .preview ? $previewSize : $contactSheetSize
+        return Binding(get: { size.wrappedValue == .large }, set: { size.wrappedValue = $0 ? .large : .small })
     }
 }
