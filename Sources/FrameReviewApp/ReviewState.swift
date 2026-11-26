@@ -83,6 +83,9 @@ enum MarkAdvance {
 }
 
 struct ReviewPreferences: Codable, Equatable {
+    static let thumbnailSizeRange: ClosedRange<Double> = 106...300
+    static let thumbnailSizeStep: Double = 14
+
     var autoAdvance = true
     var thumbnailSize: Double = 174
     var showInspector = true

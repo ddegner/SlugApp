@@ -51,6 +51,40 @@ struct ReviewGrid: NSViewControllerRepresentable {
     }
 }
 
+struct ContactSheetThumbnailPinch {
+    private let startingWidth: Double
+    private var width: Double
+
+    init(width: Double) {
+        startingWidth = width
+        self.width = width
+    }
+
+    mutating func resize(by magnification: Double, displayedWidth: Double) -> Double? {
+        guard magnification.isFinite, magnification != 0 else { return nil }
+        let range = ReviewPreferences.thumbnailSizeRange
+        let step = ReviewPreferences.thumbnailSizeStep
+        // AppKit reports additive changes in scale, so each delta uses the gesture's starting width.
+        width = min(max(width + magnification * startingWidth, range.lowerBound), range.upperBound)
+        if width == range.lowerBound || width == range.upperBound {
+            return width == displayedWidth ? nil : width
+        }
+        guard abs(width - displayedWidth) >= step / 2 else { return nil }
+        let steps = ((width - range.lowerBound) / step).rounded()
+        let snapped = min(range.upperBound, range.lowerBound + steps * step)
+        return snapped == displayedWidth ? nil : snapped
+    }
+}
+
+@MainActor
+private final class GridScrollView: NSScrollView {
+    weak var owner: GridController?
+
+    override func magnify(with event: NSEvent) {
+        if owner?.handleThumbnailPinch(event) != true { super.magnify(with: event) }
+    }
+}
+
 @MainActor
 final class GridSurface: NSCollectionView {
     weak var owner: GridController?
@@ -79,6 +113,10 @@ final class GridSurface: NSCollectionView {
         }
         owner.choose(at: index, modifiers: event.modifierFlags)
         if event.clickCount == 2 { owner.workspace.openPreview() }
+    }
+
+    override func magnify(with event: NSEvent) {
+        if owner?.handleThumbnailPinch(event) != true { super.magnify(with: event) }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -120,6 +158,12 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         let ratio: CGFloat
     }
 
+    private struct ThumbnailResizeAnchor {
+        let id: String
+        let verticalFraction: CGFloat
+        let viewportOffset: CGFloat
+    }
+
     let workspace: Workspace
     let tab: ReviewTab
     let filmstrip: Bool
@@ -127,7 +171,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     var lease: FolderLease
 
     private let sheet = GridSurface()
-    private let scroll = NSScrollView()
+    private let scroll = GridScrollView()
     private let layout: OriginalAspectLayout
     private var data: NSCollectionViewDiffableDataSource<Int, String>!
     private var layoutOrder: [String] = []
@@ -141,6 +185,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var pendingFocusReveal: String?
     private var scheduledFocusReveal = false
     private var currentSize: Double = 174
+    private var thumbnailPinch: (scale: ContactSheetThumbnailPinch, anchor: ThumbnailResizeAnchor?)?
+    private var pendingPinchResize: (width: Double, anchor: ThumbnailResizeAnchor)?
     private var firstDisplay = true
     private var displayedThumbnail = false
     private weak var observedContactSheetWindow: NSWindow?
@@ -166,6 +212,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
+        scroll.owner = self
         scroll.documentView = sheet
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = !filmstrip
@@ -226,6 +273,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        thumbnailPinch = nil
+        pendingPinchResize = nil
         cancelViewportRatings()
     }
 
@@ -274,6 +323,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
             scheduleViewportRatings()
         } else {
+            thumbnailPinch = nil
+            pendingPinchResize = nil
             cancelPrefetch()
             for case let tile as PhotoTile in sheet.visibleItems() { tile.cancelVisible() }
         }
@@ -313,8 +364,11 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             if aspects.count != previousCount { layout.invalidateGeometry() }
         }
         reconcileImagePrefetch(for: rendition)
+        let resizeAnchor = pendingPinchResize?.width == size ? pendingPinchResize?.anchor : nil
+        if pendingPinchResize != nil, size == workspace.preferences.thumbnailSize { pendingPinchResize = nil }
         if changedSize {
             layout.preferredWidth = size
+            if let resizeAnchor, !changedItems, pendingFocusReveal == nil { restoreThumbnailAnchor(resizeAnchor) }
         }
         if changedItems {
             #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -398,6 +452,51 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
     }
 
+    func handleThumbnailPinch(_ event: NSEvent) -> Bool {
+        guard !filmstrip, allowsThumbnailWork, workspace.activeID == tab.id,
+              let window = view.window, workspace.permitsReviewInteraction(in: window) else { return false }
+        if event.phase.contains(.cancelled) {
+            thumbnailPinch = nil
+            return true
+        }
+
+        let width = workspace.preferences.thumbnailSize
+        if event.phase.contains(.began) || thumbnailPinch == nil {
+            let point = sheet.convert(event.locationInWindow, from: nil)
+            thumbnailPinch = (ContactSheetThumbnailPinch(width: width), thumbnailAnchor(at: point))
+        }
+
+        if let resized = thumbnailPinch?.scale.resize(by: event.magnification, displayedWidth: width) {
+            pendingPinchResize = thumbnailPinch?.anchor.map { (resized, $0) }
+            workspace.preferences.thumbnailSize = resized
+        }
+        if event.phase.contains(.ended) { thumbnailPinch = nil }
+        return true
+    }
+
+    private func thumbnailAnchor(at point: CGPoint) -> ThumbnailResizeAnchor? {
+        let viewport = scroll.documentVisibleRect
+        let attributes = sheet.indexPathForItem(at: point).flatMap { layout.layoutAttributesForItem(at: $0) }
+            ?? layout.layoutAttributesForElements(in: viewport).min {
+                (abs($0.frame.midY - point.y), abs($0.frame.midX - point.x))
+                    < (abs($1.frame.midY - point.y), abs($1.frame.midX - point.x))
+            }
+        guard let attributes, attributes.frame.height > 0, let index = attributes.indexPath,
+              let id = data.itemIdentifier(for: index) else { return nil }
+        let frame = attributes.frame
+        let y = min(max(point.y, frame.minY), frame.maxY)
+        return ThumbnailResizeAnchor(id: id, verticalFraction: (y - frame.minY) / frame.height,
+                                     viewportOffset: y - viewport.minY)
+    }
+
+    private func restoreThumbnailAnchor(_ anchor: ThumbnailResizeAnchor) {
+        scroll.layoutSubtreeIfNeeded()
+        guard let index = data.indexPath(for: anchor.id),
+              let frame = layout.layoutAttributesForItem(at: index)?.frame else { return }
+        let y = frame.minY + anchor.verticalFraction * frame.height - anchor.viewportOffset
+        moveViewport(to: CGPoint(x: scroll.contentView.bounds.minX, y: y))
+    }
+
     private func thumbnailRendition() -> ThumbnailRendition {
         let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let size = min(MediaPipeline.maximumGridThumbnailPixelSize, Int((filmstrip ? 106 : currentSize) * scale))
@@ -445,9 +544,12 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         guard shouldKeepAnchor, let (index, oldOrigin) = anchor else { return }
         scroll.layoutSubtreeIfNeeded()
         guard let newOrigin = layout.layoutAttributesForItem(at: index)?.frame.origin else { return }
+        moveViewport(to: CGPoint(x: viewport.minX + newOrigin.x - oldOrigin.x,
+                                 y: viewport.minY + newOrigin.y - oldOrigin.y))
+    }
+
+    private func moveViewport(to origin: CGPoint) {
         let clip = scroll.contentView
-        let origin = CGPoint(x: viewport.minX + newOrigin.x - oldOrigin.x,
-                             y: viewport.minY + newOrigin.y - oldOrigin.y)
         let proposed = CGRect(origin: origin, size: clip.bounds.size)
         let adjusted = clip.constrainBoundsRect(proposed).origin
         guard adjusted != clip.bounds.origin else { return }
