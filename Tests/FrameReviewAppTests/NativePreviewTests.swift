@@ -324,6 +324,31 @@ struct NativePreviewTests {
         #expect(photo.frame.width == 400)
     }
 
+    @Test func aNewLinkedPinchCancelsTheOtherPanesOlderSizeRead() async throws {
+        let reference = makePreview()
+        let candidate = makePreview()
+        let link = PreviewPanLink()
+        link.attach(reference, isReference: true)
+        link.attach(candidate, isReference: false)
+        let draft = try makeImage(width: 200, height: 150)
+        candidate.display(draft, magnification: .fit, estimatedLongSide: 1200)
+        reference.display(draft, magnification: .fit)
+        var earlier: [PreviewMagnification] = []
+        var latest: [PreviewMagnification] = []
+        reference.onZoom = { earlier.append($0) }
+        candidate.onZoom = { latest.append($0) }
+        reference.readPinchSize = { 6000 }
+        defer { withExtendedLifetime(link) {} }
+
+        reference.pinch(by: 0.25, at: CGPoint(x: 100, y: 75))
+        candidate.pinch(by: 0.5, at: CGPoint(x: 260, y: 185))
+        try await Task.sleep(for: .milliseconds(10))
+
+        #expect(earlier.isEmpty)
+        #expect(latest == [.towardPixels(0.25)])
+        #expect(reference.anchor == candidate.anchor)
+    }
+
     @Test func pinchOnASameSizeReferenceCanZoomItsLinkedCandidate() throws {
         let reference = makePreview()
         let candidate = makePreview()

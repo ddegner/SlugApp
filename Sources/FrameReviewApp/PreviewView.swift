@@ -608,7 +608,8 @@ private struct PreviewPane: View {
                 nil
             }
             let allowsPinch: (NSWindow?) -> Bool = { [weak workspace] window in
-                guard let workspace, let window, let tab = workspace.activeTab, tab.lease === lease else { return false }
+                guard let workspace, let window, let capture, let tab = workspace.activeTab, tab.lease === lease,
+                      (acceptsKeys ? tab.focused : tab.pinned) == capture else { return false }
                 return tab.focused != nil && !workspace.isQuitting && workspace.permitsReviewInteraction(in: window)
             }
             let readPinchSize: () async -> Int? = {
@@ -1061,6 +1062,7 @@ final class PreviewScroll: NSScrollView {
     }
 
     fileprivate func presentPinch(_ zoom: PreviewMagnification, at point: PreviewAnchor) {
+        cancelPendingPinch()
         pinchTarget = zoom
         showsProvisionalZoom = zoom.inspectsPixels
         anchor = point
