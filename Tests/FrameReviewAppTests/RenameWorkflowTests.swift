@@ -144,6 +144,66 @@ struct RenameWorkflowTests {
         await fixture.workspace.historyTask?.value
     }
 
+    @Test func renameFromNestedContactSheetRemapsEachDirectoryAndReleasesBothTabs() async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        let childA = fixture.source.appending(path: "A", directoryHint: .isDirectory)
+        let childB = fixture.source.appending(path: "B", directoryHint: .isDirectory)
+        for child in [childA, childB] {
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        }
+        let rootPhoto = try fixture.photo("Same.JPG")
+        try Data([2]).write(to: childA.appending(path: "Same.JPG"))
+        try Data([3]).write(to: childB.appending(path: "Same.JPG"))
+
+        let workspace = fixture.workspace
+        let tab = await fixture.open()
+        workspace.setFolderIncludesSubfolders(true, at: fixture.source)
+        while let scan = tab.scanTask { await scan.value }
+        #expect(tab.captures.count == 3)
+        let originalA = try #require(tab.captures.first { $0.directory.lastPathComponent == childA.lastPathComponent })
+        let originalB = try #require(tab.captures.first { $0.directory.lastPathComponent == childB.lastPathComponent })
+        tab.choose(originalA.id, extending: false, toggling: false)
+        tab.choose(originalB.id, extending: false, toggling: true)
+        tab.reference = originalA.id
+        workspace.setPickedForSelection(true)
+
+        workspace.addTab(FolderLease(childB), activateTab: false)
+        let childTab = try #require(workspace.tabs.last)
+        defer { workspace.close(childTab) }
+        await childTab.scanTask?.value
+        childTab.choose(originalB.id, extending: false, toggling: false)
+
+        workspace.beginRename()
+        let draft = try #require(workspace.dialog)
+        draft.prefix = "Renamed_"
+        await workspace.previewTransfer(draft)?.value
+        try #require(draft.plan != nil)
+        let confirmation = try #require(workspace.commitTransfer(draft))
+        await confirmation.value
+        await workspace.transferTask?.value
+        await tab.scanTask?.value
+        await childTab.scanTask?.value
+
+        let renamedA = try #require(tab.captures.first { $0.directory.lastPathComponent == childA.lastPathComponent })
+        let renamedB = try #require(tab.captures.first { $0.directory.lastPathComponent == childB.lastPathComponent })
+        #expect(renamedA.filename == "Renamed_0001.JPG")
+        #expect(renamedB.filename == "Renamed_0002.JPG")
+        #expect(try Data(contentsOf: renamedA.primary.url) == Data([2]))
+        #expect(try Data(contentsOf: renamedB.primary.url) == Data([3]))
+        #expect(try Data(contentsOf: rootPhoto) == Data([1]))
+        #expect(tab.selection == [renamedA.id, renamedB.id])
+        #expect(tab.pinned?.id == renamedA.id)
+        #expect(childTab.selection == [renamedB.id])
+        #expect(childTab.focused?.id == renamedB.id)
+        #expect(workspace.saved.marks[renamedA.id]?.picked == true)
+        #expect(workspace.saved.marks[renamedB.id]?.picked == true)
+        #expect(!tab.isRenaming)
+        #expect(!childTab.isRenaming)
+        await workspace.writeTask?.value
+        await workspace.historyTask?.value
+    }
+
     @MainActor private struct RenameFixture {
         let workspace: Workspace
         let source: URL

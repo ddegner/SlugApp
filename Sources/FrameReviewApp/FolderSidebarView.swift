@@ -3,6 +3,9 @@ import SwiftUI
 struct FolderSidebarView: View {
     let workspace: Workspace
     @State private var selection: RowID?
+    @AppStorage("reviewFolderSidebarOpenExpanded") private var openExpanded = true
+    @AppStorage("reviewFolderSidebarFavoritesExpanded") private var favoritesExpanded = true
+    @AppStorage("reviewFolderSidebarRecentExpanded") private var recentExpanded = true
 
     var body: some View {
         let favorites = workspace.favorites
@@ -12,9 +15,9 @@ struct FolderSidebarView: View {
         VStack(spacing: 0) {
             sidebarButton("Open Folder…", icon: "folder.badge.plus", action: workspace.openFolder)
                 .help("Open Folder (⌘O)")
-            List(selection: Binding(get: { selection }, set: select)) {
+            List(selection: Binding(get: { visibleSelection }, set: select)) {
                 if !workspace.tabs.isEmpty {
-                    Section("Open Folders") {
+                    Section("Open Folders", isExpanded: $openExpanded) {
                         ForEach(workspace.tabs) { tab in
                             openRow(tab, favoritePaths: favoritePaths)
                                 .tag(RowID.open(tab.id))
@@ -22,7 +25,7 @@ struct FolderSidebarView: View {
                     }
                 }
                 if !favorites.isEmpty {
-                    Section("Favorites") {
+                    Section("Favorites", isExpanded: $favoritesExpanded) {
                         ForEach(favorites) { reference in
                             savedRow(reference, isFavorite: true)
                                 .tag(RowID.favorite(reference.path))
@@ -30,7 +33,7 @@ struct FolderSidebarView: View {
                     }
                 }
                 if !recents.isEmpty {
-                    Section("Recent") {
+                    Section("Recent", isExpanded: $recentExpanded) {
                         ForEach(recents) { reference in
                             savedRow(reference, isFavorite: false)
                                 .tag(RowID.recent(reference.path))
@@ -43,7 +46,7 @@ struct FolderSidebarView: View {
             .controlSize(.small)
             .environment(\.defaultMinListRowHeight, 23)
             .onKeyPress(.return, phases: .down) { _ in
-                guard let selection else { return .ignored }
+                guard let selection = visibleSelection else { return .ignored }
                 return activate(selection)
             }
             .accessibilityLabel("Folders")
@@ -74,8 +77,26 @@ struct FolderSidebarView: View {
         }
     }
 
+    private var visibleSelection: RowID? {
+        selection.flatMap { isExpanded($0) ? $0 : nil }
+    }
+
+    private func isExpanded(_ row: RowID) -> Bool {
+        switch row {
+        case .open: openExpanded
+        case .favorite: favoritesExpanded
+        case .recent: recentExpanded
+        }
+    }
+
     private func select(_ row: RowID?) {
         guard selection != row, !workspace.hasReviewModal, !workspace.isQuitting else { return }
+        if let row {
+            guard isExpanded(row) else { return }
+        } else if visibleSelection == nil {
+            // Native section collapse can clear the List selection. Keep the row for reopening this section.
+            return
+        }
         selection = row
         // Saved rows open on activation so keyboard browsing does not start scans.
         if case .open(let id)? = row, let tab = workspace.tabs.first(where: { $0.id == id }) {
@@ -86,7 +107,7 @@ struct FolderSidebarView: View {
     }
 
     private func activate(_ row: RowID) -> KeyPress.Result {
-        guard !workspace.hasReviewModal, !workspace.isQuitting else { return .ignored }
+        guard isExpanded(row), !workspace.hasReviewModal, !workspace.isQuitting else { return .ignored }
         switch row {
         case .open(let id):
             guard let tab = workspace.tabs.first(where: { $0.id == id }) else { return .ignored }
@@ -145,6 +166,7 @@ struct FolderSidebarView: View {
         .contextMenu {
             if unavailable { reconnect(url.path, name: name) }
             favorite(url, isFavorite: isFavorite)
+            includeSubfolders(url)
             Button("Close Folder", systemImage: "xmark") { workspace.close(tab) }
         }
     }
@@ -169,6 +191,7 @@ struct FolderSidebarView: View {
                 Button("Open Folder", systemImage: "folder") { workspace.openSidebarFolder(reference) }
             }
             favorite(url, isFavorite: isFavorite)
+            includeSubfolders(url)
         }
     }
 
@@ -201,6 +224,13 @@ struct FolderSidebarView: View {
             workspace.setFolderFavorite(!isFavorite, at: url)
         }
         .help(title)
+    }
+
+    private func includeSubfolders(_ url: URL) -> some View {
+        Toggle("Include Subfolders", isOn: Binding(
+            get: { workspace.folderIncludesSubfolders(at: url) },
+            set: { workspace.setFolderIncludesSubfolders($0, at: url) }
+        ))
     }
 }
 

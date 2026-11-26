@@ -36,6 +36,23 @@ extension Workspace {
         syncReferences()
     }
 
+    func folderIncludesSubfolders(at url: URL) -> Bool {
+        url.isFileURL && saved.foldersIncludingSubfolders?.contains(url.standardizedFileURL.path) == true
+    }
+
+    func setFolderIncludesSubfolders(_ including: Bool, at url: URL) {
+        guard url.isFileURL, !hasReviewModal, !isQuitting, folderIncludesSubfolders(at: url) != including else { return }
+        let path = url.standardizedFileURL.path
+        var enabled = saved.foldersIncludingSubfolders ?? []
+        if including { enabled.insert(path) }
+        else { enabled.remove(path) }
+        saved.foldersIncludingSubfolders = enabled.isEmpty ? nil : enabled
+        saveWorkspace()
+        if let tab = tabs.first(where: { $0.lease.url.path == path }) {
+            reloadFolderScanScope(including: including, in: tab)
+        }
+    }
+
     func reconnectSidebarFolder(at path: String) {
         guard !hasReviewModal, !isQuitting else { return }
         cancelSidebarFolderOpen()

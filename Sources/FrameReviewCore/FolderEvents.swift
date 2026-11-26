@@ -22,10 +22,12 @@ public final class FolderEvents {
 
     private final class Handler: @unchecked Sendable {
         let roots: Set<String>
+        let includingSubfolders: Bool
         let notify: @Sendable (Change) -> Void
 
-        init(folder: URL, notify: @escaping @Sendable (Change) -> Void) {
+        init(folder: URL, includingSubfolders: Bool, notify: @escaping @Sendable (Change) -> Void) {
             roots = [folder.path, folder.resolvingSymlinksInPath().path]
+            self.includingSubfolders = includingSubfolders
             self.notify = notify
         }
 
@@ -42,7 +44,9 @@ public final class FolderEvents {
                 }
                 events.append(Event(path: path, flags: flags[index], fileID: (entry["fileID"] as? NSNumber)?.uint64Value))
             }
-            if let change = FolderEvents.classify(events, roots: roots) { notify(change) }
+            if let change = FolderEvents.classify(events, roots: roots, includingSubfolders: includingSubfolders) {
+                notify(change)
+            }
         }
     }
 
@@ -52,8 +56,9 @@ public final class FolderEvents {
         self.init(folder: folder) { _ in notify() }
     }
 
-    public init?(folder: URL, notify: @escaping @Sendable (Change) -> Void) {
-        let handler = Handler(folder: folder, notify: notify)
+    public init?(folder: URL, includingSubfolders: Bool = false, notify: @escaping @Sendable (Change) -> Void) {
+        let handler = Handler(folder: folder, includingSubfolders: includingSubfolders, notify: notify)
+        let paths = includingSubfolders ? handler.roots.sorted() : [folder.path]
         var context = FSEventStreamContext(
             version: 0, info: Unmanaged.passUnretained(handler).toOpaque(),
             retain: { pointer in
@@ -77,7 +82,7 @@ public final class FolderEvents {
                     guard let info else { return }
                     Unmanaged<Handler>.fromOpaque(info).takeUnretainedValue().receive(count: count, paths: paths, flags: flags)
                 },
-                &context, [folder.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+                &context, paths as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
                 0.3, flags
             )
         }
@@ -91,7 +96,7 @@ public final class FolderEvents {
         self.stream = stream
     }
 
-    static func classify(_ events: [Event], roots: Set<String>) -> Change? {
+    static func classify(_ events: [Event], roots: Set<String>, includingSubfolders: Bool = false) -> Change? {
         let fullScanFlags = FSEventStreamEventFlags(
             kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
                 | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped
@@ -112,6 +117,21 @@ public final class FolderEvents {
             if event.flags & hardlink != 0 { return .fullScan }
             let leaf = event.path.dropFirst(prefix.count)
             guard !leaf.isEmpty else { return .fullScan }
+            if includingSubfolders {
+                // A one-sided rename can move a whole directory out of an excluded path.
+                if event.flags & rename != 0 || event.flags == 0 { return .fullScan }
+                let components = leaf.split(separator: "/")
+                guard let last = components.last, !last.hasPrefix("."),
+                      !components.dropLast().contains(where: { PhotoLibrary.excludesReviewSubdirectory(String($0)) }) else {
+                    continue
+                }
+                if event.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir) != 0 {
+                    if !PhotoLibrary.excludesReviewSubdirectory(String(last)) { return .fullScan }
+                } else if PhotoFile.Kind.from(extension: (String(last) as NSString).pathExtension) != nil {
+                    return .fullScan
+                }
+                continue
+            }
             let isRelevant = !leaf.contains("/") && !leaf.hasPrefix(".")
                 && PhotoFile.Kind.from(extension: (String(leaf) as NSString).pathExtension) != nil
             if event.flags & rename != 0 {

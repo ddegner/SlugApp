@@ -649,6 +649,185 @@ struct PhotoLibraryTests {
         }
     }
 
+    @Test func recursiveContactSheetPublishesNaturalPrefixesAndKeepsChildCompanionsSeparate() async throws {
+        try await withLibrary { root in
+            let manager = FileManager.default
+            let first = root.appending(path: "A", directoryHint: .isDirectory)
+            let second = root.appending(path: "Z", directoryHint: .isDirectory)
+            for folder in [first, second] { try manager.createDirectory(at: folder, withIntermediateDirectories: false) }
+            for number in (1...330).reversed() {
+                let folder = number.isMultiple(of: 2) ? first : second
+                try Data([1]).write(to: folder.appending(path: "Frame_\(number).JPG"))
+            }
+            let childSidecar = first.appending(path: "Frame_2.XMP")
+            for url in [first.appending(path: "Frame_2.ARW"), childSidecar, second.appending(path: "Frame_2.JPG"),
+                        root.appending(path: "Frame_2.JPG")] {
+                try Data([2]).write(to: url)
+            }
+            for name in [".Private", "Example.app", "Example.cocatalog", "CaptureOne", "Lightroom.lrdata"] {
+                let folder = second.appending(path: name, directoryHint: .isDirectory)
+                try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+                try Data([3]).write(to: folder.appending(path: "Excluded.JPG"))
+            }
+            try manager.createSymbolicLink(at: root.appending(path: "Linked subtree"), withDestinationURL: second)
+
+            var batches: [FolderScan] = []
+            for try await batch in PhotoLibrary.scan(root, includingSubfolders: true) { batches.append(batch) }
+            let complete = try #require(batches.last)
+            #expect(complete.isComplete)
+            #expect(complete.captures.count == 332)
+            #expect(complete.captures.prefix(5).map(\.filename) == ["Frame_1.JPG", "Frame_2.ARW", "Frame_2.JPG", "Frame_2.JPG", "Frame_3.JPG"])
+            #expect(Set(complete.captures.map(\.id)).count == 332)
+            #expect(complete.directoryRevision == nil)
+            let flat = try await readCompleteScan(root)
+            #expect(complete.rootIdentity == flat.rootIdentity)
+            let top = try #require(flat.captures.first)
+            #expect(complete.captures.contains(top))
+            let paired = try #require(complete.captures.first { $0.sidecar.path == childSidecar.path })
+            #expect(paired.isPair && paired.files.count == 3)
+            #expect(complete.captures.filter { $0.storageStem == "Frame_2" && !$0.isPair }.allSatisfy { $0.files.count == 1 })
+            #expect(batches.contains { !$0.isComplete && $0.captures.count == 256 })
+            for batch in batches {
+                #expect(batch.captures == Array(complete.captures.prefix(batch.captures.count)))
+            }
+        }
+    }
+
+    @Test func recursiveContactSheetNeverUsesAFlatRefreshForChildChanges() async throws {
+        try await withLibrary { root in
+            let child = root.appending(path: "Child", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+            try Data([1]).write(to: root.appending(path: "Top.JPG"))
+            let image = child.appending(path: "Child.JPG")
+            try Data([2]).write(to: image)
+            let flat = try await readCompleteScan(root)
+            let before = try await readCompleteScan(root, includingSubfolders: true)
+            let childBefore = try #require(before.captures.first { $0.filename == "Child.JPG" })
+
+            let sidecar = child.appending(path: "Child.XMP")
+            try Data([3]).write(to: image, options: .atomic)
+            try Data([4]).write(to: sidecar)
+            let revision = try #require(flat.directoryRevision)
+            #expect(try PhotoLibrary.reviewChanges(in: root, since: revision, checking: flat.captures) == nil)
+            let after = try await readCompleteScan(root, previous: before.captures, includingSubfolders: true,
+                                                   changedNames: ["Top.JPG"], expectedRoot: before.rootIdentity)
+            let childAfter = try #require(after.captures.first { $0.filename == "Child.JPG" })
+            #expect(!after.isUnchanged && after.directoryRevision == nil && after.rootIdentity == before.rootIdentity)
+            #expect(childAfter.id == childBefore.id && childAfter.primary.revision != childBefore.primary.revision)
+            #expect(childAfter.files.contains { $0.kind == .xmp && $0.url.path == sidecar.path })
+
+            var unchanged: [FolderScan] = []
+            for try await batch in PhotoLibrary.scan(root, previousCaptures: after.captures, includingSubfolders: true) {
+                unchanged.append(batch)
+            }
+            #expect(unchanged.count == 1 && unchanged.first?.isUnchanged == true)
+            let fresh = try await readCompleteScan(root, includingSubfolders: true)
+            #expect(!fresh.isUnchanged && fresh.captures == after.captures)
+        }
+    }
+
+    @Test func recursiveContactSheetRejectsAReplacedChildDuringProgressivePublication() async throws {
+        try await withLibrary { fixture in
+            let root = fixture.appending(path: "Contact", directoryHint: .isDirectory)
+            let child = root.appending(path: "Parent/Nested", directoryHint: .isDirectory)
+            let outside = fixture.appending(path: "Outside", directoryHint: .isDirectory)
+            let displaced = fixture.appending(path: "Displaced", directoryHint: .isDirectory)
+            let manager = FileManager.default
+            for folder in [child, outside] { try manager.createDirectory(at: folder, withIntermediateDirectories: true) }
+            for index in 1...80 { try Data([1]).write(to: child.appending(path: "Frame_\(index).JPG")) }
+            try Data([2]).write(to: outside.appending(path: "Outside.JPG"))
+
+            do {
+                for try await batch in PhotoLibrary.scan(root, includingSubfolders: true, observe: { milestone in
+                    guard case .firstBatchProduced = milestone else { return }
+                    do {
+                        try FileManager.default.moveItem(at: child, to: displaced)
+                        try FileManager.default.createSymbolicLink(at: child, withDestinationURL: outside)
+                    } catch { Issue.record("Could not replace the child: \(error)") }
+                }) {
+                    #expect(!batch.isComplete)
+                }
+                Issue.record("A replaced descendant cannot be treated as a complete library.")
+            } catch {
+                #expect((error as NSError).domain == NSPOSIXErrorDomain)
+            }
+            #expect(manager.fileExists(atPath: displaced.appending(path: "Frame_1.JPG").path))
+            let latest = try await readCompleteScan(root, includingSubfolders: true)
+            #expect(latest.captures.isEmpty)
+        }
+    }
+
+    @Test func recursiveContactSheetResolvesAnExplicitRootLinkButSkipsLinksBelowIt() async throws {
+        try await withLibrary { fixture in
+            let root = fixture.appending(path: "Physical", directoryHint: .isDirectory)
+            let alias = fixture.appending(path: "Explicit root", directoryHint: .isDirectory)
+            let other = fixture.appending(path: "Other", directoryHint: .isDirectory)
+            let manager = FileManager.default
+            for directory in [root, other] { try manager.createDirectory(at: directory, withIntermediateDirectories: false) }
+            try Data([1]).write(to: root.appending(path: "Actual.JPG"))
+            try Data([2]).write(to: other.appending(path: "Outside.JPG"))
+            try manager.createSymbolicLink(at: alias, withDestinationURL: root)
+            try manager.createSymbolicLink(at: root.appending(path: "Child link"), withDestinationURL: other)
+
+            let direct = try await readCompleteScan(root, includingSubfolders: true)
+            let linked = try await readCompleteScan(alias, includingSubfolders: true)
+            #expect(linked.captures == direct.captures && linked.rootIdentity == direct.rootIdentity)
+            #expect(linked.captures.map(\.filename) == ["Actual.JPG"])
+        }
+    }
+
+    @Test func recursiveContactSheetPreservesThePreviousSnapshotWhenADescendantCannotBeRead() async throws {
+        guard getuid() != 0 else { return }
+        try await withLibrary { root in
+            let child = root.appending(path: "Child", directoryHint: .isDirectory)
+            let manager = FileManager.default
+            try manager.createDirectory(at: child, withIntermediateDirectories: false)
+            try Data([1]).write(to: child.appending(path: "Child.JPG"))
+            try Data([2]).write(to: root.appending(path: "Top.JPG"))
+            let before = try await readCompleteScan(root, includingSubfolders: true)
+            #expect(before.captures.count == 2)
+            try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: child.path)
+            defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: child.path) }
+
+            do {
+                for try await _ in PhotoLibrary.scan(root, previousCaptures: before.captures, includingSubfolders: true) {
+                    Issue.record("An unreadable child must not publish a replacement snapshot.")
+                }
+                Issue.record("An unreadable child must report a traversal error.")
+            } catch let error as CocoaError {
+                #expect(error.code == .fileReadNoPermission)
+            }
+        }
+    }
+
+    @Test func recursiveContactSheetRejectsRetargetingOfAnExplicitRootLink() async throws {
+        try await withLibrary { fixture in
+            let original = fixture.appending(path: "Original", directoryHint: .isDirectory)
+            let replacement = fixture.appending(path: "Replacement", directoryHint: .isDirectory)
+            let alias = fixture.appending(path: "Explicit", directoryHint: .isDirectory)
+            let manager = FileManager.default
+            for directory in [original, replacement] { try manager.createDirectory(at: directory, withIntermediateDirectories: false) }
+            for index in 1...80 { try Data([1]).write(to: original.appending(path: "Frame_\(index).JPG")) }
+            try manager.createSymbolicLink(at: alias, withDestinationURL: original)
+
+            do {
+                for try await batch in PhotoLibrary.scan(alias, includingSubfolders: true, observe: { milestone in
+                    guard case .firstBatchProduced = milestone else { return }
+                    do {
+                        try FileManager.default.removeItem(at: alias)
+                        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: replacement)
+                    } catch { Issue.record("Could not retarget the root: \(error)") }
+                }) {
+                    #expect(!batch.isComplete)
+                }
+                Issue.record("Retargeting a root cannot produce a complete scan of its former path.")
+            } catch {
+                let failure = error as NSError
+                #expect(failure.domain == NSPOSIXErrorDomain && failure.code == Int(ESTALE))
+            }
+        }
+    }
+
     @Test func flatScanPreservesStablePathIDsAndNaturalOrdering() async throws {
         try await withLibrary { library in
             let root = library.appendingPathComponent("Épreuves 12", isDirectory: true)
@@ -904,10 +1083,11 @@ struct PhotoLibraryTests {
     }
 
     private func readCompleteScan(
-        _ root: URL, previous: [PhotoCapture]? = nil, changedNames: Set<String>? = nil,
+        _ root: URL, previous: [PhotoCapture]? = nil, includingSubfolders: Bool = false, changedNames: Set<String>? = nil,
         expectedRoot: FolderScanRootIdentity? = nil
     ) async throws -> FolderScan {
-        for try await result in PhotoLibrary.scan(root, previousCaptures: previous, changedNames: changedNames,
+        for try await result in PhotoLibrary.scan(root, previousCaptures: previous, includingSubfolders: includingSubfolders,
+                                                  changedNames: changedNames,
                                                   expectedRoot: expectedRoot) where result.isComplete {
             return result
         }

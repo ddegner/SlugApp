@@ -201,6 +201,7 @@ struct ReviewPreferences: Codable, Equatable {
 
 struct SavedWorkspace: Codable {
     var marks: [String: LocalMark] = [:]
+    var foldersIncludingSubfolders: Set<String>?
     var renamePrefix = ""
     var template: CaptionTemplate = CaptionTemplate()
     var captionTemplates: [CaptionTemplatePreset]?
@@ -1292,6 +1293,7 @@ final class ReviewTab: Identifiable {
     let id = UUID()
     private(set) var lease: FolderLease
     private(set) var canWrite: Bool
+    private(set) var includesSubfolders: Bool
     private(set) var captures: [PhotoCapture] = []
     var visible: [PhotoCapture] = []
     var selection: Set<String> = []
@@ -1330,6 +1332,8 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var byID: [String: PhotoCapture] = [:]
     @ObservationIgnored var position: [String: Int] = [:]
     @ObservationIgnored var scanTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var folderScopeGeneration = 0
+    @ObservationIgnored var publishedFolderScopeGeneration = 0
     @ObservationIgnored var pendingFolderRefresh: FolderEvents.Change?
     @ObservationIgnored var scanRootIdentity: FolderScanRootIdentity?
     @ObservationIgnored var scanDirectoryRevision: FolderDirectoryRevision?
@@ -1403,8 +1407,9 @@ final class ReviewTab: Identifiable {
         return byID[reference]
     }
 
-    init(lease: FolderLease, session: SavedReviewSession? = nil) {
+    init(lease: FolderLease, session: SavedReviewSession? = nil, includesSubfolders: Bool = false) {
         self.lease = lease
+        self.includesSubfolders = includesSubfolders
         resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
         authorizedVolumeUUID = lease.currentVolumeUUID
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
@@ -1471,6 +1476,16 @@ final class ReviewTab: Identifiable {
         resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
         authorizedVolumeUUID = lease.currentVolumeUUID
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
+    }
+
+    func prepareSubfolderScan(including subfolders: Bool) {
+        if pendingReviewPosition == nil, let focus, let index = position[focus] {
+            pendingReviewPosition = ReviewPosition(captureID: focus, index: index)
+        }
+        includesSubfolders = subfolders
+        folderScopeGeneration &+= 1
+        scanDirectoryRevision = nil
+        if !isDriveDisconnected { isLoading = true }
     }
 
     func markDriveDisconnected() {

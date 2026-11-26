@@ -27,6 +27,22 @@ struct FolderEventsTests {
         #expect(FolderEvents.classify([.init(path: "/tmp/Photos", flags: 0, fileID: nil)], roots: roots) == .fullScan)
     }
 
+    @Test func recursiveWatchReportsNestedCompanionsDirectoriesAndUncertainRenames() {
+        let modifiedFile = kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile
+        let createdDirectory = kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsDir
+        let rename = kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsFile
+        let roots: Set<String> = ["/private/tmp/Photos"]
+        #expect(FolderEvents.classify([event("Child/Grandchild/Frame.XMP", modifiedFile)], roots: roots,
+                                      includingSubfolders: true) == .fullScan)
+        #expect(FolderEvents.classify([event("Child/Imported directory", createdDirectory)], roots: roots,
+                                      includingSubfolders: true) == .fullScan)
+        #expect(FolderEvents.classify([event(".Hidden/Frame.JPG", rename, 12)], roots: roots,
+                                      includingSubfolders: true) == .fullScan)
+        let excluded = [event(".Hidden/Frame.JPG", modifiedFile), event("Example.app/Frame.JPG", modifiedFile),
+                        event("Child/CaptureOne/Frame.JPG", modifiedFile), event("Child/notes.txt", modifiedFile)]
+        #expect(FolderEvents.classify(excluded, roots: roots, includingSubfolders: true) == nil)
+    }
+
     @Test(arguments: [0, kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemModified])
     func rootPathWithTrailingSlashRequestsFullScan(_ flags: Int) {
         let roots: Set<String> = ["/tmp/Photos", "/private/tmp/Photos"]

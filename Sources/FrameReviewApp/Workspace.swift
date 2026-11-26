@@ -722,7 +722,7 @@ final class Workspace {
             return
         }
         let session = reviewSessions.first { $0.folderPath == lease.url.path }
-        let tab = ReviewTab(lease: lease, session: session)
+        let tab = ReviewTab(lease: lease, session: session, includesSubfolders: folderIncludesSubfolders(at: lease.url))
         tab.folderOpenProfile = profile
         tabs.append(tab)
         if activateTab { activeID = tab.id }
@@ -734,11 +734,37 @@ final class Workspace {
 
     private func watchFolder(in tab: ReviewTab) {
         let lease = tab.lease
-        tab.watcher = FolderEvents(folder: lease.url) { [weak self, weak tab, weak lease] change in
+        let scopeGeneration = tab.folderScopeGeneration
+        tab.watcher = FolderEvents(
+            folder: lease.url, includingSubfolders: tab.includesSubfolders
+        ) { [weak self, weak tab, weak lease] change in
             Task { @MainActor in
-                guard let self, let tab, let lease, tab.lease === lease else { return }
+                guard let self, let tab, let lease, tab.lease === lease,
+                      tab.folderScopeGeneration == scopeGeneration else { return }
                 self.scheduleRefresh(tab, change: change)
             }
+        }
+    }
+
+    func reloadFolderScanScope(including subfolders: Bool, in tab: ReviewTab) {
+        guard tab.includesSubfolders != subfolders else { return }
+        tab.prepareSubfolderScan(including: subfolders)
+        cancelAllReviewMarks(in: tab)
+        cancelCustomSort(in: tab, clearResult: true)
+        tab.arrangementTask?.cancel()
+        tab.arrangementTask = nil
+        tab.requestedArrangementGeneration = nil
+        tab.arrangementLoading = false
+        tab.labelMigration?.cancel()
+        tab.debounce?.cancel()
+        tab.debounce = nil
+        guard !tab.isDriveDisconnected else { return }
+        watchFolder(in: tab)
+        tab.pendingFolderRefresh = .fullScan
+        if let stale = tab.scanTask {
+            stale.cancel()
+        } else {
+            startFolderRefresh(tab)
         }
     }
 
@@ -889,7 +915,7 @@ final class Workspace {
     }
 
     private func canCheckReviewFolder(_ tab: ReviewTab) -> Bool {
-        activeID == tab.id && !isQuitting && tab.canReviewPhotos && tab.scanDirectoryRevision != nil
+        activeID == tab.id && !isQuitting && !tab.includesSubfolders && tab.canReviewPhotos && tab.scanDirectoryRevision != nil
             && !tab.isRenaming && !tab.isLoading && tab.scanTask == nil && tab.pendingFolderRefresh == nil
     }
 
@@ -944,7 +970,8 @@ final class Workspace {
     }
 
     private func canRefreshChangedNames(in tab: ReviewTab) -> Bool {
-        usesTargetedFolderRefresh && tab.scanRootIdentity != nil && tab.completedOnce && !tab.isLoading && tab.canReviewPhotos
+        usesTargetedFolderRefresh && !tab.includesSubfolders && tab.scanRootIdentity != nil && tab.completedOnce
+            && !tab.isLoading && tab.canReviewPhotos
     }
 
     private func startFolderRefresh(_ tab: ReviewTab) {
@@ -962,6 +989,8 @@ final class Workspace {
             tab.isLoading = true
         }
         let lease = tab.lease
+        let scopeGeneration = tab.folderScopeGeneration
+        let includesSubfolders = tab.includesSubfolders
         let profile = tab.folderOpenProfile
         let observer = profile?.observeScan()
         let previousCaptures = tab.completedOnce && !recovering ? tab.captures : nil
@@ -979,11 +1008,15 @@ final class Workspace {
                 let results = if let changedNames {
                     PhotoLibrary.scan(lease.url, previousCaptures: previousCaptures, observe: observer,
                                       changedNames: changedNames, expectedRoot: expectedRoot)
+                } else if includesSubfolders {
+                    PhotoLibrary.scan(lease.url, previousCaptures: previousCaptures, includingSubfolders: true,
+                                      observe: observer)
                 } else {
                     folderScanner(lease.url, previousCaptures, observer)
                 }
                 for try await result in results {
-                    guard !Task.isCancelled, let self, let tab, tab.lease === lease else { return }
+                    guard !Task.isCancelled, let self, let tab, tab.lease === lease,
+                          tab.folderScopeGeneration == scopeGeneration else { return }
                     guard result.isComplete || (!recovering && !tab.completedOnce) else { continue }
                     guard tab.canScanCurrentLease() else {
                         tab.isLoading = false
@@ -1012,11 +1045,14 @@ final class Workspace {
                         tab.focus = tab.visible.first?.id
                     }
                     if result.isComplete {
+                        let completedScopeChange = tab.publishedFolderScopeGeneration != scopeGeneration
+                        tab.publishedFolderScopeGeneration = scopeGeneration
                         tab.scanError = nil
                         tab.markDriveConnected()
                         folderReconnectProblems[lease.url.path] = nil
                         tab.scanRootIdentity = result.rootIdentity
-                        if let revision = result.directoryRevision { tab.scanDirectoryRevision = revision }
+                        if includesSubfolders { tab.scanDirectoryRevision = nil }
+                        else if let revision = result.directoryRevision { tab.scanDirectoryRevision = revision }
                         if completedReauthorization, !changed { tab.layoutGeneration += 1 }
                         if changed, tab.sort == .captured { loadCaptureDates(tab) }
                         if changed || completedReauthorization { synchronizeCustomSort(in: tab) }
@@ -1024,7 +1060,7 @@ final class Workspace {
                             if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
                         }
                         synchronizeArrangement(in: tab)
-                        migrateLocalLabels(in: tab)
+                        if !includesSubfolders, !completedScopeChange { migrateLocalLabels(in: tab) }
                     }
                     let restored = resolveReviewPosition(in: tab)
                     if tab.id == activeID, result.isComplete || restored { loadFocusedMetadata() }
@@ -1032,7 +1068,13 @@ final class Workspace {
             } catch is CancellationError {
                 return
             } catch {
-                guard !Task.isCancelled, let tab else { return }
+                guard !Task.isCancelled, let tab, tab.lease === lease, tab.folderScopeGeneration == scopeGeneration else { return }
+                let failure = error as NSError
+                if includesSubfolders, tab.pendingFolderRefresh != nil, failure.domain == NSPOSIXErrorDomain,
+                   failure.code == Int(POSIXErrorCode.ESTALE.rawValue) {
+                    // A queued refresh will inspect the changed tree. Keep the last complete listing meanwhile.
+                    return
+                }
                 tab.isLoading = false
                 tab.scanError = error.localizedDescription
             }
@@ -1132,7 +1174,8 @@ final class Workspace {
 
     @discardableResult
     func resolveReviewPosition(in tab: ReviewTab) -> Bool {
-        guard tab.isRestoringReviewPosition else { return false }
+        guard tab.isRestoringReviewPosition,
+              tab.publishedFolderScopeGeneration == tab.folderScopeGeneration else { return false }
         if tab.sort == .arrangement, tab.arrangementLoading { return false }
         // The progressive batch is a filename prefix. Other orders may move its items after the full scan.
         if tab.reverse || tab.sort != .filename || tab.hasRatingFilter || tab.hasColorFilter {

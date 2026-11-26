@@ -414,7 +414,9 @@ extension Workspace {
             sourcesToEject = []
         }
         let legacyIngestPrimary = purpose == .ingest && !configuredIngest ? primary : nil
-        transferTask = start(job: job, leases: leases, firstRun: !alreadyPersisted && copyDestination == nil) { [weak self] folder in
+        let renameOrigin = draft.rename ? tabs.first { $0.lease === draft.source } : nil
+        transferTask = start(job: job, leases: leases, firstRun: !alreadyPersisted && copyDestination == nil,
+                             renameOrigin: renameOrigin) { [weak self] folder in
             guard let self else { return }
             if let legacyIngestPrimary, !tabs.contains(where: { $0.lease.url == legacyIngestPrimary.url }) {
                 addTab(legacyIngestPrimary)
@@ -438,25 +440,43 @@ extension Workspace {
         return transferTask
     }
 
-    private func updateMarksAfterRename(_ job: FileJob, directory: URL, tab: ReviewTab?) {
+    private func updateMarksAfterRename(_ job: FileJob, tabs: [ReviewTab], selectionTab: ReviewTab?) {
         let groups = Dictionary(grouping: job.items, by: \.group).values
-        let caseSensitive = PhotoLibrary.caseSensitiveNames(at: directory)
-        let restoreSelection = tab?.selection.isEmpty == true
+        let selectionRoot = selectionTab.flatMap { tab in
+            tab.selection.isEmpty ? reviewDirectory(for: tab.lease.url).pathComponents : nil
+        }
+        var directories: [URL: (url: URL, caseSensitive: Bool)] = [:]
         for entries in groups {
             guard let item = entries.first, entries.allSatisfy({ $0.status == .complete }) else { continue }
+            let parent = item.source.deletingLastPathComponent()
+            let directory: (url: URL, caseSensitive: Bool)
+            if let known = directories[parent] {
+                directory = known
+            } else {
+                let url = reviewDirectory(for: parent)
+                directory = (url, PhotoLibrary.caseSensitiveNames(at: url))
+                directories[parent] = directory
+            }
             let source = PhotoLibrary.captureID(
-                for: directory.appendingPathComponent(item.source.lastPathComponent), caseSensitive: caseSensitive
+                for: directory.url.appendingPathComponent(item.source.lastPathComponent),
+                caseSensitive: directory.caseSensitive
             )
             let id = PhotoLibrary.captureID(
-                for: directory.appendingPathComponent(item.destination.lastPathComponent), caseSensitive: caseSensitive
+                for: directory.url.appendingPathComponent(item.destination.lastPathComponent),
+                caseSensitive: directory.caseSensitive
             )
             guard id != source else { continue }
             if var mark = saved.marks.removeValue(forKey: source) {
                 mark.usesStemID = true
                 saved.marks[id] = mark
             }
-            if let tab {
-                if tab.selection.remove(source) != nil || restoreSelection { tab.selection.insert(id) }
+            let directoryPath = directory.url.pathComponents
+            for tab in tabs {
+                let selected = tab.selection.remove(source) != nil
+                let restoreHere = tab === selectionTab && selectionRoot.map {
+                    Self.includesDirectory(directoryPath, under: $0, includingSubfolders: tab.includesSubfolders)
+                } == true
+                if selected || restoreHere { tab.selection.insert(id) }
                 tab.remapPendingReviewPosition(from: source, to: id)
                 if tab.focus == source { tab.focus = id }
                 if tab.anchor == source { tab.anchor = id }
@@ -468,6 +488,10 @@ extension Workspace {
             if knownLabelIDs.remove(source) != nil { knownLabelIDs.insert(id) }
         }
         saveWorkspace()
+    }
+
+    private static func includesDirectory(_ directory: [String], under root: [String], includingSubfolders: Bool) -> Bool {
+        root == directory || (includingSubfolders && directory.starts(with: root))
     }
 
     private func reviewDirectory(for directory: URL) -> URL {
@@ -621,20 +645,25 @@ extension Workspace {
     }
 
     private func start(
-        job: FileJob, leases: [FolderLease], firstRun: Bool,
+        job: FileJob, leases: [FolderLease], firstRun: Bool, renameOrigin: ReviewTab? = nil,
         onFirstPrimary: @escaping @MainActor (URL) -> Void,
         onCompletion: @escaping @MainActor (FileJob, CopyDestinations) -> Void
     ) -> Task<Void, Never>? {
         guard let operations else { return nil }
-        let renameRoot = job.kind == .rename ? job.items.first?.source.deletingLastPathComponent() : nil
-        let renameDirectory = renameRoot.map(reviewDirectory)
-        let renameTab = renameRoot.flatMap { root in
-            tabs.first { $0.lease.url.path == root.path }
-                ?? tabs.first { reviewDirectory(for: $0.lease.url).path == renameDirectory?.path }
+        let renameTabs: [ReviewTab]
+        if job.kind == .rename {
+            let parents = Set(job.items.lazy.map { $0.source.deletingLastPathComponent() })
+            let directories = Set(parents.map { reviewDirectory(for: $0).pathComponents })
+            renameTabs = tabs.filter { tab in
+                if tab === renameOrigin { return true }
+                let path = reviewDirectory(for: tab.lease.url).pathComponents
+                return directories.contains { Self.includesDirectory($0, under: path, includingSubfolders: tab.includesSubfolders) }
+            }
+        } else {
+            renameTabs = []
         }
-        if let renameTab {
-            holdReviewForRename(renameTab)
-        }
+        let renameSelectionTab = renameOrigin ?? renameTabs.first { $0.id == activeID } ?? renameTabs.first
+        for tab in renameTabs { holdReviewForRename(tab) }
         historyTask?.cancel()
         historyTask = nil
         transferReservations?[job.id] = TransferReservation(job: job)
@@ -652,9 +681,9 @@ extension Workspace {
                 liveTransferProgress = nil
                 runningTransferItems.removeAll()
                 runningTransfer = false
-                if let renameTab {
-                    renameTab.isRenaming = false
-                    scan(renameTab)
+                for tab in renameTabs {
+                    tab.isRenaming = false
+                    scan(tab)
                 }
                 transferTask = nil
                 refreshHistory()
@@ -697,8 +726,8 @@ extension Workspace {
                 await listener.value
                 currentJob = latest
                 transferReservations?[latest.id] = latest.isPhotoCopy ? nil : TransferReservation(job: latest, copyDestinations: destinations)
-                if let renameDirectory {
-                    updateMarksAfterRename(latest, directory: renameDirectory, tab: renameTab)
+                if job.kind == .rename {
+                    updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                 }
                 onCompletion(latest, destinations)
                 if latest.isComplete {
@@ -717,8 +746,8 @@ extension Workspace {
                 if let latest = try? await operations.job(id: job.id) {
                     currentJob = latest
                     transferReservations?[latest.id] = latest.isPhotoCopy ? nil : TransferReservation(job: latest)
-                    if let renameDirectory {
-                        updateMarksAfterRename(latest, directory: renameDirectory, tab: renameTab)
+                    if job.kind == .rename {
+                        updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                     }
                 }
                 if job.isPhotoCopy {

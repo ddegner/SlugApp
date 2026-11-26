@@ -261,10 +261,13 @@ public enum PhotoLibrary {
 
     /// Milestones are delivered synchronously on the worker. The first batch marker precedes publication.
     /// A refresh with a previous snapshot publishes one complete result and compares it on the worker.
+    /// Including subfolders uses Contact Sheet filename ordering. Recursive Ingest keeps its path ordering.
+    /// A recursive Contact Sheet does not issue a flat directory revision or use a changed-name shortcut.
     public static func scan(
         _ root: URL,
         recursive: Bool = false,
         previousCaptures: [PhotoCapture]? = nil,
+        includingSubfolders: Bool = false,
         observe: (@Sendable (FolderScanMilestone) -> Void)? = nil,
         changedNames: Set<String>? = nil,
         expectedRoot: FolderScanRootIdentity? = nil
@@ -299,7 +302,7 @@ public enum PhotoLibrary {
                 do {
                     let interval = signposter.beginInterval("FolderScan", id: signposter.makeSignpostID())
                     defer { signposter.endInterval("FolderScan", interval) }
-                    if !recursive, let previousCaptures, let expectedRoot, let changedNames, !changedNames.isEmpty {
+                    if !recursive, !includingSubfolders, let previousCaptures, let expectedRoot, let changedNames, !changedNames.isEmpty {
                         let targeted = try? refresh(root, previous: previousCaptures, changedNames: changedNames,
                                                     expectedRoot: expectedRoot)
                         try Task.checkCancellation()
@@ -311,9 +314,10 @@ public enum PhotoLibrary {
                     }
                     let manager = FileManager.default
                     let caseSensitive = caseSensitiveNames(at: root)
-                    if recursive {
-                        let captures = try scanRecursively(root, caseSensitive: caseSensitive, manager: manager)
-                        publish(FolderScan(captures: captures, isComplete: true))
+                    if recursive || includingSubfolders {
+                        try scanRecursively(root, caseSensitive: caseSensitive, manager: manager,
+                                            reviewOrder: includingSubfolders,
+                                            progressive: includingSubfolders && previousCaptures == nil, publish: publish)
                     } else {
                         flatRootAtStart = FolderScanRootIdentity.observe(root)
                         // A targeted refresh cannot certify the other names in the folder.
@@ -614,18 +618,36 @@ public enum PhotoLibrary {
         NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: url.path])
     }
 
-    private static func scanRecursively(_ root: URL, caseSensitive: Bool, manager: FileManager) throws -> [PhotoCapture] {
+    private struct RecursiveCaptureKey: Hashable {
+        let path: String
+        let stem: String
+    }
+
+    private static func scanRecursively(
+        _ requestedRoot: URL, caseSensitive: Bool, manager: FileManager, reviewOrder: Bool, progressive: Bool,
+        publish: (FolderScan) -> Void
+    ) throws {
         typealias Member = (url: URL, kind: PhotoFile.Kind)
-        var groups: [String: [Member]] = [:]
+        var groups: [RecursiveCaptureKey: [Member]] = [:]
         var walkError: (any Error)?
+        // The caller authorized this root. Resolve that explicit entry once, then keep child links out of the walk.
+        let root = reviewOrder ? requestedRoot.resolvingSymlinksInPath() : requestedRoot
+        let caseSensitive = reviewOrder ? caseSensitiveNames(at: root) : caseSensitive
+        // A flat directory revision does not describe descendants. Record each visited
+        // directory here to validate the traversal, and omit a flat refresh token.
+        let rootState = reviewOrder ? try readScanDirectory(root) : nil
+        var directories: [(URL, FolderDirectoryRevision)] = []
+        if let rootState { directories.append((root, FolderDirectoryRevision(rootState))) }
 
         func appendImageOrCompanion(_ url: URL) {
             guard let kind = PhotoFile.Kind.from(extension: url.pathExtension) else { return }
-            groups[captureID(for: url, caseSensitive: caseSensitive), default: []].append((url, kind))
+            let path = captureID(for: url, caseSensitive: caseSensitive)
+            let stem = reviewOrder ? (path as NSString).lastPathComponent : ""
+            groups[RecursiveCaptureKey(path: path, stem: stem), default: []].append((url, kind))
         }
 
         if let walker = manager.enumerator(
-            at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
+            at: root, includingPropertiesForKeys: reviewOrder ? [.isDirectoryKey, .isSymbolicLinkKey] : [.isSymbolicLinkKey],
             options: [.skipsHiddenFiles, .skipsPackageDescendants],
             errorHandler: { _, error in
                 walkError = error
@@ -635,10 +657,34 @@ public enum PhotoLibrary {
             while let item = walker.nextObject() {
                 try Task.checkCancellation()
                 guard let url = item as? URL else { continue }
-                if url.lastPathComponent == "CaptureOne" { walker.skipDescendants() }
+                if let rootState {
+                    let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    if values.isSymbolicLink == true {
+                        walker.skipDescendants()
+                        continue
+                    }
+                    if values.isDirectory == true {
+                        if try excludesReviewSubdirectory(url.lastPathComponent) ||
+                            url.resourceValues(forKeys: [.isPackageKey]).isPackage == true {
+                            walker.skipDescendants()
+                        } else {
+                            let state = try readScanDirectory(url)
+                            if state.st_dev == rootState.st_dev {
+                                directories.append((url, FolderDirectoryRevision(state)))
+                            } else {
+                                walker.skipDescendants()
+                            }
+                        }
+                        continue
+                    }
+                } else if url.lastPathComponent == "CaptureOne" {
+                    walker.skipDescendants()
+                }
                 appendImageOrCompanion(url)
             }
         } else {
+            // A recursive review cannot use a partial flat fallback after a traversal error.
+            if reviewOrder { throw CocoaError(.fileReadUnknown, userInfo: [NSFilePathErrorKey: root.path]) }
             let urls = try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
             for url in urls {
                 try Task.checkCancellation()
@@ -647,17 +693,74 @@ public enum PhotoLibrary {
         }
         if let walkError { throw walkError }
 
-        let keys = groups.keys.sorted(by: naturalOrder)
-        var captures: [PhotoCapture] = []
-        captures.reserveCapacity(keys.count)
-        for key in keys {
-            try Task.checkCancellation()
-            let files = (groups[key] ?? []).sorted { $0.url.path < $1.url.path }.compactMap {
-                PhotoFile(url: $0.url, kind: $0.kind)
+        func validateDirectories() throws {
+            if reviewOrder, requestedRoot.resolvingSymlinksInPath().path != root.path {
+                throw directoryReadError(ESTALE, at: requestedRoot)
             }
-            captures.append(contentsOf: groupFiles(key: key, files: files))
+            for (directory, revision) in directories {
+                try Task.checkCancellation()
+                guard try FolderDirectoryRevision(readScanDirectory(directory)) == revision else {
+                    throw directoryReadError(ESTALE, at: directory)
+                }
+            }
         }
-        return captures
+
+        try validateDirectories()
+        var captures: [PhotoCapture] = []
+        captures.reserveCapacity(groups.count)
+        var nextPublication = 64
+
+        func ordered(_ lhs: RecursiveCaptureKey, _ rhs: RecursiveCaptureKey) -> Bool {
+            if reviewOrder, lhs.stem != rhs.stem { return naturalOrder(lhs.stem, rhs.stem) }
+            return naturalOrder(lhs.path, rhs.path)
+        }
+
+        func appendGroup(_ key: RecursiveCaptureKey, _ members: [Member]) throws {
+            try Task.checkCancellation()
+            let files = try members.sorted { $0.url.path < $1.url.path }.compactMap { member in
+                guard let rootState else { return PhotoFile(url: member.url, kind: member.kind) }
+                var state = stat()
+                guard lstat(member.url.path, &state) == 0 else { throw directoryReadError(errno, at: member.url) }
+                guard state.st_dev == rootState.st_dev, state.st_mode & S_IFMT == S_IFREG,
+                      state.st_flags & UInt32(UF_HIDDEN) == 0 else { return nil }
+                return PhotoFile(url: member.url, kind: member.kind, fileState: state)
+            }
+            captures.append(contentsOf: groupFiles(key: key.path, files: files))
+            if progressive, captures.count >= nextPublication {
+                try validateDirectories()
+                publish(FolderScan(captures: captures, isComplete: false))
+                nextPublication *= 4
+            }
+        }
+
+        if progressive, groups.count > 256 {
+            let leading = try earliestStems(groups.lazy.filter { $0.value.contains { $0.kind.isImage } }.map(\.key),
+                                            limit: nextPublication, ordered: ordered)
+            for key in leading {
+                if let members = groups.removeValue(forKey: key) { try appendGroup(key, members) }
+            }
+        }
+        for key in groups.keys.sorted(by: ordered) {
+            if let members = groups[key] { try appendGroup(key, members) }
+        }
+        try validateDirectories()
+        publish(FolderScan(captures: captures, isComplete: true, rootIdentity: rootState.flatMap(FolderScanRootIdentity.init)))
+    }
+
+    private static func readScanDirectory(_ url: URL) throws -> stat {
+        var state = stat()
+        guard lstat(url.path, &state) == 0 else { throw directoryReadError(errno, at: url) }
+        guard state.st_mode & S_IFMT == S_IFDIR else { throw directoryReadError(ENOTDIR, at: url) }
+        return state
+    }
+
+    static func excludesReviewSubdirectory(_ name: String) -> Bool {
+        guard !name.hasPrefix("."), name.lowercased() != "captureone" else { return true }
+        switch (name as NSString).pathExtension.lowercased() {
+        case "app", "bundle", "framework", "cocatalog", "cosession", "photoslibrary", "photolibrary",
+             "aplibrary", "lrdata", "lrlibrary": return true
+        default: return false
+        }
     }
 
     private static func publishFlatScan(
@@ -705,7 +808,7 @@ public enum PhotoLibrary {
         if progressive, pairs.count > 256 {
             let leading = try earliestStems(
                 pairs.lazy.filter { $0.value.contains { $0.kind.isImage } }.map(\.key),
-                limit: nextPublication
+                limit: nextPublication, ordered: naturalOrder
             )
             for stem in leading {
                 if let members = pairs.removeValue(forKey: stem) {
@@ -726,9 +829,9 @@ public enum PhotoLibrary {
 
     /// Selects the first natural-order stems with a bounded max heap.
     private static func earliestStems<Stems: Sequence>(
-        _ stems: Stems, limit: Int
-    ) throws -> [String] where Stems.Element == String {
-        var heap: [String] = []
+        _ stems: Stems, limit: Int, ordered: (Stems.Element, Stems.Element) -> Bool
+    ) throws -> [Stems.Element] {
+        var heap: [Stems.Element] = []
         heap.reserveCapacity(limit)
 
         for stem in stems {
@@ -738,24 +841,24 @@ public enum PhotoLibrary {
                 var child = heap.count - 1
                 while child > 0 {
                     let parent = (child - 1) / 2
-                    guard naturalOrder(heap[parent], heap[child]) else { break }
+                    guard ordered(heap[parent], heap[child]) else { break }
                     heap.swapAt(parent, child)
                     child = parent
                 }
-            } else if naturalOrder(stem, heap[0]) {
+            } else if ordered(stem, heap[0]) {
                 heap[0] = stem
                 var parent = 0
                 while parent * 2 + 1 < heap.count {
                     let left = parent * 2 + 1
                     let right = left + 1
-                    let child = right < heap.count && naturalOrder(heap[left], heap[right]) ? right : left
-                    guard naturalOrder(heap[parent], heap[child]) else { break }
+                    let child = right < heap.count && ordered(heap[left], heap[right]) ? right : left
+                    guard ordered(heap[parent], heap[child]) else { break }
                     heap.swapAt(parent, child)
                     parent = child
                 }
             }
         }
-        return heap.sorted(by: naturalOrder)
+        return heap.sorted(by: ordered)
     }
 
     private static func naturalOrder(_ lhs: String, _ rhs: String) -> Bool {
