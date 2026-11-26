@@ -432,9 +432,84 @@ struct ExportWorkflowTests {
         #expect(durable.pending == 3)
     }
 
-    @Test func changingTheVisibleSelectionBeforeStartRequiresAReviewOfTheNewScope() async throws {
+    @Test func exportKeepsItsOriginalBatchAndClosesSetupAfterAcceptance() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
+        let (workspace, tab, source) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        let first = tab.captures[0]
+        let second = tab.captures[1]
+        workspace.select(first.id, surfaceMode: .grid)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false)]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "/chosen/output"
+        workspace.exports.windowVisible = true
+        var closeCount = 0
+        workspace.dismissExportWindow = { closeCount += 1 }
+
+        workspace.select(second.id, surfaceMode: .grid)
+        #expect(workspace.currentSelection == [second])
+        workspace.beginExport()
+        #expect(workspace.exports.draft === draft)
+        #expect(draft.captures == [first])
+        workspace.close(tab)
+        #expect(workspace.activeTab == nil)
+
+        workspace.startExport(draft, runPlugin: { _, manifestURL, resultURL, verifyStage in
+            try verifyStage()
+            let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            let capture = try #require(manifest.captures.first)
+            #expect(manifest.captures.count == 1)
+            #expect(capture.files.first?.path.hasSuffix("/First.JPG") == true)
+            let receipt = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier,
+                                          captures: [.init(id: capture.id, status: .accepted, outputIdentifier: "First.JPG")])
+            try JSONEncoder().encode(receipt).write(to: resultURL, options: .atomic)
+        })
+        try await waitForExport(workspace)
+
+        #expect(draft.error == nil)
+        #expect(workspace.exports.draft == nil)
+        #expect(closeCount == 1)
+        #expect(workspace.exports.selectedRecord?.accepted == 1)
+        #expect(try Data(contentsOf: source.appending(path: "First.JPG")) == Data("First.JPG".utf8))
+        await workspace.writeTask?.value
+    }
+
+    @Test(arguments: [true, false])
+    func exportKeepsSetupOpenForChangedFilesOrDestination(replaceDestination: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, source) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: true)]
+        draft.select(draft.plugins.first?.id)
+        let destination = fixture.root.appending(path: "Output", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        try draft.setDestinationFolder(destination)
+        workspace.exports.windowVisible = true
+        workspace.dismissExportWindow = { Issue.record("A rejected setup closed.") }
+        if replaceDestination {
+            try FileManager.default.moveItem(at: destination, to: fixture.root.appending(path: "Old Output"))
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        } else {
+            try Data("replacement".utf8).write(to: source.appending(path: "First.JPG"), options: .atomic)
+        }
+
+        workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("A rejected setup launched an exporter.") })
+        try await waitForExport(workspace)
+
+        #expect(workspace.exports.draft === draft)
+        #expect(draft.error?.contains(replaceDestination ? "destination changed" : "First.JPG") == true)
+        #expect(workspace.exports.records.isEmpty)
+        await workspace.focusedMetadataTask?.value
+    }
+
+    private func openBatch(in fixture: Fixture) async throws -> (Workspace, ReviewTab, URL) {
         let source = fixture.root.appending(path: "Sources", directoryHint: .isDirectory)
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -447,26 +522,34 @@ struct ExportWorkflowTests {
         workspace.tabs = [tab]
         workspace.activeID = tab.id
         tab.isLoading = false
-        defer { workspace.close(tab) }
         for try await scan in PhotoLibrary.scan(source) where scan.isComplete {
             tab.replaceCaptures(scan.captures, complete: true, marks: [:], ratings: [:])
         }
         try #require(tab.captures.count == 2)
-        let first = tab.captures[0]
-        let second = tab.captures[1]
-        workspace.select(first.id, surfaceMode: .grid)
-        workspace.beginExport()
-        let draft = try #require(workspace.exports.draft)
-        #expect(draft.captures == [first])
-        workspace.select(second.id, surfaceMode: .grid)
-        #expect(workspace.currentSelection == [second])
-        workspace.startExport(draft)
+        return (workspace, tab, source)
+    }
 
-        #expect(draft.error?.contains("selection") == true)
-        #expect(!workspace.exports.isWorking)
-        #expect(workspace.exports.records.isEmpty)
-        await workspace.writeTask?.value
-        await workspace.focusedMetadataTask?.value
+    private func makeSetupPlugin(in fixture: Fixture, folderDestination: Bool) throws -> InstalledExportPlugin {
+        let directory = fixture.root.appending(path: "Extensions", directoryHint: .isDirectory)
+        let package = directory.appending(path: "Fixture", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        let descriptor = ExportPluginDescriptor(identifier: "example.review-fixture", displayName: "Review Fixture",
+                                                destinationLabel: "Destination",
+                                                destinationKind: folderDestination ? .folder : nil,
+                                                acceptedFileKinds: [.raster])
+        try JSONEncoder().encode(descriptor).write(to: package.appending(path: "extension.json"))
+        let program = package.appending(path: "export")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
+        return try #require(try ExportPluginRunner.discover(in: directory).plugins.first)
+    }
+
+    private func waitForExport(_ workspace: Workspace) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while workspace.exports.isWorking && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(!workspace.exports.isWorking)
     }
 
     private struct Fixture {

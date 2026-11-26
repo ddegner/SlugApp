@@ -209,20 +209,8 @@ public enum ExportJobStager {
     }
 
     private static func recheck(_ captures: [PhotoCapture]) throws {
-        let changedGroups = try PhotoLibrary.changedCaptureGroups(captures)
-        for capture in captures {
-            try Task.checkCancellation()
-            guard !changedGroups.contains(capture.id) else {
-                throw ExportJobStagingError.changedCapture(capture.filename)
-            }
-            if let sidecar = capture.files.first(where: { $0.kind == .xmp }) {
-                guard sidecar.isCurrent() else { throw ExportJobStagingError.changedCapture(capture.filename) }
-            } else {
-                var state = stat()
-                guard lstat(capture.sidecar.path, &state) == -1, errno == ENOENT else {
-                    throw ExportJobStagingError.changedCapture(capture.filename)
-                }
-            }
+        if let changed = try PhotoLibrary.firstChangedReviewedCapture(captures) {
+            throw ExportJobStagingError.changedCapture(changed.filename)
         }
     }
 

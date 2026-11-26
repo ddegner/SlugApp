@@ -182,6 +182,7 @@ final class Workspace {
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
     @ObservationIgnored var presentHistoryWindow: (() -> Void)?
     @ObservationIgnored var presentExportWindow: (() -> Void)?
+    @ObservationIgnored var dismissExportWindow: (() -> Void)?
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
     @ObservationIgnored weak var contactSheetWindow: NSWindow?
     @ObservationIgnored weak var previewWindow: NSWindow?
@@ -217,9 +218,9 @@ final class Workspace {
     private var transferPickerDraftID: UUID?
 
     var hasReviewModal: Bool {
-        let hasIngest = dialog?.purpose == .ingest
-        let hasReviewPicker = lastPicker != nil && !(hasIngest && transferPickerDraftID == dialog?.id)
-        return (dialog != nil && !hasIngest) || notice != nil || hasReviewPicker || showTemplateEditor
+        let hasWorkflowPicker = transferPickerDraftID != nil && transferPickerDraftID == dialog?.id
+        let hasReviewPicker = lastPicker != nil && !hasWorkflowPicker
+        return dialog?.purpose == .rename || notice != nil || hasReviewPicker || showTemplateEditor
             || metadataEmbeddingRequest != nil
     }
 
@@ -307,10 +308,15 @@ final class Workspace {
     var canHandoff: Bool {
         guard dialog == nil, let tab = activeTab, !tab.isLoading, !runningTransfer, !exports.isWorking else { return false }
         let selection = currentSelection
-        return !selection.isEmpty && selection.allSatisfy {
-            !$0.hasAmbiguousCompanions && !metadataPending.contains($0.id) && drafts[$0.id]?.isDirty != true
-                && metadataErrors[$0.id] == nil && transferBlock(for: $0) == nil
-        }
+        return !selection.isEmpty && selection.allSatisfy { handoffBlock(for: $0) == nil }
+    }
+
+    func handoffBlock(for capture: PhotoCapture) -> String? {
+        if capture.hasAmbiguousCompanions { return "Resolve the file companions for \(capture.filename)." }
+        if metadataPending.contains(capture.id) { return "Wait for the metadata save for \(capture.filename)." }
+        if drafts[capture.id]?.isDirty == true { return "Save the metadata draft for \(capture.filename) first." }
+        if let error = metadataErrors[capture.id] { return "\(capture.filename). \(error)" }
+        return transferBlock(for: capture)
     }
     var canRename: Bool {
         canHandoff && activeTab?.canWrite == true

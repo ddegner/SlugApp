@@ -45,9 +45,16 @@ struct ExportWindowView: View {
     private func setup(_ draft: ExportDraft) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("\(draft.captures.count) selected \(draft.captures.count == 1 ? "frame" : "frames") in view")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    Text(verbatim: draft.source.url.lastPathComponent)
+                        .lineLimit(1)
+                        .help(draft.source.url.path)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    Text("\(draft.captures.count) selected").monospacedDigit()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 if workflow.loadingPlugins {
                     ProgressView("Finding exporters…").controlSize(.small)
                 } else if draft.plugins.isEmpty {

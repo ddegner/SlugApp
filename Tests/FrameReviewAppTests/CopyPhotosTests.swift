@@ -79,6 +79,63 @@ struct CopyPhotosTests {
         #expect(workspace.dialog == nil)
     }
 
+    @Test func copyKeepsItsOriginalBatchWhileReviewSelectionChanges() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals = ["First.JPG": Data([1]), "Second.JPG": Data([2])]
+        try fixture.writeSources(originals)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        let first = try #require(tab.visible.first)
+        let second = try #require(tab.visible.last)
+        workspace.select(first.id, surfaceMode: .grid)
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        #expect(!workspace.hasReviewModal)
+
+        workspace.select(second.id, surfaceMode: .grid)
+        workspace.beginCopyPhotos()
+        #expect(workspace.dialog === draft)
+        #expect(workspace.currentSelection == [second])
+        #expect(draft.copyCaptures == [first])
+
+        try await #require(workspace.previewTransfer(draft)).value
+        let preview = try #require(draft.copyPreview)
+        #expect(preview.items.map(\.source.lastPathComponent) == ["First.JPG"])
+        try await #require(workspace.commitTransfer(draft)).value
+        await workspace.transferTask?.value
+        #expect(workspace.dialog == nil)
+        #expect(try fixture.contents(of: preview.destination) == ["First.JPG": Data([1])])
+        #expect(workspace.currentSelection == [second])
+    }
+
+    @Test(arguments: [true, false])
+    func copyRejectsChangesToTheFrozenFiles(validateAtStart: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals = ["Frame.JPG": Data([1]), "Frame.xmp": Data(Self.sidecar.utf8)]
+        try fixture.writeSources(originals)
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+
+        if validateAtStart { try await #require(workspace.previewTransfer(draft)).value }
+        let name = validateAtStart ? "Frame.xmp" : "Frame.JPG"
+        let changed = fixture.photos.appending(path: name)
+        try Data(contentsOf: changed).write(to: changed, options: .atomic)
+        if validateAtStart { try await #require(workspace.commitTransfer(draft)).value }
+        else { try await #require(workspace.previewTransfer(draft)).value }
+
+        #expect(workspace.dialog === draft)
+        #expect(draft.error?.contains("reopen Copy Photos") == true)
+        #expect(workspace.transferTask == nil)
+        #expect(!FileManager.default.fileExists(atPath: fixture.photos.appending(path: "Edit").path))
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
+    }
+
     @Test func firstCopyOffersEditSubfolderAndCanOpenTheVerifiedDestination() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

@@ -448,6 +448,22 @@ public enum PhotoLibrary {
         return changed
     }
 
+    /// Checks the frozen grouping and every file needed to interpret its portable metadata.
+    public static func firstChangedReviewedCapture(_ captures: [PhotoCapture]) throws -> PhotoCapture? {
+        let changedGroups = try changedCaptureGroups(captures)
+        for capture in captures {
+            try Task.checkCancellation()
+            if changedGroups.contains(capture.id) { return capture }
+            if let sidecar = capture.files.first(where: { $0.kind == .xmp }) {
+                if !sidecar.isCurrent() { return capture }
+            } else {
+                var state = stat()
+                if lstat(capture.sidecar.path, &state) != -1 || errno != ENOENT { return capture }
+            }
+        }
+        return nil
+    }
+
     /// Checks one capture at publication time without enumerating its parent.
     /// The writer checks XMP content and identity at the reviewed sidecar URL separately.
     public static func captureGroupHasChanged(_ capture: PhotoCapture) throws -> Bool {

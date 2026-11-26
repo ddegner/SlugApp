@@ -3,6 +3,7 @@ import SwiftUI
 struct CopyPhotoOptionsView: View {
     @Binding var options: CopyPhotoOptions
     let captureCount: Int
+    let sourceFolder: URL?
     let provisionalExample: String?
     let chosenPath: String?
     let needsDestinationReconnect: Bool
@@ -64,15 +65,18 @@ struct CopyPhotoOptionsView: View {
     private var destinationOptions: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Picker("Copy To", selection: $options.destination) {
-                    ForEach(CopyPhotoDestination.allCases, id: \.self) { value in
-                        Text(value.rawValue).tag(value)
-                    }
+                if let sourceFolder {
+                    Text(verbatim: sourceFolder.lastPathComponent).lineLimit(1).help(sourceFolder.path)
                 }
                 Spacer(minLength: 8)
-                Text("\(captureCount) selected")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("\(captureCount) selected").monospacedDigit()
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            Picker("Copy To", selection: $options.destination) {
+                ForEach(CopyPhotoDestination.allCases, id: \.self) { value in
+                    Text(value.rawValue).tag(value)
+                }
             }
             if options.destination.usesFolderPicker { destinationFolder }
             if options.destination != .sourceFolder {

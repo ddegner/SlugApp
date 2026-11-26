@@ -154,7 +154,7 @@ struct WorkspaceView: View {
         }
         ToolbarItem(id: "contact-sheet.copy-photos", placement: .secondaryAction) {
             ReviewToolbarButton("Copy Photos", systemImage: "document.on.document", help: "Copy the selected photos in view", action: workspace.beginCopyPhotos)
-                .disabled(commandsBlocked || !workspace.canHandoff)
+                .disabled(commandsBlocked || !workspace.canBeginCopyPhotos)
         }
         ToolbarItem(id: "contact-sheet.export-photos", placement: .secondaryAction) {
             ReviewToolbarButton("Export Photos", systemImage: "square.and.arrow.up", help: "Export the selected photos in view", action: workspace.beginExport)

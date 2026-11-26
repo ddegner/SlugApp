@@ -160,7 +160,6 @@ private struct ContactSheetScene: View {
 
     var body: some View {
         WorkspaceView(workspace: workspace)
-            .disabled(workspace.dialog?.purpose == .copyPhotos)
             .sheet(item: renameDraft) { draft in
                 TransferSheet(workspace: workspace, draft: draft)
             }
@@ -252,6 +251,7 @@ private struct ReviewScene: ViewModifier {
                 workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
                 workspace.presentHistoryWindow = { [openWindow] in openWindow(id: "transfer-history") }
                 workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
+                workspace.dismissExportWindow = { [dismissWindow] in dismissWindow(id: "export") }
                 workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
                 workspace.startReviewMonitoring()
             }
@@ -459,7 +459,7 @@ private struct ReviewCommands: Commands {
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(!workspace.canRename)
             Button("Copy Photos…", action: workspace.beginCopyPhotos)
-                .disabled(workspace.hasReviewModal || !workspace.canHandoff)
+                .disabled(!workspace.canBeginCopyPhotos)
             Button("Export Photos…", action: workspace.beginExport)
                 .disabled(!workspace.canBeginExport)
             Button("Export Results…", action: workspace.showExportResults)

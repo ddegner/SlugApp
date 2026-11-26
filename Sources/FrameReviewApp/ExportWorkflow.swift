@@ -71,7 +71,6 @@ final class ExportDraft: Identifiable {
     }
 
     let id = UUID()
-    let tabID: UUID
     let source: FolderLease
     let captures: [PhotoCapture]
     var plugins: [InstalledExportPlugin] = []
@@ -84,8 +83,7 @@ final class ExportDraft: Identifiable {
     var scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
     var error: String?
 
-    init(tabID: UUID, source: FolderLease, captures: [PhotoCapture]) {
-        self.tabID = tabID
+    init(source: FolderLease, captures: [PhotoCapture]) {
         self.source = source
         self.captures = captures
     }
@@ -224,7 +222,7 @@ final class ExportWorkflow {
 
     func start(
         _ draft: ExportDraft, runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
-        onSettled: @escaping @MainActor () -> Void
+        onAccepted: @escaping @MainActor () -> Void = {}, onSettled: @escaping @MainActor () -> Void
     ) {
         guard !isWorking, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
         let jobID = UUID()
@@ -254,6 +252,9 @@ final class ExportWorkflow {
                 withExtendedLifetime(destinationFolder) {}
             }
             do {
+                if let destinationFolder {
+                    try await Self.validateDestination(destinationFolder, snapshot: destinationSnapshot)
+                }
                 let staged: StagedExportJob
                 do {
                     defer { source = nil }
@@ -262,6 +263,10 @@ final class ExportWorkflow {
                 }
                 let record: ExportJobRecord
                 do {
+                    if let destinationFolder {
+                        try await Self.validateDestination(destinationFolder, snapshot: destinationSnapshot)
+                    }
+                    try Task.checkCancellation()
                     let retry = await Task.detached(priority: .utility) {
                         ExportRetryRegistration(staged: staged, plugin: plugin, folder: destinationFolder, snapshot: destinationSnapshot)
                     }.value
@@ -280,6 +285,7 @@ final class ExportWorkflow {
                 }
                 self.draft = nil
                 activity = .sending(jobID, stopRequested: false)
+                onAccepted()
                 do {
                     try await launch(plugin, jobID: jobID, runPlugin: runPlugin) {
                         try staged.revalidate()
@@ -297,6 +303,13 @@ final class ExportWorkflow {
                 if let draft = self.draft { draft.error = error.localizedDescription }
                 else { resultError = error.localizedDescription }
             }
+        }
+    }
+
+    nonisolated private static func validateDestination(_ folder: FolderLease, snapshot: IngestDirectorySnapshot?) async throws {
+        let current = await Task.detached(priority: .utility) { IngestDirectorySnapshot(folder.url) }.value
+        guard let snapshot, current == snapshot else {
+            throw ExportProtocolError.invalidManifest("The destination changed. Choose it again before exporting.")
         }
     }
 
@@ -427,14 +440,15 @@ final class ExportWorkflow {
 }
 
 extension Workspace {
-    var canBeginExport: Bool { !isQuitting && !hasReviewModal && (exports.isWorking || canHandoff) }
+    var canBeginExport: Bool {
+        !isQuitting && !hasReviewModal && (exports.draft != nil || exports.isWorking || canHandoff)
+    }
 
     func beginExport() {
         guard canBeginExport else { return }
-        if !exports.isWorking, let tab = activeTab {
-            let selection = currentSelection
-            if exports.draft?.tabID != tab.id || exports.draft?.source !== tab.lease || exports.draft?.captures != selection {
-                exports.draft = ExportDraft(tabID: tab.id, source: tab.lease, captures: selection)
+        if !exports.isWorking {
+            if exports.draft == nil, let tab = activeTab {
+                exports.draft = ExportDraft(source: tab.lease, captures: currentSelection)
             }
             exports.showsResults = false
             exports.resultError = nil
@@ -447,13 +461,21 @@ extension Workspace {
         presentExportWindow?()
     }
 
-    func startExport(_ draft: ExportDraft) {
-        guard !isQuitting, !hasReviewModal, canHandoff, let tab = activeTab,
-              tab.id == draft.tabID, tab.lease === draft.source, currentSelection == draft.captures else {
-            draft.error = "The selection or its files changed. Choose Export again to review the current selection."
+    func startExport(_ draft: ExportDraft, runPlugin: @escaping ExportWorkflow.PluginLauncher = ExportPluginRunner.launch) {
+        guard exports.draft === draft, !exports.isWorking else { return }
+        guard !isQuitting, !hasReviewModal, dialog == nil, !runningTransfer, transferCommitTask == nil else {
+            draft.error = "Finish the current operation before starting the export."
             return
         }
-        exports.start(draft) { [weak self] in self?.startQueuedAutoIngest() }
+        if let block = draft.captures.lazy.compactMap({ self.handoffBlock(for: $0) }).first {
+            draft.error = block
+            return
+        }
+        exports.start(draft, runPlugin: runPlugin, onAccepted: { [weak self] in
+            self?.dismissExportWindow?()
+        }, onSettled: { [weak self] in
+            self?.startQueuedAutoIngest()
+        })
     }
 
     var canRetryExport: Bool {

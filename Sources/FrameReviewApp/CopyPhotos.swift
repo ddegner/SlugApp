@@ -3,8 +3,17 @@ import Foundation
 import FrameReviewCore
 
 extension Workspace {
+    var canBeginCopyPhotos: Bool {
+        !hasReviewModal && !isQuitting && (dialog?.purpose == .copyPhotos || canHandoff)
+    }
+
     func beginCopyPhotos() {
-        guard canHandoff, !hasReviewModal, let tab = activeTab else { return }
+        guard canBeginCopyPhotos else { return }
+        if dialog?.purpose == .copyPhotos {
+            presentTransferWindow?(.copyPhotos)
+            return
+        }
+        guard let tab = activeTab else { return }
         let draft = TransferDraft(purpose: .copyPhotos, prefix: "")
         draft.source = tab.lease
         draft.copyCaptures = currentSelection
@@ -80,6 +89,10 @@ extension Workspace {
         guard dialog === draft, let root = draft.copyDestinationRoot, let source = draft.source else { return nil }
         let options = draft.copyOptions
         let captures = draft.copyCaptures
+        if let block = captures.lazy.compactMap({ self.handoffBlock(for: $0) }).first {
+            draft.error = block
+            return nil
+        }
         let date = Date()
         let metadata: (name: String?, patch: XMPPatch?)
         do {
@@ -126,7 +139,8 @@ extension Workspace {
     func commitCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, let preview = draft.copyPreview, preview.nameConflicts.isEmpty,
               !preview.items.isEmpty, let root = draft.copyDestinationRoot else { return nil }
-        if let block = copyPlanBlock(for: preview) {
+        if let block = draft.copyCaptures.lazy.compactMap({ self.handoffBlock(for: $0) }).first
+            ?? copyPlanBlock(for: preview) {
             draft.error = block
             return nil
         }
@@ -181,10 +195,7 @@ extension Workspace {
                 case .xmp: patch == nil
                 }
             }
-            var urls = members.map(\.url)
-            if patch == nil, !urls.contains(capture.sidecar), FileManager.default.fileExists(atPath: capture.sidecar.path) {
-                urls.append(capture.sidecar)
-            }
+            let urls = members.map(\.url)
             let metadata = patch.flatMap { patch in
                 let image = members.contains(capture.primary) ? capture.primary : members.first(where: { $0.kind.isImage })
                 return image.map {
@@ -195,7 +206,8 @@ extension Workspace {
                 files: urls,
                 outputStem: try options.outputStem(original: capture.storageStem, on: date, offset: offset),
                 metadata: metadata,
-                expectedNoSidecar: patch == nil && !urls.contains(capture.sidecar) ? capture.sidecar : nil
+                expectedNoSidecar: patch == nil && !urls.contains(capture.sidecar) ? capture.sidecar : nil,
+                reviewedCapture: capture
             )
         }
     }

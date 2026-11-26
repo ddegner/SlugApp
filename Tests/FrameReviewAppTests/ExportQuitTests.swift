@@ -153,7 +153,7 @@ struct ExportQuitTests {
         func start(hold: Bool) async throws -> UUID {
             let previous = workflow.selectedRecordID
             let release = self.release
-            let draft = ExportDraft(tabID: UUID(), source: FolderLease(source), captures: captures)
+            let draft = ExportDraft(source: FolderLease(source), captures: captures)
             draft.plugins = [plugin]
             draft.select(plugin.id)
             draft.destinationText = "/chosen/output"

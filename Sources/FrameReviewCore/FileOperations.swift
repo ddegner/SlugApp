@@ -355,12 +355,15 @@ public struct PhotoCopyGroup: Sendable {
     public let outputStem: String?
     public let metadata: PhotoCopyMetadata?
     public let expectedNoSidecar: URL?
+    public let reviewedCapture: PhotoCapture?
 
-    public init(files: [URL], outputStem: String? = nil, metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil) {
+    public init(files: [URL], outputStem: String? = nil, metadata: PhotoCopyMetadata? = nil,
+                expectedNoSidecar: URL? = nil, reviewedCapture: PhotoCapture? = nil) {
         self.files = files
         self.outputStem = outputStem
         self.metadata = metadata
         self.expectedNoSidecar = expectedNoSidecar
+        self.reviewedCapture = reviewedCapture
     }
 }
 
@@ -405,6 +408,7 @@ public struct PhotoCopyPreview: Sendable {
     fileprivate let subfolder: String?
     fileprivate let destinationIdentity: FileIdentity?
     fileprivate let absentSidecars: [URL]
+    fileprivate let reviewedCaptures: [PhotoCapture]
 }
 
 public struct IngestGroup: Sendable {
@@ -468,6 +472,7 @@ public enum FileOperationError: LocalizedError, Sendable {
     case ingestDestinationWithinSource(destination: URL, source: URL)
     case changed(URL)
     case changedRenameSelection(URL)
+    case changedCopySelection(URL)
     case originalSourceRequired(URL)
     case unverified(URL)
     case unknownJob(UUID)
@@ -489,6 +494,7 @@ public enum FileOperationError: LocalizedError, Sendable {
             "The destination “\(destination.lastPathComponent)” is inside the ingest source “\(source.lastPathComponent)”. Choose a different destination."
         case let .changed(url): "\(url.lastPathComponent) changed since the operation was planned. Review the files and make a new plan."
         case let .changedRenameSelection(url): "\(url.lastPathComponent) changed. Review the current files and reopen Rename."
+        case let .changedCopySelection(url): "\(url.lastPathComponent) changed. Review the current files and reopen Copy Photos."
         case let .originalSourceRequired(url): "Reconnect the original source for \(url.lastPathComponent), then resume. The verified copy’s contents have changed."
         case let .unverified(url): "The contents of \(url.lastPathComponent) could not be verified."
         case let .unknownJob(id): "File operation \(id.uuidString) could not be found."
@@ -538,6 +544,9 @@ public actor FileOperations {
     public func previewPhotoCopy(
         groups: [PhotoCopyGroup], destination: URL, subfolder: String? = nil, conflicts: PhotoCopyCollisionPolicy
     ) throws -> PhotoCopyPreview {
+        if let changed = try PhotoLibrary.firstChangedReviewedCapture(groups.compactMap(\.reviewedCapture)) {
+            throw FileOperationError.changedCopySelection(changed.primary.url)
+        }
         let templateDate = copyTemplateDate()
         let root = try JobDirectory(url: destination, writable: true)
         let output: JobDirectory?
@@ -568,7 +577,8 @@ public actor FileOperations {
             destination: target, skippedGroups: skipped, nameConflicts: nameConflicts,
             job: job, root: root.url, rootIdentity: root.identity,
             volumeUUID: root.volumeUUID, subfolder: subfolder, destinationIdentity: output?.identity,
-            absentSidecars: absentSidecars
+            absentSidecars: absentSidecars,
+            reviewedCaptures: groups.enumerated().compactMap { included.contains($0.offset) ? $0.element.reviewedCapture : nil }
         )
     }
 
@@ -581,6 +591,9 @@ public actor FileOperations {
         guard root.url.path == preview.root.path,
               root.identity == preview.rootIdentity, root.volumeUUID == preview.volumeUUID else {
             throw FileOperationError.changed(preview.root)
+        }
+        if let changed = try PhotoLibrary.firstChangedReviewedCapture(preview.reviewedCaptures) {
+            throw FileOperationError.changedCopySelection(changed.primary.url)
         }
         for item in job.items {
             try Task.checkCancellation()
@@ -1040,7 +1053,13 @@ public actor FileOperations {
         var items: [FileJobItem] = []
         for (index, group) in groups.enumerated() {
             try Task.checkCancellation()
-            guard let input = try prepareCopyCapture(group, seen: &seen, templateDate: templateDate) else { continue }
+            let reviewedInput: CopyCaptureInput?
+            do {
+                reviewedInput = try prepareCopyCapture(group, seen: &seen, templateDate: templateDate)
+            } catch FileOperationError.changedRenameSelection(let url) {
+                throw FileOperationError.changedCopySelection(url)
+            }
+            guard let input = reviewedInput else { continue }
             var destinations = try copyNames(
                 for: input.members, stem: input.stem(for: group.outputStem, caseSensitive: output?.caseSensitive ?? root.caseSensitive)
             )
@@ -1162,9 +1181,12 @@ public actor FileOperations {
     private func prepareCopyCapture(
         _ group: PhotoCopyGroup, seen: inout Set<URL>, templateDate: CopyTemplateDate
     ) throws -> CopyCaptureInput? {
+        func reviewedFile(at url: URL) -> PhotoFile? {
+            group.reviewedCapture?.files.first { $0.url.path == url.path }
+        }
         if group.metadata == nil, group.files.count == 1, let image = group.files.first,
            PhotoFile.Kind.from(extension: image.pathExtension)?.isImage == true {
-            let source = try readPlannedSource(image, seen: &seen)
+            let source = try readPlannedSource(image, seen: &seen, reviewed: reviewedFile(at: image))
             return CopyCaptureInput(sources: [source], members: [source.0],
                                     imageStem: source.0.deletingPathExtension().lastPathComponent,
                                     metadata: nil, expectedNoSidecar: nil)
@@ -1173,7 +1195,7 @@ public actor FileOperations {
             group.metadata == nil || PhotoFile.Kind.from(extension: $0.pathExtension) != .xmp
         }
         guard !originalFiles.isEmpty else { return nil }
-        let sources = try originalFiles.map { try readPlannedSource($0, seen: &seen) }
+        let sources = try originalFiles.map { try readPlannedSource($0, seen: &seen, reviewed: reviewedFile(at: $0)) }
         let files = sources.map(\.0)
         guard let image = files.first(where: { PhotoFile.Kind.from(extension: $0.pathExtension)?.isImage == true }) else {
             throw FileOperationError.noFiles
@@ -1220,9 +1242,18 @@ public actor FileOperations {
             } else {
                 variableCaptureShortDate = nil
             }
+            let sidecarVersion: FileVersion?
+            if let reviewed = reviewedFile(at: metadata.sidecar) {
+                sidecarVersion = try FileVersion.read(sidecar, matching: reviewed)
+            } else if group.reviewedCapture != nil {
+                try requireMissingCopySidecar(sidecar)
+                sidecarVersion = nil
+            } else {
+                sidecarVersion = try FileVersion.readIfPresent(sidecar)
+            }
             let candidate = PreparedCopyMetadata(
                 image: metadataImage, imageVersion: metadataSource.1, sidecar: sidecar,
-                sidecarVersion: try FileVersion.readIfPresent(sidecar), patch: patch,
+                sidecarVersion: sidecarVersion, patch: patch,
                 fixedDateBirthClock: fixedDateBirthClock, variableCaptureDayFallback: variableCaptureDayFallback,
                 variableCaptureShortDate: variableCaptureShortDate,
                 readsContainerMetadata: true, metadataReaderVersion: .current

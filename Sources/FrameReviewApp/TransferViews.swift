@@ -149,7 +149,7 @@ struct TransferSheet: View {
             if draft.purpose == .copyPhotos {
                 CopyPhotoOptionsView(
                     options: Binding(get: { draft.copyOptions }, set: { workspace.setCopyPhotoOptions($0, for: draft) }),
-                    captureCount: draft.copyCaptures.count, provisionalExample: copyExample,
+                    captureCount: draft.copyCaptures.count, sourceFolder: draft.source?.url, provisionalExample: copyExample,
                     chosenPath: draft.primary?.url.path,
                     needsDestinationReconnect: draft.copyNeedsDestinationReconnect,
                     templateAvailable: workspace.saved.template.hasStoredValues,
