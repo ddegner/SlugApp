@@ -1123,7 +1123,7 @@ final class ReviewTab: Identifiable {
     private var pendingReviewPosition: ReviewPosition?
     var isLoading = true
     var scanError: String?
-    var isDriveDisconnected = false
+    private(set) var isDriveDisconnected = false
     var metadataLoading = false
     var layoutGeneration = 0
     @ObservationIgnored var byID: [String: PhotoCapture] = [:]
@@ -1144,6 +1144,8 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var datedRevisions: [String: String] = [:]
     @ObservationIgnored var completedOnce = false
     @ObservationIgnored private(set) var resolvedFolderPath: [String]
+    @ObservationIgnored private var authorizedVolumeUUID: String?
+    @ObservationIgnored private var disconnectedLease: FolderLease?
     @ObservationIgnored private var searchableFilenames: [SearchableFilenames]?
 
     var title: String { lease.url.lastPathComponent }
@@ -1173,6 +1175,7 @@ final class ReviewTab: Identifiable {
     init(lease: FolderLease, session: SavedReviewSession? = nil) {
         self.lease = lease
         resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
+        authorizedVolumeUUID = lease.currentVolumeUUID
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
         if let session {
             scope = session.scope
@@ -1232,7 +1235,26 @@ final class ReviewTab: Identifiable {
         precondition(lease.url.path == self.lease.url.path)
         self.lease = lease
         resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
+        authorizedVolumeUUID = lease.currentVolumeUUID
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
+    }
+
+    func markDriveDisconnected() {
+        disconnectedLease = lease
+        isDriveDisconnected = true
+    }
+
+    func markDriveConnected() {
+        guard isDriveDisconnected else { return }
+        disconnectedLease = nil
+        isDriveDisconnected = false
+    }
+
+    func canScanCurrentLease() -> Bool {
+        // An explicit folder selection supplies a new lease. Automatic reconnect reuses the old one.
+        guard disconnectedLease === lease else { return true }
+        guard let authorizedVolumeUUID else { return false }
+        return lease.currentVolumeUUID == authorizedVolumeUUID
     }
 
     @discardableResult

@@ -74,6 +74,13 @@ final class FolderLease: @unchecked Sendable {
 
     var hasSecurityScope: Bool { access }
 
+    var currentVolumeUUID: String? {
+        let fresh = URL(filePath: url.path, directoryHint: .isDirectory)
+        guard let uuid = try? fresh.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString,
+              !uuid.isEmpty else { return nil }
+        return uuid.uppercased()
+    }
+
     func bookmarkData(readOnly: Bool = false) throws -> Data {
         let options: URL.BookmarkCreationOptions = readOnly
             ? [.withSecurityScope, .securityScopeAllowOnlyReadAccess] : .withSecurityScope

@@ -157,6 +157,75 @@ struct FolderRefreshTests {
         #expect(workspace.currentSelection.map(\.id) == [focus.id])
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil))
+    func automaticReconnectRejectsAReplacementVolumeAtTheSamePath() async throws {
+        let backup = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"])
+        let root = try makeFolder()
+        let replacement = URL(filePath: backup, directoryHint: .isDirectory)
+            .appending(path: "FrameReview-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: replacement)
+        }
+        let original = root.appending(path: "Original", directoryHint: .isDirectory)
+        let mount = root.appending(path: "Same Name", directoryHint: .isDirectory)
+        let photos = mount.appending(path: "Photos", directoryHint: .isDirectory)
+        for (volume, name) in [(original, "Original.JPG"), (replacement, "Replacement.JPG")] {
+            let folder = volume.appending(path: "Photos", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data([1]).write(to: folder.appending(path: name))
+        }
+        let originalVolumeID = try #require(IngestDirectorySnapshot(original)?.volumeUUID)
+        let replacementVolumeID = try #require(IngestDirectorySnapshot(replacement)?.volumeUUID)
+        try #require(originalVolumeID != replacementVolumeID)
+        try FileManager.default.createSymbolicLink(at: mount, withDestinationURL: original)
+
+        let initial = try #require(try await snapshots(in: photos).last)
+        let feed = ScanFeed()
+        let workspace = Workspace(supportDirectory: root.appending(path: "Support"), folderScanner: feed.scan)
+        let tab = addUnwatchedTab(for: photos, to: workspace)
+        defer { workspace.close(tab) }
+        workspace.scan(tab)
+        try #require(await eventually { feed.requests.count == 1 })
+        feed.requests[0].stream.yield(initial)
+        feed.requests[0].stream.finish()
+        await tab.scanTask?.value
+        try #require(tab.captures.map(\.filename) == ["Original.JPG"])
+
+        workspace.reviewVolumeDidUnmount(at: mount)
+        try FileManager.default.removeItem(at: mount)
+        try FileManager.default.createSymbolicLink(at: mount, withDestinationURL: replacement)
+        workspace.reviewVolumeDidMount(at: mount)
+        try #require(tab.scanTask == nil)
+        workspace.refresh()
+        try #require(tab.scanTask == nil)
+        #expect(tab.isDriveDisconnected)
+        #expect(tab.captures.map(\.filename) == ["Original.JPG"])
+
+        try FileManager.default.removeItem(at: mount)
+        try FileManager.default.createSymbolicLink(at: mount, withDestinationURL: original)
+        workspace.reviewVolumeDidMount(at: mount)
+        try #require(await eventually { feed.requests.count == 2 })
+        let interrupted = try #require(tab.scanTask)
+        try FileManager.default.removeItem(at: mount)
+        try FileManager.default.createSymbolicLink(at: mount, withDestinationURL: replacement)
+        let wrongListing = try #require(try await snapshots(in: photos).last)
+        feed.requests[1].stream.yield(wrongListing)
+        feed.requests[1].stream.finish()
+        await interrupted.value
+        #expect(tab.isDriveDisconnected)
+        #expect(tab.captures.map(\.filename) == ["Original.JPG"])
+
+        let approvedReplacement = replacement.appending(path: "Photos", directoryHint: .isDirectory)
+        workspace.completeSidebarFolderReconnect(approvedReplacement, at: photos.path)
+        try #require(await eventually { feed.requests.count == 3 })
+        feed.requests[2].stream.yield(wrongListing)
+        feed.requests[2].stream.finish()
+        await tab.scanTask?.value
+        #expect(tab.canReviewPhotos)
+        #expect(tab.captures.map(\.filename) == ["Replacement.JPG"])
+    }
+
     @Test func busyFolderPublishesProgressAndCoalescesRefreshes() async throws {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }

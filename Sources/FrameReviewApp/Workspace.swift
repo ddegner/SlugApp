@@ -754,7 +754,7 @@ final class Workspace {
 
     func reviewVolumeDidUnmount(at volume: URL) {
         for tab in reviewTabs(on: volume) {
-            tab.isDriveDisconnected = true
+            tab.markDriveDisconnected()
             tab.isLoading = false
             tab.scanRootIdentity = nil
             tab.scanDirectoryRevision = nil
@@ -771,7 +771,7 @@ final class Workspace {
     }
 
     func reviewVolumeDidMount(at volume: URL) {
-        for tab in reviewTabs(on: volume) where tab.isDriveDisconnected {
+        for tab in reviewTabs(on: volume) where tab.isDriveDisconnected && tab.canScanCurrentLease() {
             watchFolder(in: tab)
             scan(tab)
         }
@@ -919,6 +919,7 @@ final class Workspace {
         tab.debounce = nil
         guard tab.scanTask == nil else { return }
         tab.pendingFolderRefresh = nil
+        guard tab.canScanCurrentLease() else { return }
         let changedNames: Set<String>? = if case let .files(names) = change, canRefreshChangedNames(in: tab) { names } else { nil }
         let expectedRoot = tab.scanRootIdentity
         let recovering = !tab.canReviewPhotos
@@ -948,8 +949,12 @@ final class Workspace {
                     folderScanner(lease.url, previousCaptures, observer)
                 }
                 for try await result in results {
-                    guard !Task.isCancelled, let self, let tab else { return }
+                    guard !Task.isCancelled, let self, let tab, tab.lease === lease else { return }
                     guard result.isComplete || (!recovering && !tab.completedOnce) else { continue }
+                    guard tab.canScanCurrentLease() else {
+                        tab.isLoading = false
+                        return
+                    }
                     if recovering && result.isUnchanged { continue }
                     let held = recovering || result.isUnchanged ? nil : retainingStagedMetadataFile(in: result.captures, for: tab)
                     let captures = held ?? result.captures
@@ -971,7 +976,7 @@ final class Workspace {
                     }
                     if result.isComplete {
                         tab.scanError = nil
-                        tab.isDriveDisconnected = false
+                        tab.markDriveConnected()
                         folderReconnectProblems[lease.url.path] = nil
                         tab.scanRootIdentity = result.rootIdentity
                         if let revision = result.directoryRevision { tab.scanDirectoryRevision = revision }
