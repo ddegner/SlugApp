@@ -150,6 +150,12 @@ final class ExportWorkflow {
         case preparing(UUID, completed: Int, total: Int)
         case checkingRetry(UUID)
         case sending(UUID, stopRequested: Bool)
+
+        var jobID: UUID {
+            switch self {
+            case let .preparing(id, _, _), let .checkingRetry(id), let .sending(id, _): id
+            }
+        }
     }
 
     let store: ExportJobStore
@@ -418,7 +424,8 @@ final class ExportWorkflow {
         }
     }
 
-    func stop() async {
+    func stop(jobID: UUID? = nil) async {
+        if let jobID, activity?.jobID != jobID { return }
         switch activity {
         case .preparing, .checkingRetry:
             task?.cancel()
@@ -529,7 +536,9 @@ extension Workspace {
                              severity: status.phase == .needsAttention ? .error : .info,
                              step: "Check Result", message: status.message ?? status.headline,
                              affectedPath: record.manifest.destination)
-                if completedJobStatus?.id == id, completedJobStatus?.phase != status.phase { showJobOutcome(status) }
+                if let retained = jobOutcomes.first(where: { $0.id == id }), retained != status {
+                    showJobOutcome(status)
+                }
             case let .failure(error):
                 recordJobLog(jobID: id, workflow: .export, severity: .error, step: "Check Result",
                              message: error.localizedDescription)

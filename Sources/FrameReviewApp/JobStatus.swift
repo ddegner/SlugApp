@@ -21,7 +21,7 @@ extension JobLogWorkflow {
     }
 }
 
-struct JobStatus: Equatable {
+struct JobStatus: Equatable, Identifiable {
     enum Phase: Equatable {
         case preparing, checking, running, stopping, done, stopped, awaitingResult, needsAttention
 
@@ -112,30 +112,39 @@ struct JobStatus: Equatable {
 }
 
 extension Workspace {
-    var displayedJobStatus: JobStatus? {
-        if let embedding = metadataEmbeddingProgress { return embedding.jobStatus }
-        if let batch = batchTemplateExecutions.last { return batch.jobStatus }
+    var displayedJobStatus: JobStatus? { displayedJobStatuses.first }
+
+    var displayedJobStatuses: [JobStatus] {
+        let active = activeJobStatuses
+        let activeIDs = Set(active.map(\.id))
+        return active + jobOutcomes.filter { !activeIDs.contains($0.id) }
+    }
+
+    private var activeJobStatuses: [JobStatus] {
+        var statuses: [JobStatus] = []
         if runningTransfer, let summary = currentJobSummary {
-            return .transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running)
+            statuses.append(.transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running))
         }
         if let activity = exports.activity {
             switch activity {
             case let .preparing(id, completed, total):
-                return JobStatus(id: id, workflow: .export, phase: .preparing,
-                                 progress: .init(completed: completed, total: total),
-                                 destination: exports.draft?.destination, canStop: true)
+                statuses.append(JobStatus(id: id, workflow: .export, phase: .preparing,
+                                          progress: .init(completed: completed, total: total),
+                                          destination: exports.draft?.destination, canStop: true))
             case let .checkingRetry(id):
                 if let record = exports.records.first(where: { $0.id == id }) {
-                    return JobStatus(id: record.id, workflow: .export, phase: .checking,
-                                     destination: record.manifest.destination, canStop: true)
+                    statuses.append(JobStatus(id: record.id, workflow: .export, phase: .checking,
+                                              destination: record.manifest.destination, canStop: true))
                 }
             case let .sending(id, stopRequested):
-                return JobStatus(id: id, workflow: .export, phase: stopRequested ? .stopping : .running,
-                                 destination: exports.records.first { $0.id == id }?.manifest.destination,
-                                 message: exports.resultError, canStop: !stopRequested)
+                statuses.append(JobStatus(id: id, workflow: .export, phase: stopRequested ? .stopping : .running,
+                                          destination: exports.records.first { $0.id == id }?.manifest.destination,
+                                          message: exports.resultError, canStop: !stopRequested))
             }
         }
-        return completedJobStatus
+        if let embedding = metadataEmbeddingProgress { statuses.append(embedding.jobStatus) }
+        statuses.append(contentsOf: batchTemplateExecutions.reversed().map(\.jobStatus))
+        return statuses
     }
 
     func showJobOutcome(_ status: JobStatus) {
@@ -146,28 +155,31 @@ extension Workspace {
         }
         recordJobLog(jobID: status.id, workflow: status.workflow, severity: severity, step: status.phase.title,
                      message: status.message ?? status.progressLabel ?? status.headline, affectedPath: status.destination)
-        jobStatusExpiry?.cancel()
-        completedJobStatus = status
-        guard status.phase == .done else {
-            jobStatusExpiry = nil
-            return
-        }
-        jobStatusExpiry = Task { [weak self] in
+        jobOutcomeExpirations.removeValue(forKey: status.id)?.cancel()
+        jobOutcomes.removeAll { $0.id == status.id }
+        jobOutcomes.insert(status, at: 0)
+        guard status.phase == .done else { return }
+        jobOutcomeExpirations[status.id] = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) }
             catch { return }
-            guard let self, completedJobStatus == status else { return }
-            completedJobStatus = nil
-            jobStatusExpiry = nil
+            self?.jobOutcomes.removeAll { $0.id == status.id }
+            self?.jobOutcomeExpirations.removeValue(forKey: status.id)
         }
     }
 
+    func dismissJobOutcome(_ id: UUID) {
+        jobOutcomeExpirations.removeValue(forKey: id)?.cancel()
+        jobOutcomes.removeAll { $0.id == id }
+        if currentJobSummary?.id == id { operationMessage = nil }
+    }
+
     func stopJob(_ status: JobStatus) {
-        guard let current = displayedJobStatus, current.id == status.id, current.canStop else { return }
-        switch status.workflow {
+        guard let current = activeJobStatuses.first(where: { $0.id == status.id }), current.canStop else { return }
+        switch current.workflow {
         case .export:
             recordJobLog(jobID: status.id, workflow: .export, step: "Stop requested",
                          message: "Requested a cooperative stop.")
-            Task { await exports.stop() }
+            Task { await exports.stop(jobID: current.id) }
         case .embedMetadata:
             stopMetadataEmbedding(jobID: status.id)
         case .ingest, .copyPhotos, .rename:

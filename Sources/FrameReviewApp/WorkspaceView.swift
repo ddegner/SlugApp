@@ -34,10 +34,11 @@ struct WorkspaceView: View {
                     landing
                 }
             }
-            if workspace.activeTab?.canReviewPhotos == true || workspace.displayedJobStatus != nil
-                || workspace.operationMessage != nil {
+            if workspace.activeTab?.canReviewPhotos == true {
                 Divider()
                 WorkspaceStatusBar(workspace: workspace)
+            } else {
+                WorkspaceOperationStatus(workspace: workspace, standalone: true)
             }
         }
         .background(.background)
@@ -641,44 +642,93 @@ struct ReviewFilterProgress: View {
 
 struct WorkspaceOperationStatus: View {
     let workspace: Workspace
+    var standalone = false
     @State private var showsDetails = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            if let status = workspace.displayedJobStatus {
-                Button { showsDetails.toggle() } label: {
-                    HStack(spacing: 6) {
-                        if status.phase.active {
-                            if let count = status.progress, count.total > 0 {
-                                ProgressView(value: Double(count.completed), total: Double(count.total)).frame(width: 58)
-                            } else {
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                        Text(status.headline).lineLimit(1)
-                        if status.phase.active, let label = status.progressLabel {
-                            Text(label).monospacedDigit().lineLimit(1)
-                        } else if status.phase == .needsAttention,
-                                  let reason = status.message?.split(whereSeparator: \.isNewline).first {
-                            Text(String(reason)).lineLimit(1)
-                        }
-                    }
-                    .foregroundStyle(status.phase == .needsAttention ? Color.orange : Color.secondary)
-                }
-                .buttonStyle(.plain)
-                .help(status.message ?? status.progressLabel ?? status.headline)
-                .popover(isPresented: $showsDetails, arrowEdge: .bottom) {
-                    JobStatusDetails(status: status, workspace: workspace)
-                }
-            } else if let message = workspace.operationMessage, workspace.currentJobSummary?.isComplete != true {
-                Button(message, action: workspace.showHistory)
-                    .buttonStyle(.plain)
-                    .lineLimit(1)
-                    .help(message)
+        let statuses = workspace.displayedJobStatuses
+        let message = workspace.currentJobSummary?.isComplete == true ? nil : workspace.operationMessage
+        VStack(spacing: 0) {
+            if standalone && (!statuses.isEmpty || message != nil) {
+                Divider()
+                control(statuses, fallback: message)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 29, alignment: .trailing)
+                    .background(.bar)
+            } else {
+                control(statuses, fallback: message)
             }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+        .onChange(of: statuses.isEmpty) { _, empty in
+            if empty { showsDetails = false }
+        }
+    }
+
+    @ViewBuilder
+    private func control(_ statuses: [JobStatus], fallback: String?) -> some View {
+        if let status = statuses.first {
+            let additional = statuses.dropFirst()
+            Button { showsDetails.toggle() } label: {
+                HStack(spacing: 6) {
+                    if status.phase.active {
+                        if let count = status.progress, count.total > 0 {
+                            ProgressView(value: Double(count.completed), total: Double(count.total)).frame(width: 58)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    Text(status.headline).lineLimit(1)
+                    if status.phase.active, let label = status.progressLabel {
+                        Text(label).monospacedDigit().lineLimit(1)
+                    } else if status.phase == .needsAttention,
+                              let reason = status.message?.split(whereSeparator: \.isNewline).first {
+                        Text(String(reason)).lineLimit(1)
+                    }
+                    if !additional.isEmpty {
+                        Text("+\(additional.count)")
+                            .monospacedDigit()
+                            .foregroundStyle(additional.contains { $0.phase == .needsAttention || $0.phase == .awaitingResult }
+                                             ? Color.orange : Color.secondary)
+                            .accessibilityLabel("\(additional.count) more jobs")
+                    }
+                }
+                .foregroundStyle(status.phase == .needsAttention ? Color.orange : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(status.message ?? status.progressLabel ?? status.headline)
+            .popover(isPresented: $showsDetails, arrowEdge: .bottom) {
+                JobStatusPopover(workspace: workspace)
+            }
+        } else if let fallback {
+            Button(fallback, action: workspace.showHistory)
+                .buttonStyle(.plain)
+                .lineLimit(1)
+                .help(fallback)
+        }
+    }
+}
+
+private struct JobStatusPopover: View {
+    let workspace: Workspace
+
+    var body: some View {
+        let statuses = workspace.displayedJobStatuses
+        if statuses.count > 1 {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(statuses) { status in
+                        if status.id != statuses.first?.id { Divider() }
+                        JobStatusDetails(status: status, workspace: workspace)
+                    }
+                }
+            }
+            .frame(width: 338, height: min(CGFloat(statuses.count) * 140, 420))
+        } else if let status = statuses.first {
+            JobStatusDetails(status: status, workspace: workspace)
+                .frame(width: 338)
+        }
     }
 }
 
@@ -703,12 +753,15 @@ private struct JobStatusDetails: View {
             if let message = status.message { Text(verbatim: message).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 if status.canStop { Button("Stop") { workspace.stopJob(status) } }
+                if !status.phase.active && status.phase != .done {
+                    Button("Dismiss") { workspace.dismissJobOutcome(status.id) }
+                }
                 Spacer()
                 Button("View Log") { workspace.openJobLog(jobID: status.id) }
             }
         }
         .padding(14)
-        .frame(width: 310, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

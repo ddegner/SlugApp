@@ -43,13 +43,7 @@ struct PreviewWindowView: View {
                     ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                if workspace.displayedJobStatus != nil || workspace.operationMessage != nil {
-                    Divider()
-                    WorkspaceOperationStatus(workspace: workspace)
-                        .padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .trailing)
-                        .background(.bar)
-                }
+                WorkspaceOperationStatus(workspace: workspace, standalone: true)
             }
         }
         .background {
