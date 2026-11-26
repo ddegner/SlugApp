@@ -184,6 +184,7 @@ enum ReviewMode: String, CaseIterable, Identifiable {
 
 enum MarkAdvance {
     case focusedFrame
+    case removedFocusedFrame
     case removedSelection
 }
 
@@ -1626,11 +1627,13 @@ final class ReviewTab: Identifiable {
     }
 
     private func advanceAfterMark(_ advance: MarkAdvance, from index: Int, in previousOrder: [PhotoCapture], mode: ReviewMode) {
-        let remainsVisible = position[previousOrder[index].id] != nil
+        let previousID = previousOrder[index].id
+        let remainsVisible = position[previousID] != nil
         guard advance == .focusedFrame || !remainsVisible else { return }
         let eligible: (PhotoCapture) -> Bool = { self.position[$0.id] != nil && self.isCandidate($0, in: mode) }
         if let next = previousOrder.dropFirst(index + 1).first(where: eligible) {
-            if advance == .focusedFrame { focusKeepingMultipleSelection(on: next.id) }
+            let followsSelection = advance == .removedFocusedFrame && selection.count == 1 && selection.contains(previousID)
+            if advance == .focusedFrame || followsSelection { focusKeepingMultipleSelection(on: next.id) }
             else { focus = next.id }
         } else if !remainsVisible {
             focus = previousOrder.prefix(index).last(where: eligible)?.id

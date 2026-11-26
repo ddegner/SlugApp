@@ -141,11 +141,15 @@ struct PortableLabelTests {
         await workspace.focusedMetadataTask?.value
     }
 
-    @Test(arguments: [ReviewMode.grid, .preview])
-    func clearingTheMiddleLabelKeepsTheNextEligibleFrame(mode: ReviewMode) async throws {
+    enum LabelSelection: CaseIterable {
+        case focused, anotherFrame, multipleFrames
+    }
+
+    @Test(arguments: ReviewMode.allCases, LabelSelection.allCases)
+    func clearingTheMiddleLabelKeepsTheNextEligibleFrame(mode: ReviewMode, selection: LabelSelection) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        for name in ["A", "B", "C"] {
+        for name in ["A", "B", "C", "D"] {
             let image = try fixture.makeJPEG(name)
             _ = try await fixture.writeSidecar(XMPPatch(label: .set("Red")), for: image)
         }
@@ -155,14 +159,32 @@ struct PortableLabelTests {
         tab.enabledColors = [.red]
         workspace.changeFilters()
         await tab.allRatingsTask?.value
-        try #require(tab.visible.count == 3)
-        let next = tab.visible[2].id
-        tab.choose(tab.visible[1].id, extending: false, toggling: false)
+        try #require(tab.visible.count == 4)
+        let first = tab.visible[0].id
+        let current = tab.visible[1].id
+        if mode == .compare { tab.reference = tab.visible[2].id }
+        let next = tab.visible[mode == .compare ? 3 : 2].id
+        switch selection {
+        case .focused:
+            tab.choose(current, extending: false, toggling: false)
+        case .anotherFrame:
+            tab.choose(first, extending: false, toggling: false)
+            tab.focus = current
+        case .multipleFrames:
+            tab.choose(first, extending: false, toggling: false)
+            tab.choose(current, extending: false, toggling: true)
+        }
+        let originalSelection = tab.selection
+        let originalAnchor = tab.anchor
 
         let clear = try #require(workspace.setLabel(.none, surfaceMode: mode))
         await clear.value
         #expect(tab.focus == next)
-        #expect(tab.visible.count == 2)
+        #expect(tab.visible.count == 3)
+        #expect(tab.position[current] == nil)
+        #expect(tab.selection == (selection == .focused ? [next] : originalSelection))
+        #expect(tab.anchor == (selection == .focused ? next : originalAnchor))
+        #expect(workspace.currentSelection.map(\.id) == [selection == .focused ? next : first])
         await workspace.focusedMetadataTask?.value
     }
 

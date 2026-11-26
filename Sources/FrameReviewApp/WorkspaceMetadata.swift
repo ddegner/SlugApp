@@ -350,7 +350,8 @@ extension Workspace {
                           !metadataPending.contains(id), canWriteMetadata(for: current, in: tab) else { continue }
                     if let existing {
                         guard capture.files.filter({ $0.kind.isImage }).allSatisfy({ $0.isCurrent() }) else { continue }
-                        displaySavedLabel(existing, snapshot: snapshot, for: current, in: tab, surfaceMode: tab.mode)
+                        displaySavedLabel(existing, snapshot: snapshot, for: current, in: tab, surfaceMode: tab.mode,
+                                          followsRemovedFocus: false)
                     } else {
                         await writeLabel(label, for: current, in: tab, surfaceMode: tab.mode, migration: snapshot)?.value
                     }
@@ -402,7 +403,8 @@ extension Workspace {
                 guard result.hasExplicitLabel, (result.metadata.label ?? "") == value else {
                     throw XMPStoreError.invalidPacket
                 }
-                displaySavedLabel(value, snapshot: result, for: capture, in: tab, surfaceMode: surfaceMode)
+                displaySavedLabel(value, snapshot: result, for: capture, in: tab, surfaceMode: surfaceMode,
+                                  followsRemovedFocus: !migrating)
             } catch {
                 if !migrating {
                     metadataErrors[id] = error.localizedDescription
@@ -415,7 +417,8 @@ extension Workspace {
     }
 
     private func displaySavedLabel(
-        _ value: String, snapshot: XMPSnapshot, for capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode
+        _ value: String, snapshot: XMPSnapshot, for capture: PhotoCapture, in tab: ReviewTab,
+        surfaceMode: ReviewMode, followsRemovedFocus: Bool
     ) {
         let id = capture.id
         if portableLabels[id] != value { portableLabels[id] = value }
@@ -428,7 +431,9 @@ extension Workspace {
             setMetadataDraft(draft, for: id)
         }
         if tab.hasColorFilter || tab.sort == .colorClass {
-            updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
+            let followsFocus = followsRemovedFocus && tab.id == activeID && tab.focus == id
+            let advance: MarkAdvance = followsFocus ? .removedFocusedFrame : .removedSelection
+            updateAfterMark(in: tab, refresh: true, advance: advance, surfaceMode: surfaceMode)
         }
     }
 

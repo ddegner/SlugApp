@@ -1239,7 +1239,12 @@ final class Workspace {
     func updateAfterMark(in tab: ReviewTab, refresh: Bool, advance: MarkAdvance?, surfaceMode: ReviewMode? = nil) {
         let mode = surfaceMode ?? tab.mode
         let shouldAdvance = preferences.autoAdvance && tab.id == activeID && mode != .grid
-        let movement: MarkAdvance? = shouldAdvance ? advance : (refresh && advance != nil ? .removedSelection : nil)
+        let movement: MarkAdvance?
+        if shouldAdvance || advance == .removedFocusedFrame {
+            movement = advance
+        } else {
+            movement = refresh && advance != nil ? .removedSelection : nil
+        }
         if refresh {
             tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                               afterMark: movement, surfaceMode: mode)
