@@ -3,6 +3,33 @@ import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct ExportWindowRegistration: NSViewRepresentable {
+    let workspace: Workspace
+
+    func makeNSView(context: Context) -> RegistrationView {
+        let view = RegistrationView()
+        view.workspace = workspace
+        return view
+    }
+
+    func updateNSView(_ view: RegistrationView, context: Context) {}
+
+    final class RegistrationView: NSView {
+        weak var workspace: Workspace?
+        private weak var registeredWindow: NSWindow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window {
+                workspace?.exportWindow = window
+            } else if workspace?.exportWindow === registeredWindow {
+                workspace?.exportWindow = nil
+            }
+            registeredWindow = window
+        }
+    }
+}
+
 struct ExportWindowView: View {
     let workspace: Workspace
     @State private var choosesFolder = false
@@ -32,6 +59,11 @@ struct ExportWindowView: View {
         .padding(22)
         .frame(minWidth: 520, minHeight: 345)
         .windowDismissBehavior(preparingExport ? .disabled : .automatic)
+        .background {
+            ExportWindowRegistration(workspace: workspace)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .task(id: workflow.draft?.id) { await workflow.loadPlugins() }
         .onAppear { workflow.windowVisible = true }
         .onDisappear { workflow.windowClosed() }

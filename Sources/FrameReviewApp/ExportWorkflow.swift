@@ -493,10 +493,15 @@ extension Workspace {
             return
         }
         exports.start(draft, runPlugin: runPlugin, onAccepted: { [weak self] record in
-            self?.recordJobLog(jobID: record.id, workflow: .export, step: "Start",
-                               message: "Prepared \(record.manifest.captures.count) photos for \(record.exporterName).",
-                               affectedPath: record.manifest.destination)
-            self?.dismissExportWindow?()
+            guard let self else { return }
+            recordJobLog(jobID: record.id, workflow: .export, step: "Start",
+                         message: "Prepared \(record.manifest.captures.count) photos for \(record.exporterName).",
+                         affectedPath: record.manifest.destination)
+            if let exportWindow {
+                exportWindow.close()
+            } else {
+                dismissExportWindow?()
+            }
         }, onOutcome: { [weak self] record, stopRequested in
             self?.finishExportJob(record, stopRequested: stopRequested)
         }, onSettled: { [weak self] in

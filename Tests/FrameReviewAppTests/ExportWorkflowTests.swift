@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import FrameReviewCore
@@ -432,7 +433,8 @@ struct ExportWorkflowTests {
         #expect(durable.pending == 3)
     }
 
-    @Test func exportKeepsItsOriginalBatchAndClosesSetupAfterAcceptance() async throws {
+    @Test(arguments: [false, true])
+    func exportKeepsItsOriginalBatchAndClosesSetupAfterAcceptance(nativeWindow: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, source) = try await openBatch(in: fixture)
@@ -446,6 +448,8 @@ struct ExportWorkflowTests {
         draft.select(draft.plugins.first?.id)
         draft.destinationText = "/chosen/output"
         workspace.exports.windowVisible = true
+        let window = ClosingWindow()
+        if nativeWindow { workspace.exportWindow = window }
         var closeCount = 0
         workspace.dismissExportWindow = { closeCount += 1 }
 
@@ -471,10 +475,17 @@ struct ExportWorkflowTests {
 
         #expect(draft.error == nil)
         #expect(workspace.exports.draft == nil)
-        #expect(closeCount == 1)
+        #expect(closeCount == (nativeWindow ? 0 : 1))
+        #expect(window.closeCount == (nativeWindow ? 1 : 0))
         #expect(workspace.exports.selectedRecord?.accepted == 1)
         #expect(try Data(contentsOf: source.appending(path: "First.JPG")) == Data("First.JPG".utf8))
         await workspace.writeTask?.value
+    }
+
+    private final class ClosingWindow: NSWindow {
+        private(set) var closeCount = 0
+
+        override func close() { closeCount += 1 }
     }
 
     @Test func changedExporterIsRejectedInSetupBeforeStaging() async throws {

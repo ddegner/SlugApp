@@ -192,6 +192,7 @@ final class Workspace {
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
     @ObservationIgnored weak var contactSheetWindow: NSWindow?
     @ObservationIgnored weak var previewWindow: NSWindow?
+    @ObservationIgnored weak var exportWindow: NSWindow?
     @ObservationIgnored weak var historyWindow: NSWindow?
     var historyWindowIsKey = false
     var historyReconnectPanel: NSOpenPanel? {
