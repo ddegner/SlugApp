@@ -149,8 +149,9 @@ private struct PreviewView: View {
                 .accessibilityHidden(true)
         }
         .focusedSceneValue(\.previewEyeZoom, PreviewEyeZoomCommand(isEnabled: canZoomToEye, perform: zoomToEye))
-        .onChange(of: tab.focused) { _, _ in resetEyeZoom() }
-        .onChange(of: ObjectIdentifier(tab.lease)) { _, _ in resetEyeZoom() }
+        .onChange(of: tab.focused) { _, _ in resetInspectionGestures() }
+        .onChange(of: tab.pinned) { _, _ in panLink.cancelPinches() }
+        .onChange(of: ObjectIdentifier(tab.lease)) { _, _ in resetInspectionGestures() }
         .onChange(of: magnification) { _, _ in resetEyeZoom() }
         .onChange(of: mode) { _, _ in resetEyeZoom() }
     }
@@ -233,7 +234,7 @@ private struct PreviewView: View {
                     .frame(width: 80)
                     .accessibilityLabel("Zoom from Fit to 100%")
                     .accessibilityValue(zoomDescription)
-                Button("100%") { magnification = .pixels }
+                Button("100%") { setZoom(.pixels) }
                     .fontWeight(magnification == .pixels ? .semibold : .regular)
                     .help("Show one photo pixel per display pixel")
             }
@@ -286,9 +287,7 @@ private struct PreviewView: View {
 
     private var zoomProgress: Binding<Double> {
         Binding(get: { magnification.progress }, set: { progress in
-            let amount = PreviewMagnification(progress: progress)
-            if amount == .fit { fit() }
-            else { magnification = amount }
+            setZoom(PreviewMagnification(progress: progress))
         })
     }
 
@@ -319,10 +318,23 @@ private struct PreviewView: View {
         }
     }
 
+    private func setZoom(_ amount: PreviewMagnification) {
+        if amount == .fit { fit() }
+        else {
+            panLink.cancelPinches()
+            magnification = amount
+        }
+    }
+
     private func fit() {
-        resetEyeZoom()
+        resetInspectionGestures()
         panLink.centerForFit()
         magnification = .fit
+    }
+
+    private func resetInspectionGestures() {
+        panLink.cancelPinches()
+        resetEyeZoom()
     }
 
     private var canZoomToEye: Bool {
@@ -332,6 +344,7 @@ private struct PreviewView: View {
     private func zoomToEye() {
         guard canZoomToEye, workspace.keyReviewWindow == .preview, workspace.activeTab === tab,
               let capture = tab.focused else { return }
+        panLink.cancelPinches()
         eyeZoomStatus = nil
         eyeZoomRequest = EyeZoomRequest(capture: capture, leaseID: ObjectIdentifier(tab.lease),
                                        magnification: magnification, anchor: panLink.candidateAnchor)
@@ -518,13 +531,12 @@ private struct PreviewPane: View {
             let fitRequest = capture.map {
                 reviewRequest($0, representation: .fit, pixels: fitBucket, pairedJPEG: pairedJPEG)
             }
-            let inspectionWork = ScopedWork(
-                request: magnification.inspectsPixels ? capture.map {
-                    reviewRequest($0, representation: .detail, pixels: 8192, pairedJPEG: false)
-                } : nil, lease: ObjectIdentifier(lease)
-            )
-            let inspecting = inspectionWork.request != nil
-            let prepared = inspection?.work == inspectionWork ? inspection?.request : nil
+            let detailWork = ScopedWork(request: capture.map {
+                reviewRequest($0, representation: .detail, pixels: 8192, pairedJPEG: false)
+            }, lease: ObjectIdentifier(lease))
+            let inspecting = magnification.inspectsPixels && detailWork.request != nil
+            let inspectionWork = ScopedWork(request: inspecting ? detailWork.request : nil, lease: detailWork.lease)
+            let prepared = inspecting && inspection?.work == detailWork ? inspection?.request : nil
             let request = prepared ?? fitRequest
             let retained = capture.flatMap { capture in
                 rendered.flatMap { $0.belongs(to: capture) ? $0 : nil }
@@ -561,7 +573,7 @@ private struct PreviewPane: View {
             // The detail request reads the source dimensions before decoding its pixels.
             // A raster fitting entirely below the requested limit already gives us that size.
             let estimatedLongSide: Int? = {
-                if let sourceSize = prepared?.inspectedLongSide { return sourceSize }
+                if inspection?.work == detailWork, let sourceSize = inspection?.request.inspectedLongSide { return sourceSize }
                 guard let fitRequest, !fitRequest.isRAW, fitRequest.url == capture?.primary.url else { return nil }
                 let fitImage = if request == fitRequest { exact }
                     else if retained?.request == fitRequest { retained?.image }
@@ -595,6 +607,13 @@ private struct PreviewPane: View {
             } else {
                 nil
             }
+            let allowsPinch: (NSWindow?) -> Bool = { [weak workspace] window in
+                guard let workspace, let window, let tab = workspace.activeTab, tab.lease === lease else { return false }
+                return tab.focused != nil && !workspace.isQuitting && workspace.permitsReviewInteraction(in: window)
+            }
+            let readPinchSize: () async -> Int? = {
+                await readDimensionsForPinch(detailWork)
+            }
             #if FRAME_REVIEW_PROFILE_PREVIEW
             let profileIndex = capture.flatMap { workspace.activeTab?.position[$0.id] } ?? -1
             #endif
@@ -603,15 +622,17 @@ private struct PreviewPane: View {
                 #if FRAME_REVIEW_PROFILE_PREVIEW
                 NativePreview(
                     image: display?.image, magnification: $magnification, captureID: capture?.id,
-                    estimatedLongSide: estimatedLongSide, isProvisional: !fullRendition,
+                    sourceRevision: detailWork.request?.revision, estimatedLongSide: estimatedLongSide, isProvisional: !fullRendition,
                     prefersInitialFocus: acceptsKeys, title: title, viewerValue: viewerValue, viewerHelp: viewerHelp, link: panLink,
+                    allowsPinch: allowsPinch, readPinchSize: readPinchSize,
                     profileIndex: profileIndex, profileKey: request?.hashValue ?? 0
                 )
                 #else
                 NativePreview(
                     image: display?.image, magnification: $magnification, captureID: capture?.id,
-                    estimatedLongSide: estimatedLongSide, isProvisional: !fullRendition,
-                    prefersInitialFocus: acceptsKeys, title: title, viewerValue: viewerValue, viewerHelp: viewerHelp, link: panLink
+                    sourceRevision: detailWork.request?.revision, estimatedLongSide: estimatedLongSide, isProvisional: !fullRendition,
+                    prefersInitialFocus: acceptsKeys, title: title, viewerValue: viewerValue, viewerHelp: viewerHelp, link: panLink,
+                    allowsPinch: allowsPinch, readPinchSize: readPinchSize
                 )
                 #endif
                 if display == nil {
@@ -678,6 +699,26 @@ private struct PreviewPane: View {
         }
     }
 
+    private func readDimensionsForPinch(_ work: ScopedWork<ReviewImageRequest>) async -> Int? {
+        guard let request = work.request else { return nil }
+        defer { withExtendedLifetime(lease) {} }
+        let detail: ReviewImageRequest
+        if inspection?.work == work, let prepared = inspection?.request {
+            detail = prepared
+        } else {
+            detail = await request.inspectionRequest()
+        }
+        guard !Task.isCancelled, let tab = workspace.activeTab, tab.lease === lease,
+              (acceptsKeys ? tab.focused : tab.pinned) == capture else { return nil }
+        inspection = (work, detail)
+        if let longSide = detail.inspectedLongSide { return longSide }
+        // A missing header can still yield usable pixels through the ordinary bounded decoder.
+        let image = try? await workspace.media.image(for: detail, priority: acceptsKeys ? .preview : .visible)
+        guard !Task.isCancelled, let image, let tab = workspace.activeTab, tab.lease === lease,
+              (acceptsKeys ? tab.focused : tab.pinned) == capture else { return nil }
+        return max(image.pixelWidth, image.pixelHeight)
+    }
+
     private func viewerDescription(for display: ReviewImage?, isOriginal: Bool) -> String? {
         guard let capture else { return nil }
         guard let display else { return capture.filename }
@@ -716,6 +757,7 @@ private struct NativePreview: NSViewRepresentable {
     let image: CGImage?
     @Binding var magnification: PreviewMagnification
     let captureID: PhotoCapture.ID?
+    let sourceRevision: String?
     let estimatedLongSide: Int?
     let isProvisional: Bool
     let prefersInitialFocus: Bool
@@ -723,6 +765,8 @@ private struct NativePreview: NSViewRepresentable {
     let viewerValue: String?
     let viewerHelp: String?
     let link: PreviewPanLink
+    let allowsPinch: (NSWindow?) -> Bool
+    let readPinchSize: () async -> Int?
     #if FRAME_REVIEW_PROFILE_PREVIEW
     let profileIndex: Int
     let profileKey: Int
@@ -738,6 +782,8 @@ private struct NativePreview: NSViewRepresentable {
     func updateNSView(_ view: PreviewScroll, context: Context) {
         let zoom = $magnification
         view.onZoom = { zoom.wrappedValue = $0 }
+        view.allowsPinch = allowsPinch
+        view.readPinchSize = readPinchSize
         view.setAccessibilityLabel(title.map { "\($0) photo viewer" } ?? "Photo viewer")
         view.setAccessibilityValue(viewerValue)
         view.setAccessibilityHelp(viewerHelp)
@@ -746,7 +792,7 @@ private struct NativePreview: NSViewRepresentable {
         #endif
         view.display(
             image, magnification: magnification, isProvisional: isProvisional,
-            captureID: captureID, estimatedLongSide: estimatedLongSide
+            captureID: captureID, sourceRevision: sourceRevision, estimatedLongSide: estimatedLongSide
         )
         #if FRAME_REVIEW_PROFILE_PREVIEW
         if prefersInitialFocus, didChange {
@@ -787,6 +833,7 @@ final class PreviewPanLink {
     }
 
     func setLinked(_ linked: Bool) {
+        cancelPinches()
         self.linked = linked
         if linked, let candidate { reference?.place(candidate.anchor) }
     }
@@ -804,15 +851,28 @@ final class PreviewPanLink {
         moved(candidate)
     }
 
-    func moved(_ source: PreviewScroll, pinching: Bool = false) {
-        guard linked else { return }
-        let other: PreviewScroll?
-        if source === reference { other = candidate }
-        else if source === candidate { other = reference }
-        else { return }
-        if pinching { other?.showZoomWhileLoading() }
-        other?.place(source.anchor)
+    func cancelPinches() {
+        reference?.cancelPinch()
+        candidate?.cancelPinch()
     }
+
+    func hasOtherPhoto(for source: PreviewScroll) -> Bool {
+        peer(of: source)?.hasImage == true
+    }
+
+    func moved(_ source: PreviewScroll, zoom: PreviewMagnification? = nil) {
+        guard let peer = peer(of: source) else { return }
+        if let zoom { peer.presentPinch(zoom, at: source.anchor) }
+        else { peer.place(source.anchor) }
+    }
+
+    private func peer(of source: PreviewScroll) -> PreviewScroll? {
+        guard linked else { return nil }
+        if source === reference { return candidate }
+        if source === candidate { return reference }
+        return nil
+    }
+
 }
 
 @MainActor
@@ -842,6 +902,9 @@ final class PreviewScroll: NSScrollView {
     var prefersInitialFocus = false
     weak var link: PreviewPanLink?
     var onZoom: ((PreviewMagnification) -> Void)?
+    var allowsPinch: (NSWindow?) -> Bool = { _ in true }
+    var readPinchSize: (() async -> Int?)?
+    fileprivate var hasImage: Bool { currentImage != nil }
     private(set) var anchor = PreviewAnchor.center
     private var didFocus = false
     private var currentImage: CGImage?
@@ -851,9 +914,12 @@ final class PreviewScroll: NSScrollView {
     private var zoomMode: PreviewMagnification = .fit
     private var isProvisional = false
     private var captureID: PhotoCapture.ID?
+    private var sourceRevision: String?
     private var estimatedLongSide: Int?
     private var showsProvisionalZoom = false
     private var pinchTarget: PreviewMagnification?
+    private var pendingPinch: (scale: CGFloat, anchor: PreviewAnchor)?
+    private var pinchSizeTask: Task<Void, Never>?
     private var geometry: PreviewGeometry?
     private var drag: PreviewDrag?
     private var isPlacing = false
@@ -889,6 +955,7 @@ final class PreviewScroll: NSScrollView {
         super.viewDidMoveToWindow()
         guard let window else {
             drag = nil
+            cancelPendingPinch()
             pinchTarget = nil
             return
         }
@@ -910,6 +977,8 @@ final class PreviewScroll: NSScrollView {
     }
 
     func beginGesture(_ event: NSEvent) {
+        link?.cancelPinches()
+        cancelPinch()
         drag = nil
         window?.makeFirstResponder(self)
         guard let geometry, currentImage != nil else { return }
@@ -926,41 +995,76 @@ final class PreviewScroll: NSScrollView {
     }
 
     override func magnify(with event: NSEvent) {
-        if event.phase.contains(.began) { pinchTarget = nil }
-        if !event.phase.contains(.cancelled) {
-            pinch(by: event.magnification, at: canvas.convert(event.locationInWindow, from: nil))
+        guard allowsPinch(window) else {
+            cancelPinch()
+            return
         }
-        if !event.phase.intersection([.ended, .cancelled]).isEmpty { pinchTarget = nil }
+        if event.phase.contains(.cancelled) {
+            cancelPendingPinch()
+            return
+        }
+        pinch(by: event.magnification, at: canvas.convert(event.locationInWindow, from: nil))
     }
 
     func pinch(by amount: CGFloat, at point: CGPoint) {
-        guard let geometry, let currentImage, let onZoom else { return }
-        let fitted = PreviewGeometry(
-            viewport: geometry.viewport, pixels: imageSize(currentImage),
-            backingScale: backingScale, magnification: .fit
-        )
-        let fitLongSide = max(fitted.imageRect.width, fitted.imageRect.height)
-        // Until the header is available, run the gesture on the same normalized
-        // zoom range that the footer uses. The current rendition stays visible.
-        let actualLongSide: CGFloat = if zoomMode.inspectsPixels && !isProvisional {
-            CGFloat(max(currentImage.width, currentImage.height)) / backingScale
-        } else if let estimatedLongSide {
-            CGFloat(estimatedLongSide) / backingScale
-        } else {
-            fitLongSide * 3
+        guard amount.isFinite, amount != 0, let geometry, let fitLongSide else { return }
+        let pointAnchor = pointerAnchor(at: point, geometry: geometry)
+        let scale = (pendingPinch?.scale ?? 1) * max(0, 1 + amount)
+        if let actualLongSide {
+            cancelPendingPinch()
+            applyPinch(scale: scale, fitLongSide: fitLongSide, actualLongSide: actualLongSide, at: pointAnchor)
+        } else if let readPinchSize {
+            pendingPinch = (scale, pointAnchor)
+            guard pinchSizeTask == nil else { return }
+            pinchSizeTask = Task { [weak self] in
+                let measuredLongSide = await readPinchSize()
+                guard !Task.isCancelled, let self else { return }
+                pinchSizeTask = nil
+                let pending = pendingPinch
+                pendingPinch = nil
+                guard allowsPinch(window), let pending, let measuredLongSide, let fitLongSide = self.fitLongSide else { return }
+                estimatedLongSide = measuredLongSide
+                applyPinch(scale: pending.scale, fitLongSide: fitLongSide,
+                           actualLongSide: CGFloat(measuredLongSide) / backingScale, at: pending.anchor)
+            }
         }
-        let current = pinchTarget ?? zoomMode
-        let next = current.pinched(by: amount, fitLongSide: fitLongSide, actualLongSide: actualLongSide)
-        guard next != current else { return }
-        pinchTarget = next
-        anchor = next == .fit ? .center : pointerAnchor(at: point, geometry: geometry)
-        showZoomWhileLoading()
-        link?.moved(self, pinching: true)
+    }
+
+    fileprivate func cancelPinch() {
+        cancelPendingPinch()
+        if pinchTarget != nil {
+            pinchTarget = nil
+            updateGeometry()
+        }
+    }
+
+    private func cancelPendingPinch() {
+        pinchSizeTask?.cancel()
+        pinchSizeTask = nil
+        pendingPinch = nil
+    }
+
+    private func applyPinch(scale: CGFloat, fitLongSide: CGFloat, actualLongSide: CGFloat, at point: PreviewAnchor) {
+        guard let onZoom else { return }
+        let current = fitsWhileLoading ? .fit : displayedZoom
+        let next: PreviewMagnification
+        if abs(actualLongSide - fitLongSide) < 0.5, link?.hasOtherPhoto(for: self) == true {
+            // This pane has no zoom range. Its linked partner can still follow the gesture.
+            next = PreviewMagnification(progress: current.progress + scale - 1)
+        } else {
+            next = current.pinched(by: scale - 1, fitLongSide: fitLongSide, actualLongSide: actualLongSide)
+        }
+        guard next != displayedZoom else { return }
+        presentPinch(next, at: next == .fit ? .center : point)
+        link?.moved(self, zoom: next)
         onZoom(next)
     }
 
-    fileprivate func showZoomWhileLoading() {
-        showsProvisionalZoom = true
+    fileprivate func presentPinch(_ zoom: PreviewMagnification, at point: PreviewAnchor) {
+        pinchTarget = zoom
+        showsProvisionalZoom = zoom.inspectsPixels
+        anchor = point
+        updateGeometry()
     }
 
     private func pointerAnchor(at point: CGPoint, geometry: PreviewGeometry) -> PreviewAnchor {
@@ -989,22 +1093,26 @@ final class PreviewScroll: NSScrollView {
 
     func display(
         _ image: CGImage?, magnification: PreviewMagnification, isProvisional: Bool = false,
-        captureID: PhotoCapture.ID? = nil, estimatedLongSide: Int? = nil
+        captureID: PhotoCapture.ID? = nil, sourceRevision: String? = nil, estimatedLongSide: Int? = nil
     ) {
         let changed = currentImage !== image
-        let changedCapture = self.captureID != captureID
+        let changedCapture = self.captureID != captureID || self.sourceRevision != sourceRevision
+        let changedEstimate = estimatedLongSide.map { $0 != self.estimatedLongSide } ?? false
+        let acknowledgedPinch = pinchTarget == magnification
         guard changed || changedCapture || zoomMode != magnification || self.isProvisional != isProvisional
-                || self.estimatedLongSide != estimatedLongSide else { return }
+                || changedEstimate || acknowledgedPinch else { return }
         if changedCapture {
+            cancelPendingPinch()
             showsProvisionalZoom = false
             pinchTarget = nil
+            self.estimatedLongSide = nil
+        } else if acknowledgedPinch {
+            pinchTarget = nil
         }
-        if zoomMode != magnification, let pinchTarget, pinchTarget != magnification {
-            self.pinchTarget = nil
-        }
-        if magnification == .fit { showsProvisionalZoom = false }
+        if (pinchTarget ?? magnification) == .fit { showsProvisionalZoom = false }
         self.captureID = captureID
-        self.estimatedLongSide = estimatedLongSide
+        self.sourceRevision = sourceRevision
+        if let estimatedLongSide { self.estimatedLongSide = estimatedLongSide }
         currentImage = image
         zoomMode = magnification
         self.isProvisional = isProvisional
@@ -1054,8 +1162,28 @@ final class PreviewScroll: NSScrollView {
         link?.moved(self)
     }
 
+    private var displayedZoom: PreviewMagnification { pinchTarget ?? zoomMode }
+
+    private var usesDraftPixels: Bool { isProvisional || !zoomMode.inspectsPixels }
+
     private var fitsWhileLoading: Bool {
-        isProvisional && zoomMode.inspectsPixels && !(showsProvisionalZoom && estimatedLongSide != nil)
+        usesDraftPixels && displayedZoom.inspectsPixels && !(showsProvisionalZoom && estimatedLongSide != nil)
+    }
+
+    private var fitLongSide: CGFloat? {
+        guard let geometry, let currentImage else { return nil }
+        let fitted = PreviewGeometry(
+            viewport: geometry.viewport, pixels: imageSize(currentImage),
+            backingScale: backingScale, magnification: .fit
+        )
+        return max(fitted.imageRect.width, fitted.imageRect.height)
+    }
+
+    private var actualLongSide: CGFloat? {
+        if zoomMode.inspectsPixels, !isProvisional, let currentImage {
+            return CGFloat(max(currentImage.width, currentImage.height)) / backingScale
+        }
+        return estimatedLongSide.map { CGFloat($0) / backingScale }
     }
 
     private var backingScale: CGFloat { window?.backingScaleFactor ?? 1 }
@@ -1068,14 +1196,14 @@ final class PreviewScroll: NSScrollView {
         let viewport = contentView.bounds.size
         guard viewport.width > 0, viewport.height > 0 else { return }
         var pixels = currentImage.map(imageSize) ?? .zero
-        if isProvisional, showsProvisionalZoom, zoomMode.inspectsPixels, let estimatedLongSide,
+        if usesDraftPixels, showsProvisionalZoom, displayedZoom.inspectsPixels, let estimatedLongSide,
            pixels.width > 0, pixels.height > 0 {
             let scale = CGFloat(estimatedLongSide) / max(pixels.width, pixels.height)
             pixels = CGSize(width: pixels.width * scale, height: pixels.height * scale)
         }
         let updated = PreviewGeometry(
             viewport: viewport, pixels: pixels, backingScale: backingScale,
-            magnification: fitsWhileLoading ? .fit : zoomMode
+            magnification: fitsWhileLoading ? .fit : displayedZoom
         )
         guard updated != geometry else { return }
         isPlacing = true

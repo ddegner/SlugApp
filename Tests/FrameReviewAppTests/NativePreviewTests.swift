@@ -237,28 +237,110 @@ struct NativePreviewTests {
         #expect(candidate.anchor == anchor)
     }
 
-    @Test func pinchAccumulatesBeforeDisplayUpdatesAndKeepsTheDraftVisibleWhileReadingTheHeader() throws {
+    @Test(arguments: [6000, 200])
+    func pinchWaitsForTheOriginalSizeAndPreservesItsRelativeScale(sourceWidth: Int) async throws {
         let preview = makePreview()
         let draft = try makeImage(width: 200, height: 150)
         preview.display(draft, magnification: .fit)
         let photo = try #require(preview.documentView?.subviews.first)
         var reported: [PreviewMagnification] = []
+        var sizeReads = 0
         preview.onZoom = { reported.append($0) }
+        preview.readPinchSize = {
+            sizeReads += 1
+            return sourceWidth
+        }
 
+        let step: CGFloat = sourceWidth > 400 ? 0.25 : -0.1
+        let center = CGPoint(x: 200, y: 150)
+        preview.pinch(by: step, at: center)
+        preview.pinch(by: step, at: center)
+
+        #expect(reported.isEmpty)
+        #expect(photo.frame.width == 400)
+        #expect(photo.layer?.contents != nil)
+        for _ in 0..<200 where reported.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+
+        #expect(sizeReads == 1)
+        #expect(reported.count == 1)
+        #expect(abs(photo.frame.width - 400 * (1 + step) * (1 + step)) < 0.001)
+        #expect(photo.layer?.contents != nil)
+    }
+
+    @Test func intermediateDisplayDoesNotDiscardANewerPinchTarget() throws {
+        let preview = makePreview()
+        let draft = try makeImage(width: 200, height: 150)
+        preview.display(draft, magnification: .fit, estimatedLongSide: 1200)
+        let photo = try #require(preview.documentView?.subviews.first)
+        var reported: [PreviewMagnification] = []
+        preview.onZoom = { reported.append($0) }
         let center = CGPoint(x: 200, y: 150)
         preview.pinch(by: 0.25, at: center)
         preview.pinch(by: 0.2, at: center)
+        let first = try #require(reported.first)
 
-        #expect(reported == [.towardPixels(0.125), .towardPixels(0.25)])
-        let zoom = try #require(reported.last)
-        preview.display(draft, magnification: zoom, isProvisional: true)
-        #expect(photo.frame.width == 400)
-        #expect(photo.layer?.contents != nil)
-
-        preview.display(draft, magnification: zoom, isProvisional: true, estimatedLongSide: 1200)
+        preview.display(draft, magnification: first, isProvisional: true, estimatedLongSide: 1200)
         #expect(photo.frame.width == 600)
-        #expect(preview.contentView.bounds.origin == CGPoint(x: 100, y: 75))
-        #expect(photo.layer?.contents != nil)
+        preview.pinch(by: 0.1, at: CGPoint(x: 300, y: 225))
+
+        #expect(reported.count == 3)
+        #expect(abs((reported.last?.progress ?? 0) - 0.325) < 0.0001)
+        #expect(abs(photo.frame.width - 660) < 0.001)
+    }
+
+    @Test func anExplicitZoomOrRevisedSourceCancelsAQueuedPinch() async throws {
+        let preview = makePreview()
+        let link = PreviewPanLink()
+        link.attach(preview, isReference: false)
+        let draft = try makeImage(width: 200, height: 150)
+        preview.display(draft, magnification: .fit, captureID: "photo", sourceRevision: "old")
+        var reported: [PreviewMagnification] = []
+        preview.onZoom = { reported.append($0) }
+        preview.readPinchSize = { 6000 }
+        let point = CGPoint(x: 200, y: 150)
+
+        preview.pinch(by: 0.25, at: point)
+        link.cancelPinches()
+        preview.pinch(by: 0.25, at: point)
+        preview.display(draft, magnification: .fit, captureID: "photo", sourceRevision: "new")
+        try await Task.sleep(for: .milliseconds(10))
+
+        #expect(reported.isEmpty)
+        #expect(preview.documentView?.subviews.first?.frame.width == 400)
+    }
+
+    @Test func pinchingInFromAProvisionalFitCancelsTheHiddenZoom() throws {
+        let preview = makePreview()
+        let draft = try makeImage(width: 200, height: 150)
+        preview.display(draft, magnification: .pixels, isProvisional: true, estimatedLongSide: 4000)
+        let photo = try #require(preview.documentView?.subviews.first)
+        var reported: [PreviewMagnification] = []
+        preview.onZoom = { reported.append($0) }
+        #expect(photo.frame.width == 400)
+
+        preview.pinch(by: -0.05, at: CGPoint(x: 200, y: 150))
+
+        #expect(reported == [.fit])
+        #expect(photo.frame.width == 400)
+    }
+
+    @Test func pinchOnASameSizeReferenceCanZoomItsLinkedCandidate() throws {
+        let reference = makePreview()
+        let candidate = makePreview()
+        let link = PreviewPanLink()
+        link.attach(reference, isReference: true)
+        link.attach(candidate, isReference: false)
+        let small = try makeImage(width: 400, height: 300)
+        let large = try makeImage(width: 1600, height: 1200)
+        reference.display(small, magnification: .fit, estimatedLongSide: small.width)
+        candidate.display(large, magnification: .fit, estimatedLongSide: large.width)
+        var reported: [PreviewMagnification] = []
+        reference.onZoom = { reported.append($0) }
+        defer { withExtendedLifetime(link) {} }
+
+        reference.pinch(by: 0.25, at: CGPoint(x: 200, y: 150))
+
+        #expect(reported == [.towardPixels(0.25)])
     }
 
     @Test func canvasRoutesNativeMagnificationPhasesToItsViewer() throws {
@@ -269,6 +351,10 @@ struct NativePreviewTests {
         let location = canvas.convert(CGPoint(x: 200, y: 150), to: nil)
         var changes: [PreviewMagnification] = []
         preview.onZoom = { changes.append($0) }
+        preview.allowsPinch = { _ in false }
+        canvas.magnify(with: TestPinchEvent(phase: .began, amount: 0.5, location: location))
+        #expect(changes.isEmpty)
+        preview.allowsPinch = { _ in true }
 
         canvas.magnify(with: TestPinchEvent(phase: .began, amount: 0, location: location))
         canvas.magnify(with: TestPinchEvent(phase: .changed, amount: 0.25, location: location))
