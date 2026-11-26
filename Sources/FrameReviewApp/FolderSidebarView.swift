@@ -40,6 +40,9 @@ struct FolderSidebarView: View {
                 }
             }
             .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .controlSize(.small)
+            .environment(\.defaultMinListRowHeight, 23)
             .onKeyPress(.return, phases: .down) { _ in
                 guard let selection else { return .ignored }
                 return activate(selection)
@@ -50,8 +53,8 @@ struct FolderSidebarView: View {
             sidebarButton("Transfer History", icon: "tray.full", action: workspace.showHistory)
                 .help("Transfer History (⌘J)")
         }
-        .frame(width: 206)
-        .background(.regularMaterial)
+        .frame(width: 194)
+        .background(.background)
         .disabled(workspace.hasReviewModal || workspace.isQuitting)
         .onChange(of: workspace.activeID, initial: true) { _, _ in synchronizeSelection(savedRows: savedRows) }
         .onChange(of: savedRows) { _, _ in
@@ -122,8 +125,8 @@ struct FolderSidebarView: View {
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5)
     }
 
     private func openRow(_ tab: ReviewTab, names: FolderNames, favoritePaths: Set<String>) -> some View {
@@ -216,29 +219,23 @@ private struct FolderSidebarRow<Actions: View>: View {
                 folderLabel
             }
             actions()
+                .imageScale(.small)
                 .buttonStyle(.borderless)
                 .controlSize(.small)
         }
-        .padding(.vertical, 2)
+        .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 7))
+        .listRowBackground(Color.clear)
     }
 
     private var folderLabel: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: name.leaf).lineLimit(1).truncationMode(.middle)
-                if let parent = name.parent {
-                    Text(verbatim: parent).font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
-                }
-            }
-        } icon: {
-            Image(systemName: problem == nil ? "folder" : "externaldrive.badge.exclamationmark")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: name.parent.map { "\(name.leaf), \($0)" } ?? name.leaf))
-        .accessibilityValue(Text(verbatim: problem.map { "\(path), \($0)" } ?? path))
-        .help(problem.map { "\(path)\n\($0)" } ?? path)
+        Text(verbatim: name.location)
+            .font(.callout)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel(Text(verbatim: name.location))
+            .accessibilityValue(Text(verbatim: problem.map { "\(path), \($0)" } ?? path))
+            .help(problem.map { "\(path)\n\($0)" } ?? path)
     }
 }
 
@@ -246,6 +243,8 @@ private struct FolderNames {
     struct Name {
         let leaf: String
         var parent: String?
+
+        var location: String { parent.map { NSString.path(withComponents: [$0, leaf]) } ?? leaf }
     }
 
     private let names: [String: Name]
@@ -258,8 +257,8 @@ private struct FolderNames {
             for path in group {
                 let parts = components[path, default: []]
                 var name = Name(leaf: parts.last ?? path)
-                if group.count > 1, parts.count > 1 {
-                    let parents = parts.dropLast()
+                let parents = parts.dropLast()
+                if parents.count > 1 {
                     let depth = (1...parents.count).first { depth in
                         let suffix = parents.suffix(depth)
                         return group.allSatisfy { other in
