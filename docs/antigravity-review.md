@@ -2,6 +2,21 @@
 
 Use **Orchestrator** with **Gemini 4 Neon Extra High** as the planner for ongoing Frame Review reviews.
 
+## Alpha 1 workflow rollout
+
+Antigravity completed **Frame Review Alpha Code Review** with Orchestrator and Gemini 4 Neon Extra High. It reviewed `v0.1.0-alpha.1` (`789769d`) and the post-alpha workflow plan. These are the decisions for the rollout.
+
+| Finding | Rollout decision |
+| --- | --- |
+| A canceled preflight could clear a newer request's progress. Copy options could also retry an offline bookmark on each edit. | Give one request ownership of progress and results. Reconnect on a destination change or an explicit action. Report grouped Copy Photos conflicts and require a fresh reviewed plan after choosing how to resolve them. |
+| Launch recovery, incremental checks, and History traverse completed journal jobs on paths that need only a subset. | Profile each path with a populated old journal. Preserve reservations for unfinished jobs and use indexed queries for summaries and destination receipts. Check the required destination leases before resume. |
+| A before-and-after metadata review could become stale before Apply. A blanket retry could repeat a successful append. | Freeze expected versions and scope for reviewed changes. Surface conflicts and revalidate failed targets individually on retry. Give saving the default a dedicated action. |
+| Embedding into one member of a pair changes the sibling revision the next write sees. Embedded writes also drive scans. | Verify and track both members at capture scope, compare verified revisions as the job proceeds, and coalesce refresh. Test interruption and quit with verified work intact. |
+| A folder-wide rescan follows self-authored XMP changes. File event delivery can also merge or lose individual paths. | Carry paths and flags, union pending changes during active work, and keep full reconciliation when event evidence is uncertain. Compare synthetic and real removable-media tests. |
+| Mixed-aspect layout, mark loading, and recursive card scans may compete with the visible frame. | Time the visible result in the signed app with representative orientations, paired files, and a busy source or destination. Tune scheduling when measurement shows contention. |
+
+The first two preflight issues were checked in the alpha source and addressed on the workflow branch. Regression coverage forces a canceled request to finish during a replacement request, and exercises edit and explicit retry with an offline remembered destination. Further rows guide the corresponding milestones.
+
 ## Neon Orchestrator
 
 Orchestrator Gemini 4 Neon Extra High completed **Frame Review Complexity Review** in the local PhotoMechanicSwiftUI project. It reviewed the preview, grid, media cache, and metadata paths. Its two recommendations focused on the interface.

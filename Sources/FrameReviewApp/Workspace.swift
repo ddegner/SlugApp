@@ -95,9 +95,11 @@ final class Workspace {
         didSet {
             if oldValue !== dialog {
                 oldValue?.cancelIngestScans()
-                oldValue?.previewTask?.cancel()
+                oldValue?.cancelPreview()
+                transferWindow = nil
+                if let window = dialog?.purpose.window { presentTransferWindow?(window) }
             }
-            if dialog != nil, keyReviewWindow == .preview { showGrid() }
+            if dialog?.purpose == .rename, keyReviewWindow == .preview { showGrid() }
             if dialog == nil { startQueuedAutoIngest() }
         }
     }
@@ -146,9 +148,11 @@ final class Workspace {
     @ObservationIgnored var recoveredDraftIDs: Set<String> = []
     var requestedRatings: [String: RatingRequest] = [:]
     @ObservationIgnored var presentReviewWindow: ((ReviewWindow) -> Void)?
+    @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
     @ObservationIgnored weak var contactSheetWindow: NSWindow?
     @ObservationIgnored weak var previewWindow: NSWindow?
+    @ObservationIgnored private weak var transferWindow: NSWindow?
     @ObservationIgnored private var reviewNotifications: Set<AnyCancellable> = []
 
     var keyReviewWindow: ReviewWindow {
@@ -172,6 +176,27 @@ final class Workspace {
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
         !hasReviewModal && window.attachedSheet == nil && window.sheetParent == nil && NSApp?.modalWindow == nil
+    }
+
+    func registerTransferWindow(_ window: NSWindow, for draft: TransferDraft) {
+        guard dialog === draft, draft.purpose.window != nil else { return }
+        transferWindow = window
+    }
+
+    func transferWindow(for draft: TransferDraft) -> NSWindow? {
+        dialog === draft ? transferWindow : nil
+    }
+
+    func cancelTransferDraft(_ draft: TransferDraft, closeNativeWindow: Bool = true) {
+        guard !draft.committing else { return }
+        finishTransferDraft(draft, closeNativeWindow: closeNativeWindow)
+    }
+
+    func finishTransferDraft(_ draft: TransferDraft, closeNativeWindow: Bool = true) {
+        guard dialog === draft else { return }
+        let window = closeNativeWindow ? transferWindow(for: draft) : nil
+        dialog = nil
+        window?.close()
     }
     @ObservationIgnored var writeTask: Task<Void, Never>?
     @ObservationIgnored private var workspaceWriteRevision = 0
@@ -462,16 +487,17 @@ final class Workspace {
 
     func pickFolder(
         _ title: String, prompt: String = "Choose Folder", profile: FolderOpenProfile? = nil,
+        presentingWindow: NSWindow? = nil,
         onChoice: @escaping @MainActor (URL) -> Void
     ) {
-        pickFolders(title, prompt: prompt, profile: profile) { urls in
+        pickFolders(title, prompt: prompt, profile: profile, presentingWindow: presentingWindow) { urls in
             if let first = urls.first { onChoice(first) }
         }
     }
 
     func pickFolders(
         _ title: String, prompt: String, startingAt: URL? = nil, multiple: Bool = false,
-        profile: FolderOpenProfile? = nil, onCancel: (() -> Void)? = nil,
+        profile: FolderOpenProfile? = nil, presentingWindow: NSWindow? = nil, onCancel: (@MainActor () -> Void)? = nil,
         onChoice: @escaping @MainActor ([URL]) -> Void
     ) {
         guard lastPicker == nil else { onCancel?(); return }
@@ -484,7 +510,7 @@ final class Workspace {
         picker.allowsMultipleSelection = multiple
         picker.canCreateDirectories = true
         lastPicker = picker
-        picker.begin { [weak self, weak picker] response in
+        let finish: @Sendable (NSApplication.ModalResponse) -> Void = { [weak self, weak picker] response in
             MainActor.assumeIsolated {
                 if response == .OK { profile?.record(.pickerAccepted) }
                 let urls = picker?.urls ?? []
@@ -493,6 +519,8 @@ final class Workspace {
                 else { onCancel?() }
             }
         }
+        if let presentingWindow { picker.beginSheetModal(for: presentingWindow, completionHandler: finish) }
+        else { picker.begin(completionHandler: finish) }
     }
 
     func openFolder() {

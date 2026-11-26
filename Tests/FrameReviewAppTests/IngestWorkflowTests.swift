@@ -7,6 +7,44 @@ import Testing
 
 @MainActor
 struct IngestWorkflowTests {
+    @Test func defaultIngestFolderSurvivesAOneOffDestinationAndRelaunch() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let alternate = try fixture.folder("One Off")
+        _ = try fixture.write("Frame.JPG", under: card, contents: "photo")
+        let (workspace, _) = try await fixture.open()
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        let defaultLease = workspace.access.authorize(fixture.destination)
+        draft.primary = defaultLease
+        workspace.setDefaultIngestDestination(from: draft)
+        #expect(workspace.defaultIngestDestinationPath == defaultLease.url.path)
+
+        let alternateLease = workspace.access.authorize(alternate)
+        draft.primary = alternateLease
+        draft.ingestOptions.primaryPath = alternateLease.url.path
+        draft.ingestOptions.completion = .closed
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        await (try #require(workspace.previewTransfer(draft))).value
+        await (try #require(workspace.commitTransfer(draft))).value
+        await workspace.transferTask?.value
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+        #expect(workspace.saved.ingestOptions?.primaryPath == alternateLease.url.path)
+        #expect(workspace.manualIngestDefaults.primaryPath == defaultLease.url.path)
+        #expect(FileManager.default.fileExists(atPath: alternate.appending(path: "Frame.JPG").path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.destination.appending(path: "Frame.JPG").path))
+
+        let (reopened, _) = try await fixture.open()
+        reopened.beginIngest()
+        #expect(reopened.dialog?.primary?.url.path == defaultLease.url.path)
+        #expect(reopened.manualIngestDefaults.completion == .closed)
+        reopened.clearDefaultIngestDestination()
+        #expect(reopened.manualIngestDefaults.primaryPath == alternateLease.url.path)
+        if let flush = reopened.flushPendingSaves() { #expect(await flush.value) }
+    }
+
     @Test func coalescedProgressKeepsAllReleasesAndTheFirstVerifiedFolder() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

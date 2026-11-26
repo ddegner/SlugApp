@@ -98,6 +98,7 @@ struct SavedWorkspace: Codable {
     var copyPhotoOptions: CopyPhotoOptions?
     var copyPhotoPresets: [CopyPhotoPreset]?
     var ingestOptions: IngestOptions?
+    var defaultIngestDestinationPath: String?
     var ingestPresets: [IngestPreset]?
     var autoIngestRules: [AutoIngestRule]?
     var externalEditorPath: String?

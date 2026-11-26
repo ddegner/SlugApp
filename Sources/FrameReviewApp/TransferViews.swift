@@ -34,14 +34,49 @@ struct TransferCaptionTemplatePicker: View {
     }
 }
 
+struct TransferOptionSection<Content: View>: View {
+    let title: String
+    let summary: String
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: String, summary: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.summary = summary
+        self.content = content
+    }
+
+    var body: some View {
+        DisclosureGroup {
+            content()
+        } label: {
+            LabeledContent(title) {
+                Text(summary).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+}
+
+struct TransferOutputExample: View {
+    let path: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Example output").font(.callout.weight(.medium))
+            Text(path).font(.caption.monospaced()).foregroundStyle(.secondary)
+                .lineLimit(2).truncationMode(.middle).help(path)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct TransferSheet: View {
     let workspace: Workspace
     @Bindable var draft: TransferDraft
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            Text(draft.purpose.rawValue).font(.title2.bold())
+            if draft.purpose == .rename { Text(draft.purpose.rawValue).font(.title2.bold()) }
             if let preview = draft.ingestPreview {
                 ingestSummary(preview)
             } else if let preview = draft.copyPreview {
@@ -57,7 +92,7 @@ struct TransferSheet: View {
             }
             Divider()
             HStack {
-                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Cancel", role: .cancel) { workspace.cancelTransferDraft(draft) }
                     .keyboardShortcut(.cancelAction)
                     .disabled(draft.committing)
                 Spacer()
@@ -66,12 +101,18 @@ struct TransferSheet: View {
                     Button("Edit Options") { draft.invalidatePlan() }.disabled(draft.committing)
                     Button(commitTitle) { workspace.commitTransfer(draft) }
                         .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                         .disabled(draft.committing || draft.copyPreview?.items.isEmpty == true
+                            || draft.copyPreview?.nameConflicts.isEmpty == false
                             || draft.ingestPreview?.items.isEmpty == true)
+                } else if draft.preparing {
+                    ProgressView("Checking files and destinations…")
+                        .controlSize(.small)
+                    Button("Stop Checking", action: draft.cancelPreview)
                 } else {
-                    if draft.preparing { ProgressView().controlSize(.small) }
                     Button("Review Plan") { workspace.previewTransfer(draft) }
                         .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                         .disabled(!draft.qualifies)
                 }
             }
@@ -99,8 +140,12 @@ struct TransferSheet: View {
                     sources: draft.ingestSources.map(\.row),
                     mounted: draft.ingestMountedVolumes,
                     selectionCount: workspace.canHandoff ? workspace.currentSelection.count : 0,
-                    primaryPath: draft.primary?.url.path ?? draft.ingestOptions.primaryPath.map { "\($0) (reconnect)" },
-                    backupPath: draft.backup?.url.path ?? draft.ingestOptions.backupPath.map { "\($0) (reconnect or remove)" },
+                    primaryPath: draft.primary?.url.path,
+                    backupPath: draft.backup?.url.path,
+                    provisionalExample: ingestExample,
+                    defaultPrimaryPath: workspace.defaultIngestDestinationPath,
+                    saveDefaultPrimary: { workspace.setDefaultIngestDestination(from: draft) },
+                    clearDefaultPrimary: workspace.clearDefaultIngestDestination,
                     templateAvailable: workspace.saved.template.hasContent,
                     captionTemplates: workspace.saved.namedCaptionTemplates,
                     presets: workspace.saved.ingestPresets ?? [],
@@ -121,11 +166,9 @@ struct TransferSheet: View {
                     .foregroundStyle(.secondary)
             }
             if draft.purpose == .copyPhotos {
-                let count = draft.copyCaptures.count
-                Text("\(count) selected \(count == 1 ? "capture" : "captures") in view")
-                    .foregroundStyle(.secondary)
                 CopyPhotoOptionsView(
                     options: Binding(get: { draft.copyOptions }, set: { workspace.setCopyPhotoOptions($0, for: draft) }),
+                    captureCount: draft.copyCaptures.count, provisionalExample: copyExample,
                     sourcePath: draft.source?.url.path, chosenPath: draft.primary?.url.path,
                     needsDestinationReconnect: draft.copyNeedsDestinationReconnect,
                     templateAvailable: workspace.saved.template.hasContent,
@@ -153,6 +196,48 @@ struct TransferSheet: View {
         .disabled(draft.preparing)
     }
 
+    private var ingestExample: String? {
+        guard let primary = draft.primary?.url, let source = draft.ingestSources.first,
+              let capture = source.captures.first else { return nil }
+        let options = draft.ingestOptions
+        // Use only the source information already in memory. Review Plan resolves the full scope.
+        guard options.lockFilter == .all, options.layout != .preserveHierarchy,
+              let image = options.fileFilter.files(in: capture).first(where: { $0.kind.isImage }) else { return nil }
+        let date = Date()
+        do {
+            var folder = primary
+            if let job = try options.jobFolder(on: date) { folder.append(component: job, directoryHint: .isDirectory) }
+            if options.separateSources || options.layout == .sourceFolder {
+                let name = source.lease.url.lastPathComponent
+                folder.append(component: name.isEmpty || name == "/" ? "Source" : name, directoryHint: .isDirectory)
+            }
+            let stem = try options.outputStem(original: capture.storageStem, on: date, offset: 0)
+            return outputExample(folder: folder, image: image.url, stem: stem)
+        } catch { return nil }
+    }
+
+    private var copyExample: String? {
+        guard let root = draft.copyDestinationRoot?.url, let capture = draft.copyCaptures.first else { return nil }
+        let options = draft.copyOptions
+        let date = Date()
+        do {
+            let folder = try options.destinationSubfolder(on: date).map {
+                root.appending(component: $0, directoryHint: .isDirectory)
+            } ?? root
+            let raster = capture.raster
+            let useJPEG = options.components == .jpegOnly && capture.isPair
+                && ["jpg", "jpeg"].contains(raster?.url.pathExtension.lowercased() ?? "")
+            let image = useJPEG ? raster?.url ?? capture.primary.url : capture.primary.url
+            let stem = try options.outputStem(original: capture.storageStem, on: date, offset: 0)
+            return outputExample(folder: folder, image: image, stem: stem)
+        } catch { return nil }
+    }
+
+    private func outputExample(folder: URL, image: URL, stem: String?) -> String {
+        guard let stem else { return folder.appending(component: image.lastPathComponent).path }
+        return folder.appending(component: stem).appendingPathExtension(image.pathExtension).path
+    }
+
     private func ingestSummary(_ preview: IngestPreview) -> some View {
         let sizes = Dictionary(grouping: preview.items, by: \.role).mapValues { items in
             (files: items.count, bytes: items.reduce(Int64(0)) { $0 + $1.bytes })
@@ -172,17 +257,15 @@ struct TransferSheet: View {
             }
             if !preview.items.isEmpty {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(preview.items) { item in
-                            HStack(spacing: 8) {
-                                Text(item.destination.lastPathComponent).font(.callout.weight(.medium))
-                                Spacer(minLength: 5)
-                                Text(item.role == .primary ? "Primary" : "Backup")
-                                    .font(.caption).foregroundStyle(.secondary)
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(preview.captureRanges, id: \.lowerBound) { range in
+                            DisclosureGroup {
+                                ForEach(preview.items[range]) { item in
+                                    plannedFile(item.source, to: item.destination, role: item.role)
+                                }
+                            } label: {
+                                captureHeading(preview.items[range.lowerBound].source, actions: range.count)
                             }
-                            Text(item.destination.deletingLastPathComponent().path)
-                                .font(.caption).foregroundStyle(.secondary)
-                                .lineLimit(1).truncationMode(.middle)
                             Divider()
                         }
                     }
@@ -205,14 +288,18 @@ struct TransferSheet: View {
 
     private func copySummary(_ preview: PhotoCopyPreview) -> some View {
         let skipped = preview.skippedGroups.count
-        let count = draft.copyCaptures.count - skipped
+        let count = preview.captureRanges.count
         let names = preview.skippedGroups.prefix(5).map { draft.copyCaptures[$0].filename }
         return VStack(alignment: .leading, spacing: 8) {
             Text(preview.destination.path)
                 .lineLimit(2).truncationMode(.middle)
                 .help(preview.destination.path)
-            Text("\(preview.items.count) files · \(count) \(count == 1 ? "capture" : "captures")")
-                .foregroundStyle(.secondary)
+            if preview.nameConflicts.isEmpty {
+                Text("\(preview.items.count) files · \(count) \(count == 1 ? "capture" : "captures")")
+                    .foregroundStyle(.secondary)
+            } else {
+                copyConflicts(preview.nameConflicts, readyCount: count)
+            }
             if skipped > 0 {
                 Text("\(skipped) \(skipped == 1 ? "capture has" : "captures have") a name conflict and will be skipped.")
                     .foregroundStyle(.orange)
@@ -225,23 +312,92 @@ struct TransferSheet: View {
             }
             if !preview.items.isEmpty {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(preview.items) { item in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.destination.lastPathComponent).font(.callout.weight(.medium))
-                                Text(item.source.lastPathComponent)
-                                    .font(.caption).foregroundStyle(.secondary)
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(preview.captureRanges, id: \.lowerBound) { range in
+                            DisclosureGroup {
+                                ForEach(preview.items[range]) { item in
+                                    plannedFile(item.source, to: item.destination)
+                                }
+                            } label: {
+                                captureHeading(preview.items[range.lowerBound].source, actions: range.count)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
                             Divider()
                         }
                     }
+                    .padding(8)
                 }
                 .frame(height: min(300, CGFloat(preview.items.count * 44)))
                 .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
             }
         }
+    }
+
+    private func copyConflicts(_ conflicts: [PhotoCopyNameConflict], readyCount: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                let count = conflicts.count
+                Label("\(count) \(count == 1 ? "capture needs" : "captures need") attention", systemImage: "exclamationmark.triangle")
+                    .font(.callout.weight(.medium)).foregroundStyle(.orange)
+                Text("\(readyCount) ready").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Menu("Resolve Conflicts") {
+                    Button("Choose Unique Names") { reviewCopyConflicts(using: .unique) }
+                    Button("Skip Conflicting Captures") { reviewCopyConflicts(using: .skip) }
+                }
+                .fixedSize()
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(conflicts) { conflict in
+                        DisclosureGroup {
+                            ForEach(conflict.proposedDestinations, id: \.self) { destination in
+                                Text(destination.lastPathComponent).font(.caption)
+                                    .foregroundStyle(.secondary).help(destination.path)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(draft.copyCaptures[conflict.group].filename).font(.callout.weight(.medium))
+                                Text(conflict.reason.localizedDescription).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Divider()
+                    }
+                }
+                .padding(8)
+            }
+            .frame(height: min(180, CGFloat(conflicts.count * 66 + 12)))
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func reviewCopyConflicts(using policy: CopyPhotoCollision) {
+        var options = draft.copyOptions
+        options.collision = policy
+        workspace.setCopyPhotoOptions(options, for: draft)
+        workspace.previewTransfer(draft)
+    }
+
+    private func captureHeading(_ source: URL, actions: Int) -> some View {
+        LabeledContent(source.deletingPathExtension().lastPathComponent) {
+            Text("\(actions) \(actions == 1 ? "file action" : "file actions")")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func plannedFile(_ source: URL, to destination: URL, role: FileJobRole? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(source.lastPathComponent + " → " + destination.lastPathComponent).font(.callout)
+                if let role {
+                    Spacer()
+                    Text(role.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text(destination.deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).help(destination.path)
+        }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func planSummary(_ plan: FileJob) -> some View {

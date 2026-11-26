@@ -8,19 +8,23 @@ extension Workspace {
         let draft = TransferDraft(purpose: .copyPhotos, prefix: "")
         draft.source = tab.lease
         draft.copyCaptures = currentSelection
-        setCopyPhotoOptions(saved.copyPhotoOptions ?? CopyPhotoOptions(), for: draft)
-        if contactSheetWindow?.isVisible != true { showGrid() }
+        let initial = tab.canWrite
+            ? CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Edit")
+            : CopyPhotoOptions()
+        setCopyPhotoOptions(saved.copyPhotoOptions ?? initial, for: draft)
         dialog = draft
     }
 
-    func setCopyPhotoOptions(_ options: CopyPhotoOptions, for draft: TransferDraft) {
-        let previous = draft.copyOptions.destination
+    func setCopyPhotoOptions(_ options: CopyPhotoOptions, for draft: TransferDraft, retryDestination: Bool = false) {
+        let previous = draft.copyOptions
         draft.copyOptions = options
         if options.destination == .chosenFolder {
-            if draft.primary?.url.path != options.chosenFolderPath {
+            let destinationChanged = previous.destination != .chosenFolder
+                || previous.chosenFolderPath != options.chosenFolderPath
+            if destinationChanged || (retryDestination && draft.primary == nil) {
                 draft.primary = options.chosenFolderPath.flatMap { try? access.restoredDestination(at: $0) }
             }
-        } else if previous != options.destination {
+        } else if previous.destination != options.destination {
             draft.primary = nil
         }
         draft.invalidatePlan()
@@ -34,7 +38,8 @@ extension Workspace {
             URL(filePath: $0, directoryHint: .isDirectory)
         } : nil)
         pickFolders(reconnect ? "Reconnect the Copy Photos destination" : "Choose the Copy Photos destination",
-                    prompt: reconnect ? "Reconnect" : "Choose Folder", startingAt: startingFolder) { [weak self, weak draft] urls in
+                    prompt: reconnect ? "Reconnect" : "Choose Folder", startingAt: startingFolder,
+                    presentingWindow: transferWindow(for: draft)) { [weak self, weak draft] urls in
             guard let self, let draft, dialog === draft, draft.copyOptions.destination == mode,
                   let url = urls.first else { return }
             let lease = access.authorize(url)
@@ -60,7 +65,7 @@ extension Workspace {
 
     func loadCopyPhotoPreset(_ preset: CopyPhotoPreset, in draft: TransferDraft) {
         if preset.options.destination == .chooseEachTime { draft.primary = nil }
-        setCopyPhotoOptions(preset.options, for: draft)
+        setCopyPhotoOptions(preset.options, for: draft, retryDestination: true)
     }
 
     func deleteCopyPhotoPreset(_ preset: CopyPhotoPreset) {
@@ -69,7 +74,7 @@ extension Workspace {
     }
 
     func previewCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
-        guard let root = draft.copyDestinationRoot, let source = draft.source else { return nil }
+        guard dialog === draft, let root = draft.copyDestinationRoot, let source = draft.source else { return nil }
         let options = draft.copyOptions
         let captures = draft.copyCaptures
         let date = Date()
@@ -89,43 +94,34 @@ extension Workspace {
         }
         let templateName = patch.map { _ in saved.captionTemplateName(id: options.captionTemplateID) }
         let policy: PhotoCopyCollisionPolicy = switch options.collision {
-        case .review: .fail
+        case .review: .review
         case .skip: .skip
         case .unique: .unique
         }
-        draft.preparing = true
-        draft.error = nil
-        return Task {
-            defer {
-                withExtendedLifetime([source, root]) {}
-                draft.preparing = false
+        return draft.preparePreview { request in
+            defer { withExtendedLifetime([source, root]) {} }
+            let subfolder = try options.destinationSubfolder(on: date)
+            let worker = Task.detached(priority: .utility) {
+                try Self.copyPhotoGroups(captures, options: options, patch: patch, date: date)
             }
-            do {
-                let subfolder = try options.destinationSubfolder(on: date)
-                let worker = Task.detached(priority: .utility) {
-                    try Self.copyPhotoGroups(captures, options: options, patch: patch, date: date)
-                }
-                let groups = try await withTaskCancellationHandler {
-                    try await worker.value
-                } onCancel: {
-                    worker.cancel()
-                }
-                try Task.checkCancellation()
-                let preview = try await operations.previewPhotoCopy(
-                    groups: groups, destination: root.url, subfolder: subfolder, conflicts: policy
-                )
-                guard !Task.isCancelled, dialog === draft, draft.copyOptions == options,
-                      draft.copyDestinationRoot === root else { return }
-                draft.copyPreview = preview
-                draft.previewCaptionTemplateName = templateName
-            } catch {
-                if !Task.isCancelled, dialog === draft { draft.error = error.localizedDescription }
+            let groups = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
             }
+            try Task.checkCancellation()
+            let preview = try await operations.previewPhotoCopy(
+                groups: groups, destination: root.url, subfolder: subfolder, conflicts: policy
+            )
+            guard draft.isCurrentPreview(request), self.dialog === draft, draft.copyOptions == options,
+                  draft.copyDestinationRoot === root else { return }
+            draft.copyPreview = preview
+            draft.previewCaptionTemplateName = templateName
         }
     }
 
     func commitCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
-        guard dialog === draft, let preview = draft.copyPreview,
+        guard dialog === draft, let preview = draft.copyPreview, preview.nameConflicts.isEmpty,
               !preview.items.isEmpty, let root = draft.copyDestinationRoot else { return nil }
         if let block = copyPlanBlock(for: preview) {
             draft.error = block

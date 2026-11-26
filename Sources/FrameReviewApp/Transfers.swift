@@ -9,6 +9,19 @@ enum TransferPurpose: String {
     case ingest = "Ingest"
     case rename = "Rename"
     case copyPhotos = "Copy Photos"
+
+    var window: TransferWindow? {
+        switch self {
+        case .ingest: .ingest
+        case .copyPhotos: .copyPhotos
+        case .rename: nil
+        }
+    }
+}
+
+enum TransferWindow: String {
+    case ingest
+    case copyPhotos = "copy-photos"
 }
 
 struct TransferReservation: Sendable {
@@ -99,7 +112,6 @@ final class TransferDraft: Identifiable {
     var prefix: String
     var start = 1
     var padding = 4
-    var preparing = false
     var plan: FileJob?
     var error: String?
     var copyOptions = CopyPhotoOptions()
@@ -112,7 +124,10 @@ final class TransferDraft: Identifiable {
     var ingestMountedVolumes: [IngestMountedVolume] = []
     var ingestPreview: IngestPreview?
     @ObservationIgnored var ingestScans: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored var previewTask: Task<Void, Never>?
+    private var previewRequest: UUID?
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
+
+    var preparing: Bool { previewRequest != nil }
 
     var copyDestinationRoot: FolderLease? {
         copyOptions.destination.usesFolderPicker ? primary : source
@@ -123,17 +138,18 @@ final class TransferDraft: Identifiable {
     }
 
     var qualifies: Bool {
+        guard !preparing, !committing else { return false }
         if purpose == .copyPhotos {
-            return !preparing && !committing && !copyCaptures.isEmpty && copyDestinationRoot != nil
+            return !copyCaptures.isEmpty && copyDestinationRoot != nil
         }
         if purpose == .ingest, !ingestSources.isEmpty {
-            return !preparing && !committing && primary != nil
+            return primary != nil
                 && (ingestOptions.backupPath == nil || backup != nil)
                 && (ingestOptions.metadata != .job || ingestOptions.jobTemplate.validationError == nil)
                 && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
                 && ingestSources.contains { !$0.captures.isEmpty }
         }
-        guard !preparing, !groups.isEmpty else { return false }
+        guard !groups.isEmpty else { return false }
         return purpose == .rename || primary != nil
     }
 
@@ -143,9 +159,40 @@ final class TransferDraft: Identifiable {
         rename = purpose == .rename
     }
 
-    func invalidatePlan() {
+    func preparePreview(_ operation: @escaping @MainActor (UUID) async throws -> Void) -> Task<Void, Never> {
+        invalidatePlan()
+        let request = UUID()
+        previewRequest = request
+        let task = Task {
+            defer {
+                if previewRequest == request {
+                    previewTask = nil
+                    previewRequest = nil
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                try await operation(request)
+            } catch {
+                if isCurrentPreview(request) { self.error = error.localizedDescription }
+            }
+        }
+        previewTask = task
+        return task
+    }
+
+    func isCurrentPreview(_ request: UUID) -> Bool {
+        previewRequest == request && !Task.isCancelled
+    }
+
+    func cancelPreview() {
         previewTask?.cancel()
         previewTask = nil
+        previewRequest = nil
+    }
+
+    func invalidatePlan() {
+        cancelPreview()
         plan = nil
         copyPreview = nil
         ingestPreview = nil
@@ -163,15 +210,14 @@ extension Workspace {
     func beginIngest() {
         guard !runningTransfer, !hasReviewModal else { return }
         let draft = TransferDraft(purpose: .ingest, prefix: saved.renamePrefix)
-        draft.ingestOptions = saved.ingestOptions ?? IngestOptions()
+        draft.ingestOptions = manualIngestDefaults
         restoreIngestDestinations(in: draft)
-        if contactSheetWindow?.isVisible != true { showGrid() }
         dialog = draft
         refreshIngestMountedVolumes(draft)
     }
 
     func beginRename() {
-        guard canRename, let tab = activeTab else { return }
+        guard !hasReviewModal, canRename, let tab = activeTab else { return }
         let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix)
         draft.source = tab.lease
         draft.groups = currentSelection.map { capture in
@@ -186,7 +232,7 @@ extension Workspace {
 
     func chooseDestination(_ draft: TransferDraft, backup: Bool = false) {
         let title = backup ? "Choose a backup folder on a second APFS volume" : "Choose an APFS destination folder"
-        pickFolder(title) { [weak self, weak draft] url in
+        pickFolder(title, presentingWindow: transferWindow(for: draft)) { [weak self, weak draft] url in
             guard let self, let draft, dialog === draft else { return }
             let lease = access.authorize(url)
             draft.invalidatePlan()
@@ -206,34 +252,29 @@ extension Workspace {
         }
         guard draft.qualifies else { return nil }
         if draft.purpose == .copyPhotos {
-            draft.previewTask = previewCopyPhotos(draft, operations: operations)
-            return draft.previewTask
+            return previewCopyPhotos(draft, operations: operations)
         }
         if draft.purpose == .ingest, !draft.ingestSources.isEmpty {
-            draft.previewTask = previewIngest(draft, operations: operations)
-            return draft.previewTask
+            return previewIngest(draft, operations: operations)
         }
-        draft.preparing = true
-        draft.error = nil
         let groups = draft.groups
         let recipe = draft.rename ? RenameRecipe(prefix: draft.prefix, start: draft.start, padding: draft.padding) : nil
         let source = draft.source
         let primary = draft.primary
         let backup = draft.backup
-        draft.previewTask = Task {
-            defer { draft.preparing = false }
+        return draft.preparePreview { request in
             defer { withExtendedLifetime([source, primary, backup]) {} }
-            do {
-                if draft.purpose == .rename, let recipe {
-                    draft.plan = try await operations.previewRename(groups: groups, recipe: recipe)
-                } else if let primary {
-                    draft.plan = try await operations.previewCopy(groups: groups, primary: primary.url, backup: backup?.url, rename: recipe)
-                }
-            } catch {
-                if !Task.isCancelled { draft.error = error.localizedDescription }
+            let result: FileJob
+            if draft.purpose == .rename, let recipe {
+                result = try await operations.previewRename(groups: groups, recipe: recipe)
+            } else if let primary {
+                result = try await operations.previewCopy(groups: groups, primary: primary.url, backup: backup?.url, rename: recipe)
+            } else {
+                return
             }
+            guard draft.isCurrentPreview(request) else { return }
+            draft.plan = result
         }
-        return draft.previewTask
     }
 
     @discardableResult
@@ -277,7 +318,6 @@ extension Workspace {
         } else {
             sourcesToEject = []
         }
-        if dialog === draft { dialog = nil }
         let legacyIngestPrimary = purpose == .ingest && !configuredIngest ? primary : nil
         transferTask = start(job: job, leases: leases, firstRun: !alreadyPersisted && copyDestination == nil) { [weak self] folder in
             guard let self else { return }
@@ -299,6 +339,7 @@ extension Workspace {
                 ejectCompletedIngestVolumes(sourcesToEject)
             }
         }
+        if transferTask != nil { finishTransferDraft(draft) }
         return transferTask
     }
 

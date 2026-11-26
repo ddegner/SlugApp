@@ -66,12 +66,15 @@ struct PhotoCopyPlanningTests {
 
         let skipped = try await service.previewPhotoCopy(groups: plans, destination: fixture.output, conflicts: .skip)
         #expect(skipped.skippedGroups == [0, 2])
+        #expect(skipped.captureRanges == [0..<1])
+        #expect(skipped.items[0].group == 1)
         #expect(skipped.items.map(\.destination.lastPathComponent) == ["Deliver_3.NEF"])
         let allSkipped = try await service.previewPhotoCopy(
             groups: [plans[0]], destination: fixture.output, conflicts: .skip
         )
         #expect(allSkipped.items.isEmpty)
         #expect(allSkipped.skippedGroups == [0])
+        #expect(allSkipped.captureRanges.isEmpty)
         await #expect(throws: FileOperationError.self) { _ = try await service.materializePhotoCopy(allSkipped) }
 
         let unique = try await service.previewPhotoCopy(groups: plans, destination: fixture.output, conflicts: .unique)
@@ -84,6 +87,92 @@ struct PhotoCopyPlanningTests {
         #expect(try await service.run(jobID: plan.id).isComplete)
         #expect(try Data(contentsOf: collision) == Data("existing audio".utf8))
         #expect(try Data(contentsOf: raw) == Data("raw".utf8))
+    }
+
+    @Test func reviewReportsCompanionAndExactNameConflictsAlongsideReadyCaptures() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let raw = try fixture.write("First.ARW", to: fixture.source, contents: "raw")
+        let jpg = try fixture.write("First.JPG", to: fixture.source, contents: "jpeg")
+        let xmp = try fixture.write("First.xmp", to: fixture.source, contents: "sidecar")
+        let ready = try fixture.write("Second.JPG", to: fixture.source, contents: "ready")
+        let plannedConflict = try fixture.write("Third.NEF", to: fixture.source, contents: "third")
+        let existingConflict = try fixture.write("Fourth.DNG", to: fixture.source, contents: "fourth")
+        let audio = try fixture.write("Existing.WAV", to: fixture.output, contents: "audio")
+        let existing = try fixture.write("Fourth.DNG", to: fixture.output, contents: "existing")
+        let service = try FileOperations(journalURL: fixture.journal)
+        let groups = [
+            PhotoCopyGroup(files: [raw, jpg, xmp], outputStem: "Existing"),
+            PhotoCopyGroup(files: [ready], outputStem: "Delivery"),
+            PhotoCopyGroup(files: [plannedConflict], outputStem: "Delivery"),
+            PhotoCopyGroup(files: [existingConflict]),
+        ]
+
+        let preview = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(preview.captureRanges == [0..<1])
+        #expect(preview.items.map(\.group) == [1])
+        #expect(preview.items.map(\.destination.lastPathComponent) == ["Delivery.JPG"])
+        #expect(preview.skippedGroups.isEmpty)
+        try #require(preview.nameConflicts.count == 3)
+        #expect(preview.nameConflicts.map(\.group) == [0, 2, 3])
+        #expect(preview.nameConflicts.map { $0.proposedDestinations.map(\.lastPathComponent) } == [
+            ["Existing.ARW", "Existing.JPG", "Existing.xmp"], ["Delivery.NEF"], ["Fourth.DNG"],
+        ])
+        if case let .companionDestinationConflict(proposed, occupying) = preview.nameConflicts[0].reason {
+            #expect(proposed.lastPathComponent == "Existing.ARW")
+            #expect(occupying == audio)
+        } else { Issue.record("Expected the existing audio companion as evidence.") }
+        if case let .companionDestinationConflict(proposed, occupying) = preview.nameConflicts[1].reason {
+            #expect(proposed.lastPathComponent == "Delivery.NEF")
+            #expect(occupying.lastPathComponent == "Delivery.JPG")
+        } else { Issue.record("Expected the already planned capture as evidence.") }
+        if case .duplicateDestination(let proposed) = preview.nameConflicts[2].reason {
+            #expect(proposed.path == existing.path)
+        } else { Issue.record("Expected the exact existing filename as evidence.") }
+
+        await #expect(throws: FileOperationError.self) { _ = try await service.materializePhotoCopy(preview) }
+        await #expect(throws: FileOperationError.self) { _ = try await service.confirmPhotoCopy(preview, after: .open) }
+        #expect(try Data(contentsOf: audio) == Data("audio".utf8))
+        #expect(try Data(contentsOf: existing) == Data("existing".utf8))
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path)) == ["Existing.WAV", "Fourth.DNG"])
+        #expect(try await service.jobs().isEmpty)
+
+        let absentFolder = try await service.previewPhotoCopy(
+            groups: [groups[1], groups[2]], destination: fixture.output, subfolder: "Selects", conflicts: .review
+        )
+        #expect(absentFolder.nameConflicts.map(\.group) == [1])
+        await #expect(throws: FileOperationError.self) { _ = try await service.confirmPhotoCopy(absentFolder, after: nil) }
+        #expect(!FileManager.default.fileExists(atPath: absentFolder.destination.path))
+        #expect(try await service.jobs().isEmpty)
+    }
+
+    @Test func reviewCanReportAnEntirelyConflictedSelectionAndThenConfirmAFreshPlan() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let frame = try fixture.write("Frame.JPG", to: fixture.source, contents: "frame")
+        let other = try fixture.write("Other.NEF", to: fixture.source, contents: "other")
+        _ = try fixture.write("Frame.JPG", to: fixture.output, contents: "existing frame")
+        _ = try fixture.write("Other.xmp", to: fixture.output, contents: "existing sidecar")
+        let service = try FileOperations(journalURL: fixture.journal)
+        let groups = [PhotoCopyGroup(files: [frame]), PhotoCopyGroup(files: [other])]
+
+        let conflicted = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(conflicted.items.isEmpty)
+        #expect(conflicted.captureRanges.isEmpty)
+        #expect(conflicted.nameConflicts.map(\.group) == [0, 1])
+        #expect(conflicted.nameConflicts.map { $0.proposedDestinations.map(\.lastPathComponent) } == [["Frame.JPG"], ["Other.NEF"]])
+        await #expect(throws: FileOperationError.self) { _ = try await service.materializePhotoCopy(conflicted) }
+        await #expect(throws: FileOperationError.self) { _ = try await service.confirmPhotoCopy(conflicted, after: nil) }
+        #expect(try await service.jobs().isEmpty)
+
+        let clear = try await service.previewPhotoCopy(
+            groups: groups, destination: fixture.output, subfolder: "Selects", conflicts: .review
+        )
+        #expect(clear.nameConflicts.isEmpty)
+        #expect(clear.captureRanges == [0..<1, 1..<2])
+        let job = try await service.confirmPhotoCopy(clear, after: nil)
+        #expect(job.items.map(\.destination) == clear.items.map(\.destination))
+        #expect(try await service.jobs().map(\.id) == [job.id])
     }
 
     @Test func appearedSubfolderOrLateCompanionCannotChangeTheReviewedOutput() async throws {

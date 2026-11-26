@@ -18,6 +18,7 @@ struct IngestPlannerTests {
         ], primary: fixture.destination)
 
         #expect(preview.captureCount == 2)
+        #expect(preview.captureRanges == [0..<2, 2..<3])
         #expect(preview.skippedCaptureCount == 0)
         #expect(preview.items.map(\.bytes) == [16, 17, 17])
         #expect(preview.items.map(\.destination.lastPathComponent) == ["Portrait_0001.ARW", "Portrait_0001.xmp", "DSC0042.JPG"])

@@ -163,6 +163,67 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func transferWindowsKeepTheirDraftAndBlockReviewUntilClosed() async throws {
+        final class TransferTestWindow: NSWindow {
+            var closeRequests = 0
+
+            override func close() { closeRequests += 1 }
+        }
+
+        try await withReview { workspace, tab, captures in
+            let preview = NSWindow()
+            let ingestWindow = TransferTestWindow()
+            let copyWindow = TransferTestWindow()
+            var presentations: [TransferWindow] = []
+            workspace.presentTransferWindow = { presentations.append($0) }
+            #expect(workspace.permitsReviewInteraction(in: preview))
+
+            workspace.beginIngest()
+            let ingest = try #require(workspace.dialog)
+            workspace.registerTransferWindow(ingestWindow, for: ingest)
+            #expect(workspace.transferWindow(for: ingest) === ingestWindow)
+            #expect(presentations == [.ingest])
+            #expect(tab.mode == .compare)
+            #expect(!workspace.permitsReviewInteraction(in: preview))
+
+            ingest.committing = true
+            workspace.cancelTransferDraft(ingest)
+            #expect(workspace.dialog === ingest)
+            #expect(ingestWindow.closeRequests == 0)
+            #expect(workspace.transferWindow(for: ingest) === ingestWindow)
+            ingest.committing = false
+            workspace.cancelTransferDraft(ingest)
+            #expect(workspace.dialog == nil)
+            #expect(ingestWindow.closeRequests == 1)
+            #expect(workspace.transferWindow(for: ingest) == nil)
+            #expect(workspace.permitsReviewInteraction(in: preview))
+
+            workspace.select(captures[1].id, surfaceMode: .compare)
+            workspace.beginCopyPhotos()
+            let copy = try #require(workspace.dialog)
+            #expect(copy.copyCaptures == [captures[1]])
+            #expect(presentations == [.ingest, .copyPhotos])
+            #expect(tab.mode == .compare)
+            workspace.registerTransferWindow(copyWindow, for: copy)
+            workspace.registerTransferWindow(ingestWindow, for: ingest)
+            workspace.cancelTransferDraft(ingest)
+            #expect(workspace.dialog === copy)
+            #expect(workspace.transferWindow(for: copy) === copyWindow)
+            copy.committing = true
+            workspace.finishTransferDraft(copy)
+            #expect(copyWindow.closeRequests == 1)
+            #expect(workspace.dialog == nil)
+            #expect(workspace.permitsReviewInteraction(in: preview))
+
+            workspace.beginRename()
+            let rename = try #require(workspace.dialog)
+            #expect(rename.purpose == .rename)
+            #expect(presentations == [.ingest, .copyPhotos])
+            #expect(workspace.transferWindow(for: rename) == nil)
+            workspace.cancelTransferDraft(rename)
+        }
+    }
+
     @Test func hiddenContactSheetAppliesOnlyTheLatestPicksOnRestore() async throws {
         try await withReview { workspace, tab, captures in
             workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) })

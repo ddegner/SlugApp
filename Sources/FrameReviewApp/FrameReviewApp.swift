@@ -50,6 +50,22 @@ struct FrameReviewApp: App {
             ReviewCommands(workspace: workspace)
         }
 
+        Window(TransferPurpose.ingest.rawValue, id: TransferWindow.ingest.rawValue) {
+            TransferWindowScene(workspace: workspace, role: .ingest)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentSize)
+        .commandsRemoved()
+
+        Window(TransferPurpose.copyPhotos.rawValue, id: TransferWindow.copyPhotos.rawValue) {
+            TransferWindowScene(workspace: workspace, role: .copyPhotos)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentSize)
+        .commandsRemoved()
+
         Settings {
             SettingsView(workspace: workspace)
                 .padding(20)
@@ -90,7 +106,8 @@ private struct ContactSheetScene: View {
 
     var body: some View {
         WorkspaceView(workspace: workspace)
-            .sheet(item: $workspace.dialog) { draft in
+            .disabled(workspace.dialog?.purpose.window != nil)
+            .sheet(item: renameDraft) { draft in
                 TransferSheet(workspace: workspace, draft: draft)
             }
             .sheet(isPresented: $workspace.showTransferHistory) {
@@ -99,6 +116,67 @@ private struct ContactSheetScene: View {
             .sheet(isPresented: $workspace.showTemplateEditor) {
                 TemplateEditor(workspace: workspace)
             }
+    }
+
+    private var renameDraft: Binding<TransferDraft?> {
+        Binding(get: {
+            guard let draft = workspace.dialog, draft.purpose == .rename else { return nil }
+            return draft
+        }, set: { draft in
+            if draft == nil, let current = workspace.dialog, current.purpose == .rename {
+                workspace.cancelTransferDraft(current)
+            }
+        })
+    }
+}
+
+private struct TransferWindowScene: View {
+    let workspace: Workspace
+    let role: TransferWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        if let draft = workspace.dialog, draft.purpose.window == role {
+            TransferSheet(workspace: workspace, draft: draft)
+                .windowDismissBehavior(draft.committing ? .disabled : .automatic)
+                .background {
+                    TransferWindowRegistration(workspace: workspace, draft: draft)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .onDisappear { workspace.cancelTransferDraft(draft, closeNativeWindow: false) }
+                .id(draft.id)
+        } else {
+            Color.clear
+                .task {
+                    guard workspace.dialog?.purpose.window != role else { return }
+                    dismissWindow(id: role.rawValue)
+                }
+        }
+    }
+}
+
+private struct TransferWindowRegistration: NSViewRepresentable {
+    let workspace: Workspace
+    let draft: TransferDraft
+
+    func makeNSView(context: Context) -> RegistrationView {
+        let view = RegistrationView()
+        view.workspace = workspace
+        view.draft = draft
+        return view
+    }
+
+    func updateNSView(_ view: RegistrationView, context: Context) {}
+
+    final class RegistrationView: NSView {
+        weak var workspace: Workspace?
+        weak var draft: TransferDraft?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window, let draft { workspace?.registerTransferWindow(window, for: draft) }
+        }
     }
 }
 
@@ -120,6 +198,7 @@ private struct ReviewScene: ViewModifier {
             .onAppear {
                 applicationDelegate.workspace = workspace
                 workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
+                workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
                 workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
                 workspace.startReviewMonitoring()
             }

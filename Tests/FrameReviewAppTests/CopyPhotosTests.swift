@@ -8,6 +8,32 @@ import Testing
 
 @MainActor
 struct CopyPhotosTests {
+    @Test func firstCopyOffersEditSubfolderAndCanOpenTheVerifiedDestination() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let bytes = Data("prepared photo".utf8)
+        try fixture.writeSources(["Frame.JPG": bytes])
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        #expect(draft.copyOptions.destination == .sourceSubfolder)
+        #expect(draft.copyOptions.subfolderPattern == "Edit")
+        var options = draft.copyOptions
+        options.completion = .open
+        workspace.setCopyPhotoOptions(options, for: draft)
+
+        try await #require(workspace.previewTransfer(draft)).value
+        let preview = try #require(draft.copyPreview)
+        #expect(preview.destination.lastPathComponent == "Edit")
+        #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
+        try await #require(workspace.commitTransfer(draft)).value
+        await workspace.transferTask?.value
+        #expect(workspace.activeTab?.lease.url.resolvingSymlinksInPath().path == preview.destination.path)
+        #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == bytes)
+    }
+
     @Test func rememberedCopyDestinationNeedsReconnectIfItsAuthorizedChildIsMissingOrAFile() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -35,7 +61,13 @@ struct CopyPhotosTests {
 
         try FileManager.default.removeItem(at: leaf)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        workspace.setCopyPhotoOptions(options, for: draft)
+        var edited = options
+        edited.filenamePattern = "Copy_{original}"
+        workspace.setCopyPhotoOptions(edited, for: draft)
+        #expect(draft.copyNeedsDestinationReconnect)
+        #expect(draft.primary == nil)
+
+        workspace.loadCopyPhotoPreset(CopyPhotoPreset(name: "Remembered", options: edited), in: draft)
         #expect(draft.primary?.url.path == folder.standardizedFileURL.path)
         #expect(!draft.copyNeedsDestinationReconnect)
         let planning = try #require(workspace.previewTransfer(draft))
@@ -165,6 +197,75 @@ struct CopyPhotosTests {
         #expect(workspace.transferTask == nil)
         #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
         #expect(try fixture.contents(of: fixture.photos) == sources)
+    }
+
+    @Test func stoppedPreflightCannotClearTheRestartedRequest() async throws {
+        let draft = TransferDraft(purpose: .copyPhotos, prefix: "")
+        let firstGate = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+        let secondGate = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+        var firstStarts = firstGate.stream.makeAsyncIterator()
+        var secondStarts = secondGate.stream.makeAsyncIterator()
+
+        let first = draft.preparePreview { request in
+            await withCheckedContinuation { firstGate.continuation.yield($0) }
+            #expect(!draft.isCurrentPreview(request))
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        let releaseFirst = try #require(await firstStarts.next())
+        #expect(draft.preparing)
+        draft.cancelPreview()
+        #expect(!draft.preparing)
+
+        let second = draft.preparePreview { request in
+            await withCheckedContinuation { secondGate.continuation.yield($0) }
+            #expect(draft.isCurrentPreview(request))
+        }
+        let releaseSecond = try #require(await secondStarts.next())
+        releaseFirst.resume()
+        await first.value
+        #expect(first.isCancelled)
+        #expect(draft.preparing)
+        #expect(draft.error == nil)
+
+        releaseSecond.resume()
+        await second.value
+        #expect(!draft.preparing)
+    }
+
+    @Test func stoppingCopyPreflightKeepsOptionsAndChecksTheNewDestination() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let bytes = Data("original frame".utf8)
+        try fixture.writeSources(["Frame.JPG": bytes])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        let original = CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Proofs")
+        workspace.setCopyPhotoOptions(original, for: draft)
+        let stopped = try #require(workspace.previewTransfer(draft))
+        #expect(draft.preparing)
+        draft.cancelPreview()
+        #expect(draft.copyOptions == original)
+        #expect(draft.qualifies)
+        #expect(draft.copyPreview == nil)
+
+        workspace.setCopyPhotoOptions(
+            CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Delivery"), for: draft
+        )
+        let restarted = try #require(workspace.previewTransfer(draft))
+        await stopped.value
+        await restarted.value
+
+        let preview = try #require(draft.copyPreview)
+        #expect(preview.destination.lastPathComponent == "Delivery")
+        #expect(preview.items.map(\.destination.lastPathComponent) == ["Frame.JPG"])
+        #expect(!draft.preparing)
+        #expect(draft.error == nil)
+        #expect(try fixture.contents(of: fixture.photos) == ["Frame.JPG": bytes])
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
     }
 
     @Test func quitWaitsForAcceptedCopyCommitAndLeavesItsExactJobForRecovery() async throws {

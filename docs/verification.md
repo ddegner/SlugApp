@@ -2,6 +2,12 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Post-alpha transfer checkpoint
+
+The signed QA build opened independent Ingest and Copy Photos windows with workflow-owned folder pickers. Ingest restored its pinned destination after relaunch, read two images from a disposable card folder, and opened the verified job folder with the requested names and sequence. Copy Photos planned the `Edit` subfolder and opened the verified result. Both sets of output bytes matched their sources. Reviewing a copy into the populated folder showed both collisions and blocked copying. Choosing unique names produced a new review, and canceling left the destination with exactly its original two files.
+
+The default Swift test run passed. Coverage includes an obsolete preflight completing while its replacement is active, an offline remembered destination through ordinary edits and explicit retry, reviewed collision blocking before publication or journaling, a pinned Ingest destination across a one-off transfer and relaunch, and transfer-window close ownership. External camera and separate-volume fixture cases remain conditional.
+
 The installed release passed strict code-signature verification. Its executable SHA-256 is `e91d0b6ac04e3137dd6084868415eaf7501c5beb6b9f89c96c1a5fb758ea4584`. The verified bundle replaced the previous closed copy at the same path. [Installed Frame Review](../Build/Release/FrameReview.app)
 
 The **Nikon NEF** candidate passed strict code-signature verification with executable SHA-256 `c9e8fe7efe3c5e5ea7b732743e5877cf0eecbe7b2ccd596e5ae1816656721a59`. Its source passed 432 tests in both debug and optimized builds. [Signed Nikon candidate](<../Build/Release/FrameReview Nikon Candidate.app>)

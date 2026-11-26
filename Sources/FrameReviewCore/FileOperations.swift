@@ -290,7 +290,7 @@ public enum PhotoCopyFinishAction: String, Codable, Sendable {
 }
 
 public enum PhotoCopyCollisionPolicy: Sendable {
-    case fail, skip, unique
+    case fail, skip, unique, review
 }
 
 public struct PhotoCopyItem: Identifiable, Sendable {
@@ -300,10 +300,22 @@ public struct PhotoCopyItem: Identifiable, Sendable {
     public let destination: URL
 }
 
+public struct PhotoCopyNameConflict: Identifiable, Sendable {
+    public let group: Int
+    public let proposedDestinations: [URL]
+    public let reason: FileOperationError
+
+    public var id: Int { group }
+}
+
 public struct PhotoCopyPreview: Sendable {
     public let items: [PhotoCopyItem]
+    /// Contiguous ranges of file actions that belong to one capture, in plan order.
+    public let captureRanges: [Range<Int>]
     public let destination: URL
     public let skippedGroups: [Int]
+    /// Nonempty when a review found conflicts that must be resolved before copying.
+    public let nameConflicts: [PhotoCopyNameConflict]
 
     fileprivate let job: FileJob
     fileprivate let root: URL
@@ -344,6 +356,8 @@ public struct IngestPreviewItem: Identifiable, Sendable {
 
 public struct IngestPreview: Sendable {
     public let items: [IngestPreviewItem]
+    /// Contiguous ranges of file actions that belong to one capture, in plan order.
+    public let captureRanges: [Range<Int>]
     public let primary: URL
     public let backup: URL?
     public let captureCount: Int
@@ -451,7 +465,7 @@ public actor FileOperations {
             output = root
             target = root.url
         }
-        let (job, skipped) = try preparePhotoCopy(
+        let (job, skipped, nameConflicts) = try preparePhotoCopy(
             groups, at: target, in: output, on: root, conflicts: conflicts, templateDate: templateDate
         )
         let included = Set(job.items.map(\.group))
@@ -464,7 +478,9 @@ public actor FileOperations {
             items: job.items.map {
                 PhotoCopyItem(id: $0.id, group: $0.group, source: $0.source, destination: $0.destination)
             },
-            destination: target, skippedGroups: skipped, job: job, root: root.url, rootIdentity: root.identity,
+            captureRanges: captureRanges(in: job.items),
+            destination: target, skippedGroups: skipped, nameConflicts: nameConflicts,
+            job: job, root: root.url, rootIdentity: root.identity,
             volumeUUID: root.volumeUUID, subfolder: subfolder, destinationIdentity: output?.identity,
             absentSidecars: absentSidecars
         )
@@ -472,6 +488,7 @@ public actor FileOperations {
 
     /// Binds the reviewed paths to an actual directory at commit. Persist and run the returned job normally.
     public func materializePhotoCopy(_ preview: PhotoCopyPreview) throws -> FileJob {
+        if let conflict = preview.nameConflicts.first { throw conflict.reason }
         var job = preview.job
         guard !job.items.isEmpty else { throw FileOperationError.noFiles }
         let root = try JobDirectory(url: preview.root, writable: true)
@@ -590,9 +607,22 @@ public actor FileOperations {
                 IngestPreviewItem(id: $0.id, group: $0.group, role: $0.role, source: $0.source,
                                   destination: $0.destination, bytes: $0.copyMetadata?.plannedByteCount ?? $0.sourceVersion.byteCount)
             },
+            captureRanges: captureRanges(in: items),
             primary: first.url, backup: targets.dropFirst().first?.root, captureCount: plannedCaptures,
             skippedCaptureCount: proofs.count, job: job, targets: targets, absentSidecars: absentSidecars, proofs: proofs
         )
+    }
+
+    private func captureRanges(in items: [FileJobItem]) -> [Range<Int>] {
+        guard !items.isEmpty else { return [] }
+        var ranges: [Range<Int>] = []
+        var start = 0
+        for index in items.indices.dropFirst() where items[index].group != items[start].group {
+            ranges.append(start..<index)
+            start = index
+        }
+        ranges.append(start..<items.endIndex)
+        return ranges
     }
 
     public func confirmIngest(
@@ -830,11 +860,12 @@ public actor FileOperations {
     private func preparePhotoCopy(
         _ groups: [PhotoCopyGroup], at destination: URL, in output: JobDirectory?,
         on root: JobDirectory, conflicts: PhotoCopyCollisionPolicy, templateDate: CopyTemplateDate
-    ) throws -> (FileJob, [Int]) {
+    ) throws -> (FileJob, [Int], [PhotoCopyNameConflict]) {
         let identity = output?.identity ?? root.identity
         var names = try PhotoCopyNameIndex(output: output, destination: destination, caseSensitive: root.caseSensitive)
         var seen = Set<URL>()
         var skipped: [Int] = []
+        var nameConflicts: [PhotoCopyNameConflict] = []
         var items: [FileJobItem] = []
 
         for (index, group) in groups.enumerated() {
@@ -850,6 +881,12 @@ public actor FileOperations {
                 case .skip:
                     skipped.append(index)
                     continue
+                case .review:
+                    nameConflicts.append(PhotoCopyNameConflict(
+                        group: index, proposedDestinations: targetNames.map { destination.appendingPathComponent($0, isDirectory: false) },
+                        reason: conflict
+                    ))
+                    continue
                 case .unique:
                     let stem = group.outputStem ?? input.imageStem
                     destinations = try uniqueCopyNames(for: input.members, stem: stem, checking: names)
@@ -863,8 +900,8 @@ public actor FileOperations {
                             identity: identity, volumeUUID: root.volumeUUID, metadata: metadata, items: &items)
         }
 
-        guard !items.isEmpty || !skipped.isEmpty else { throw FileOperationError.noFiles }
-        return (FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items), skipped)
+        guard !items.isEmpty || !skipped.isEmpty || !nameConflicts.isEmpty else { throw FileOperationError.noFiles }
+        return (FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items), skipped, nameConflicts)
     }
 
     private struct CopyTemplateDate {

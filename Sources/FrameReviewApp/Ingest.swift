@@ -37,6 +37,29 @@ struct IngestEjectVolume: Hashable, Sendable {
 }
 
 extension Workspace {
+    var defaultIngestDestinationPath: String? { saved.defaultIngestDestinationPath }
+
+    var manualIngestDefaults: IngestOptions {
+        var options = saved.ingestOptions ?? IngestOptions()
+        if let defaultIngestDestinationPath { options.primaryPath = defaultIngestDestinationPath }
+        return options
+    }
+
+    func setDefaultIngestDestination(from draft: TransferDraft) {
+        guard dialog === draft, draft.purpose == .ingest, let primary = draft.primary else { return }
+        guard PhotoLibrary.isLocalAPFS(primary.url) else {
+            draft.error = FileOperationError.requiresAPFS(primary.url).localizedDescription
+            return
+        }
+        saved.defaultIngestDestinationPath = primary.url.path
+        saveWorkspace()
+    }
+
+    func clearDefaultIngestDestination() {
+        saved.defaultIngestDestinationPath = nil
+        saveWorkspace()
+    }
+
     func refreshIngestMountedVolumes(_ draft: TransferDraft) {
         Task { [weak self, weak draft] in
             let volumes = await Task.detached(priority: .utility) {
@@ -46,8 +69,8 @@ extension Workspace {
                 let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: .skipHiddenVolumes) ?? []
                 return mounted.compactMap { url -> IngestMountedVolume? in
                     guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsLocal == true,
-                          values.volumeIsRemovable == true
-                            || (values.volumeIsInternal != true && values.volumeIsEjectable == true) else { return nil }
+                          values.volumeIsRemovable == true || values.volumeIsInternal == false
+                            || (values.volumeIsInternal == nil && values.volumeIsEjectable == true) else { return nil }
                     return IngestMountedVolume(url: url, name: values.volumeName ?? url.lastPathComponent)
                 }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             }.value
@@ -57,7 +80,8 @@ extension Workspace {
     }
 
     func chooseIngestFolders(_ draft: TransferDraft, startingAt volume: URL? = nil) {
-        pickFolders("Choose card or source folders", prompt: "Add Sources", startingAt: volume, multiple: true) { [weak self, weak draft] urls in
+        pickFolders("Choose card or source folders", prompt: "Add Sources", startingAt: volume, multiple: true,
+                    presentingWindow: transferWindow(for: draft)) { [weak self, weak draft] urls in
             guard let self, let draft, dialog === draft else { return }
             addIngestFolders(urls.map { access.authorize($0) }, to: draft)
         }
@@ -186,23 +210,16 @@ extension Workspace {
             return nil
         }
         let date = Date()
-        draft.preparing = true
-        draft.error = nil
-        return Task {
-            defer { draft.preparing = false }
+        return draft.preparePreview { request in
             defer { withExtendedLifetime([primary, backup].compactMap { $0 } + sources.map(\.lease)) {} }
-            do {
-                let preview = try await planIngest(
-                    sources: sources, options: options, patch: metadata.patch, date: date,
-                    primary: primary, backup: backup, operations: operations
-                )
-                guard !Task.isCancelled, dialog === draft, draft.ingestOptions == options,
-                      draft.primary === primary, draft.backup === backup else { return }
-                draft.ingestPreview = preview
-                draft.previewCaptionTemplateName = metadata.name
-            } catch {
-                if !Task.isCancelled, dialog === draft { draft.error = error.localizedDescription }
-            }
+            let preview = try await self.planIngest(
+                sources: sources, options: options, patch: metadata.patch, date: date,
+                primary: primary, backup: backup, operations: operations
+            )
+            guard draft.isCurrentPreview(request), self.dialog === draft, draft.ingestOptions == options,
+                  draft.primary === primary, draft.backup === backup else { return }
+            draft.ingestPreview = preview
+            draft.previewCaptionTemplateName = metadata.name
         }
     }
 
