@@ -8,6 +8,11 @@ struct CustomSortRequest: Equatable {
 }
 
 struct CustomSortResult: Sendable {
+    struct FileSizeCacheKey: Equatable, Sendable {
+        let captureRevision: Int
+        let locale: Locale
+    }
+
     struct Entry: Sendable {
         let files: [PhotoFile]
         let writeGeneration: Int
@@ -18,6 +23,7 @@ struct CustomSortResult: Sendable {
     let preset: ReviewCustomSortPreset
     let entries: [String: Entry]
     let orderedIDs: [String]
+    let completeFileSizeCacheKey: FileSizeCacheKey?
 }
 
 extension Workspace {
@@ -72,6 +78,14 @@ extension Workspace {
             cancelCustomSort(in: tab, clearResult: true)
             return
         }
+        let cached = tab.customSortResult
+        let fileSizeCacheKey = preset.hasSameOrdering(as: .fileSize)
+            ? CustomSortResult.FileSizeCacheKey(captureRevision: tab.captureGeneration, locale: .current) : nil
+        if !forceRefresh, let fileSizeCacheKey, cached?.completeFileSizeCacheKey == fileSizeCacheKey,
+           tab.customSortRequest == nil, tab.customSortTask == nil, !tab.isRestoringReviewPosition,
+           !metadataPending.contains(where: { tab.byID[$0] != nil }) {
+            return
+        }
         tab.customSortTask?.cancel()
         let request = CustomSortRequest(preset: preset, captureRevision: tab.captureGeneration)
         tab.customSortRequest = request
@@ -81,7 +95,6 @@ extension Workspace {
         let marks = sort.needsMarks ? saved.marks : [:]
         let writeGenerations = metadataWriteGeneration
         let pending = metadataPending
-        let cached = tab.customSortResult
         let previous = cached.flatMap { $0.preset.hasSameOrdering(as: preset) ? $0.entries : nil } ?? [:]
         if let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
             // An edited preset can start here without going through changeFilters().
@@ -91,7 +104,7 @@ extension Workspace {
             let worker = Task.detached(priority: .utility) {
                 try await Self.resolveCustomSort(
                     preset: preset, sort: sort, captures: captures, marks: marks, writeGenerations: writeGenerations,
-                    pending: pending, previous: previous
+                    pending: pending, previous: previous, fileSizeCacheKey: fileSizeCacheKey
                 )
             }
             defer {
@@ -132,7 +145,8 @@ extension Workspace {
 
     nonisolated private static func resolveCustomSort(
         preset: ReviewCustomSortPreset, sort: ReviewCustomSort, captures: [PhotoCapture], marks: [String: LocalMark],
-        writeGenerations: [String: Int], pending: Set<String>, previous: [String: CustomSortResult.Entry]
+        writeGenerations: [String: Int], pending: Set<String>, previous: [String: CustomSortResult.Entry],
+        fileSizeCacheKey: CustomSortResult.FileSizeCacheKey?
     ) async throws -> CustomSortResult {
         let metadata = XMPStore(qos: .utility)
         var entries = [String: CustomSortResult.Entry](minimumCapacity: captures.count)
@@ -181,6 +195,13 @@ extension Workspace {
             }
         }
         try Task.checkCancellation()
-        return CustomSortResult(preset: preset, entries: entries, orderedIDs: sort.ordered(rows))
+        let orderLocale = fileSizeCacheKey.map { _ in Locale.current }
+        let orderedIDs = sort.ordered(rows)
+        // Even a numeric sort uses localized filename ties, and a pending write can omit a row.
+        let completeFileSizeCacheKey = fileSizeCacheKey.flatMap { key in
+            rows.count == captures.count && key.locale == orderLocale && key.locale == .current ? key : nil
+        }
+        return CustomSortResult(preset: preset, entries: entries, orderedIDs: orderedIDs,
+                                completeFileSizeCacheKey: completeFileSizeCacheKey)
     }
 }

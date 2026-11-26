@@ -11,11 +11,13 @@ struct ReviewCustomSortPreset: Codable, Equatable, Identifiable, Sendable {
 
     var id: Int { slot }
 
+    static let fileSize = Self(slot: 4, name: "File Size", primary: "{filesize}")
+
     static let defaults = [
         Self(slot: 1, name: "File Type", primary: "{type}"),
         Self(slot: 2, name: "Camera Serial Number", primary: "{serial}"),
         Self(slot: 3, name: "Tag and Color Class", primary: "{tag}", secondary: "{colorclass}"),
-        Self(slot: 4, name: "File Size", primary: "{filesize}"),
+        fileSize,
         Self(slot: 5, name: "Sound", primary: "{sound}"),
         Self(slot: 6, name: "Crop", primary: "{hascrop}"),
         Self(slot: 7, name: "Width", primary: "{width}"),

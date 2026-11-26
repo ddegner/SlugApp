@@ -112,6 +112,7 @@ struct CustomSortWorkflowTests {
         #expect(tab.visible.map(\.filename) == filenameOrder)
         // These checks hold the MainActor until both requests are in place.
         workspace.selectCustomSort(fileSize, in: tab)
+        workspace.synchronizeCustomSort(in: tab, forceRefresh: true)
         let earlier = try #require(tab.customSortTask)
         #expect(tab.customSortPending)
         #expect(tab.visible.map(\.filename) == sizeOrder)
@@ -145,6 +146,121 @@ struct CustomSortWorkflowTests {
         #expect(workspace.reviewSortTitle(for: tab) == "Size with Normal Ties")
         #expect(tab.focused?.id == target.id)
         #expect(workspace.currentSelection.map(\.id) == [target.id])
+    }
+
+    @Test func warmFileSizeReusesTheOrderUntilTheFilesChange() async throws {
+        let (root, photos, support) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = Workspace(supportDirectory: support)
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+
+        let fileSize = workspace.saved.reviewSortPresets[3]
+        workspace.selectCustomSort(fileSize, in: tab)
+        let first = try #require(tab.customSortTask)
+        await first.value
+        #expect(tab.visible.map(\.filename) == ["take B.jpg", "take C.jpg", "take A.jpg"])
+        let target = try #require(tab.visible.first)
+        workspace.select(target.id)
+
+        tab.sort = .filename
+        tab.reverse = true
+        workspace.changeFilters()
+        workspace.selectCustomSort(fileSize, in: tab)
+        #expect(tab.customSortTask == nil)
+        #expect(!tab.customSortPending)
+        #expect(tab.visible.map(\.filename) == ["take A.jpg", "take C.jpg", "take B.jpg"])
+        workspace.setFilenameQuery("take B", in: tab)
+        #expect(tab.visible.map(\.id) == [target.id])
+        #expect(tab.focus == target.id)
+        #expect(tab.selection == [target.id])
+        workspace.setFilenameQuery("", in: tab)
+
+        tab.sort = .filename
+        tab.reverse = false
+        workspace.changeFilters()
+        let captureRevision = tab.captureGeneration
+        try Data([1]).write(to: photos.appending(path: "take A.jpg"), options: .atomic)
+        workspace.refresh()
+        await tab.scanTask?.value
+        #expect(tab.captures.count == 3)
+        try #require(tab.captureGeneration != captureRevision)
+
+        workspace.selectCustomSort(fileSize, in: tab)
+        let refreshed = try #require(tab.customSortTask)
+        await refreshed.value
+        #expect(tab.visible.map(\.filename) == ["take A.jpg", "take B.jpg", "take C.jpg"])
+        #expect(tab.focus == target.id)
+        #expect(tab.selection == [target.id])
+    }
+
+    @Test func fileSizeResolvesAgainForPendingWritesAndAnIncompleteOrder() async throws {
+        let (root, photos, support) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = Workspace(supportDirectory: support)
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+        let fileSize = workspace.saved.reviewSortPresets[3]
+        let writing = try #require(tab.captures.first?.id)
+        let captureRevision = tab.captureGeneration
+
+        workspace.metadataPending.insert(writing)
+        workspace.selectCustomSort(fileSize, in: tab)
+        let partial = try #require(tab.customSortTask)
+        await partial.value
+        #expect(tab.customSortResult?.orderedIDs.count == 2)
+
+        tab.sort = .filename
+        workspace.changeFilters()
+        workspace.metadataPending.remove(writing)
+        #expect(tab.captureGeneration == captureRevision)
+        workspace.selectCustomSort(fileSize, in: tab)
+        let complete = try #require(tab.customSortTask)
+        await complete.value
+        #expect(tab.customSortResult?.orderedIDs.count == 3)
+
+        tab.sort = .filename
+        workspace.changeFilters()
+        workspace.metadataPending.insert(writing)
+        workspace.selectCustomSort(fileSize, in: tab)
+        let pendingWrite = try #require(tab.customSortTask)
+        await pendingWrite.value
+        workspace.metadataPending.remove(writing)
+        let releasedWrite = try #require(tab.customSortTask)
+        await releasedWrite.value
+        #expect(tab.captureGeneration == captureRevision)
+        #expect(tab.customSortResult?.orderedIDs.count == 3)
+    }
+
+    @Test func aFileSizeOrderFromAnotherLocaleIsResolvedAgain() async throws {
+        let (root, photos, support) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = Workspace(supportDirectory: support)
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+
+        workspace.selectCustomSort(.fileSize, in: tab)
+        await tab.customSortTask?.value
+        let cached = try #require(tab.customSortResult)
+        let key = try #require(cached.completeFileSizeCacheKey)
+        let otherLocale = Locale(identifier: key.locale.language.languageCode?.identifier == "en" ? "sv_SE" : "en_US")
+        tab.customSortResult = CustomSortResult(
+            preset: cached.preset, entries: cached.entries, orderedIDs: cached.orderedIDs,
+            completeFileSizeCacheKey: .init(captureRevision: key.captureRevision, locale: otherLocale)
+        )
+
+        tab.sort = .filename
+        workspace.changeFilters()
+        workspace.selectCustomSort(.fileSize, in: tab)
+        let refreshed = try #require(tab.customSortTask)
+        await refreshed.value
+        #expect(tab.customSortResult?.completeFileSizeCacheKey == key)
     }
 
     @Test func aBackgroundProjectionRejectsAnEditedCustomSortOrder() async throws {
