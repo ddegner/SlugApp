@@ -147,6 +147,9 @@ final class Workspace {
     var liveTransferProgress: LiveTransferProgress?
     var runningTransferItems: [UUID: FileJobItem] = [:]
     var operationMessage: String?
+    var transferStopRequested = false
+    var completedJobStatus: JobStatus?
+    @ObservationIgnored var jobStatusExpiry: Task<Void, Never>?
     var runningTransfer = false {
         didSet { if !runningTransfer { startQueuedAutoIngest() } }
     }

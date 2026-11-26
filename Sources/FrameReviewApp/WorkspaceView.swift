@@ -641,6 +641,7 @@ struct ReviewFilterProgress: View {
 
 struct WorkspaceOperationStatus: View {
     let workspace: Workspace
+    @State private var showsDetails = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -650,56 +651,69 @@ struct WorkspaceOperationStatus: View {
                 Text("Embedding \(embedding.format.rawValue) metadata \(embedding.processed)/\(embedding.total)")
                     .monospacedDigit()
                     .lineLimit(1)
-            } else if let export = workspace.exports.activity {
-                Button { workspace.presentExportWindow?() } label: {
+            } else if let status = workspace.displayedJobStatus {
+                Button { showsDetails.toggle() } label: {
                     HStack(spacing: 6) {
-                        switch export {
-                        case let .preparing(_, completed, total):
-                            ProgressView(value: Double(completed), total: Double(total)).frame(width: 58)
-                            Text("Preparing export \(completed)/\(total)").monospacedDigit()
-                        case .checkingRetry:
-                            ProgressView().controlSize(.small)
-                            Text("Checking export…")
-                        case let .sending(_, stopRequested):
-                            ProgressView().controlSize(.small)
-                            Text(stopRequested ? "Export stop requested" : "Exporting…")
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            } else if workspace.runningTransfer {
-                Button(action: workspace.showCurrentTransfer) {
-                    HStack(spacing: 6) {
-                        if let progress = workspace.liveTransferProgress {
-                            ProgressView(value: Double(progress.completedCount), total: Double(max(1, progress.totalCount)))
-                                .frame(width: 58)
-                            if progress.backup.total > 0 {
-                                Text("Primary \(progress.primary.completed)/\(progress.primary.total) · Backup \(progress.backup.completed)/\(progress.backup.total)")
+                        if status.phase.active {
+                            if let count = status.progress, count.total > 0 {
+                                ProgressView(value: Double(count.completed), total: Double(count.total)).frame(width: 58)
                             } else {
-                                Text("\(progress.completedCount)/\(progress.totalCount) verified")
+                                ProgressView().controlSize(.small)
                             }
-                            if progress.failedCount > 0 {
-                                Text("\(progress.failedCount) failed").foregroundStyle(.orange)
-                            }
-                        } else {
-                            Text("Preparing transfer…")
+                        }
+                        Text(status.headline).lineLimit(1)
+                        if status.phase.active, let label = status.progressLabel {
+                            Text(label).monospacedDigit().lineLimit(1)
                         }
                     }
+                    .foregroundStyle(status.phase == .needsAttention ? Color.orange : Color.secondary)
                 }
                 .buttonStyle(.plain)
-            } else if let message = workspace.operationMessage {
-                if workspace.currentJob?.isPhotoCopy == true {
-                    Text(message).lineLimit(1).help(message)
-                } else {
-                    Button(message, action: workspace.showHistory)
-                        .buttonStyle(.plain)
-                        .lineLimit(1)
-                        .help(message)
+                .help(status.message ?? status.progressLabel ?? status.headline)
+                .popover(isPresented: $showsDetails, arrowEdge: .bottom) {
+                    JobStatusDetails(status: status, workspace: workspace)
                 }
+            } else if let message = workspace.operationMessage, workspace.currentJobSummary?.isComplete != true {
+                Button(message, action: workspace.showHistory)
+                    .buttonStyle(.plain)
+                    .lineLimit(1)
+                    .help(message)
             }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+}
+
+private struct JobStatusDetails: View {
+    let status: JobStatus
+    let workspace: Workspace
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(status.headline).font(.headline)
+            if let destination = status.destination {
+                Text(verbatim: destination).lineLimit(1).truncationMode(.middle).help(destination)
+            }
+            if let backupDestination = status.backupDestination {
+                Text(verbatim: backupDestination).lineLimit(1).truncationMode(.middle).help(backupDestination)
+            }
+            if let label = status.progressLabel { Text(label).monospacedDigit() }
+            if let primary = status.primary, let backup = status.backup {
+                Text("Primary \(primary.completed) / \(primary.total) · Backup \(backup.completed) / \(backup.total)")
+                    .monospacedDigit()
+            }
+            if let message = status.message { Text(verbatim: message).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                if status.canStop { Button("Stop") { workspace.stopJob(status) } }
+                Spacer()
+                Button(status.workflow == .export ? "Export Results" : "Transfer History") {
+                    workspace.showJobDetails(status)
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 310, alignment: .leading)
     }
 }
 

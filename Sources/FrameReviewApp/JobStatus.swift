@@ -1,0 +1,167 @@
+import Foundation
+import FrameReviewCore
+
+struct JobStatus: Equatable {
+    enum Workflow: String {
+        case ingest = "Ingest"
+        case copyPhotos = "Copy Photos"
+        case rename = "Rename"
+        case export = "Export"
+
+        init(_ summary: FileJobSummary) {
+            if summary.kind == .rename { self = .rename }
+            else if summary.isPhotoCopy { self = .copyPhotos }
+            else { self = .ingest }
+        }
+
+        var runningTitle: String {
+            switch self {
+            case .ingest: "Ingesting"
+            case .copyPhotos: "Copying photos"
+            case .rename: "Renaming"
+            case .export: "Exporting"
+            }
+        }
+    }
+
+    enum Phase: Equatable {
+        case preparing, checking, running, stopping, done, stopped, awaitingResult, needsAttention
+
+        var title: String {
+            switch self {
+            case .preparing: "Preparing"
+            case .checking: "Checking"
+            case .running: "Running"
+            case .stopping: "Stop requested"
+            case .done: "Done"
+            case .stopped: "Stopped"
+            case .awaitingResult: "Awaiting export result"
+            case .needsAttention: "Needs attention"
+            }
+        }
+
+        var active: Bool {
+            switch self {
+            case .preparing, .checking, .running, .stopping: true
+            case .done, .stopped, .awaitingResult, .needsAttention: false
+            }
+        }
+    }
+
+    struct Count: Equatable {
+        let completed: Int
+        let total: Int
+    }
+
+    let id: UUID
+    let workflow: Workflow
+    let phase: Phase
+    var progress: Count?
+    var primary: Count?
+    var backup: Count?
+    var destination: String?
+    var backupDestination: String?
+    var message: String?
+    var canStop = false
+
+    var headline: String {
+        if phase == .running { return workflow.runningTitle }
+        if phase == .awaitingResult { return phase.title }
+        return "\(workflow.rawValue) · \(phase.title)"
+    }
+
+    var progressLabel: String? {
+        guard let progress else { return nil }
+        if workflow == .export {
+            return "\(progress.completed) of \(progress.total) photos prepared"
+        }
+        return "\(progress.completed) of \(progress.total) files verified"
+    }
+
+    static func transfer(_ summary: FileJobSummary, progress: LiveTransferProgress?, phase: Phase, message: String? = nil) -> Self {
+        let live = progress.flatMap { $0.jobID == summary.id ? $0 : nil }
+        let count = Count(completed: live?.completedCount ?? summary.completedCount, total: live?.totalCount ?? summary.totalCount)
+        return JobStatus(
+            id: summary.id, workflow: Workflow(summary), phase: phase, progress: count,
+            primary: live.map { Count(completed: $0.primary.completed, total: $0.primary.total) },
+            backup: live.flatMap { $0.backup.total > 0 ? Count(completed: $0.backup.completed, total: $0.backup.total) : nil },
+            destination: summary.primaryDirectory?.path, backupDestination: summary.backupDirectory?.path,
+            message: message, canStop: phase == .running
+        )
+    }
+
+    static func exportOutcome(_ record: ExportJobRecord, stopRequested: Bool) -> Self {
+        let phase: Phase
+        if record.accepted == record.manifest.captures.count, record.runnerReturned, record.message == nil {
+            phase = .done
+        } else if record.stoppedBeforeLaunch || record.interruptedOnQuit == true
+                    || (stopRequested && record.runnerReturned && record.failed == 0) {
+            phase = .stopped
+        } else if record.failed > 0 || record.message != nil {
+            phase = .needsAttention
+        } else {
+            phase = .awaitingResult
+        }
+        let count = "\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending"
+        return JobStatus(id: record.id, workflow: .export, phase: phase,
+                         destination: record.manifest.destination, message: record.message ?? count)
+    }
+}
+
+extension Workspace {
+    var displayedJobStatus: JobStatus? {
+        if runningTransfer, let summary = currentJobSummary {
+            return .transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running)
+        }
+        if let activity = exports.activity {
+            switch activity {
+            case let .preparing(id, completed, total):
+                return JobStatus(id: id, workflow: .export, phase: .preparing,
+                                 progress: .init(completed: completed, total: total),
+                                 destination: exports.draft?.destination, canStop: true)
+            case .checkingRetry:
+                if let record = exports.selectedRecord {
+                    return JobStatus(id: record.id, workflow: .export, phase: .checking,
+                                     destination: record.manifest.destination, canStop: true)
+                }
+            case let .sending(id, stopRequested):
+                return JobStatus(id: id, workflow: .export, phase: stopRequested ? .stopping : .running,
+                                 destination: exports.records.first { $0.id == id }?.manifest.destination,
+                                 message: exports.resultError, canStop: !stopRequested)
+            }
+        }
+        return completedJobStatus
+    }
+
+    func showJobOutcome(_ status: JobStatus) {
+        jobStatusExpiry?.cancel()
+        completedJobStatus = status
+        guard status.phase == .done else {
+            jobStatusExpiry = nil
+            return
+        }
+        jobStatusExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) }
+            catch { return }
+            guard let self, completedJobStatus == status else { return }
+            completedJobStatus = nil
+            jobStatusExpiry = nil
+        }
+    }
+
+    func showJobDetails(_ status: JobStatus) {
+        if status.workflow == .export {
+            exports.selectedRecordID = status.id
+            showExportResults()
+        } else {
+            selectHistoryJob(status.id)
+            showHistory()
+        }
+    }
+
+    func stopJob(_ status: JobStatus) {
+        guard let current = displayedJobStatus, current.id == status.id, current.canStop else { return }
+        if status.workflow == .export { Task { await exports.stop() } }
+        else { stopTransfer() }
+    }
+}

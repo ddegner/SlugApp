@@ -679,6 +679,7 @@ extension Workspace {
             loadedHistoryDetail = currentJob
         }
         currentJob = job
+        transferStopRequested = false
         liveTransferProgress = nil
         runningTransferItems.removeAll()
         operationMessage = nil
@@ -688,6 +689,7 @@ extension Workspace {
             defer { withExtendedLifetime(leases) {} }
             defer {
                 liveTransferProgress = nil
+                transferStopRequested = false
                 runningTransferItems.removeAll()
                 runningTransfer = false
                 for tab in renameTabs {
@@ -751,6 +753,12 @@ extension Workspace {
                 } else {
                     operationMessage = "Some files need attention. Review the results in Transfer History."
                 }
+                let issue = latest.items.first { $0.error != nil }.flatMap { item in
+                    item.error.map { "\(item.destination.lastPathComponent). \($0)" }
+                }
+                showJobOutcome(.transfer(latest.summary, progress: liveTransferProgress,
+                                         phase: latest.isComplete ? .done : .needsAttention,
+                                         message: issue ?? (latest.isComplete ? nil : operationMessage)))
             } catch {
                 continuation.finish()
                 await listener.value
@@ -770,6 +778,10 @@ extension Workspace {
                         ? "Stopped. Verified files have been kept. Continue from Transfer History."
                         : error.localizedDescription
                 }
+                let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? job.summary
+                showJobOutcome(.transfer(latest, progress: liveTransferProgress,
+                                         phase: error is CancellationError ? .stopped : .needsAttention,
+                                         message: operationMessage))
                 if job.autoIngestRuleID != nil { autoIngestStatus = operationMessage }
             }
         }
@@ -835,5 +847,9 @@ extension Workspace {
         }
     }
 
-    func stopTransfer() { transferTask?.cancel() }
+    func stopTransfer() {
+        guard let transferTask else { return }
+        transferStopRequested = true
+        transferTask.cancel()
+    }
 }

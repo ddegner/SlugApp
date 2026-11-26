@@ -222,7 +222,9 @@ final class ExportWorkflow {
 
     func start(
         _ draft: ExportDraft, runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
-        onAccepted: @escaping @MainActor () -> Void = {}, onSettled: @escaping @MainActor () -> Void
+        onAccepted: @escaping @MainActor () -> Void = {},
+        onOutcome: @escaping @MainActor (ExportJobRecord, Bool) -> Void = { _, _ in },
+        onSettled: @escaping @MainActor () -> Void
     ) {
         guard !isWorking, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
         let jobID = UUID()
@@ -245,6 +247,7 @@ final class ExportWorkflow {
         task = Task { [weak self] in
             guard let self else { return }
             defer {
+                publishOutcome(id: jobID, handler: onOutcome)
                 activity = nil
                 task = nil
                 if !windowVisible { self.draft = nil }
@@ -313,7 +316,8 @@ final class ExportWorkflow {
         }
     }
 
-    func retrySelected(onSettled: @escaping @MainActor () -> Void) {
+    func retrySelected(onOutcome: @escaping @MainActor (ExportJobRecord, Bool) -> Void = { _, _ in },
+                       onSettled: @escaping @MainActor () -> Void) {
         guard !isWorking, let record = selectedRecord, record.canRetry, let retry = record.retry else { return }
         let id = record.id
         resultError = nil
@@ -321,6 +325,7 @@ final class ExportWorkflow {
         task = Task { [weak self] in
             guard let self else { return }
             defer {
+                publishOutcome(id: id, handler: onOutcome)
                 activity = nil
                 task = nil
                 if !windowVisible { draft = nil }
@@ -357,6 +362,14 @@ final class ExportWorkflow {
                 resultError = error.localizedDescription
             }
         }
+    }
+
+    private func publishOutcome(id: UUID, handler: (ExportJobRecord, Bool) -> Void) {
+        guard let record = records.first(where: { $0.id == id }) else { return }
+        let stopRequested: Bool
+        if case let .sending(activeID, requested) = activity, activeID == id { stopRequested = requested }
+        else { stopRequested = false }
+        handler(record, stopRequested)
     }
 
     private func launch(
@@ -473,6 +486,8 @@ extension Workspace {
         }
         exports.start(draft, runPlugin: runPlugin, onAccepted: { [weak self] in
             self?.dismissExportWindow?()
+        }, onOutcome: { [weak self] record, stopRequested in
+            self?.showJobOutcome(.exportOutcome(record, stopRequested: stopRequested))
         }, onSettled: { [weak self] in
             self?.startQueuedAutoIngest()
         })
@@ -484,6 +499,8 @@ extension Workspace {
 
     func retryExport() {
         guard canRetryExport else { return }
-        exports.retrySelected { [weak self] in self?.startQueuedAutoIngest() }
+        exports.retrySelected(onOutcome: { [weak self] record, stopRequested in
+            self?.showJobOutcome(.exportOutcome(record, stopRequested: stopRequested))
+        }) { [weak self] in self?.startQueuedAutoIngest() }
     }
 }
