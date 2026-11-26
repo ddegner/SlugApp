@@ -10,6 +10,8 @@ A disposable Ingest copied one JPEG, one Canon CR3, and their sidecars. ExifTool
 
 Follow-up regressions distinguish a Location City clear from an active Creator City value and retain typed IPTC and XMP label values through a Clear and template reopen. Manual Ingest and Copy Photos reviews identify a selected template with all fields unchecked. Tests cover both the Current Template and named presets, verify byte-for-byte output for existing sidecars, and confirm that a missing sidecar stays absent.
 
+The simplified form uses a single comma-separated Keywords box, aligned apply checkboxes, and a footer checklist without field counts. A signed candidate staged a checked, empty Headline in Ingest and applied the same clear in Batch Template. ExifTool read separate Cambridge and MA keywords, a cleared headline, and the prior unchecked title from both the JPEG and Canon RAW sidecars. The original photo hashes matched.
+
 ## Post-alpha transfer checkpoint
 
 The signed QA build opened independent Ingest and Copy Photos windows with workflow-owned folder pickers. Ingest restored its pinned destination after relaunch, read two images from a disposable card folder, and opened the verified job folder with the requested names and sequence. Copy Photos planned the `Edit` subfolder and opened the verified result. Both sets of output bytes matched their sources. Reviewing a copy into the populated folder showed both collisions and blocked copying. Choosing unique names produced a new review, and canceling left the destination with exactly its original two files.

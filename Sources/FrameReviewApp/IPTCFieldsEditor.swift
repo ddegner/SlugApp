@@ -275,7 +275,7 @@ struct IPTCFieldsEditor: View {
                 Text("Keeps each frame’s time of day.")
                     .foregroundStyle(.secondary)
                     .font(.caption)
-            } else {
+            } else if !day.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(CaptionTemplate.ValidationError.invalidFixedDay.localizedDescription)
                     .foregroundStyle(.orange)
                     .font(.caption)

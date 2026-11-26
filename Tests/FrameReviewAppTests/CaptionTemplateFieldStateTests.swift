@@ -4,6 +4,124 @@ import Testing
 @testable import FrameReviewApp
 
 struct CaptionTemplateFieldStateTests {
+    @Test func simplifiedCheckboxStartsOffAndPermitsAnExplicitBlankClear() {
+        let headline = MetadataTemplateField.common(.headline)
+        var template = CaptionTemplate()
+        #expect(template.appliedFields.isEmpty)
+        template.editTemplateText(" ", for: .headline)
+        #expect(template.xmpPatch.headline == .unchanged)
+
+        template.setTemplateFieldChecked(true, for: headline)
+        #expect(template.isApplied(headline))
+        #expect(template.interchangePatch.headline == .clear)
+        template.editTemplateText("Morning edition", for: .headline)
+        #expect(template.xmpPatch.headline == .set("Morning edition"))
+        template.editTemplateText("", for: .headline)
+        #expect(template.interchangePatch.headline == .clear)
+
+        template.setTemplateFieldChecked(false, for: headline)
+        template.editTemplateText("Keep for later", for: .headline)
+        #expect(template.xmpPatch.headline == .unchanged)
+        #expect(template.headline == "Keep for later")
+        template.setTemplateFieldChecked(true, for: headline)
+        #expect(template.xmpPatch.headline == .set("Keep for later"))
+    }
+
+    @Test func simplifiedEditsReplaceLegacyAppendAndClearingStructuredInputStaysChecked() throws {
+        let records = IPTCValue.records([IPTCRecord(fields: [.licensorName: .text("Desk")])])
+        let patch = XMPPatch(caption: .set("From a template"), captionPlacement: .prefix,
+                             iptcAppends: [.licensors: records], dateCreatedSource: .captureTime)
+        var template = try CaptionTemplate(importing: patch)
+        let field = MetadataTemplateField.iptc(.licensors)
+        #expect(template.interchangePatch == patch)
+        template.setTemplateFieldChecked(false, for: field)
+        template.setTemplateFieldChecked(true, for: field)
+        #expect(template.interchangePatch == patch)
+
+        template.editTemplateText("Revised", for: .caption)
+        template.editTemplateIPTC(records, for: .licensors)
+        #expect(template.xmpPatch.captionPlacement == nil)
+        #expect(template.xmpPatch.iptcAppends.isEmpty)
+        #expect(template.xmpPatch.iptc[.licensors] == .set(records))
+        template.editTemplateIPTC(.records([]), for: .licensors)
+        #expect(template.isApplied(field))
+        #expect(template.xmpPatch.iptc[.licensors] == .clear)
+        #expect(template.xmpPatch.dateCreatedSource == .captureTime)
+    }
+
+    @Test func simplifiedKeywordAppendPreferencesSurviveCheckedBlanksAndSave() throws {
+        let flat = MetadataTemplateField.common(.keywords)
+        let hierarchy = MetadataTemplateField.iptc(.hierarchicalKeywords)
+        var template = CaptionTemplate(appendKeywords: true)
+        template.setTemplateKeywordAppend(false, for: flat)
+        template.setTemplateKeywordAppend(true, for: hierarchy)
+        #expect(template.xmpPatch == XMPPatch())
+        template.editTemplateKeywords(["Cambridge, MA"])
+        template.editTemplateIPTC(.list(["Places|Cambridge"]), for: .hierarchicalKeywords)
+        #expect(template.xmpPatch.keywords == .replace(["Cambridge", "MA"]))
+        #expect(template.xmpPatch.iptcAppends[.hierarchicalKeywords] == .list(["Places|Cambridge"]))
+        template.editTemplateKeywords([])
+        template.editTemplateIPTC(.list([]), for: .hierarchicalKeywords)
+        #expect(template.interchangePatch.keywords == .clear)
+        #expect(template.interchangePatch.iptc[.hierarchicalKeywords] == .clear)
+
+        let data = try JSONEncoder().encode(template)
+        var reopened = try JSONDecoder().decode(CaptionTemplate.self, from: data)
+        #expect(!reopened.templateKeywordAppends(flat))
+        #expect(reopened.templateKeywordAppends(hierarchy))
+        reopened.setTemplateKeywordAppend(true, for: flat)
+        #expect(reopened.interchangePatch.keywords == .clear)
+        reopened.editTemplateKeywords(["Cambridge, MA"])
+        reopened.editTemplateIPTC(.list(["Places|Cambridge"]), for: .hierarchicalKeywords)
+        #expect(reopened.xmpPatch.keywords == .append(["Cambridge", "MA"]))
+        #expect(reopened.xmpPatch.iptcAppends[.hierarchicalKeywords] == .list(["Places|Cambridge"]))
+    }
+
+    @Test func simplifiedCheckedBlankMarksClearWithoutGivingTheRatingPickerASelection() throws {
+        var template = CaptionTemplate()
+        template.setTemplateFieldChecked(true, for: .rating)
+        template.setTemplateFieldChecked(true, for: .xmpLabel)
+        #expect(template.rating == nil)
+        #expect(template.xmpPatch.rating == .set(0))
+        #expect(template.xmpPatch.label == .clear)
+        template.editTemplateRating(4)
+        template.editTemplateXMPLabel("Desk")
+        #expect(template.xmpPatch.rating == .set(4))
+        #expect(template.xmpPatch.label == .set("Desk"))
+        template.editTemplateRating(nil)
+        template.editTemplateXMPLabel("")
+
+        let data = try JSONEncoder().encode(template)
+        var reopened = try JSONDecoder().decode(CaptionTemplate.self, from: data)
+        #expect(reopened.rating == nil)
+        #expect(reopened.xmpPatch.rating == .set(0))
+        #expect(reopened.xmpPatch.label == .clear)
+        reopened.setTemplateFieldChecked(false, for: .rating)
+        reopened.setTemplateFieldChecked(false, for: .xmpLabel)
+        #expect(reopened.xmpPatch == XMPPatch())
+    }
+
+    @Test func simplifiedFixedDateStaysInModeThroughCheckedBlankAndSave() throws {
+        let field = MetadataTemplateField.iptc(.dateCreated)
+        var template = CaptionTemplate()
+        template.chooseExtendedAction(.fixedDay, for: .dateCreated)
+        #expect(!template.isApplied(field))
+        template.editTemplateIPTC(.text("2026-11-26"), for: .dateCreated)
+        #expect(template.xmpPatch.dateCreatedSource == .fixedDay("2026-11-26"))
+        template.editTemplateIPTC(.text(""), for: .dateCreated)
+        #expect(template.iptcAction(for: .dateCreated) == .fixedDay)
+        #expect(template.xmpPatch.dateCreatedSource == nil)
+        #expect(template.xmpPatch.iptc[.dateCreated] == .clear)
+        #expect(template.validationError == nil)
+
+        let data = try JSONEncoder().encode(template)
+        var reopened = try JSONDecoder().decode(CaptionTemplate.self, from: data)
+        #expect(reopened.xmpPatch.iptc[.dateCreated] == .clear)
+        reopened.editTemplateIPTC(.text("2026-11-27"), for: .dateCreated)
+        #expect(reopened.xmpPatch.iptc[.dateCreated] == nil)
+        #expect(reopened.xmpPatch.dateCreatedSource == .fixedDay("2026-11-27"))
+    }
+
     @Test func assignmentFieldsApplyOnMeaningfulEditAndRespectManualUnchecking() {
         var template = CaptionTemplate()
         #expect(template.appliedFields.isEmpty)
@@ -19,7 +137,8 @@ struct CaptionTemplateFieldStateTests {
         template.editText("  Caption.\n", for: .caption)
         template.editText("Press preview", for: .headline)
         template.editExtendedValue(.text("Press day"), for: .objectTitle)
-        template.editKeywords(["Cambridge, MA"])
+        template.editText(" Cambridge, MA, ", for: .keywords)
+        #expect(template.keywords == ["Cambridge", "MA"])
         #expect(template.appliedFields == [.common(.caption), .common(.headline), .common(.keywords), .iptc(.objectTitle)])
         #expect(template.xmpPatch.caption == .set("  Caption.\n"))
         #expect(template.xmpPatch.captionPlacement == .prefix)

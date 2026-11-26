@@ -737,7 +737,7 @@ struct TemplateEditor: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            MetadataTemplateForm(template: $editing.draft, layout: fieldLayout, showsPhotoMechanicExportRules: true)
+            MetadataTemplateForm(template: $editing.draft, layout: fieldLayout)
                 .id(templateFieldsID)
             if let validationError {
                 Text(validationError.localizedDescription)

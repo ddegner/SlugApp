@@ -60,7 +60,6 @@ struct MetadataTemplateSelector<Commands: View>: View {
 struct MetadataTemplateForm: View {
     @Binding var template: CaptionTemplate
     let layout: MetadataTemplateLayout
-    var showsPhotoMechanicExportRules = false
     @State private var assignmentExpanded = true
     @State private var defaultsExpanded = false
 
@@ -75,8 +74,6 @@ struct MetadataTemplateForm: View {
 
     private func section(_ section: MetadataTemplateSection, isExpanded: Binding<Bool>) -> some View {
         let fields = layout.fields(in: section)
-        let applied = Set(template.appliedFields)
-        let activeCount = fields.filter { applied.contains($0) }.count
         return Section {
             DisclosureGroup(isExpanded: isExpanded) {
                 if fields.isEmpty {
@@ -86,152 +83,96 @@ struct MetadataTemplateForm: View {
                 ForEach(fields) { field in
                     MetadataTemplateFieldRow(template: $template, field: field)
                 }
-                if showsPhotoMechanicExportRules, fields.contains(.common(.keywords)), needsBothKeywordActions {
-                    Text("Photo Mechanic XMP export needs Replace or Clear for both keyword fields.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             } label: {
-                HStack {
-                    Text(section.title).font(.headline)
-                    Spacer()
-                    Text("\(activeCount) to apply")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
+                Text(section.title).font(.headline)
             }
         }
-    }
-
-    private var needsBothKeywordActions: Bool {
-        let flat = template.action(for: .keywords)
-        let hierarchy = template.iptcAction(for: .hierarchicalKeywords)
-        let flatReplaces = template.isApplied(.common(.keywords)) && (flat == .replace || flat == .clear)
-        let hierarchyReplaces = template.isApplied(.iptc(.hierarchicalKeywords)) && (hierarchy == .set || hierarchy == .clear)
-        return flatReplaces != hierarchyReplaces
     }
 }
 
 private struct MetadataTemplateFieldRow: View {
     @Binding var template: CaptionTemplate
     let field: MetadataTemplateField
+    @State private var textInput: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Toggle("Apply \(field.title)", isOn: Binding(
-                    get: { template.isApplied(field) },
-                    set: { template.setApplied($0, for: field) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.checkbox)
-                .help("Include \(field.title) when applying this template")
-                .disabled(!template.canApply(field))
-                Text(field.title)
-                    .font(.caption.weight(.semibold))
-                    .accessibilityHidden(true)
+        HStack(alignment: .top, spacing: 8) {
+            Toggle("Apply \(field.title)", isOn: Binding(
+                get: { template.isApplied(field) },
+                set: { template.setTemplateFieldChecked($0, for: field) }
+            ))
+            .labelsHidden()
+            .toggleStyle(.checkbox)
+            .frame(width: 16, height: 20)
+            .help("Apply \(field.title). Check an empty field to clear it.")
+
+            VStack(alignment: .leading, spacing: 4) {
+                fieldHeading
+                    .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                fieldInput
+                    .labelsHidden()
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var fieldHeading: some View {
+        HStack {
+            Text(field.title).font(.caption.weight(.semibold))
+            if field == .common(.keywords) || field == .iptc(.hierarchicalKeywords) {
                 Spacer(minLength: 4)
-                operationMenu
+                Toggle("Append", isOn: Binding(
+                    get: { template.templateKeywordAppends(field) },
+                    set: { template.setTemplateKeywordAppend($0, for: field) }
+                ))
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .accessibilityLabel("Append \(field.title)")
+                .help("Add to existing \(field.title.lowercased())")
             }
-            fieldInput
-                .labelsHidden()
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 3)
-    }
-
-    @ViewBuilder
-    private var operationMenu: some View {
-        switch field {
-        case .common(let common):
-            let action = template.action(for: common)
-            menu(common.actions.filter { $0 != .leaveAsIs }, title: \.rawValue,
-                 current: action == .leaveAsIs || action == .replace ? nil : action.rawValue) { choice in
-                template.chooseTextAction(choice, for: common)
-            }
-        case .iptc(let iptc):
-            let action = template.iptcAction(for: iptc)
-            menu(IPTCTemplateAction.choices(for: iptc).filter { $0 != .leaveAsIs }, title: {
-                iptc == .hierarchicalKeywords && $0 == .set ? "Replace" : $0.rawValue
-            }, current: action == .leaveAsIs || action == .set ? nil : action.rawValue) { choice in
-                template.chooseExtendedAction(choice, for: iptc)
-            }
-        case .xmpLabel:
-            let clearing = template.xmpLabel == .clear
-            menu([CaptionTemplateAction.replace, .clear], title: \.rawValue,
-                 current: clearing ? "Clear" : nil) { choice in
-                if choice == .clear {
-                    template.clearXMPLabel()
-                } else {
-                    template.chooseXMPLabelReplacement()
-                }
-            }
-        case .rating:
-            EmptyView()
-        }
-    }
-
-    private func menu<Action: Hashable>(
-        _ actions: [Action], title: @escaping (Action) -> String, current: String?, select: @escaping (Action) -> Void
-    ) -> some View {
-        Menu {
-            ForEach(actions, id: \.self) { item in
-                Button(title(item)) { select(item) }
-            }
-        } label: {
-            if let current { Text(current) }
-            else { Image(systemName: "ellipsis.circle") }
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(current == nil ? .hidden : .visible)
-        .fixedSize()
-        .accessibilityLabel("Action for \(field.title)")
-        .help("Choose how to apply \(field.title)")
     }
 
     @ViewBuilder
     private var fieldInput: some View {
         switch field {
         case .common(.keywords):
-            if template.action(for: .keywords) != .clear {
-                IPTCListRows(entryName: "Keyword", prompt: "Separate keywords with commas", values: Binding(
-                    get: { template.keywords }, set: { template.editKeywords($0) }
-                ), showsEmptyEntry: true, splitsKeywordsOnComma: true)
-            }
-        case .common(let common):
-            let action = template.action(for: common)
-            if action != .clear {
-                TextField(field.title, text: Binding(
-                    get: { template[keyPath: common.text] },
-                    set: { template.editText($0, for: common) }
-                ), prompt: Text(""),
-                          axis: common == .caption ? .vertical : .horizontal)
-                    .lineLimit(common == .caption ? 2...4 : 1...1)
-                    .textFieldStyle(.roundedBorder)
-                if common == .caption, action == .prefix || action == .append {
-                    Text("Include any spaces or line breaks between the captions.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            TextField(field.title, text: Binding(
+                get: {
+                    textInput ?? (template.isExplicitClear(field) ? "" : template.keywords.joined(separator: ", "))
+                },
+                set: {
+                    textInput = $0
+                    template.editTemplateText($0, for: .keywords)
                 }
-            }
+            ), prompt: Text("Separate keywords with commas"), axis: .vertical)
+                .lineLimit(1...3)
+                .textFieldStyle(.roundedBorder)
+        case .common(let common):
+            TextField(field.title, text: Binding(
+                get: { textInput ?? (template.isExplicitClear(field) ? "" : template[keyPath: common.text]) },
+                set: {
+                    textInput = $0
+                    template.editTemplateText($0, for: common)
+                }
+            ), prompt: Text(""), axis: common == .caption ? .vertical : .horizontal)
+                .lineLimit(common == .caption ? 2...4 : 1...1)
+                .textFieldStyle(.roundedBorder)
         case .iptc(.hierarchicalKeywords):
-            if template.iptcAction(for: .hierarchicalKeywords) != .clear {
-                IPTCListRows(entryName: "Keyword Path", prompt: "Parent|Child", values: Binding(get: {
-                    if case .list(let paths) = template.iptcValue(for: .hierarchicalKeywords) { return paths }
-                    return []
-                }, set: { template.editExtendedValue(.list($0), for: .hierarchicalKeywords) }), showsEmptyEntry: true)
-            }
+            IPTCListRows(entryName: "Keyword Path", prompt: "Parent|Child", values: Binding(get: {
+                if case .list(let paths) = template.iptcValue(for: .hierarchicalKeywords) { return paths }
+                return []
+            }, set: { template.editTemplateIPTC(.list($0), for: .hierarchicalKeywords) }), showsEmptyEntry: true)
         case .iptc(let iptc):
-            let action = template.iptcAction(for: iptc)
-            if action != .clear {
-                IPTCFieldsEditor(value: { template.iptcValue(for: $0) },
-                                 edit: { template.editExtendedValue($1, for: $0) },
-                                 templateOperation: action, visibleField: iptc, showsFieldTitle: false)
-            }
+            if iptc == .dateCreated { dateSourcePicker }
+            IPTCFieldsEditor(value: { template.iptcValue(for: $0) },
+                             edit: { template.editTemplateIPTC($1, for: $0) },
+                             templateOperation: template.iptcAction(for: iptc),
+                             visibleField: iptc, showsFieldTitle: false)
         case .rating:
-            Picker("Rating", selection: Binding(get: { template.rating }, set: { template.editRating($0) })) {
+            Picker("Rating", selection: Binding(get: { template.rating }, set: { template.editTemplateRating($0) })) {
                 Text("Choose Rating").tag(nil as Int?)
                 Text("Unrated").tag(0 as Int?)
                 ForEach(1...5, id: \.self) { number in
@@ -240,14 +181,38 @@ private struct MetadataTemplateFieldRow: View {
             }
             .labelsHidden()
         case .xmpLabel:
-            if template.xmpLabel != .clear {
-                TextField(field.title, text: Binding(get: {
-                    if case .set(let value) = template.xmpLabel { return value }
-                    return ""
-                }, set: { template.editXMPLabel($0) }), prompt: Text(""))
-                    .textFieldStyle(.roundedBorder)
-            }
+            TextField(field.title, text: Binding(get: {
+                if let textInput { return textInput }
+                if case .set(let value) = template.xmpLabel { return value }
+                return ""
+            }, set: {
+                textInput = $0
+                template.editTemplateXMPLabel($0)
+            }), prompt: Text(""))
+                .textFieldStyle(.roundedBorder)
         }
+    }
+
+    private var dateSourcePicker: some View {
+        Picker("Date Source", selection: Binding<IPTCTemplateAction>(get: {
+            switch template.iptcAction(for: .dateCreated) {
+            case .fixedDay: .fixedDay
+            case .today: .today
+            case .captureTime: .captureTime
+            default: .set
+            }
+        }, set: { source in
+            let dateField = MetadataTemplateField.iptc(.dateCreated)
+            let wasChecked = template.isApplied(dateField)
+            template.chooseExtendedAction(source, for: .dateCreated)
+            if wasChecked { template.setTemplateFieldChecked(true, for: dateField) }
+        })) {
+            Text("Date and Time").tag(IPTCTemplateAction.set)
+            Text("Fixed Date").tag(IPTCTemplateAction.fixedDay)
+            Text("Today").tag(IPTCTemplateAction.today)
+            Text("Capture Time").tag(IPTCTemplateAction.captureTime)
+        }
+        .pickerStyle(.menu)
     }
 }
 
@@ -263,13 +228,12 @@ struct MetadataTemplateApplySummary: View {
         Button {
             showingSummary.toggle()
         } label: {
-            Text("\(fields.count) \(fields.count == 1 ? "field" : "fields") to apply")
-            if !hidden.isEmpty {
-                Text("· \(hidden.count) hidden").foregroundStyle(.secondary)
-            }
+            Image(systemName: "checklist")
         }
         .buttonStyle(.borderless)
-        .help("Review the fields that will change")
+        .accessibilityLabel("Fields to Apply")
+        .accessibilityValue(hidden.isEmpty ? "" : "Includes hidden fields")
+        .help(hidden.isEmpty ? "Fields to Apply" : "Fields to Apply, including hidden fields")
         .popover(isPresented: $showingSummary, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Fields to Apply").font(.headline)
