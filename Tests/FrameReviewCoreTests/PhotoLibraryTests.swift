@@ -484,6 +484,85 @@ struct PhotoLibraryTests {
         }
     }
 
+    @Test func captureGroupRecheckFindsChangedMembersInOnlyTheAffectedParent() async throws {
+        try await withLibrary { root in
+            let nested = root.appendingPathComponent("Nested", isDirectory: true)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+            let jpeg = root.appendingPathComponent("Cafe\u{0301}.JPG")
+            let adjustment = root.appendingPathComponent("Café.ACR")
+            let nestedJPEG = nested.appendingPathComponent("Café.JPG")
+            let sibling = root.appendingPathComponent("Another reviewed image.JPG")
+            for url in [jpeg, adjustment, nestedJPEG, sibling] { try Data([1]).write(to: url) }
+            let reviewed = try await readAll(root, recursive: true)
+            let capture = try #require(reviewed.first { $0.primary.url.path == jpeg.path })
+            try #require(reviewed.count == 3)
+            #expect(try PhotoLibrary.changedCaptureGroups(reviewed).isEmpty)
+
+            try Data([2]).write(to: root.appendingPathComponent("Unselected.JPG"))
+            #expect(try PhotoLibrary.changedCaptureGroups(reviewed).isEmpty)
+
+            let mateName = PhotoLibrary.caseSensitiveNames(at: root) ? "Café.ARW" : "CAFÉ.ARW"
+            let mate = root.appendingPathComponent(mateName)
+            try Data([2]).write(to: mate)
+            #expect(try PhotoLibrary.changedCaptureGroups(reviewed) == [capture.id])
+            try FileManager.default.removeItem(at: mate)
+
+            try Data([1]).write(to: jpeg, options: .atomic)
+            #expect(try PhotoLibrary.changedCaptureGroups(reviewed) == [capture.id])
+            let latest = try await readAll(root, recursive: true)
+
+            try FileManager.default.removeItem(at: adjustment)
+            #expect(try PhotoLibrary.changedCaptureGroups(latest) == [capture.id])
+        }
+    }
+
+    @Test func captureGroupRecheckLeavesSamePathSidecarChangesToTheWriter() async throws {
+        try await withLibrary { root in
+            try Data([1]).write(to: root.appendingPathComponent("Frame.JPG"))
+            let reviewed = try #require(try await readAll(root, recursive: false).first)
+            try Data([2]).write(to: reviewed.sidecar)
+            #expect(try PhotoLibrary.changedCaptureGroups([reviewed]).isEmpty)
+
+            let latest = try #require(try await readAll(root, recursive: false).first)
+            try Data([3]).write(to: latest.sidecar, options: .atomic)
+            #expect(try PhotoLibrary.changedCaptureGroups([latest]).isEmpty)
+
+            try FileManager.default.removeItem(at: latest.sidecar)
+            #expect(try PhotoLibrary.changedCaptureGroups([latest]).isEmpty)
+            try Data([4]).write(to: root.appendingPathComponent("Frame.XMP"))
+            #expect(try PhotoLibrary.changedCaptureGroups([reviewed]) == [reviewed.id])
+        }
+    }
+
+    @Test func captureGroupRecheckRejectsLateAmbiguityAndIgnoresNonMembers() async throws {
+        try await withLibrary { root in
+            let raw = root.appendingPathComponent("Frame.ARW")
+            try Data([1]).write(to: raw)
+            try Data([2]).write(to: root.appendingPathComponent("Frame.JPG"))
+            let reviewed = try #require(try await readAll(root, recursive: false).first)
+
+            try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Frame.NEF"), withDestinationURL: raw)
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("Frame.WAV"), withIntermediateDirectories: false)
+            var hidden = root.appendingPathComponent("Frame.PNG")
+            try Data([3]).write(to: hidden)
+            var values = URLResourceValues()
+            values.isHidden = true
+            try hidden.setResourceValues(values)
+            #expect(try PhotoLibrary.changedCaptureGroups([reviewed]).isEmpty)
+
+            try Data([4]).write(to: root.appendingPathComponent("Frame.HEIC"))
+            #expect(try PhotoLibrary.changedCaptureGroups([reviewed]) == [reviewed.id])
+        }
+    }
+
+    @Test func captureGroupRecheckReportsCancellation() async throws {
+        let cancelled = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try PhotoLibrary.changedCaptureGroups([])
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+    }
+
     @Test func marksCollidingMediaSeparatelyAndNeverSharesASidecar() async throws {
         try await withLibrary { root in
             for name in ["Frame.ARW", "Frame.JPG", "Frame.HEIC", "Frame.xmp"] {

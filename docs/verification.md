@@ -12,6 +12,12 @@ Follow-up regressions distinguish a Location City clear from an active Creator C
 
 The simplified form uses a single comma-separated Keywords box, aligned apply checkboxes, and a footer checklist without field counts. A signed candidate staged a checked, empty Headline in Ingest and applied the same clear in Batch Template. ExifTool read separate Cambridge and MA keywords, a cleared headline, and the prior unchecked title from both the JPEG and Canon RAW sidecars. The original photo hashes matched.
 
+## Batch Template change review
+
+The signed candidate reviewed four selected JPEGs and displayed resolved before-and-after examples for the first, middle, and last photos. Preparing the review and going Back preserved every file byte and retained the draft. Editing the unsampled second sidecar outside the app blocked Apply without changing any of the four sidecars. A fresh review then saved all four. ExifTool recovered the displayed caption, the cleared headline, and the original keyword plus Cambridge and MA. All four image hashes matched. [Signed batch candidate](<../Build/Release/FrameReview Batch Review Candidate.app>)
+
+Core regressions include new companions, same-byte file replacement, exact reviewed sidecar versions, locale-aware dates, and an injected error after publication. App tests exercise a batch-wide conflict and a mixed result with a malformed sidecar. After repair, the reviewed retry updates only the original unwritten target. A local warm debug benchmark of 500 JPEG/XMP pairs measured a 94 ms median with three examples and 809 ms with an example for every pair. Every sidecar stayed byte-identical during planning. The native results and retry state currently live in the open batch editor. [Planning benchmark](../Build/Benchmarks/batch-template-review-2026-11-26/sidecar-plan-debug.txt)
+
 ## Post-alpha transfer checkpoint
 
 The signed QA build opened independent Ingest and Copy Photos windows with workflow-owned folder pickers. Ingest restored its pinned destination after relaunch, read two images from a disposable card folder, and opened the verified job folder with the requested names and sequence. Copy Photos planned the `Edit` subfolder and opened the verified result. Both sets of output bytes matched their sources. Reviewing a copy into the populated folder showed both collisions and blocked copying. Choosing unique names produced a new review, and canceling left the destination with exactly its original two files.

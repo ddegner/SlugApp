@@ -653,10 +653,12 @@ private struct InspectorDisclosureStyle: DisclosureGroupStyle {
 }
 
 struct TemplateEditor: View {
-    private struct ApplicationScope {
-        let tabID: UUID
-        let captureIDs: Set<String>
-        let template: CaptionTemplate
+    private enum Phase {
+        case editing
+        case preparing
+        case reviewing(BatchTemplateReview)
+        case applying(BatchTemplateExecution)
+        case results(BatchTemplateResult)
     }
 
     private enum DraftOrigin {
@@ -712,7 +714,10 @@ struct TemplateEditor: View {
     @State private var editing: CaptionTemplateEditSession
     @State private var draftOrigin = DraftOrigin.current
     @State private var templateName = ""
-    @State private var confirmation: ApplicationScope?
+    @State private var phase = Phase.editing
+    @State private var preparation: Task<Void, Never>?
+    @State private var preparationID: UUID?
+    @State private var previousResult: BatchTemplateResult?
     @State private var prompt: Prompt?
     @State private var filePanel: NSSavePanel?
     @State private var fileStatus: String?
@@ -725,12 +730,62 @@ struct TemplateEditor: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch phase {
+            case .editing:
+                editor
+            case .preparing:
+                VStack(spacing: 18) {
+                    ProgressView("Preparing Template Review…")
+                    Button("Cancel", action: cancelPreparation).keyboardShortcut(.cancelAction)
+                }
+                .frame(height: 225)
+            case .reviewing(let review):
+                BatchTemplateReviewView(review: review, back: returnFromReview) { apply(review) }
+            case .applying(let execution):
+                if let result = execution.result {
+                    results(result)
+                } else {
+                    VStack(spacing: 15) {
+                        Text(execution.checked == execution.total ? "Applying Template" : "Checking Files")
+                            .font(.headline)
+                        let checked = execution.checked == execution.total
+                        ProgressView(value: Double(checked ? execution.processed : execution.checked), total: Double(execution.total))
+                            .frame(width: 320)
+                    }
+                    .frame(height: 225)
+                }
+            case .results(let result):
+                results(result)
+            }
+        }
+        .padding(20)
+        .frame(width: isEditing ? 570 : 660)
+        .disabled(filePanel != nil)
+        .interactiveDismissDisabled(editing.hasChanges || filePanel != nil || !isEditing)
+        .onDisappear { preparation?.cancel() }
+        .alert(prompt?.title ?? "", isPresented: Binding(
+            get: { prompt != nil },
+            set: { if !$0 { prompt = nil } }
+        ), presenting: prompt) { prompt in
+            promptActions(prompt)
+        } message: { prompt in
+            promptMessage(prompt)
+        }
+    }
+
+    private var isEditing: Bool {
+        if case .editing = phase { return true }
+        return false
+    }
+
+    private var editor: some View {
         let selected = workspace.currentSelection.count
         let hidden = (workspace.activeTab?.selection.count ?? selected) - selected
         let patch = editing.draft.xmpPatch
         let validationError = editing.draft.validationError
         let valid = validationError == nil
-        VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 12) {
             MetadataTemplateHeader(title: "Batch Template", layout: $fieldLayout)
             if hidden > 0 {
                 Text("\(hidden) selected outside view")
@@ -762,76 +817,54 @@ struct TemplateEditor: View {
                 }
                 Button("Close", action: close)
                     .keyboardShortcut(.cancelAction)
-                Button("Apply to \(selected) \(selected == 1 ? "Frame" : "Frames")") {
-                    guard let tab = workspace.activeTab else { return }
-                    let captureIDs = Set(workspace.currentSelection.map(\.id))
-                    guard !captureIDs.isEmpty else { return }
-                    confirmation = ApplicationScope(tabID: tab.id, captureIDs: captureIDs, template: editing.draft)
-                }
+                Button("Review Changes…") { prepareReview() }
                 .buttonStyle(.borderedProminent)
                 .disabled(!valid || patch == XMPPatch() || selected == 0)
             }
         }
-        .padding(20)
-        .frame(width: 570)
-        .disabled(filePanel != nil)
-        .interactiveDismissDisabled(editing.hasChanges || filePanel != nil)
-        .confirmationDialog(
-            "Apply Batch Template?", isPresented: Binding(
-                get: { confirmation != nil },
-                set: { if !$0 { confirmation = nil } }
-            ), titleVisibility: .visible, presenting: confirmation
-        ) { scope in
-            Button("Apply Template") {
-                applyTemplate(in: scope)
+    }
+
+    @ViewBuilder
+    private func promptActions(_ prompt: Prompt) -> some View {
+        switch prompt {
+        case .replaceDraft(let target):
+            Button("Keep Editing", role: .cancel) {}
+            Button("Load Template", role: .destructive) { stage(target) }
+        case .discardDraft:
+            Button("Keep Editing", role: .cancel) {}
+            Button("Discard Changes", role: .destructive) {
+                editing.restoreSaved()
+                dismiss()
             }
-        } message: { scope in
-            let count = scope.captureIDs.count
-            let selection = "Apply to \(count) selected \(count == 1 ? "frame" : "frames") in view."
-            let details = CaptionTemplateSummary(scope.template.xmpPatch).confirmationDetails
-            Text(verbatim: ([selection] + details).joined(separator: "\n\n"))
+        case .saveNamed:
+            TextField("Template Name", text: $templateName)
+            Button("Cancel", role: .cancel) {}
+            Button(existingTemplateName ? "Replace" : "Save", action: saveNamedTemplate)
+                .disabled(trimmedTemplateName.isEmpty)
+        case .renameNamed(let preset):
+            TextField("Template Name", text: $templateName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { renameTemplate(preset) }
+                .disabled(trimmedTemplateName.isEmpty)
+        case .deleteNamed(let preset):
+            Button("Cancel", role: .cancel) {}
+            Button("Delete Template", role: .destructive) { deleteTemplate(preset) }
+        case .error:
+            Button("OK", role: .cancel) {}
         }
-        .alert(prompt?.title ?? "", isPresented: Binding(
-            get: { prompt != nil },
-            set: { if !$0 { prompt = nil } }
-        ), presenting: prompt) { prompt in
-            switch prompt {
-            case .replaceDraft(let target):
-                Button("Keep Editing", role: .cancel) {}
-                Button("Load Template", role: .destructive) { stage(target) }
-            case .discardDraft:
-                Button("Keep Editing", role: .cancel) {}
-                Button("Discard Changes", role: .destructive) {
-                    editing.restoreSaved()
-                    dismiss()
-                }
-            case .saveNamed:
-                TextField("Template Name", text: $templateName)
-                Button("Cancel", role: .cancel) {}
-                Button(existingTemplateName ? "Replace" : "Save", action: saveNamedTemplate)
-                    .disabled(trimmedTemplateName.isEmpty)
-            case .renameNamed(let preset):
-                TextField("Template Name", text: $templateName)
-                Button("Cancel", role: .cancel) {}
-                Button("Rename") { renameTemplate(preset) }
-                    .disabled(trimmedTemplateName.isEmpty)
-            case .deleteNamed(let preset):
-                Button("Cancel", role: .cancel) {}
-                Button("Delete Template", role: .destructive) { deleteTemplate(preset) }
-            case .error:
-                Button("OK", role: .cancel) {}
-            }
-        } message: { prompt in
-            switch prompt {
-            case .replaceDraft(let target):
-                Text("Loading \(target.name) will replace the unsaved changes in this form.")
-            case .discardDraft, .saveNamed, .renameNamed:
-                EmptyView()
-            case .deleteNamed(let preset):
-                Text("Remove “\(preset.name)” from Saved Templates?")
-            case .error(_, let message):
-                Text(message)
-            }
+    }
+
+    @ViewBuilder
+    private func promptMessage(_ prompt: Prompt) -> some View {
+        switch prompt {
+        case .replaceDraft(let target):
+            Text("Loading \(target.name) will replace the unsaved changes in this form.")
+        case .discardDraft, .saveNamed, .renameNamed:
+            EmptyView()
+        case .deleteNamed(let preset):
+            Text("Remove “\(preset.name)” from Saved Templates?")
+        case .error(_, let message):
+            Text(message)
         }
     }
 
@@ -946,17 +979,55 @@ struct TemplateEditor: View {
         Task { @MainActor in prompt = .error(title: title, message: message) }
     }
 
-    private func applyTemplate(in scope: ApplicationScope) {
-        let previousNotice = workspace.notice
-        guard workspace.applyTemplate(expectedTabID: scope.tabID, expectedCaptureIDs: scope.captureIDs,
-                                      stagedTemplate: scope.template, updateCurrentTemplate: false) else {
-            let message = workspace.notice == previousNotice ? nil : workspace.notice
-            if message != nil { workspace.notice = previousNotice }
-            prompt = .error(title: "Could Not Apply Template",
-                            message: message ?? "Review the selected frames and check that they can be edited.")
-            return
+    private func prepareReview(retrying prior: BatchTemplateResult? = nil) {
+        let id = UUID()
+        preparation?.cancel()
+        preparationID = id
+        previousResult = prior
+        phase = .preparing
+        let template = prior?.review.template ?? editing.draft
+        preparation = Task {
+            do {
+                let review = try await workspace.prepareBatchTemplate(template, retrying: prior)
+                guard preparationID == id, !Task.isCancelled else { return }
+                phase = .reviewing(review)
+            } catch {
+                guard preparationID == id, !Task.isCancelled else { return }
+                returnFromReview()
+                prompt = .error(title: "Could Not Review Template", message: error.localizedDescription)
+            }
+            preparation = nil
+            preparationID = nil
         }
-        dismiss()
+    }
+
+    private func cancelPreparation() {
+        preparation?.cancel()
+        preparation = nil
+        preparationID = nil
+        returnFromReview()
+    }
+
+    private func returnFromReview() {
+        phase = previousResult.map(Phase.results) ?? .editing
+        previousResult = nil
+    }
+
+    private func apply(_ review: BatchTemplateReview) {
+        do {
+            phase = .applying(try workspace.applyBatchTemplate(review, merging: previousResult))
+            previousResult = nil
+        } catch {
+            returnFromReview()
+            prompt = .error(title: "Could Not Apply Template", message: error.localizedDescription)
+        }
+    }
+
+    private func results(_ result: BatchTemplateResult) -> some View {
+        BatchTemplateResultView(result: result, close: {
+            if result.outcomes.contains(where: { $0.status != .saved && $0.status != .unchanged }) { close() }
+            else { dismiss() }
+        }) { prepareReview(retrying: result) }
     }
 
     private func openTemplateFile() {

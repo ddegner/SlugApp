@@ -168,6 +168,77 @@ public enum PhotoLibrary {
         }
     }
 
+    /// Rechecks capture grouping without resolving metadata or scanning unrelated members.
+    /// The caller checks XMP content and identity at the reviewed sidecar URL separately.
+    public static func changedCaptureGroups(_ captures: [PhotoCapture]) throws -> Set<String> {
+        try Task.checkCancellation()
+        var changed: Set<String> = []
+        for (path, targets) in Dictionary(grouping: captures, by: \.directory.path) {
+            try Task.checkCancellation()
+            let directory = URL(filePath: path, directoryHint: .isDirectory)
+            let caseSensitive = caseSensitiveNames(at: directory)
+            let byStem = Dictionary(grouping: targets) {
+                identifierComponent($0.storageStem, caseSensitive: caseSensitive)
+            }
+            let members = try readCaptureMembers(in: directory, stems: Set(byStem.keys), caseSensitive: caseSensitive)
+            for (stem, reviewed) in byStem {
+                try Task.checkCancellation()
+                let files = members[stem, default: []].sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+                let grouped = groupFiles(key: stem, files: files)
+                guard let current = grouped.first, !current.hasAmbiguousCompanions else {
+                    changed.formUnion(reviewed.map(\.id))
+                    continue
+                }
+                let currentMembers = Set(current.files.filter { $0.kind != .xmp })
+                for capture in reviewed {
+                    if capture.hasAmbiguousCompanions || capture.sidecar != current.sidecar ||
+                        currentMembers != Set(capture.files.filter { $0.kind != .xmp }) {
+                        changed.insert(capture.id)
+                    }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return changed
+    }
+
+    private static func readCaptureMembers(in directory: URL, stems: Set<String>, caseSensitive: Bool)
+        throws -> [String: [PhotoFile]] {
+        guard let entries = opendir(directory.path) else { throw directoryReadError(errno, at: directory) }
+        defer { closedir(entries) }
+        let descriptor = dirfd(entries)
+        var members: [String: [PhotoFile]] = [:]
+        members.reserveCapacity(stems.count)
+        while true {
+            try Task.checkCancellation()
+            errno = 0
+            guard let entry = readdir(entries) else {
+                if errno != 0 { throw directoryReadError(errno, at: directory) }
+                return members
+            }
+            let length = Int(entry.pointee.d_namlen)
+            let leaf = withUnsafeBytes(of: entry.pointee.d_name) { String(bytes: $0.prefix(length), encoding: .utf8) }
+            guard let leaf, !leaf.hasPrefix(".") else { continue }
+            let name = leaf as NSString
+            guard let kind = PhotoFile.Kind.from(extension: name.pathExtension) else { continue }
+            let stem = identifierComponent(name.deletingPathExtension, caseSensitive: caseSensitive)
+            guard stems.contains(stem) else { continue }
+            var state = stat()
+            let url = directory.appendingPathComponent(leaf)
+            if fstatat(descriptor, leaf, &state, AT_SYMLINK_NOFOLLOW) != 0 {
+                let code = errno
+                if code == ENOENT { continue }
+                throw directoryReadError(code, at: url)
+            }
+            guard state.st_mode & S_IFMT == S_IFREG, state.st_flags & UInt32(UF_HIDDEN) == 0 else { continue }
+            members[stem, default: []].append(PhotoFile(url: url, kind: kind, fileState: state))
+        }
+    }
+
+    private static func directoryReadError(_ code: Int32, at url: URL) -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: url.path])
+    }
+
     private static func scanRecursively(_ root: URL, caseSensitive: Bool, manager: FileManager) throws -> [PhotoCapture] {
         typealias Member = (url: URL, kind: PhotoFile.Kind)
         var groups: [String: [Member]] = [:]

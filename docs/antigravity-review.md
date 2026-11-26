@@ -25,6 +25,10 @@ Orchestrator with Gemini 4 Neon Extra High completed a read-only review of `d4ae
 
 Neon then completed a second review of the production diff for the first template checkpoint. It found ambiguous clear labels for location and creator contact fields, a saved template with no checked fields disappearing from transfer review, legacy blank fields that could stay unchecked on first edit, and draft values discarded when changing some operations. The follow-up uses typed field identities, shows the selected template's no-change result, and keeps dormant values while the photographer switches actions. Reloading an Ingest draft resets the form's local row editors.
 
+### Batch change review
+
+Orchestrator with Gemini 4 Neon Extra High completed a read-only review of `6b7ab65` in the same conversation. The review called for freezing all sidecar versions, including unsampled targets, and checking the selected folder lease, photo and companion membership, and write reservations. Its publication review distinguished a failed write before exchange from a verification or sync error after publication. It also recommended freezing the timezone and short-date locale for Photo Mechanic variables, sharing the writer's metadata resolver, and preserving results for a fresh review of only verified unwritten targets.
+
 ## Neon Orchestrator
 
 Orchestrator Gemini 4 Neon Extra High completed **Frame Review Complexity Review** in the local PhotoMechanicSwiftUI project. It reviewed the preview, grid, media cache, and metadata paths. Its two recommendations focused on the interface.

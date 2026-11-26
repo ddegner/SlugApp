@@ -655,8 +655,7 @@ extension Workspace {
             defer { focusedMetadataWrites.removeValue(forKey: taskID) }
             var written = 0
             var failures: [String] = []
-            var verifiedRatings: [String: Int] = [:]
-            var verifiedLabels: [String: String] = [:]
+            var effects = BatchTemplateMetadataEffects()
             for capture in captures {
                 do {
                     let previous = try await metadata.read(capture.sidecar)
@@ -665,13 +664,7 @@ extension Workspace {
                         inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: fixedDateTimeZone
                     )
                     if result.version != previous.version { written += 1 }
-                    if let rating = result.metadata.rating, ratings[capture.id] != rating {
-                        verifiedRatings[capture.id] = rating
-                    }
-                    if result.hasExplicitLabel { verifiedLabels[capture.id] = result.metadata.label ?? "" }
-                    setMetadataDraft(nil, for: capture.id)
-                    draftVersions.removeValue(forKey: capture.id)
-                    metadataErrors.removeValue(forKey: capture.id)
+                    recordBatchTemplateMetadata(result, for: capture, effects: &effects)
                 } catch {
                     let errorMessage = error.localizedDescription
                     metadataErrors[capture.id] = errorMessage
@@ -679,19 +672,7 @@ extension Workspace {
                 }
             }
             withExtendedLifetime(lease) {}
-            if !verifiedRatings.isEmpty { ratings.merge(verifiedRatings) { _, verified in verified } }
-            let changedLabels = verifiedLabels.filter { portableLabels[$0.key] != $0.value }
-            if !changedLabels.isEmpty { portableLabels.merge(changedLabels) { _, verified in verified } }
-            var retiredLabels = false
-            for id in verifiedLabels.keys {
-                if retireLocalLabel(for: id) { retiredLabels = true }
-            }
-            if retiredLabels { saveWorkspace() }
-            let refilterRating = !verifiedRatings.isEmpty && (tab.minimumRating > 0 || tab.sort == .rating)
-            let refilterLabel = !changedLabels.isEmpty && tab.label != nil
-            if refilterRating || refilterLabel {
-                tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, afterMark: .removedSelection)
-            }
+            finishBatchTemplateMetadata(effects, in: tab)
             metadataPending.subtract(captureIDs)
             loadFocusedMetadata()
             let unchanged = captures.count - written - failures.count
@@ -703,6 +684,31 @@ extension Workspace {
             }
         }
         return true
+    }
+
+    func recordBatchTemplateMetadata(
+        _ snapshot: XMPSnapshot, for capture: PhotoCapture, effects: inout BatchTemplateMetadataEffects
+    ) {
+        if let rating = snapshot.metadata.rating, ratings[capture.id] != rating { effects.ratings[capture.id] = rating }
+        if snapshot.hasExplicitLabel { effects.labels[capture.id] = snapshot.metadata.label ?? "" }
+        setMetadataDraft(nil, for: capture.id)
+        draftVersions.removeValue(forKey: capture.id)
+        metadataErrors.removeValue(forKey: capture.id)
+    }
+
+    func finishBatchTemplateMetadata(_ effects: BatchTemplateMetadataEffects, in tab: ReviewTab) {
+        ratings.merge(effects.ratings) { _, verified in verified }
+        let changedLabels = effects.labels.filter { portableLabels[$0.key] != $0.value }
+        portableLabels.merge(changedLabels) { _, verified in verified }
+        var retiredLabels = false
+        for id in effects.labels.keys {
+            if retireLocalLabel(for: id) { retiredLabels = true }
+        }
+        if retiredLabels { saveWorkspace() }
+        if (!effects.ratings.isEmpty && (tab.minimumRating > 0 || tab.sort == .rating))
+            || (!changedLabels.isEmpty && tab.label != nil) {
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, afterMark: .removedSelection)
+        }
     }
 
     private func metadataSignature(_ capture: PhotoCapture) -> String {

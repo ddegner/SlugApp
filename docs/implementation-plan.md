@@ -160,6 +160,8 @@ Freeze the visible selection, folder access, resolved calendar context, source a
 
 Keep outcomes per capture, including success, unchanged, conflicting, failed, and uncertain publication. Only retry a target after verifying that the prior write did not publish and reviewing its current values. Test an unchanged visible selection whose file is replaced, an edited sidecar outside the displayed sample, an interrupted write after publication, and a mixed result with an append. Compare example values with the written metadata. Review Plan and Cancel must leave source and sidecar bytes intact.
 
+Keep an accepted batch and its per-target progress in durable recovery storage. On relaunch, present confirmed outcomes and identify an interrupted write for verification before offering a fresh review of unwritten files. Preserve the template draft independently of the saved default.
+
 ### Export extension design
 
 Start with a versioned JSON manifest and result format. The manifest identifies the approved job, selected captures, prepared files and companions, and the destination options needed by that extension. The result can report each capture as accepted, failed, or pending with its output identifier when available. Include a small local reference exporter and a test fixture for extension authors. Explore native macOS execution of user-installed helpers. Prototype `NSUserUnixTask` and an app handoff before selecting a runner. Verify which process owns file access, progress, and cancellation. [Apple user-installed script API](https://developer.apple.com/documentation/foundation/nsuserunixtask)

@@ -6,6 +6,159 @@ import XCTest
 
 @MainActor
 final class XMPStoreTests: XCTestCase {
+    func testPlannedExampleMatchesWrittenSidecarAndShowsEmbeddedFallback() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEG(jpeg, properties: [kCGImagePropertyIPTCDictionary: [
+                kCGImagePropertyIPTCHeadline: "Embedded headline",
+                kCGImagePropertyIPTCKeywords: ["embedded", "portrait"]
+            ]] as CFDictionary)
+            let photo = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+            let store = XMPStore()
+            let empty = try await store.read(sidecar)
+            let prior = try await store.apply(XMPPatch(headline: .set("Sidecar headline")), to: sidecar, expected: empty.version)
+            let originalJPEG = try Data(contentsOf: jpeg)
+            let originalSidecar = try Data(contentsOf: sidecar)
+            let plan = try await store.planSidecarWrite(
+                XMPPatch(headline: .clear, keywords: .append(["portrait", "news"])), to: sidecar,
+                inheritingKeywordsFrom: photo, includePreview: true
+            )
+            let preview = try XCTUnwrap(plan.preview)
+            XCTAssertEqual(plan.expectedVersion, prior.version)
+            XCTAssertTrue(preview.willWrite)
+            XCTAssertEqual(preview.before.headline, "Sidecar headline")
+            XCTAssertEqual(preview.after.headline, "Embedded headline")
+            XCTAssertNil(preview.sidecarAfter.metadata.headline)
+            XCTAssertEqual(preview.embedded?.headline, "Embedded headline")
+            XCTAssertEqual(preview.after.keywords, ["embedded", "portrait", "news"])
+            try await store.validate(plan)
+            XCTAssertEqual(try Data(contentsOf: sidecar), originalSidecar)
+
+            let saved = try await store.apply(plan)
+            XCTAssertEqual(saved.metadata, preview.sidecarAfter.metadata)
+            XCTAssertEqual(saved.hasExplicitKeywords, preview.sidecarAfter.hasExplicitKeywords)
+            XCTAssertEqual(try Data(contentsOf: jpeg), originalJPEG)
+        }
+    }
+
+    func testUnsampledPlansGuardReviewedVersionsAndDeferPacketDecoding() async throws {
+        try await withFixture { sidecar in
+            let store = XMPStore()
+            try Data("No XMP packet".utf8).write(to: sidecar)
+            let patch = XMPPatch(caption: .set("Assignment"))
+            let plan = try await store.planSidecarWrite(patch, to: sidecar)
+            XCTAssertNil(plan.preview)
+            try await store.validate(plan)
+            do {
+                _ = try await store.apply(plan)
+                XCTFail("Expected invalid XMP to prevent the write")
+            } catch let failure as XMPSidecarWriteFailure {
+                XCTAssertEqual(failure.publication, .notPublished)
+                XCTAssertEqual(failure.underlyingError as? XMPStoreError, .invalidPacket)
+            }
+
+            let changed = Data("Another packet".utf8)
+            try changed.write(to: sidecar, options: .atomic)
+            do {
+                try await store.validate(plan)
+                XCTFail("Expected the changed version outside the examples to conflict")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .conflict)
+            }
+            do {
+                _ = try await store.apply(plan)
+                XCTFail("Expected the reviewed version to prevent a stale write")
+            } catch let failure as XMPSidecarWriteFailure {
+                XCTAssertEqual(failure.publication, .notPublished)
+                XCTAssertEqual(failure.underlyingError as? XMPStoreError, .conflict)
+            }
+            XCTAssertEqual(try Data(contentsOf: sidecar), changed)
+        }
+    }
+
+    func testPlannedWritesCheckCompanionRevisionAndPreviouslyScannedMissingSidecar() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEG(jpeg)
+            let original = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+            let store = XMPStore()
+            let patch = XMPPatch(caption: .set("Assignment"))
+            do {
+                _ = try await store.planSidecarWrite(patch, to: sidecar, requiresExistingSidecar: true)
+                XCTFail("An XMP seen during the scan must still be present to review the change")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .sourceChanged)
+            }
+
+            let plan = try await store.planSidecarWrite(patch, to: sidecar, sourceFiles: [original])
+            try Data(contentsOf: jpeg).write(to: jpeg, options: .atomic)
+            do {
+                try await store.validate(plan)
+                XCTFail("Replacing a companion at the same path invalidates the reviewed plan")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .sourceChanged)
+            }
+            do {
+                _ = try await store.apply(plan)
+                XCTFail("Expected the reviewed companion revision to prevent publication")
+            } catch let failure as XMPSidecarWriteFailure {
+                XCTAssertEqual(failure.publication, .notPublished)
+                XCTAssertEqual(failure.underlyingError as? XMPStoreError, .sourceChanged)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+        }
+    }
+
+    func testPlannedWriteClassifiesFailuresBeforeAndAfterPublication() async throws {
+        try await withFixture { sidecar in
+            let clean = XMPStore()
+            let plan = try await clean.planSidecarWrite(XMPPatch(keywords: .append(["reviewed"])), to: sidecar)
+            let beforePublication = XMPStore(beforePublish: { throw XMPStoreError.io("Injected staging failure", ENOSPC) })
+            do {
+                _ = try await beforePublication.apply(plan)
+                XCTFail("Expected a failure before the exchange")
+            } catch let failure as XMPSidecarWriteFailure {
+                XCTAssertEqual(failure.publication, .notPublished)
+                XCTAssertEqual(failure.underlyingError as? XMPStoreError, .io("Injected staging failure", ENOSPC))
+            }
+            try await clean.validate(plan)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+
+            let external = Data("External data after publication".utf8)
+            let afterPublication = XMPStore(beforePublish: {}, afterExchange: {
+                try? external.write(to: sidecar, options: .atomic)
+            })
+            do {
+                _ = try await afterPublication.apply(plan)
+                XCTFail("Expected failed readback after a successful publication")
+            } catch let failure as XMPSidecarWriteFailure {
+                XCTAssertEqual(failure.publication, .uncertain)
+                XCTAssertEqual(failure.underlyingError as? XMPStoreError, .conflict)
+            }
+            XCTAssertEqual(try Data(contentsOf: sidecar), external)
+        }
+    }
+
+    func testUnpreviewedWriteUsesTheReviewedShortDateLocaleAndCalendar() async throws {
+        try await withFixture { sidecar in
+            let raw = sidecar.deletingPathExtension().appendingPathExtension("arw")
+            try Data("Readable RAW without ImageIO metadata".utf8).write(to: raw)
+            let birth = try XCTUnwrap(ISO8601DateFormatter().date(from: "2001-01-02T03:04:05Z"))
+            try FileManager.default.setAttributes([.creationDate: birth], ofItemAtPath: raw.path)
+            let photo = try XCTUnwrap(PhotoFile(url: raw, kind: .raw))
+            let store = XMPStore()
+            let locale = Locale(identifier: "th_TH")
+            let calendar = Calendar(identifier: .buddhist)
+            let expected = try XCTUnwrap(XMPDateCreatedSource.shortCaptureDay("2001-01-02", locale: locale, calendar: calendar))
+            let plan = try await store.planSidecarWrite(
+                XMPPatch(caption: .set("{date} {shot}"), templateVariableStyle: .photoMechanic), to: sidecar,
+                inheritingKeywordsFrom: photo, fixedDateTimeZone: .gmt, locale: locale, calendar: calendar
+            )
+            let saved = try await store.apply(plan)
+            XCTAssertEqual(saved.metadata.caption, "\(expected) \(expected)")
+        }
+    }
+
     func testPhotoMechanicVariablesRespectClearsAndResolveOnlyAuthoredTemplateText() async throws {
         try await withFixture { sidecar in
             let store = XMPStore()
