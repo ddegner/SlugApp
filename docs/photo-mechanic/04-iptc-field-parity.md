@@ -121,7 +121,7 @@ The PLUS specification serializes `plus:Licensor` as a Seq while the IPTC summar
 
 ### Artwork or Object child properties
 
-The table contains the IPTC wire schema for each artwork row. The production editor still needs a fixture confirming the installed Photo Mechanic child controls and date behavior. The separate Photo Mechanic Plus catalog docs corroborate the presence of the artwork descriptions, current copyright and licensing identities, inventory URL, and date/creator fields in that edition’s metadata index. [IPTC Artwork or Object structure](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [Camera Bits catalog field reference](https://docs.camerabits.com/support/solutions/articles/48001252543--legacy-searchable-fields)
+The table contains the IPTC wire schema for each artwork row. Photo Mechanic’s Info export included all 17 artwork properties in the IPTC reference image. In the signed Frame Review editor, changed the artwork title and saved a month-only date. ExifTool and a Photo Mechanic Info export from the embedded-only JPEG both retained the two edits and all 15 other properties. The JPEG kept its photo-level editorial date and every byte outside the existing standard XMP segment. Mapping the native Template apply flag and verifying its batch behavior remain open. [Native readback](../../Build/Benchmarks/iptc-artwork-2026-11-26/cross-app-readback.json) [IPTC Artwork or Object structure](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [Camera Bits catalog field reference](https://docs.camerabits.com/support/solutions/articles/48001252543--legacy-searchable-fields)
 
 | Meaning | `Iptc4xmpExt` child | Type |
 | --- | --- | --- |
