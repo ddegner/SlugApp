@@ -422,6 +422,16 @@ private struct ReviewCommands: Commands {
         }
     }
 
+    private var embedMetadataMenu: some View {
+        let formats = MetadataEmbeddingFormat.allCases.filter { workspace.canEmbedMetadata(in: $0) }
+        return Menu("Embed Saved Metadata") {
+            ForEach(formats, id: \.self) { format in
+                Button("\(format.rawValue)s…") { workspace.requestMetadataEmbedding(in: format) }
+            }
+        }
+        .disabled(formats.isEmpty)
+    }
+
     private var reviewActions: some View {
         Group {
             Button("Find Filename…", action: workspace.findFilename)
@@ -476,10 +486,7 @@ private struct ReviewCommands: Commands {
                 .disabled(!workspace.canSetPickedForSelection(true))
             Button("Untag Selected in View") { workspace.setPickedForSelection(false, surfaceMode: surfaceMode) }
                 .disabled(!workspace.canSetPickedForSelection(false))
-            ForEach(MetadataEmbeddingFormat.allCases, id: \.self) { format in
-                Button(format.commandTitle) { workspace.requestMetadataEmbedding(in: format) }
-                    .disabled(!workspace.canEmbedMetadata(in: format))
-            }
+            embedMetadataMenu
             Button("Rename Selection…", action: workspace.beginRename)
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(!workspace.canRename)
