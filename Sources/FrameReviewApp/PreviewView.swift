@@ -30,12 +30,14 @@ struct PreviewWindowView: View {
         let focusCommandsBlocked = commandsBlocked || tab?.focused == nil
 
         VStack(spacing: 0) {
-            if let tab {
+            if let tab, tab.canReviewPhotos {
                 PreviewView(
                     workspace: workspace, tab: tab, mode: mode,
                     showsFilmstrip: showsFilmstrip, showsDetails: showsDetails
                 )
                 .id(tab.id)
+            } else if let tab {
+                ReviewFolderUnavailableView(workspace: workspace, tab: tab)
             } else {
                 ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -60,7 +62,7 @@ struct PreviewWindowView: View {
                 }
                 .toggleStyle(.button)
                 .help(showsFilmstrip ? "Hide Filmstrip" : "Show Filmstrip")
-                .disabled(commandsBlocked)
+                .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             ToolbarItem(id: "preview.details", placement: .secondaryAction) {
                 Toggle(isOn: $showsDetails) {
@@ -68,7 +70,7 @@ struct PreviewWindowView: View {
                 }
                 .toggleStyle(.button)
                 .help(showsDetails ? "Hide Details" : "Show Details")
-                .disabled(commandsBlocked)
+                .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             ToolbarItem(id: "preview.one-up", placement: .secondaryAction) {
@@ -279,7 +281,6 @@ private struct PreviewView: View {
         guard tab.visible.isEmpty else { return nil }
         if tab.isLoading { return "Reading folder…" }
         if tab.metadataLoading { return "Reading ratings and labels…" }
-        if tab.scanError != nil { return "Folder unavailable" }
         return tab.captures.isEmpty ? "No supported photos" : "No frames match the current filters"
     }
 

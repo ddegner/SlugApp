@@ -137,18 +137,47 @@ public struct FolderScanRootIdentity: Equatable, Sendable {
     }
 }
 
+public struct FolderDirectoryRevision: Equatable, Sendable {
+    private let device: Int32
+    private let inode: UInt64
+    private let modifiedSeconds: Int
+    private let modifiedNanoseconds: Int
+    private let changedSeconds: Int
+    private let changedNanoseconds: Int
+
+    fileprivate init?(_ root: URL) {
+        var state = stat()
+        let result = root.withUnsafeFileSystemRepresentation { path in
+            path.map { stat($0, &state) } ?? -1
+        }
+        guard result == 0, state.st_mode & S_IFMT == S_IFDIR else { return nil }
+        self.init(state)
+    }
+
+    fileprivate init(_ state: stat) {
+        device = state.st_dev
+        inode = state.st_ino
+        modifiedSeconds = state.st_mtimespec.tv_sec
+        modifiedNanoseconds = state.st_mtimespec.tv_nsec
+        changedSeconds = state.st_ctimespec.tv_sec
+        changedNanoseconds = state.st_ctimespec.tv_nsec
+    }
+}
+
 public struct FolderScan: Sendable {
     public let captures: [PhotoCapture]
     public let isComplete: Bool
     public let isUnchanged: Bool
     public let rootIdentity: FolderScanRootIdentity?
+    public let directoryRevision: FolderDirectoryRevision?
 
     fileprivate init(captures: [PhotoCapture], isComplete: Bool, isUnchanged: Bool = false,
-                     rootIdentity: FolderScanRootIdentity? = nil) {
+                     rootIdentity: FolderScanRootIdentity? = nil, directoryRevision: FolderDirectoryRevision? = nil) {
         self.captures = captures
         self.isComplete = isComplete
         self.isUnchanged = isUnchanged
         self.rootIdentity = rootIdentity
+        self.directoryRevision = directoryRevision
     }
 }
 
@@ -168,6 +197,22 @@ public enum PhotoLibrary {
         }
     }
 
+    /// Checks the directory entry and the supplied files without enumerating or decoding anything.
+    public static func reviewChanges(
+        in root: URL, since revision: FolderDirectoryRevision, checking captures: [PhotoCapture]
+    ) throws -> FolderEvents.Change? {
+        try Task.checkCancellation()
+        guard FolderDirectoryRevision(root) == revision else { return .fullScan }
+        var changed: Set<String> = []
+        for capture in captures {
+            for file in capture.files {
+                try Task.checkCancellation()
+                if !file.isCurrent() { changed.insert(file.url.lastPathComponent) }
+            }
+        }
+        return changed.isEmpty ? nil : .files(changed)
+    }
+
     /// Milestones are delivered synchronously on the worker. The first batch marker precedes publication.
     /// A refresh with a previous snapshot publishes one complete result and compares it on the worker.
     public static func scan(
@@ -181,6 +226,7 @@ public enum PhotoLibrary {
         AsyncThrowingStream(bufferingPolicy: .bufferingNewest(2)) { continuation in
             let work = Task.detached(priority: .userInitiated) {
                 observe?(.workerStarted)
+                var directoryRevision: FolderDirectoryRevision?
                 var firstBatchObserver = observe
                 var flatRootAtStart: stat?
                 func publish(_ batch: FolderScan) {
@@ -197,9 +243,10 @@ public enum PhotoLibrary {
                     }
                     if let previousCaptures, batch.captures == previousCaptures {
                         continuation.yield(FolderScan(captures: previousCaptures, isComplete: true, isUnchanged: true,
-                                                      rootIdentity: identity))
+                                                      rootIdentity: identity, directoryRevision: directoryRevision))
                     } else {
-                        continuation.yield(FolderScan(captures: batch.captures, isComplete: true, rootIdentity: identity))
+                        continuation.yield(FolderScan(captures: batch.captures, isComplete: true, rootIdentity: identity,
+                                                      directoryRevision: directoryRevision))
                     }
                 }
 
@@ -223,6 +270,8 @@ public enum PhotoLibrary {
                         publish(FolderScan(captures: captures, isComplete: true))
                     } else {
                         flatRootAtStart = FolderScanRootIdentity.observe(root)
+                        // A targeted refresh cannot certify the other names in the folder.
+                        directoryRevision = flatRootAtStart.map(FolderDirectoryRevision.init) ?? FolderDirectoryRevision(root)
                         let urls = try manager.contentsOfDirectory(
                             at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
                         )

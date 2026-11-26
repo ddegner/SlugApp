@@ -61,12 +61,12 @@ final class GridSurface: NSCollectionView {
         owner?.contactSheetWindowDidChange(to: window)
     }
 
-    static func find(in view: NSView?, for tab: ReviewTab) -> GridSurface? {
+    static func find(in view: NSView?, for tab: ReviewTab, filmstrip: Bool = false) -> GridSurface? {
         guard let view else { return nil }
-        if let grid = view as? GridSurface, grid.owner?.tab === tab, grid.owner?.filmstrip == false {
+        if let grid = view as? GridSurface, grid.owner?.tab === tab, grid.owner?.filmstrip == filmstrip {
             return grid
         }
-        return view.subviews.lazy.compactMap { find(in: $0, for: tab) }.first
+        return view.subviews.lazy.compactMap { find(in: $0, for: tab, filmstrip: filmstrip) }.first
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -600,20 +600,24 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         viewportRatingBatch = nil
     }
 
+    func capturesInViewport() -> [PhotoCapture] {
+        guard allowsThumbnailWork, isViewLoaded, view.window != nil else { return [] }
+        let viewport = sheet.visibleRect
+        return sheet.indexPathsForVisibleItems().sorted { $0.item < $1.item }.compactMap { index in
+            guard let frame = layout.layoutAttributesForItem(at: index)?.frame, frame.intersects(viewport),
+                  let id = data.itemIdentifier(for: index) else { return nil }
+            return tab.byID[id]
+        }
+    }
+
     private func scheduleViewportRatings() {
         cancelViewportRatings()
         guard allowsThumbnailWork, isViewLoaded, view.window != nil else { return }
         viewportRatingBatch = Task(priority: .utility) { [weak self] in
             do { try await Task.sleep(for: .milliseconds(160)) }
             catch { return }
-            guard let self, !Task.isCancelled, allowsThumbnailWork, view.window != nil else { return }
-            let viewport = sheet.visibleRect
-            let captures = sheet.indexPathsForVisibleItems().sorted { $0.item < $1.item }.compactMap { index in
-                guard let frame = layout.layoutAttributesForItem(at: index)?.frame, frame.intersects(viewport),
-                      let id = data.itemIdentifier(for: index) else { return nil as PhotoCapture? }
-                return tab.byID[id]
-            }
-            await workspace.loadViewportReviewMarks(captures, in: tab)
+            guard let self, !Task.isCancelled else { return }
+            await workspace.loadViewportReviewMarks(capturesInViewport(), in: tab)
         }
     }
 

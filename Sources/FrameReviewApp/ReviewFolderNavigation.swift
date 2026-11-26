@@ -28,7 +28,7 @@ extension Workspace {
     }
 
     func isSidebarFolderUnavailable(_ tab: ReviewTab) -> Bool {
-        tab.scanError != nil || folderReconnectProblems[tab.lease.url.path] != nil
+        !tab.canReviewPhotos || folderReconnectProblems[tab.lease.url.path] != nil
     }
 
     func setFolderFavorite(_ favorite: Bool, at url: URL) {

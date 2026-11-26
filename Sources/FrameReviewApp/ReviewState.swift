@@ -1123,6 +1123,7 @@ final class ReviewTab: Identifiable {
     private var pendingReviewPosition: ReviewPosition?
     var isLoading = true
     var scanError: String?
+    var isDriveDisconnected = false
     var metadataLoading = false
     var layoutGeneration = 0
     @ObservationIgnored var byID: [String: PhotoCapture] = [:]
@@ -1130,6 +1131,7 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var scanTask: Task<Void, Never>?
     @ObservationIgnored var pendingFolderRefresh: FolderEvents.Change?
     @ObservationIgnored var scanRootIdentity: FolderScanRootIdentity?
+    @ObservationIgnored var scanDirectoryRevision: FolderDirectoryRevision?
     @ObservationIgnored var debounce: Task<Void, Never>?
     @ObservationIgnored var isRenaming = false
     @ObservationIgnored var dateTask: Task<Void, Never>?
@@ -1141,9 +1143,11 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var dates: [String: Date] = [:]
     @ObservationIgnored var datedRevisions: [String: String] = [:]
     @ObservationIgnored var completedOnce = false
+    @ObservationIgnored private(set) var resolvedFolderPath: [String]
     @ObservationIgnored private var searchableFilenames: [SearchableFilenames]?
 
     var title: String { lease.url.lastPathComponent }
+    var canReviewPhotos: Bool { !isDriveDisconnected && scanError == nil }
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
     var usesFolderReviewMarks: Bool { minimumRating > 0 || sort == .rating || label != nil }
     var filterSummary: String? {
@@ -1156,17 +1160,19 @@ final class ReviewTab: Identifiable {
         return filters.isEmpty ? nil : filters.joined(separator: " · ")
     }
     var focused: PhotoCapture? {
+        guard canReviewPhotos else { return nil }
         let frames = visible
         return focus.flatMap { id in position[id].map { frames[$0] } }
     }
     var pinned: PhotoCapture? {
-        guard let reference else { return nil }
+        guard canReviewPhotos, let reference else { return nil }
         _ = captures // A filtered-out reference still needs to update after a scan.
         return byID[reference]
     }
 
     init(lease: FolderLease, session: SavedReviewSession? = nil) {
         self.lease = lease
+        resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
         if let session {
             scope = session.scope
@@ -1225,6 +1231,7 @@ final class ReviewTab: Identifiable {
     func replaceLease(_ lease: FolderLease) {
         precondition(lease.url.path == self.lease.url.path)
         self.lease = lease
+        resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
     }
 

@@ -309,7 +309,7 @@ private struct ReviewCommands: Commands {
         Group {
             Button("Find Filename…", action: workspace.findFilename)
                 .keyboardShortcut("f")
-                .disabled(workspace.activeTab == nil)
+                .disabled(workspace.activeTab?.canReviewPhotos != true)
             Button("Recheck Folder", action: workspace.refresh)
                 .keyboardShortcut("r")
                 .disabled(workspace.activeTab == nil)

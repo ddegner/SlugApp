@@ -22,6 +22,12 @@ The signed review windows showed the active folder path at the left of the foote
 
 Rename setup examples use the visible selection and original extension spelling. Tests replace a selected JPEG or existing XMP with a different file at the same path and verify that Review Plan refuses it. A late XMP after review prevents confirmation without a move, job, or reservation. The worker still verifies names and revisions immediately before publication. [Neon review](antigravity-review.md#folders-find-rename-and-settings-review) · [Rename timing evidence](../Build/Benchmarks/rename-setup-model-2026-11-26/README.md)
 
+## External edits and drive reconnect
+
+File events remain the usual refresh path. While the app is active and a review window is visible, a utility task also checks the directory revision and a rotating set of up to 64 captures every two seconds. It checks the focused and pinned photos first. A changed directory revision requests a full scan. Changes to known files request a refresh of the affected names.
+
+A watcher-free test edited a visible JPEG, an offscreen JPEG, and the focused XMP. The check refreshed the visible JPEG and caption first, then the offscreen JPEG when it entered the viewport. A later targeted event left an unreported rename pending until a full check picked it up. A simulated drive disconnect canceled an active scan and disabled operations on the stale photos. Reattaching the fixture restored the same tab only after a complete fresh listing. An unrelated folder stayed available and the remaining selection kept its focus. The integrated checkpoint passed 42 focused tests and all 588 tests with the camera and metadata fixtures enabled. [Folder refresh tests](../Tests/FrameReviewAppTests/FolderRefreshTests.swift)
+
 ## Transfer History
 
 A signed candidate opened a journal in the previous alpha schema. Transfer History showed an interrupted Ingest above an older verified Copy Photos result. Contact Sheet still accepted Right Arrow and `T`, and Preview accepted Left Arrow while History stayed open. Returning to History preserved the selected older job. The Backup reconnect picker accepted the recorded folder. Resume verified 4 of 4 files across two APFS destinations. Independent SHA-256 readback matched the originals and both destinations. The originals and verified primary copies retained their inodes and modification times.

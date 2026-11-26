@@ -8,6 +8,155 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct FolderRefreshTests {
+    @Test func backgroundChecksFindExternalEditsWithNoFolderWatcher() async throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        let focusedURL = photos.appending(path: "A.JPG")
+        let visibleURL = photos.appending(path: "B.JPG")
+        let offscreenURL = photos.appending(path: "C.JPG")
+        let sidecar = photos.appending(path: "A.xmp")
+        let context = try #require(CGContext(
+            data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        let image = try #require(context.makeImage())
+        for url in [focusedURL, visibleURL, offscreenURL] {
+            let writer = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(writer, image, nil)
+            try #require(CGImageDestinationFinalize(writer))
+        }
+        let store = XMPStore()
+        let empty = try await store.read(sidecar)
+        _ = try await store.apply(XMPPatch(caption: .set("Before")), to: sidecar, expected: empty.version)
+        let workspace = Workspace(supportDirectory: root.appending(path: "Support"))
+        let tab = addUnwatchedTab(for: photos, to: workspace)
+        defer { workspace.close(tab) }
+        workspace.scan(tab)
+        await tab.scanTask?.value
+        await workspace.focusedMetadataTask?.value
+        let focused = try #require(tab.focused)
+        let visible = try #require(tab.captures.first { $0.primary.url == visibleURL })
+        let offscreen = try #require(tab.captures.first { $0.primary.url == offscreenURL })
+        let directoryRevision = try #require(tab.scanDirectoryRevision)
+        #expect(workspace.drafts[focused.id]?.value.caption == "Before")
+        await workspace.checkReviewFolder(in: tab, visible: [visible])
+        #expect(tab.scanTask == nil)
+        #expect(tab.pendingFolderRefresh == nil)
+
+        func appendByte(at url: URL) throws {
+            let file = try FileHandle(forWritingTo: url)
+            defer { try? file.close() }
+            try file.seekToEnd()
+            try file.write(contentsOf: Data([0]))
+        }
+        try appendByte(at: visibleURL)
+        try appendByte(at: offscreenURL)
+        let newPacket = try String(contentsOf: sidecar, encoding: .utf8).replacingOccurrences(of: "Before", with: "After!")
+        let file = try FileHandle(forWritingTo: sidecar)
+        try file.write(contentsOf: Data(newPacket.utf8))
+        try file.close()
+        #expect(try PhotoLibrary.reviewChanges(in: photos, since: directoryRevision, checking: [focused, visible])
+            == .files(["A.xmp", "B.JPG"]))
+        await workspace.checkReviewFolder(in: tab, visible: [visible])
+        await (try #require(tab.scanTask)).value
+        await workspace.focusedMetadataTask?.value
+        #expect(tab.byID[visible.id]?.primary.revision != visible.primary.revision)
+        #expect(tab.byID[offscreen.id]?.primary.revision == offscreen.primary.revision)
+        #expect(workspace.drafts[focused.id]?.value.caption == "After!")
+        await workspace.checkReviewFolder(in: tab, visible: [offscreen])
+        await (try #require(tab.scanTask)).value
+        #expect(tab.byID[offscreen.id]?.primary.revision != offscreen.primary.revision)
+
+        let renamedURL = photos.appending(path: "D.JPG")
+        try FileManager.default.moveItem(at: offscreenURL, to: renamedURL)
+        // A later targeted event for A cannot certify the unreported directory edit.
+        workspace.scheduleRefresh(tab, change: .files(["A.JPG"]))
+        await (try #require(tab.scanTask)).value
+        #expect(tab.captures.map(\.filename) == ["A.JPG", "B.JPG", "C.JPG"])
+        await workspace.checkReviewFolder(in: tab, visible: [])
+        await (try #require(tab.debounce)).value
+        await tab.scanTask?.value
+        #expect(tab.captures.map(\.filename) == ["A.JPG", "B.JPG", "D.JPG"])
+        #expect(tab.focused?.id == focused.id)
+        #expect(tab.watcher == nil)
+    }
+
+    @Test func driveEjectionRejectsAnOldScanAndWaitsForTheFreshCompleteListing() async throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let volume = root.appending(path: "Volume", directoryHint: .isDirectory)
+        let photos = volume.appending(path: "Photos", directoryHint: .isDirectory)
+        let otherVolume = root.appending(path: "Volume 2", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: otherVolume, withIntermediateDirectories: true)
+        let remains = photos.appending(path: "01 Remains.JPG")
+        let removed = photos.appending(path: "02 Removed.JPG")
+        try Data([1]).write(to: remains)
+        try Data([2]).write(to: removed)
+        let original = try #require(try await snapshots(in: photos).last)
+
+        let feed = ScanFeed()
+        let workspace = Workspace(supportDirectory: root.appending(path: "Support"), folderScanner: feed.scan)
+        let sibling = addUnwatchedTab(for: otherVolume, to: workspace)
+        let tab = addUnwatchedTab(for: photos, to: workspace)
+        defer { workspace.close(tab); workspace.close(sibling) }
+        workspace.scan(tab)
+        try #require(await eventually { feed.requests.count == 1 })
+        feed.requests[0].stream.yield(original)
+        feed.requests[0].stream.finish()
+        await tab.scanTask?.value
+        let focus = try #require(tab.captures.first)
+        let reference = try #require(tab.captures.last)
+        tab.selection = [focus.id, reference.id]
+        tab.focus = focus.id
+        tab.reference = reference.id
+
+        workspace.scan(tab)
+        try #require(await eventually { feed.requests.count == 2 })
+        let outdated = try #require(tab.scanTask)
+        workspace.reviewVolumeDidUnmount(at: volume)
+        #expect(tab.isDriveDisconnected)
+        #expect(!tab.canReviewPhotos)
+        #expect(sibling.canReviewPhotos)
+        #expect(tab.focused == nil)
+        #expect(tab.pinned == nil)
+        #expect(workspace.currentSelection.isEmpty)
+        #expect(!workspace.canSetPickedForSelection(true))
+        #expect(outdated.isCancelled)
+        feed.requests[1].stream.yield(original)
+        feed.requests[1].stream.finish()
+        await outdated.value
+        #expect(tab.isDriveDisconnected)
+
+        try FileManager.default.removeItem(at: removed)
+        let added = photos.appending(path: "03 Arrived.JPG")
+        try Data([3]).write(to: added)
+        for frame in 1...70 {
+            try Data([0]).write(to: photos.appending(path: "Extra \(frame).JPG"))
+        }
+        let batches = try await snapshots(in: photos)
+        let partial = try #require(batches.first { !$0.isComplete })
+        let fresh = try #require(batches.last)
+        workspace.reviewVolumeDidMount(at: volume)
+        try #require(await eventually { feed.requests.count == 3 })
+        #expect(feed.requests[2].previous == nil)
+        feed.requests[2].stream.yield(partial)
+        await Task.yield()
+        #expect(tab.isDriveDisconnected)
+        #expect(workspace.currentSelection.isEmpty)
+        feed.requests[2].stream.yield(fresh)
+        feed.requests[2].stream.finish()
+        await tab.scanTask?.value
+        #expect(tab.canReviewPhotos)
+        #expect(tab.visible == fresh.captures)
+        #expect(tab.visible.prefix(2).map(\.filename) == ["01 Remains.JPG", "03 Arrived.JPG"])
+        #expect(tab.focused?.id == focus.id)
+        #expect(tab.pinned == nil)
+        #expect(workspace.currentSelection.map(\.id) == [focus.id])
+    }
+
     @Test func busyFolderPublishesProgressAndCoalescesRefreshes() async throws {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }
