@@ -679,6 +679,8 @@ extension Workspace {
             loadedHistoryDetail = currentJob
         }
         currentJob = job
+        let jobSummary = currentJobSummary ?? job.summary
+        let logWorkflow = JobLogWorkflow(jobSummary)
         transferStopRequested = false
         liveTransferProgress = nil
         runningTransferItems.removeAll()
@@ -705,6 +707,7 @@ extension Workspace {
             let (updates, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
             let listener = Task {
                 var deliveredFirstPrimary = false
+                var reportedErrors: [UUID: String] = [:]
                 for await _ in updates {
                     let batch = mailbox.take()
                     guard let progress = batch.progress else { continue }
@@ -722,16 +725,27 @@ extension Workspace {
                     }
                     if !batch.itemsByID.isEmpty {
                         self.runningTransferItems.merge(batch.itemsByID) { _, latest in latest }
+                        for item in batch.itemsByID.values {
+                            guard let error = item.error, reportedErrors[item.id] != error else { continue }
+                            reportedErrors[item.id] = error
+                            self.recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .error,
+                                              step: "File verification", message: error, affectedPath: item.destination.path)
+                        }
                     }
                     self.liveTransferProgress = progress
                     if !deliveredFirstPrimary, let folder = batch.firstVerifiedPrimaryDirectory {
                         deliveredFirstPrimary = true
+                        self.recordJobLog(jobID: job.id, workflow: logWorkflow, step: "First files verified",
+                                          message: "Verified the first primary capture.", affectedPath: folder.path)
                         onFirstPrimary(folder)
                     }
                 }
             }
             do {
                 if firstRun { try await operations.persist(job) }
+                recordJobLog(jobID: job.id, workflow: logWorkflow, step: "Start",
+                             message: "Working on \(jobSummary.totalCount) file actions.",
+                             affectedPath: jobSummary.primaryDirectory?.path)
                 let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id) { update in
                     mailbox.append(update)
                     continuation.yield(())
@@ -756,7 +770,7 @@ extension Workspace {
                 let issue = latest.items.first { $0.error != nil }.flatMap { item in
                     item.error.map { "\(item.destination.lastPathComponent). \($0)" }
                 }
-                showJobOutcome(.transfer(latest.summary, progress: liveTransferProgress,
+                showJobOutcome(.transfer(currentJobSummary ?? latest.summary, progress: liveTransferProgress,
                                          phase: latest.isComplete ? .done : .needsAttention,
                                          message: issue ?? (latest.isComplete ? nil : operationMessage)))
             } catch {
@@ -778,7 +792,7 @@ extension Workspace {
                         ? "Stopped. Verified files have been kept. Continue from Transfer History."
                         : error.localizedDescription
                 }
-                let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? job.summary
+                let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? jobSummary
                 showJobOutcome(.transfer(latest, progress: liveTransferProgress,
                                          phase: error is CancellationError ? .stopped : .needsAttention,
                                          message: operationMessage))
@@ -848,8 +862,12 @@ extension Workspace {
     }
 
     func stopTransfer() {
-        guard let transferTask else { return }
+        guard let transferTask, !transferStopRequested else { return }
         transferStopRequested = true
+        if let currentJobSummary {
+            recordJobLog(jobID: currentJobSummary.id, workflow: JobLogWorkflow(currentJobSummary),
+                         step: "Stop requested", message: "Verified files will stay at their destinations.")
+        }
         transferTask.cancel()
     }
 }

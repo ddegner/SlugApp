@@ -1,29 +1,25 @@
 import Foundation
 import FrameReviewCore
 
-struct JobStatus: Equatable {
-    enum Workflow: String {
-        case ingest = "Ingest"
-        case copyPhotos = "Copy Photos"
-        case rename = "Rename"
-        case export = "Export"
-
-        init(_ summary: FileJobSummary) {
-            if summary.kind == .rename { self = .rename }
-            else if summary.isPhotoCopy { self = .copyPhotos }
-            else { self = .ingest }
-        }
-
-        var runningTitle: String {
-            switch self {
-            case .ingest: "Ingesting"
-            case .copyPhotos: "Copying photos"
-            case .rename: "Renaming"
-            case .export: "Exporting"
-            }
-        }
+extension JobLogWorkflow {
+    init(_ summary: FileJobSummary) {
+        if summary.kind == .rename { self = .rename }
+        else if summary.isPhotoCopy { self = .copyPhotos }
+        else { self = .ingest }
     }
 
+    var runningTitle: String {
+        switch self {
+        case .ingest: "Ingesting"
+        case .copyPhotos: "Copying photos"
+        case .rename: "Renaming"
+        case .export: "Exporting"
+        default: rawValue
+        }
+    }
+}
+
+struct JobStatus: Equatable {
     enum Phase: Equatable {
         case preparing, checking, running, stopping, done, stopped, awaitingResult, needsAttention
 
@@ -54,7 +50,7 @@ struct JobStatus: Equatable {
     }
 
     let id: UUID
-    let workflow: Workflow
+    let workflow: JobLogWorkflow
     let phase: Phase
     var progress: Count?
     var primary: Count?
@@ -82,7 +78,7 @@ struct JobStatus: Equatable {
         let live = progress.flatMap { $0.jobID == summary.id ? $0 : nil }
         let count = Count(completed: live?.completedCount ?? summary.completedCount, total: live?.totalCount ?? summary.totalCount)
         return JobStatus(
-            id: summary.id, workflow: Workflow(summary), phase: phase, progress: count,
+            id: summary.id, workflow: JobLogWorkflow(summary), phase: phase, progress: count,
             primary: live.map { Count(completed: $0.primary.completed, total: $0.primary.total) },
             backup: live.flatMap { $0.backup.total > 0 ? Count(completed: $0.backup.completed, total: $0.backup.total) : nil },
             destination: summary.primaryDirectory?.path, backupDestination: summary.backupDirectory?.path,
@@ -119,8 +115,8 @@ extension Workspace {
                 return JobStatus(id: id, workflow: .export, phase: .preparing,
                                  progress: .init(completed: completed, total: total),
                                  destination: exports.draft?.destination, canStop: true)
-            case .checkingRetry:
-                if let record = exports.selectedRecord {
+            case let .checkingRetry(id):
+                if let record = exports.records.first(where: { $0.id == id }) {
                     return JobStatus(id: record.id, workflow: .export, phase: .checking,
                                      destination: record.manifest.destination, canStop: true)
                 }
@@ -134,6 +130,13 @@ extension Workspace {
     }
 
     func showJobOutcome(_ status: JobStatus) {
+        let severity: JobLogSeverity = switch status.phase {
+        case .needsAttention: .error
+        case .stopped, .awaitingResult: .warning
+        default: .info
+        }
+        recordJobLog(jobID: status.id, workflow: status.workflow, severity: severity, step: status.phase.title,
+                     message: status.message ?? status.progressLabel ?? status.headline, affectedPath: status.destination)
         jobStatusExpiry?.cancel()
         completedJobStatus = status
         guard status.phase == .done else {
@@ -149,19 +152,14 @@ extension Workspace {
         }
     }
 
-    func showJobDetails(_ status: JobStatus) {
-        if status.workflow == .export {
-            exports.selectedRecordID = status.id
-            showExportResults()
-        } else {
-            selectHistoryJob(status.id)
-            showHistory()
-        }
-    }
-
     func stopJob(_ status: JobStatus) {
         guard let current = displayedJobStatus, current.id == status.id, current.canStop else { return }
-        if status.workflow == .export { Task { await exports.stop() } }
-        else { stopTransfer() }
+        if status.workflow == .export {
+            recordJobLog(jobID: status.id, workflow: .export, step: "Stop requested",
+                         message: "Requested a cooperative stop.")
+            Task { await exports.stop() }
+        } else {
+            stopTransfer()
+        }
     }
 }

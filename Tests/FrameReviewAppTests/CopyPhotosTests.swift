@@ -108,6 +108,13 @@ struct CopyPhotosTests {
         #expect(workspace.dialog == nil)
         #expect(try fixture.contents(of: preview.destination) == ["First.JPG": Data([1])])
         #expect(workspace.currentSelection == [second])
+        let jobID = try #require(workspace.currentJob?.id)
+        #expect(workspace.displayedJobStatus?.id == jobID)
+        #expect(workspace.displayedJobStatus?.phase == .done)
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: jobID))
+        #expect(Set(log.entries.map(\.step)).isSuperset(of: ["Start", "Done"]))
+        #expect(log.entries.allSatisfy { $0.workflow == .copyPhotos })
     }
 
     @Test(arguments: [true, false])

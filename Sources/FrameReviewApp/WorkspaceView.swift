@@ -707,9 +707,7 @@ private struct JobStatusDetails: View {
             HStack {
                 if status.canStop { Button("Stop") { workspace.stopJob(status) } }
                 Spacer()
-                Button(status.workflow == .export ? "Export Results" : "Transfer History") {
-                    workspace.showJobDetails(status)
-                }
+                Button("View Log") { workspace.openJobLog(jobID: status.id) }
             }
         }
         .padding(14)

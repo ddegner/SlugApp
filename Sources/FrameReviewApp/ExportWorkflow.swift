@@ -148,7 +148,7 @@ final class ExportWorkflow {
 
     enum Activity: Equatable {
         case preparing(UUID, completed: Int, total: Int)
-        case checkingRetry
+        case checkingRetry(UUID)
         case sending(UUID, stopRequested: Bool)
     }
 
@@ -211,18 +211,25 @@ final class ExportWorkflow {
         }
     }
 
-    func checkResult() {
-        guard let id = selectedRecordID else { return }
+    func checkResult(
+        _ id: UUID, onResult: @escaping @MainActor (Result<ExportJobRecord, any Error>) -> Void
+    ) {
         resultError = nil
         Task {
-            do { upsert(try await store.reconcile(id)) }
-            catch { resultError = error.localizedDescription }
+            do {
+                let record = try await store.reconcile(id)
+                upsert(record)
+                onResult(.success(record))
+            } catch {
+                resultError = error.localizedDescription
+                onResult(.failure(error))
+            }
         }
     }
 
     func start(
         _ draft: ExportDraft, runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
-        onAccepted: @escaping @MainActor () -> Void = {},
+        onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onOutcome: @escaping @MainActor (ExportJobRecord, Bool) -> Void = { _, _ in },
         onSettled: @escaping @MainActor () -> Void
     ) {
@@ -288,7 +295,7 @@ final class ExportWorkflow {
                 }
                 self.draft = nil
                 activity = .sending(jobID, stopRequested: false)
-                onAccepted()
+                onAccepted(record)
                 do {
                     try await launch(plugin, jobID: jobID, runPlugin: runPlugin) {
                         try staged.revalidate()
@@ -321,7 +328,7 @@ final class ExportWorkflow {
         guard !isWorking, let record = selectedRecord, record.canRetry, let retry = record.retry else { return }
         let id = record.id
         resultError = nil
-        activity = .checkingRetry
+        activity = .checkingRetry(id)
         task = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -484,13 +491,47 @@ extension Workspace {
             draft.error = block
             return
         }
-        exports.start(draft, runPlugin: runPlugin, onAccepted: { [weak self] in
+        exports.start(draft, runPlugin: runPlugin, onAccepted: { [weak self] record in
+            self?.recordJobLog(jobID: record.id, workflow: .export, step: "Start",
+                               message: "Prepared \(record.manifest.captures.count) photos for \(record.exporterName).",
+                               affectedPath: record.manifest.destination)
             self?.dismissExportWindow?()
         }, onOutcome: { [weak self] record, stopRequested in
-            self?.showJobOutcome(.exportOutcome(record, stopRequested: stopRequested))
+            self?.finishExportJob(record, stopRequested: stopRequested)
         }, onSettled: { [weak self] in
             self?.startQueuedAutoIngest()
         })
+    }
+
+    func checkExportResult(_ id: UUID? = nil) {
+        guard let id = id ?? exports.selectedRecordID, !exports.isWorking else { return }
+        exports.checkResult(id) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case let .success(record):
+                let status = JobStatus.exportOutcome(record, stopRequested: false)
+                recordJobLog(jobID: id, workflow: .export,
+                             severity: status.phase == .needsAttention ? .error : .info,
+                             step: "Check Result", message: status.message ?? status.headline,
+                             affectedPath: record.manifest.destination)
+                if completedJobStatus?.id == id, completedJobStatus?.phase != status.phase { showJobOutcome(status) }
+            case let .failure(error):
+                recordJobLog(jobID: id, workflow: .export, severity: .error, step: "Check Result",
+                             message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func finishExportJob(_ record: ExportJobRecord, stopRequested: Bool) {
+        let failures = Dictionary(uniqueKeysWithValues: record.outcomes.filter { $0.status == .failed }.map { ($0.id, $0) })
+        for capture in record.manifest.captures {
+            guard let failed = failures[capture.id] else { continue }
+            let name = capture.files.first(where: { $0.kind == .raster || $0.kind == .raw })?.path.split(separator: "/").last
+            recordJobLog(jobID: record.id, workflow: .export, severity: .error, step: "Photo delivery",
+                         message: failed.message ?? "The exporter reported a failure for \(name ?? "a photo").",
+                         affectedPath: record.manifest.destination)
+        }
+        showJobOutcome(.exportOutcome(record, stopRequested: stopRequested))
     }
 
     var canRetryExport: Bool {
@@ -500,7 +541,7 @@ extension Workspace {
     func retryExport() {
         guard canRetryExport else { return }
         exports.retrySelected(onOutcome: { [weak self] record, stopRequested in
-            self?.showJobOutcome(.exportOutcome(record, stopRequested: stopRequested))
+            self?.finishExportJob(record, stopRequested: stopRequested)
         }) { [weak self] in self?.startQueuedAutoIngest() }
     }
 }

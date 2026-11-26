@@ -233,7 +233,7 @@ struct ExportWindowView: View {
                 Button("Stop") { Task { await workflow.stop() } }.disabled(stopRequested)
             case nil:
                 if workflow.showsResults {
-                    Button("Check Result", action: workflow.checkResult)
+                    Button("Check Result") { workspace.checkExportResult() }
                         .disabled(workflow.selectedRecord == nil || workflow.selectedRecord?.stoppedBeforeLaunch == true)
                     if workflow.selectedRecord?.canRetry == true {
                         Button("Retry Unfinished", action: workspace.retryExport)

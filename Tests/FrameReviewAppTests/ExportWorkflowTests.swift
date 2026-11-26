@@ -509,6 +509,50 @@ struct ExportWorkflowTests {
         await workspace.focusedMetadataTask?.value
     }
 
+    @Test func exportWithoutReceiptAwaitsResultAndCanCheckTheSameJobAfterRelaunch() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false)]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "/chosen/output"
+
+        workspace.startExport(draft, runPlugin: { _, _, _, verifyStage in try verifyStage() })
+        try await waitForExport(workspace)
+        let record = try #require(workspace.exports.selectedRecord)
+        #expect(record.runnerReturned)
+        #expect(record.accepted == 0)
+        #expect(workspace.displayedJobStatus?.id == record.id)
+        #expect(workspace.displayedJobStatus?.phase == .awaitingResult)
+        await workspace.jobLog.flush()
+
+        let relaunched = Workspace(supportDirectory: fixture.root.appending(path: "Support", directoryHint: .isDirectory))
+        let before = await relaunched.jobLog.snapshot(matching: .init(jobID: record.id))
+        #expect(Set(before.entries.map(\.step)) == ["Start", "Awaiting export result"])
+        #expect(before.entries.allSatisfy { $0.workflow == .export })
+
+        let manifest = record.manifest
+        let capture = try #require(manifest.captures.first)
+        let receipt = ExportJobResult(jobID: record.id, extensionIdentifier: manifest.extensionIdentifier,
+                                      captures: [.init(id: capture.id, status: .accepted, outputIdentifier: "First.JPG")])
+        let receiptFile = relaunched.exports.store.jobDirectory(record.id).appending(path: "result.json")
+        try JSONEncoder().encode(receipt).write(to: receiptFile, options: .atomic)
+        relaunched.checkExportResult(record.id)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while relaunched.exports.records.first?.accepted != 1 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(relaunched.exports.records.map(\.id) == [record.id])
+        #expect(relaunched.exports.records.first?.accepted == 1)
+        await relaunched.jobLog.flush()
+        let after = await relaunched.jobLog.snapshot(matching: .init(jobID: record.id))
+        #expect(after.entries.contains { $0.step == "Check Result" && $0.message.hasPrefix("1 exported") })
+    }
+
     private func openBatch(in fixture: Fixture) async throws -> (Workspace, ReviewTab, URL) {
         let source = fixture.root.appending(path: "Sources", directoryHint: .isDirectory)
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)

@@ -60,6 +60,9 @@ struct JobLogView: View {
                     Divider()
                     details(entry)
                 }
+                if let activeJob = activeJob(in: snapshot) {
+                    jobActions(activeJob)
+                }
             } else {
                 ProgressView()
                     .accessibilityLabel("Loading Log")
@@ -161,6 +164,32 @@ struct JobLogView: View {
             .width(min: 145)
         }
         .accessibilityLabel("Job Log")
+    }
+
+    private func activeJob(in snapshot: JobLogSnapshot) -> JobLogSnapshot.Job? {
+        let selectedJobID = query.jobID ?? snapshot.entries.first(where: { $0.id == selection })?.jobID
+        guard let selectedJobID else { return nil }
+        return snapshot.jobs.first(where: { $0.id == selectedJobID })
+    }
+
+    @ViewBuilder private func jobActions(_ job: JobLogSnapshot.Job) -> some View {
+        if [.ingest, .copyPhotos, .rename, .export].contains(job.workflow) {
+            Divider()
+            HStack {
+                Spacer()
+                if job.workflow == .export {
+                    Button("Check Result") { workspace.checkExportResult(job.id) }
+                        .disabled(workspace.exports.isWorking)
+                } else {
+                    Button("Transfer Details") {
+                        workspace.selectHistoryJob(job.id)
+                        workspace.showHistory()
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+        }
     }
 
     private func details(_ event: JobLogEvent) -> some View {
