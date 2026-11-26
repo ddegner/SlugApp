@@ -1128,7 +1128,7 @@ final class Workspace {
         guard let tab = activeTab else { return }
         let interruptedRestore = tab.cancelPendingReviewPosition()
         synchronizeArrangement(in: tab)
-        synchronizeCustomSort(in: tab)
+        synchronizeCustomSort(in: tab, updatesVisible: false)
         if tab.sort == .captured {
             loadCaptureDates(tab)
         } else if let dateTask = tab.dateTask {

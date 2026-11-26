@@ -4,6 +4,7 @@ import Foundation
 struct CustomSortRequest: Equatable {
     let preset: ReviewCustomSortPreset
     let captureRevision: Int
+    let fileSizeLocale: Locale?
     let id = UUID()
 }
 
@@ -23,7 +24,7 @@ struct CustomSortResult: Sendable {
     let preset: ReviewCustomSortPreset
     let entries: [String: Entry]
     let orderedIDs: [String]
-    let completeFileSizeCacheKey: FileSizeCacheKey?
+    var completeFileSizeCacheKey: FileSizeCacheKey?
 }
 
 extension Workspace {
@@ -64,7 +65,7 @@ extension Workspace {
         if clearResult { tab.customSortResult = nil }
     }
 
-    func synchronizeCustomSort(in tab: ReviewTab, forceRefresh: Bool = false) {
+    func synchronizeCustomSort(in tab: ReviewTab, forceRefresh: Bool = false, updatesVisible: Bool = true) {
         let preset = tab.sort == .custom ? selectedCustomSort(in: tab) : nil
         // Inactive tabs can rebuild visibility while they have no sort request.
         tab.customSortPreset = preset
@@ -72,31 +73,38 @@ extension Workspace {
             if tab.customSortRequest != nil { cancelCustomSort(in: tab) }
             return
         }
+        let fileSizeLocale = preset.hasSameOrdering(as: .fileSize) ? Locale.current : nil
+        let captureRevision = tab.captureGeneration
         if !forceRefresh, let request = tab.customSortRequest, request.preset.hasSameOrdering(as: preset),
-           request.captureRevision == tab.captureGeneration { return }
+           request.captureRevision == captureRevision, request.fileSizeLocale == fileSizeLocale { return }
         guard let sort = try? preset.compiled() else {
             cancelCustomSort(in: tab, clearResult: true)
             return
         }
         let cached = tab.customSortResult
-        let fileSizeCacheKey = preset.hasSameOrdering(as: .fileSize)
-            ? CustomSortResult.FileSizeCacheKey(captureRevision: tab.captureGeneration, locale: .current) : nil
+        let pending = metadataPending
+        let fileSizeCacheKey: CustomSortResult.FileSizeCacheKey? = fileSizeLocale.flatMap { locale in
+            guard !pending.contains(where: { tab.byID[$0] != nil }) else { return nil }
+            return .init(captureRevision: captureRevision, locale: locale)
+        }
+        let request = CustomSortRequest(preset: preset, captureRevision: captureRevision, fileSizeLocale: fileSizeLocale)
         if !forceRefresh, let fileSizeCacheKey, cached?.completeFileSizeCacheKey == fileSizeCacheKey,
-           tab.customSortRequest == nil, tab.customSortTask == nil, !tab.isRestoringReviewPosition,
-           !metadataPending.contains(where: { tab.byID[$0] != nil }) {
+           tab.customSortRequest == nil, tab.customSortTask == nil, !tab.isRestoringReviewPosition {
+            tab.customSortRequest = request
+            if updatesVisible {
+                tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            }
             return
         }
         tab.customSortTask?.cancel()
-        let request = CustomSortRequest(preset: preset, captureRevision: tab.captureGeneration)
         tab.customSortRequest = request
         tab.customSortPending = true
         let lease = tab.lease
         let captures = tab.captures
         let marks = sort.needsMarks ? saved.marks : [:]
         let writeGenerations = metadataWriteGeneration
-        let pending = metadataPending
         let previous = cached.flatMap { $0.preset.hasSameOrdering(as: preset) ? $0.entries : nil } ?? [:]
-        if let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
+        if updatesVisible, let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
             // An edited preset can start here without going through changeFilters().
             tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
         }
@@ -115,7 +123,7 @@ extension Workspace {
                 }
             }
             do {
-                let result = try await withTaskCancellationHandler {
+                var result = try await withTaskCancellationHandler {
                     try await worker.value
                 } onCancel: {
                     worker.cancel()
@@ -123,6 +131,9 @@ extension Workspace {
                 try Task.checkCancellation()
                 guard let self, let tab, tab.lease === lease, tab.id == activeID, tab.sort == .custom,
                       tab.customSortRequest == request, tab.captureGeneration == request.captureRevision else { return }
+                if result.completeFileSizeCacheKey != nil, metadataPending.contains(where: { tab.byID[$0] != nil }) {
+                    result.completeFileSizeCacheKey = nil
+                }
                 let previousFocus = tab.focus
                 tab.customSortResult = result
                 tab.customSortPending = false
