@@ -41,6 +41,9 @@ struct IngestOptionsView: View {
     @State private var presetName = ""
     @State private var namingPreset = false
     @State private var editingTemplate = false
+    @State private var editingSequence = false
+    @State private var sequenceDraft = ""
+    @FocusState private var sequenceFieldFocused: Bool
 
     var body: some View {
         ScrollView {
@@ -243,7 +246,7 @@ struct IngestOptionsView: View {
                 }
             }
             if options.usesFilenameSequence {
-                numberRow("Filename Start", value: $options.sequenceStart, digits: $options.sequenceDigits)
+                filenameSequenceRow
             }
             if let provisionalExample, !options.jobFolderPattern.isEmpty || !options.filenamePattern.isEmpty {
                 TransferOutputExample(path: provisionalExample)
@@ -405,6 +408,58 @@ struct IngestOptionsView: View {
                 .accessibilityLabel("\(title) digits")
                 .fixedSize()
         }
+    }
+
+    private var filenameSequenceRow: some View {
+        HStack(spacing: 8) {
+            fieldHeading("Photo Number")
+            Button {
+                sequenceDraft = options.filenameSequenceValue
+                editingSequence = true
+            } label: {
+                Text(options.filenameSequenceValue).monospacedDigit()
+            }
+            .accessibilityLabel("Set Photo Number")
+            .accessibilityValue(options.filenameSequenceValue)
+            .help("Set the starting number and width")
+            .popover(isPresented: $editingSequence, arrowEdge: .bottom) {
+                let parsed = IngestOptions.parseFilenameSequence(sequenceDraft)
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField("Photo Number", text: $sequenceDraft)
+                        .font(.body.monospacedDigit())
+                        .textFieldStyle(.roundedBorder)
+                        .focused($sequenceFieldFocused)
+                        .onAppear { sequenceFieldFocused = true }
+                        .onSubmit(applyFilenameSequence)
+                    Text("Use leading zeros for width, as in 005.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Button("Reset") {
+                            let digits = parsed?.digits ?? min(max(options.sequenceDigits, 1), 12)
+                            sequenceDraft = String(repeating: "0", count: digits - 1) + "1"
+                        }
+                        Spacer()
+                        Button("Set", action: applyFilenameSequence)
+                            .buttonStyle(.borderedProminent)
+                        .disabled(parsed == nil)
+                    }
+                }
+                .padding(12)
+                .frame(width: 242)
+            }
+        }
+    }
+
+    private func applyFilenameSequence() {
+        guard let parsed = IngestOptions.parseFilenameSequence(sequenceDraft) else { return }
+        if sequenceDraft != options.filenameSequenceValue {
+            var updated = options
+            updated.sequenceStart = parsed.start
+            updated.sequenceDigits = parsed.digits
+            options = updated
+        }
+        editingSequence = false
     }
 
     private func variableMenu(_ names: [String], pattern: Binding<String>, offersNumbering: Bool = false) -> some View {

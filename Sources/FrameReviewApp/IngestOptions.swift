@@ -82,6 +82,18 @@ struct IngestOptions: Codable, Equatable {
     var usesJobSequence: Bool { Self.uses(Self.jobSequenceVariables, in: jobFolderPattern) }
     var usesFilenameSequence: Bool { Self.uses(Self.filenameSequenceVariables, in: filenamePattern) }
 
+    var filenameSequenceValue: String {
+        (try? RenameRecipe(prefix: "", start: sequenceStart, padding: sequenceDigits)
+            .filename(groupOffset: 0, extension: "")) ?? String(sequenceStart)
+    }
+
+    static func parseFilenameSequence(_ value: String) -> (start: Int, digits: Int)? {
+        let digits = value.utf8.count
+        guard (1...19).contains(digits), value.utf8.allSatisfy({ (48...57).contains($0) }),
+              let start = Int(value), digits <= 12 || value == String(start) else { return nil }
+        return (start, min(digits, 12))
+    }
+
     func jobFolderComponents(on date: Date, timeZone: TimeZone = .current, captureDay: String? = nil) throws -> [String] {
         let pattern = jobFolderPattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !pattern.isEmpty else { return [] }

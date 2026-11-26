@@ -44,6 +44,8 @@ The next signed build planned `Frame 01` and `Frame 02` from a read-only image. 
 
 The signed Folder Slug build inserted `{folderslug}` from the Filenames menu. Editing Job Folder updated both parts of the live example. Review Plan resolved a disposable November 4 JPEG to `20261104_Slug/20261104_Slug_001.jpg`. Ingest opened that exact file in the Contact Sheet and the output matched the source byte for byte. An app regression checks the shared stem for JPEG, RAW, and XMP companions and the next photo number. [Signed Folder Slug build](<../Build/Release/FrameReview Folder Slug Candidate.app>)
 
+With `{seqn}` in the filename, the signed sequence build showed the padded value beneath Filenames. Entering `005` and clicking Set updated the example and produced `20261104_Slug/20261104_Slug_005.jpg` with the original JPEG bytes. Ingest reopened with `005`. Reset with width three produced `001`, and the main form showed that value after Set. App tests cover both variable names, preset data, zero, invalid input, and expansion from `999` to `1000`. [Signed sequence build](<../Build/Release/FrameReview Sequence Verified.app>)
+
 The installed release passed strict code-signature verification. Its executable SHA-256 is `e91d0b6ac04e3137dd6084868415eaf7501c5beb6b9f89c96c1a5fb758ea4584`. The verified bundle replaced the previous closed copy at the same path. [Installed Frame Review](../Build/Release/FrameReview.app)
 
 The **Nikon NEF** candidate passed strict code-signature verification with executable SHA-256 `c9e8fe7efe3c5e5ea7b732743e5877cf0eecbe7b2ccd596e5ae1816656721a59`. Its source passed 432 tests in both debug and optimized builds. [Signed Nikon candidate](<../Build/Release/FrameReview Nikon Candidate.app>)

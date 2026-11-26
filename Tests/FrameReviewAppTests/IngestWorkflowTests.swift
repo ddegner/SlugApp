@@ -43,6 +43,44 @@ struct IngestWorkflowTests {
         #expect(throws: (any Error).self) { _ = try options.outputStem(original: "IMG", on: day, offset: 0, timeZone: utc) }
     }
 
+    @Test func paddedFilenameSequenceSetsStartAndWidthForBothVariables() throws {
+        let day = try Date.ISO8601FormatStyle().parse("2026-11-04T12:00:00Z")
+        let parsed = try #require(IngestOptions.parseFilenameSequence("005"))
+        #expect(parsed.start == 5)
+        #expect(parsed.digits == 3)
+
+        var options = IngestOptions(filenamePattern: "{original}_{seqn}_{sequence}",
+                                    sequenceStart: parsed.start, sequenceDigits: parsed.digits)
+        #expect(options.usesFilenameSequence)
+        #expect(options.filenameSequenceValue == "005")
+        #expect(try options.outputStem(original: "IMG", on: day, offset: 0) == "IMG_005_005")
+        #expect(try options.outputStem(original: "IMG", on: day, offset: 1) == "IMG_006_006")
+
+        let restored = try JSONDecoder().decode(IngestOptions.self, from: JSONEncoder().encode(options))
+        #expect(restored == options)
+        #expect(restored.filenameSequenceValue == "005")
+
+        options.sequenceStart = 999
+        #expect(options.filenameSequenceValue == "999")
+        #expect(try options.outputStem(original: "IMG", on: day, offset: 1) == "IMG_1000_1000")
+    }
+
+    @Test func paddedFilenameSequenceRejectsInvalidInputAndPreservesZero() throws {
+        for value in ["", " 005", "005 ", "+5", "-5", "1.5", "００５", "٠٠٥", "0000000000001", "\(Int.max)0"] {
+            #expect(IngestOptions.parseFilenameSequence(value) == nil, "Expected invalid photo number: \(value)")
+        }
+
+        let zero = try #require(IngestOptions.parseFilenameSequence("0000"))
+        #expect(zero.start == 0)
+        #expect(zero.digits == 4)
+        let maxPadding = try #require(IngestOptions.parseFilenameSequence("000000000001"))
+        #expect(maxPadding.start == 1)
+        #expect(maxPadding.digits == 12)
+        let maxStart = try #require(IngestOptions.parseFilenameSequence(String(Int.max)))
+        #expect(maxStart.start == Int.max)
+        #expect((1...12).contains(maxStart.digits))
+    }
+
     @Test func folderSlugUsesTheResolvedJobFolderLeaf() throws {
         let day = try Date.ISO8601FormatStyle().parse("2026-11-04T12:00:00Z")
         let utc = try #require(TimeZone(secondsFromGMT: 0))
