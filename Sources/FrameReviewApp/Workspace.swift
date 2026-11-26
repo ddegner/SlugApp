@@ -57,7 +57,8 @@ final class Workspace {
     @ObservationIgnored let access: FolderAccess
     @ObservationIgnored let media: MediaPipeline
     @ObservationIgnored let metadata = XMPStore()
-    @ObservationIgnored let ratingReader = XMPStore(qos: .utility)
+    @ObservationIgnored let ratingReader: XMPStore
+    @ObservationIgnored let readReviewMarkBatch: ReviewMarkBatchReader
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
     @ObservationIgnored let store: WorkspaceStore
     let exports: ExportWorkflow
@@ -81,7 +82,10 @@ final class Workspace {
     var metadataErrors: [String: String] = [:]
     private(set) var draftCheckpointError: String?
     var metadataPending: Set<String> = [] {
-        didSet { if metadataPending.isEmpty { startQueuedAutoIngest() } }
+        didSet {
+            if !oldValue.isEmpty { loadReleasedReviewMarks(oldValue.subtracting(metadataPending)) }
+            if metadataPending.isEmpty { startQueuedAutoIngest() }
+        }
     }
     var metadataEmbeddingRequest: MetadataEmbeddingRequest? {
         didSet { if metadataEmbeddingRequest == nil { startQueuedAutoIngest() } }
@@ -298,12 +302,16 @@ final class Workspace {
         transferFault: @escaping FileOperations.FaultInjection = { _, _ in },
         folderAccess: FolderAccess? = nil,
         autoIngestDependencies: AutoIngestDependencies? = nil,
-        embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility)
+        embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility),
+        readReviewMarkBatch: ReviewMarkBatchReader? = nil
     ) {
         self.folderScanner = folderScanner ?? { PhotoLibrary.scan($0, previousCaptures: $1, observe: $2) }
         usesTargetedFolderRefresh = folderScanner == nil
         self.autoIngestDependencies = autoIngestDependencies
         self.embeddingMetadataWriter = embeddingMetadataWriter
+        let ratingReader = XMPStore(qos: .utility)
+        self.ratingReader = ratingReader
+        self.readReviewMarkBatch = readReviewMarkBatch ?? { try await ratingReader.readReviewMarks(for: $0) }
         access = folderAccess ?? FolderAccess()
         let manager = FileManager.default
         let support = supportDirectory ?? manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -716,7 +724,7 @@ final class Workspace {
         tab.debounce?.cancel()
         tab.debounce = nil
         tab.dateTask?.cancel()
-        tab.allRatingsTask?.cancel()
+        cancelAllReviewMarks(in: tab)
         tab.labelMigration?.cancel()
         tab.watcher = nil
         tabs.remove(at: index)
@@ -860,7 +868,7 @@ final class Workspace {
                         if completedReauthorization, !changed { tab.layoutGeneration += 1 }
                         if changed, tab.sort == .captured { loadCaptureDates(tab) }
                         if changed || completedReauthorization {
-                            if tab.minimumRating > 0 || tab.sort == .rating || tab.label != nil { loadAllReviewMarks(tab) }
+                            if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
                         }
                         migrateLocalLabels(in: tab)
                     }
@@ -879,21 +887,20 @@ final class Workspace {
 
     func changeFilters() {
         guard let tab = activeTab else { return }
-        tab.cancelPendingReviewPosition()
+        let interruptedRestore = tab.cancelPendingReviewPosition()
         if tab.sort == .captured {
             loadCaptureDates(tab)
         } else if let dateTask = tab.dateTask {
             dateTask.cancel()
             tab.dateTask = nil
         }
-        if tab.minimumRating > 0 || tab.sort == .rating || tab.label != nil {
+        if tab.usesFolderReviewMarks {
             loadAllReviewMarks(tab)
         } else if tab.metadataLoading {
-            tab.allRatingsTask?.cancel()
-            tab.allRatingsTask = nil
-            tab.metadataLoading = false
+            cancelAllReviewMarks(in: tab)
         }
-        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
+        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels,
+                          focusFirstVisibleIfNeeded: interruptedRestore)
         loadFocusedMetadata()
     }
 
@@ -909,9 +916,10 @@ final class Workspace {
 
     func setFilenameQuery(_ query: String, in tab: ReviewTab) {
         guard tab.id == activeID, tab.filenameQuery != query else { return }
-        tab.cancelPendingReviewPosition()
+        let interruptedRestore = tab.cancelPendingReviewPosition()
         tab.filenameQuery = query
-        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
+        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels,
+                          focusFirstVisibleIfNeeded: interruptedRestore)
         loadFocusedMetadata()
     }
 

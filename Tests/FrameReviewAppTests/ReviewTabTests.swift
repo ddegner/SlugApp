@@ -243,6 +243,61 @@ struct ReviewTabTests {
         }
     }
 
+    @Test func keepsActiveFindAlignedWithArrivalsRemovalsAndSidecarEdits() async throws {
+        try await withFolder { root in
+            let initial = try await scan(root)
+            let firstPair = initial.first { $0.isPair }
+            let pair = try #require(firstPair)
+            let jpeg = try #require(pair.raster)
+            let stableFrame = initial.first { $0.filename == "Frame_20.JPG" }
+            let stable = try #require(stableFrame)
+            let tab = ReviewTab(lease: FolderLease(root))
+            tab.isLoading = false
+            tab.filenameQuery = ".jpg"
+            tab.replaceCaptures(initial, complete: true, marks: [:], ratings: [:])
+            tab.choose(stable.id, extending: false, toggling: false)
+            tab.reference = pair.id
+
+            try Data([1]).write(to: root.appendingPathComponent("Frame_1.JPG"))
+            try FileManager.default.moveItem(at: jpeg.url, to: root.appendingPathComponent("Frame_10.JPEG"))
+            try Data([2, 3]).write(to: stable.sidecar, options: .atomic)
+            let changed = try await scan(root)
+            tab.replaceCaptures(changed, complete: true, marks: [:], ratings: [:])
+            try #require(changed.map(\.filename) == ["Frame_1.JPG", "Frame_2.JPG", "Frame_10.ARW", "Frame_20.JPG"])
+            expectVisible(tab, [changed[0], changed[1], changed[3]])
+            #expect(tab.focused?.id == stable.id)
+            #expect(tab.selection == [stable.id])
+            #expect(tab.pinned?.id == pair.id)
+
+            try FileManager.default.removeItem(at: root.appendingPathComponent("Frame_2.JPG"))
+            try Data([4]).write(to: root.appendingPathComponent("Frame_30.JPG"))
+            let appended = try await scan(root)
+            tab.replaceCaptures(appended, complete: true, marks: [:], ratings: [:])
+            try #require(appended.map(\.filename) == ["Frame_1.JPG", "Frame_10.ARW", "Frame_20.JPG", "Frame_30.JPG"])
+            expectVisible(tab, [appended[0], appended[2], appended[3]])
+            tab.filenameQuery = ".jpeg"
+            tab.updateVisible(marks: [:], ratings: [:])
+            expectVisible(tab, [appended[1]])
+            tab.filenameQuery = ".xmp"
+            tab.updateVisible(marks: [:], ratings: [:])
+            expectVisible(tab, [])
+
+            tab.filenameQuery = ".arw"
+            tab.updateVisible(marks: [:], ratings: [:])
+            expectVisible(tab, [appended[1]])
+            try FileManager.default.removeItem(at: pair.primary.url)
+            let removedRaw = try await scan(root)
+            tab.replaceCaptures(removedRaw, complete: true, marks: [:], ratings: [:])
+            expectVisible(tab, [])
+            tab.filenameQuery = ".jpeg"
+            tab.updateVisible(marks: [:], ratings: [:])
+            let remainingRaster = removedRaw.first { $0.id == pair.id }
+            let rasterOnly = try #require(remainingRaster)
+            #expect(rasterOnly.filename == "Frame_10.JPEG")
+            expectVisible(tab, [rasterOnly])
+        }
+    }
+
     @Test func picksOnlyVisibleSelectedFramesWithoutAdvancing() async throws {
         try await withFolder { root in
             let captures = try await scan(root)

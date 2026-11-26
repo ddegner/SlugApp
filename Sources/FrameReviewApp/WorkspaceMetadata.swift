@@ -7,6 +7,20 @@ struct FocusedMetadataRequest: Equatable {
     let token = UUID()
 }
 
+typealias ReviewMarkRead = (rating: Int?, label: String?)
+typealias ReviewMarkBatchReader = @MainActor ([PhotoCapture]) async throws -> [ReviewMarkRead?]
+
+private struct ReviewMarkReadRequest {
+    let capture: PhotoCapture
+    let signature: String
+    let writeGeneration: Int
+}
+
+private struct PendingReviewMark {
+    let request: ReviewMarkReadRequest
+    let mark: ReviewMarkRead
+}
+
 extension Workspace {
     func loadFocusedMetadata(force: Bool = false) {
         guard let capture = focusedCapture, let lease = activeTab?.lease,
@@ -82,12 +96,14 @@ extension Workspace {
                     metadataErrors.removeValue(forKey: id)
                 }
                 let rating = values.rating ?? 0
+                let previousRating = ratings[id] ?? 0
                 if ratings[id] != rating { ratings[id] = rating }
                 let label = portableLabel(in: snapshot, embedded: embedded)
                 let changedLabel = portableLabels[id] != label
                 if changedLabel { portableLabels[id] = label }
                 ratingVersions[id] = version
-                if changedLabel, let tab = activeTab, tab.label != nil {
+                if let tab = activeTab,
+                   ratingChangesProjection(from: previousRating, to: rating, in: tab) || (changedLabel && tab.label != nil) {
                     updateAfterMark(in: tab, refresh: true, advance: nil)
                 }
             } catch is CancellationError {
@@ -106,25 +122,48 @@ extension Workspace {
     }
 
     func resetMetadataReadsAfterReauthorization(in tab: ReviewTab) {
-        tab.allRatingsTask?.cancel()
-        tab.allRatingsTask = nil
-        tab.metadataLoading = false
+        cancelAllReviewMarks(in: tab)
         if tab.id == activeID { cancelFocusedMetadata() }
     }
 
-    func loadAllReviewMarks(_ tab: ReviewTab) {
-        let captures = tab.captures.filter { ratingVersions[$0.id] != metadataSignature($0) }
-        guard !captures.isEmpty else { return }
+    func cancelAllReviewMarks(in tab: ReviewTab) {
         tab.allRatingsTask?.cancel()
+        tab.allRatingsTask = nil
+        tab.needsReviewMarkRefresh = false
+        tab.metadataLoading = false
+    }
+
+    func loadReleasedReviewMarks(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        for tab in tabs where tab.usesFolderReviewMarks {
+            if ids.contains(where: { id in
+                tab.byID[id].map { ratingVersions[id] != metadataSignature($0) } ?? false
+            }) {
+                loadAllReviewMarks(tab)
+            }
+        }
+    }
+
+    func loadAllReviewMarks(_ tab: ReviewTab) {
+        if tab.allRatingsTask != nil {
+            // Let completed batches stand. Recheck the latest capture list once this pass has drained.
+            tab.needsReviewMarkRefresh = true
+            return
+        }
+        guard tab.captures.contains(where: { ratingVersions[$0.id] != metadataSignature($0) }) else { return }
         tab.metadataLoading = true
         let lease = tab.lease
         tab.allRatingsTask = Task(priority: .utility) { [weak self, weak tab] in
             guard let self, let tab, !Task.isCancelled, tab.lease === lease else { return }
-            await readReviewMarks(captures, in: tab, viewportOnly: false)
+            repeat {
+                tab.needsReviewMarkRefresh = false
+                await readReviewMarks(tab.captures, in: tab, viewportOnly: false)
+            } while !Task.isCancelled && tab.lease === lease && tab.needsReviewMarkRefresh
             guard !Task.isCancelled, tab.lease === lease else { return }
-            tab.metadataLoading = false
             tab.allRatingsTask = nil
+            tab.metadataLoading = false
             let previousFocus = tab.focus
+            // An overlapping tab can fill the shared cache while this pass is waiting for its reader.
             tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
             resolveReviewPosition(in: tab)
             if tab.id == activeID, tab.focus != previousFocus { loadFocusedMetadata() }
@@ -139,37 +178,87 @@ extension Workspace {
         let lease = tab.lease
         defer { withExtendedLifetime(lease) {} }
 
-        var loaded: [(id: String, rating: Int, label: String?, signature: String, generation: Int)] = []
+        func isCurrent() -> Bool {
+            !Task.isCancelled && tab.lease === lease && (!viewportOnly || (tab.id == activeID && !tab.metadataLoading))
+        }
+
+        var ready: [PendingReviewMark] = []
+        var nextPublication = ContinuousClock.now
+        let publicationInterval: Duration = .milliseconds(120)
         let batchSize = 16
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        ReviewLatencyProfile.record("review_marks_pass", key: viewportOnly ? 1 : 0, count: captures.count)
+        #endif
         for start in stride(from: 0, to: captures.count, by: batchSize) {
-            guard !Task.isCancelled, tab.lease === lease,
-                  !viewportOnly || (tab.id == activeID && !tab.metadataLoading) else { return }
+            guard isCurrent() else { return }
             let batch = captures[start..<min(start + batchSize, captures.count)].compactMap { capture
-                -> (capture: PhotoCapture, signature: String, generation: Int)? in
+                -> ReviewMarkReadRequest? in
                 let signature = metadataSignature(capture)
                 guard ratingVersions[capture.id] != signature, !metadataPending.contains(capture.id),
                       tab.byID[capture.id].map({ metadataSignature($0) }) == signature else { return nil }
-                return (capture, signature, metadataWriteGeneration[capture.id, default: 0])
+                return ReviewMarkReadRequest(capture: capture, signature: signature,
+                                             writeGeneration: metadataWriteGeneration[capture.id, default: 0])
             }
-            guard !batch.isEmpty else { continue }
-            guard let marks = try? await ratingReader.readReviewMarks(for: batch.map(\.capture)) else { return }
-            for (request, mark) in zip(batch, marks) {
-                guard let mark else { continue }
-                loaded.append((request.capture.id, mark.rating ?? 0, mark.label, request.signature, request.generation))
+            if batch.isEmpty {
+                // A follow-up can cross thousands of already cached captures without an I/O suspension.
+                if start % 512 == 0 {
+                    await Task.yield()
+                    guard isCurrent() else { return }
+                }
+            } else {
+                #if FRAME_REVIEW_PROFILE_PREVIEW
+                let readStarted = DispatchTime.now().uptimeNanoseconds
+                #endif
+                guard let marks = try? await readReviewMarkBatch(batch.map(\.capture)) else { break }
+                guard isCurrent() else { return }
+                #if FRAME_REVIEW_PROFILE_PREVIEW
+                ReviewLatencyProfile.record("review_marks_batch", index: start, key: viewportOnly ? 1 : 0,
+                                            duration: DispatchTime.now().uptimeNanoseconds - readStarted, count: batch.count)
+                #endif
+                for (request, mark) in zip(batch, marks) {
+                    if let mark { ready.append(PendingReviewMark(request: request, mark: mark)) }
+                }
+            }
+            if !ready.isEmpty, ContinuousClock.now >= nextPublication {
+                publishReviewMarks(ready, in: tab)
+                ready.removeAll(keepingCapacity: true)
+                nextPublication = .now + publicationInterval
             }
         }
+        if isCurrent(), !ready.isEmpty { publishReviewMarks(ready, in: tab) }
+    }
 
-        guard !Task.isCancelled, tab.lease === lease,
-              !viewportOnly || (tab.id == activeID && !tab.metadataLoading) else { return }
+    private func publishReviewMarks(_ pending: [PendingReviewMark], in tab: ReviewTab) {
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        let started = DispatchTime.now().uptimeNanoseconds
+        #endif
         var changes: [String: Int] = [:]
         var changedLabels: [String: String?] = [:]
-        for (id, rating, label, signature, generation) in loaded {
-            guard !metadataPending.contains(id), metadataWriteGeneration[id, default: 0] == generation,
-                  ratingVersions[id] != signature,
-                  tab.byID[id].map({ metadataSignature($0) }) == signature else { continue }
-            ratingVersions[id] = signature
-            if ratings[id] != rating { changes[id] = rating }
-            if portableLabels[id] != label { changedLabels.updateValue(label, forKey: id) }
+        var needsProjection = false
+        for result in pending {
+            let request = result.request
+            let id = request.capture.id
+            guard !metadataPending.contains(id), ratingVersions[id] != request.signature,
+                  tab.byID[id].map({ metadataSignature($0) }) == request.signature else { continue }
+            guard metadataWriteGeneration[id, default: 0] == request.writeGeneration else {
+                if tab.allRatingsTask != nil { tab.needsReviewMarkRefresh = true }
+                continue
+            }
+            ratingVersions[id] = request.signature
+            let rating = result.mark.rating ?? 0
+            if ratings[id] != rating {
+                changes[id] = rating
+                needsProjection = needsProjection || ratingChangesProjection(from: ratings[id] ?? 0, to: rating, in: tab)
+            }
+            let label = result.mark.label
+            if portableLabels[id] != label {
+                changedLabels.updateValue(label, forKey: id)
+                if !needsProjection, let filter = tab.label {
+                    let localMatches = (saved.marks[id]?.label ?? .none) == filter
+                    let previousMatches = portableLabels[id].map(filter.matches) ?? localMatches
+                    needsProjection = previousMatches != (label.map(filter.matches) ?? localMatches)
+                }
+            }
         }
         if !changes.isEmpty {
             ratings.merge(changes) { _, current in current }
@@ -178,8 +267,21 @@ extension Workspace {
             var labels = portableLabels
             for (id, label) in changedLabels { labels[id] = label }
             portableLabels = labels
-            if viewportOnly, tab.label != nil { updateAfterMark(in: tab, refresh: true, advance: nil) }
         }
+        if needsProjection {
+            let previousFocus = tab.focus
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
+            if tab.id == activeID, previousFocus != tab.focus { loadFocusedMetadata() }
+        }
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        ReviewLatencyProfile.record("review_marks_publish", key: needsProjection ? 1 : 0,
+                                    duration: DispatchTime.now().uptimeNanoseconds - started, count: pending.count)
+        #endif
+    }
+
+    private func ratingChangesProjection(from old: Int, to new: Int, in tab: ReviewTab) -> Bool {
+        (tab.sort == .rating && old != new)
+            || (tab.minimumRating > 0 && (old >= tab.minimumRating) != (new >= tab.minimumRating))
     }
 
     @discardableResult

@@ -1134,6 +1134,7 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var isRenaming = false
     @ObservationIgnored var dateTask: Task<Void, Never>?
     @ObservationIgnored var allRatingsTask: Task<Void, Never>?
+    @ObservationIgnored var needsReviewMarkRefresh = false
     @ObservationIgnored var labelMigration: Task<Void, Never>?
     @ObservationIgnored var watcher: FolderEvents?
     @ObservationIgnored var folderOpenProfile: FolderOpenProfile?
@@ -1144,6 +1145,7 @@ final class ReviewTab: Identifiable {
 
     var title: String { lease.url.lastPathComponent }
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
+    var usesFolderReviewMarks: Bool { minimumRating > 0 || sort == .rating || label != nil }
     var filterSummary: String? {
         var filters: [String] = []
         if scope != .all { filters.append(scope == .picks ? "Tagged" : "Selected") }
@@ -1188,8 +1190,11 @@ final class ReviewTab: Identifiable {
         )
     }
 
-    func cancelPendingReviewPosition() {
-        if pendingReviewPosition != nil { pendingReviewPosition = nil }
+    @discardableResult
+    func cancelPendingReviewPosition() -> Bool {
+        guard pendingReviewPosition != nil else { return false }
+        pendingReviewPosition = nil
+        return true
     }
 
     func resolveReviewPosition(canFallback: Bool) -> Bool {
@@ -1228,8 +1233,14 @@ final class ReviewTab: Identifiable {
         _ captures: [PhotoCapture], complete: Bool, marks: [String: LocalMark], ratings: [String: Int],
         labels: [String: String] = [:]
     ) -> [String: LocalMark]? {
+        if let searchableFilenames, !filenameQuery.isEmpty {
+            self.searchableFilenames = SearchableFilenames.retaining(
+                searchableFilenames, from: self.captures, in: captures
+            )
+        } else {
+            searchableFilenames = nil
+        }
         self.captures = captures
-        searchableFilenames = nil
         var capturesByID = [String: PhotoCapture](minimumCapacity: captures.count)
         for capture in captures {
             let previous = capturesByID.updateValue(capture, forKey: capture.id)
@@ -1267,7 +1278,7 @@ final class ReviewTab: Identifiable {
 
     func updateVisible(
         marks: [String: LocalMark], ratings: [String: Int], labels: [String: String] = [:],
-        afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil
+        afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil, focusFirstVisibleIfNeeded: Bool = false
     ) {
         let focusMode = surfaceMode ?? mode
         let previousIndex = afterMark.flatMap { _ in focus.flatMap { position[$0] } }
@@ -1325,7 +1336,7 @@ final class ReviewTab: Identifiable {
             advanceAfterMark(afterMark, from: previousIndex, in: previousOrder, mode: focusMode)
             return
         }
-        if !isLoading, !isRestoringReviewPosition, focus != nil || focusMode != .grid || resultsReturned,
+        if !isLoading, !isRestoringReviewPosition, focus != nil || focusMode != .grid || resultsReturned || focusFirstVisibleIfNeeded,
            focus.flatMap({ position[$0] }) == nil {
             focus = visible.first { selection.contains($0.id) && isCandidate($0, in: focusMode) }?.id
                 ?? visible.first { isCandidate($0, in: focusMode) }?.id
@@ -1413,6 +1424,35 @@ private struct SearchableFilenames {
         let file = capture.primary
         primary = Self.fold(file.url.lastPathComponent)
         companion = file.kind == .raw ? capture.raster.map { Self.fold($0.url.lastPathComponent) } : nil
+    }
+
+    static func retaining(_ cached: [Self], from previous: [PhotoCapture], in captures: [PhotoCapture]) -> [Self] {
+        var previousOffsets: [String: Int]?
+        return captures.enumerated().map { index, capture in
+            let prior: Int?
+            if index < previous.count, previous[index].id == capture.id {
+                prior = index
+            } else if let previousOffsets {
+                prior = previousOffsets[capture.id]
+            } else if index < previous.count {
+                // An insertion or removal can shift entries. Appends only use the aligned prefix.
+                let offsets = Dictionary(uniqueKeysWithValues: previous.enumerated().map { ($0.element.id, $0.offset) })
+                previousOffsets = offsets
+                prior = offsets[capture.id]
+            } else {
+                prior = nil
+            }
+            guard let prior, sameSources(previous[prior], capture) else { return Self(capture) }
+            return cached[prior]
+        }
+    }
+
+    private static func sameSources(_ previous: PhotoCapture, _ current: PhotoCapture) -> Bool {
+        if previous.files == current.files { return true }
+        let oldPrimary = previous.primary
+        let newPrimary = current.primary
+        guard oldPrimary.kind == newPrimary.kind, oldPrimary.url == newPrimary.url else { return false }
+        return oldPrimary.kind != .raw || previous.raster?.url == current.raster?.url
     }
 
     func contains(_ query: String) -> Bool {
