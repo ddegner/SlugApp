@@ -156,7 +156,11 @@ The signed Frame Review build from `e0920dc` and Photo Mechanic 2026.6 build 917
 | 10,000 | Frame Review | 1,206–1,301 ms | 1,301–1,392 ms |
 | 10,000 | Photo Mechanic | 2,958–3,056 ms | 3,056–3,157 ms |
 
-The bounds run from the native Open mouse-up to the transition between the last nonmatch and the first of two confirming frames. All four passed receiver validation and native destination and count readback. Photo Mechanic ran first at 2,000 and Frame Review ran first at 10,000. Each size had one pair of runs. The timings include folder chooser handling, and the OS file cache was uncontrolled. The current build still needs repeated 24-thumbnail trials, sustained Preview stepping, and matched scrolling under Ingest for the release comparison. [Method, scored traces, and screenshots](../Build/Benchmarks/main-perf-2026-11-26/README.md)
+The bounds run from the native Open mouse-up to the transition between the last nonmatch and the first of two confirming frames. All four passed receiver validation and native destination and count readback. Photo Mechanic ran first at 2,000 and Frame Review ran first at 10,000. Each size had one pair of runs. The timings include folder chooser handling, and the OS file cache was uncontrolled. The release comparison still needs matched 24-thumbnail timings, sustained Preview stepping, and matched scrolling under Ingest. [Method, scored traces, and screenshots](../Build/Benchmarks/main-perf-2026-11-26/README.md)
+
+### Current 24-thumbnail Frame Review baseline
+
+The same signed build completed two timed opens per folder size with six columns at 246 points. All 24 sampled thumbnails appeared after 1,610–1,725 ms and 2,000–2,113 ms in the 2,000-JPEG trials, and after 1,722–1,833 ms and 2,095–2,201 ms in the 10,000-JPEG trials. These are Open mouse-up to sampled-pixel bounds, including the chooser. The Photo Mechanic reference passed at thumbnail size 6. Its Open command used the default size of 7 in a new sheet even after the preceding sheet was set to 6. The timed Photo Mechanic side of this comparison remains pending. [Raw traces, calibration, and screenshot](../Build/Benchmarks/main-perf-24-2026-11-26/README.md)
 
 ### Frame Review folder-open stages
 
