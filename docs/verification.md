@@ -2,6 +2,14 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Progressive ratings and filename Find
+
+The signed `d575a97` code passed all 586 tests with the camera and metadata fixtures enabled. In Contact Sheet, a five-star filter showed the two expected JPEGs. Adding Find reduced the view to zero. A new JPEG and XMP appeared in the existing view as one five-star, blue-labeled photo. Atomically replacing its XMP at the same path changed the rating to two and returned the filtered view to zero. Clear Filters restored all 13 captures and showed the updated two-star, red-labeled photo. [Antigravity review](antigravity-review.md#progressive-ratings-and-labels-review)
+
+The same signed process recorded four runs of four Preview frame changes using the same warmed RAW and JPEG pairs. Both idle and active pairs reached all expected pixels at Fit. Each active run fell within independently observed growth at both APFS destinations. Every destination independently matched 10,072 files and 2,800,514,842 bytes by SHA-256. Median appearance bounds were 84–141 and 87–154 ms at idle, and 51–113 and 56–123 ms under Ingest. The bounds overlap. [Preview timing and copy receipts](../Build/Benchmarks/current-contention-2026-11-26/native-proof/combined-stage5/preview-paired-verified-score.json)
+
+The 2,000-photo Contact Sheet reached the same row from the same starting view after three equal native scroll events. The independent calibration and both trials matched the final viewport exactly. Appearance after the last wheel input was bounded at 35–101 ms at idle and 186–246 ms during writes to both destinations. This is one matched pair, with slower input cadence during Ingest and no isolated cause yet. The attempted resize kept the original extent and did not yield a resize timing. [Contact Sheet scroll timing](../Build/Benchmarks/current-contention-2026-11-26/native-proof/combined-stage5/contact-scroll-pair-b-score.json)
+
 ## Folder sidebar, filters, and editor
 
 The signed Contact Sheet opened two folders named To Edit with the same immediate parent name. The sidebar showed Local/Session and Cards/Session, kept a card folder in Favorites, and retained a closed folder in Recent. Up and Down switched between the open folders. After disconnecting the disposable APFS volume, the card row offered Reconnect. Choosing the other To Edit folder preserved the current tab. Reconnecting the original kept the active filename filter and selected photo. Review Settings showed Apple Preview as the chosen editor. `⌘E` opened the selected JPEG at its exact original path in Apple Preview.
