@@ -787,12 +787,32 @@ public actor FileOperations {
             }
             let bySource = Dictionary(grouping: job.items.indices) { copyInput(job.items[$0]) }
             var seenSources = Set<CopyInputKey>()
+            var reviewedCompletions: [(index: Int, digest: String)] = []
             for index in job.items.indices {
                 try Task.checkCancellation()
                 let input = copyInput(job.items[index])
                 guard seenSources.insert(input).inserted, let indexes = bySource[input] else { continue }
+                let item = job.items[index]
+                if indexes.count == 1, let reviewed = item.reviewedCopyOutput {
+                    guard item.status != .complete else { continue }
+                    do {
+                        let folder = try validatedDirectory(for: item)
+                        try verifyReviewedCopy(index, reviewed: reviewed, in: job, folder: folder, captures: &captures)
+                    } catch {
+                        try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
+                        try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                        continue
+                    }
+                    reviewedCompletions.append((index, reviewed.digest))
+                    if reviewedCompletions.count == 32 {
+                        try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
+                    }
+                    continue
+                }
+                try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
                 try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter)
             }
+            try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
         case .rename:
             let groups = Dictionary(grouping: job.items.indices, by: { job.items[$0].group })
             for key in groups.keys.sorted() {
@@ -961,6 +981,7 @@ public actor FileOperations {
     private func matchExistingCopyOutputs(
         _ items: inout [FileJobItem], in folder: JobDirectory, sourceProofs: inout [Int: IngestSourceProof]
     ) throws -> FileOperationError? {
+        var matchingSizes: [(index: Int, version: FileVersion)] = []
         for index in items.indices {
             try Task.checkCancellation()
             let item = items[index]
@@ -974,13 +995,19 @@ public actor FileOperations {
                 guard lstat(item.source.path, &source) == 0 else { throw ioError(item.source) }
                 if source.st_dev == folder.device { return conflict }
             }
+            matchingSizes.append((index, try FileVersion(state: state, url: item.destination)))
+        }
 
+        // A smaller companion can rule out a numbered alternative before the RAW is read.
+        for (index, version) in matchingSizes.sorted(by: { $0.version.byteCount < $1.version.byteCount }) {
+            try Task.checkCancellation()
+            let item = items[index]
+            let name = item.destination.lastPathComponent
             let file = try ReadFile(folder: folder, name: name)
-            let version = try FileVersion(state: state, url: item.destination)
             guard file.version == version else { throw FileOperationError.changed(item.destination) }
             let proof = try sourceProofs[index] ?? item.ingestSourceProof()
             sourceProofs[index] = proof
-            guard try file.consume() == proof.digest else { return conflict }
+            guard try file.consume() == proof.digest else { return .duplicateDestination(item.destination) }
             try proof.revalidate()
             guard try folder.version(name) == version else { throw FileOperationError.changed(item.destination) }
             items[index].reviewedCopyOutput = ReviewedCopyOutput(version: version, digest: proof.digest)
@@ -1272,10 +1299,7 @@ public actor FileOperations {
         let item = job.items[index]
         let outputName = item.destination.lastPathComponent
         if let reviewed = item.reviewedCopyOutput {
-            try item.checkPhotoCopySourceVersion()
-            try captures.check(index, in: folder, job: job)
-            guard try folder.version(outputName) == reviewed.version else { throw FileOperationError.changed(item.destination) }
-            try folder.checkPathIdentity()
+            try verifyReviewedCopy(index, reviewed: reviewed, in: job, folder: folder, captures: &captures)
             job.items[index].verifiedSHA256 = reviewed.digest
             try markComplete(index, in: &job, reporter: &reporter)
             return true
@@ -1308,6 +1332,42 @@ public actor FileOperations {
             return true
         }
         return false
+    }
+
+    private func verifyReviewedCopy(
+        _ index: Int, reviewed: ReviewedCopyOutput, in job: FileJob, folder: JobDirectory,
+        captures: inout DestinationCaptureIndex
+    ) throws {
+        let item = job.items[index]
+        try item.checkPhotoCopySourceVersion()
+        try captures.check(index, in: folder, job: job)
+        guard try folder.version(item.destination.lastPathComponent) == reviewed.version else {
+            throw FileOperationError.changed(item.destination)
+        }
+        try folder.checkPathIdentity()
+    }
+
+    private func finishReviewedCopies(
+        _ verified: inout [(index: Int, digest: String)], in job: inout FileJob, reporter: inout ProgressReporter
+    ) throws {
+        guard !verified.isEmpty else { return }
+        try Task.checkCancellation()
+        // These completions leave the photo files untouched. Pending rows can be checked again.
+        let completed = verified.map { index, digest in
+            var item = job.items[index]
+            item.status = .complete
+            item.error = nil
+            item.verifiedSHA256 = digest
+            return item
+        }
+        try journal.updateBatch(completed, jobID: job.id)
+        for (verification, item) in zip(verified, completed) {
+            let index = verification.index
+            let previousStatus = job.items[index].status
+            job.items[index] = item
+            reporter.record(job, at: index, previousStatus: previousStatus, reportLegacy: true)
+        }
+        verified.removeAll(keepingCapacity: true)
     }
 
     private func publishCopy(
@@ -2562,8 +2622,7 @@ private final class OperationJournal {
     }
 
     func insert(_ job: FileJob) throws {
-        try execute("BEGIN IMMEDIATE")
-        do {
+        try transaction {
             try statement("INSERT INTO file_jobs(id, kind, created) VALUES (?, ?, ?)") { stmt in
                 try bind(job.id.uuidString, to: stmt, at: 1)
                 try bind(job.kind.rawValue, to: stmt, at: 2)
@@ -2581,20 +2640,49 @@ private final class OperationJournal {
                     try check(sqlite3_clear_bindings(stmt))
                 }
             }
+        }
+    }
+
+    private static let updateItemSQL = "UPDATE file_job_items SET payload = ? WHERE id = ? AND job_id = ?"
+
+    func update(_ item: FileJobItem, jobID: UUID) throws {
+        try statement(Self.updateItemSQL) { stmt in
+            try update(item, jobID: jobID, using: stmt)
+        }
+    }
+
+    func updateBatch(_ items: [FileJobItem], jobID: UUID) throws {
+        if items.count == 1, let item = items.first {
+            try update(item, jobID: jobID)
+            return
+        }
+        try transaction {
+            try statement(Self.updateItemSQL) { stmt in
+                for item in items {
+                    try update(item, jobID: jobID, using: stmt)
+                    try check(sqlite3_reset(stmt))
+                    try check(sqlite3_clear_bindings(stmt))
+                }
+            }
+        }
+    }
+
+    private func update(_ item: FileJobItem, jobID: UUID, using stmt: OpaquePointer) throws {
+        try bind(item, to: stmt, at: 1)
+        try bind(item.id.uuidString, to: stmt, at: 2)
+        try bind(jobID.uuidString, to: stmt, at: 3)
+        try done(stmt)
+        guard sqlite3_changes(connection) == 1 else { throw FileOperationError.journal("Missing job item.") }
+    }
+
+    private func transaction(_ body: () throws -> Void) throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try body()
             try execute("COMMIT")
         } catch {
             try? execute("ROLLBACK")
             throw error
-        }
-    }
-
-    func update(_ item: FileJobItem, jobID: UUID) throws {
-        try statement("UPDATE file_job_items SET payload = ? WHERE id = ? AND job_id = ?") { stmt in
-            try bind(item, to: stmt, at: 1)
-            try bind(item.id.uuidString, to: stmt, at: 2)
-            try bind(jobID.uuidString, to: stmt, at: 3)
-            try done(stmt)
-            guard sqlite3_changes(connection) == 1 else { throw FileOperationError.journal("Missing job item.") }
         }
     }
 

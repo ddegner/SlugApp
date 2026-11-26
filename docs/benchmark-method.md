@@ -62,6 +62,19 @@ Capture Date sorting now reuses two formatters in the folder worker. The optimiz
 
 The recursive Ingest scanner now groups image and companion files while walking the tree. Across two nested layouts and one broad root, matched scan totals fell by 2.3–4.5%. All 54 runs returned the same captures and companions. Removing the root pre-list by itself had a variable effect. The tests also checked skipped folders, symlinks, and root errors. [Harness, fixture checks, and raw timings](../Build/Benchmarks/card-capture-dates-2026-11-25)
 
+## Repeat Copy
+
+Run `FrameReviewBenchmark measure-copy numbered 3` and `FrameReviewBenchmark measure-copy matched 3` with the Release binary. Each trial uses a fresh journal and checks the expected count of already-present files before confirming and running Copy. The numbered fixture has 24 RAW/JPEG/XMP groups and two conflicting alternatives per capture. It uses 16 MiB RAW and 256 KiB JPEG payloads. The matched fixture has 1,000 groups of small RAW/JPEG/XMP payloads to expose verification and journal overhead. These synthetic byte files exercise transfer paths without image decoding.
+
+Six trials per workload and build ran on internal APFS under macOS 27.2.1, in baseline, candidate, candidate, baseline order. The baseline uses `1d9358a` with the same benchmark command. Values are medians in milliseconds. [Raw timings](../Build/Benchmarks/repeat-copy-2026-11-26)
+
+| Workload | Preview before / after | Confirm before / after | Run before / after |
+| --- | ---: | ---: | ---: |
+| 24 numbered captures | 948 / 505 | 10 / 10 | 147 / 24 |
+| 1,000 already-present captures | 934 / 857 | 236 / 239 | 5,792 / 977 |
+
+Preview checks the sizes of existing companions, then verifies smaller files before larger ones. Copy commits up to 32 verified, already-present completions in one journal transaction and reports completion after commit. Normal writes still verify and record every published file. The app still validates the source, destination, and companions during execution. These are app-core timings on internal APFS.
+
 ## Contact Sheet thumbnail work while hidden
 
 An eight-JPEG publication in each native window state measured thumbnail submissions with Preview in front. The baseline submitted eight visible loads and eight prefetch requests while the Contact Sheet was open, minimized, or closed. The update kept the open-window counts and reduced both hidden states to zero. All eight visible loads ran after each hidden window returned. The signed release also reopened on a frame chosen 926 positions away while minimized and displayed a same-path replacement after close and reopen. [Method, request trace, and signed release checks](../Build/Benchmarks/grid-visibility-2026-11-25)

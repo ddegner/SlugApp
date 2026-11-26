@@ -297,6 +297,59 @@ struct PhotoCopyPlanningTests {
         #expect(try Data(contentsOf: outputJPEG) == Data("edit".utf8))
     }
 
+    @Test func reviewedCopyBatchesPersistUnchangedFilesAroundAChangedOutput() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let names = (0..<40).map { "Frame-\($0).JPG" }
+        let inputs = try names.map { try fixture.write($0, to: fixture.source, contents: "jpeg") }
+        let outputs = try names.map { try fixture.write($0, to: fixture.output, contents: "jpeg") }
+        let groups = inputs.map { PhotoCopyGroup(files: [$0]) }
+        let service = try FileOperations(journalURL: fixture.journal)
+        let preview = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(preview.alreadyPresentFileCount == outputs.count)
+        let job = try await service.confirmPhotoCopy(preview, after: nil)
+
+        let changed = outputs[34]
+        try Data("edit".utf8).write(to: changed)
+        let result = try await service.run(jobID: job.id)
+        #expect(result.completedCount == outputs.count - 1)
+        #expect(result.failedCount == 1)
+        let reopened = try FileOperations(journalURL: fixture.journal)
+        let persisted = try #require(try await reopened.job(id: job.id))
+        #expect(persisted.items.filter { $0.status == .failed }.map(\.destination) == [changed])
+        #expect(persisted.items.count { $0.status == .complete && $0.verifiedSHA256 != nil } == outputs.count - 1)
+        #expect(try outputs.map { try String(contentsOf: $0, encoding: .utf8) } == names.indices.map { $0 == 34 ? "edit" : "jpeg" })
+
+        let retry = try await reopened.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(retry.alreadyPresentFileCount == outputs.count - 1)
+        #expect(retry.nameConflicts.flatMap(\.proposedDestinations) == [changed])
+    }
+
+    @Test func stoppingReviewedCopyLeavesUnreportedChecksPending() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let names = (0..<80).map { "Frame-\($0).JPG" }
+        let sources = try names.map { try fixture.write($0, to: fixture.source, contents: "jpeg") }
+        let outputs = try names.map { try fixture.write($0, to: fixture.output, contents: "jpeg") }
+        let groups = sources.map { PhotoCopyGroup(files: [$0]) }
+        let service = try FileOperations(journalURL: fixture.journal)
+        let preview = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        let job = try await service.confirmPhotoCopy(preview, after: nil)
+        let task = Task {
+            try await service.runReportingProgress(jobID: job.id) { progress in
+                if progress.completedCount > 0 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+
+        let persisted = try #require(try await service.job(id: job.id))
+        #expect(persisted.completedCount > 0 && persisted.completedCount < outputs.count)
+        #expect(persisted.failedCount == 0)
+        #expect(try outputs.allSatisfy { try Data(contentsOf: $0) == Data("jpeg".utf8) })
+        let retry = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(retry.alreadyPresentFileCount == outputs.count)
+    }
+
     @Test func freshCopyRecognizesTheExactRenderedXMPAndProtectsLaterEdits() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

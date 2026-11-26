@@ -62,11 +62,35 @@ private struct Report: Codable {
     let trials: [Trial]
 }
 
+private enum CopyWorkload: String, Codable {
+    case numbered, matched
+
+    var captureCount: Int { self == .numbered ? 24 : 1_000 }
+    var rawBytes: Int { self == .numbered ? 16 * 1_024 * 1_024 : 4_096 }
+    var jpegBytes: Int { self == .numbered ? 256 * 1_024 : 2_048 }
+}
+
+private struct CopyTrial: Codable {
+    let previewMS: Double
+    let confirmationMS: Double
+    let runMS: Double
+}
+
+private struct CopyReport: Codable {
+    let workload: CopyWorkload
+    let macOS: String
+    let captures: Int
+    let files: Int
+    let sourceBytes: Int
+    let trials: [CopyTrial]
+}
+
 private enum BenchmarkError: LocalizedError {
     case usage
     case outputExists
     case fixtureEncoding
     case noCaptures
+    case copyVerification
 
     var errorDescription: String? {
         switch self {
@@ -75,6 +99,7 @@ private enum BenchmarkError: LocalizedError {
             Usage:
               FrameReviewBenchmark generate <new-folder> <photo-count>
               FrameReviewBenchmark measure <photo-folder> [trial-count] [--embedded-raw]
+              FrameReviewBenchmark measure-copy <numbered|matched> [trial-count]
             """
         case .outputExists:
             "Choose a new path for the generated fixture folder."
@@ -82,6 +107,8 @@ private enum BenchmarkError: LocalizedError {
             "The synthetic JPEG fixture could not be encoded."
         case .noCaptures:
             "The folder contains no supported photo captures."
+        case .copyVerification:
+            "The repeat Copy did not verify all expected destination files."
         }
     }
 }
@@ -245,6 +272,11 @@ private struct FrameReviewBenchmark {
             guard inputs.count <= 1, let trials, (1...20).contains(trials)
             else { throw BenchmarkError.usage }
             try await measure(folder, trials: trials, pairedJPEG: pairedJPEG)
+        case "measure-copy":
+            let trials = arguments.count == 2 ? 3 : Int(arguments[2])
+            guard arguments.count <= 3, let workload = CopyWorkload(rawValue: arguments[1]),
+                  let trials, (1...20).contains(trials) else { throw BenchmarkError.usage }
+            try await measureCopy(workload, trials: trials)
         default:
             throw BenchmarkError.usage
         }
@@ -270,6 +302,80 @@ private struct FrameReviewBenchmark {
             prefersPairedJPEG: pairedJPEG, processPeakResidentBytes: processUsage.ru_maxrss,
             trials: results
         )
+        try writeReport(report)
+    }
+
+    private static func measureCopy(_ workload: CopyWorkload, trials: Int) async throws {
+        let files = FileManager.default
+        let scratch = files.temporaryDirectory.appending(path: "FrameReviewCopyBenchmark-\(UUID().uuidString)")
+        let source = scratch.appending(path: "Source", directoryHint: .isDirectory)
+        let destination = scratch.appending(path: "Destination", directoryHint: .isDirectory)
+        try files.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: scratch) }
+        try files.createDirectory(at: source, withIntermediateDirectories: false)
+        try files.createDirectory(at: destination, withIntermediateDirectories: false)
+
+        let raw = Data(repeating: 0x63, count: workload.rawBytes)
+        let jpeg = Data(repeating: 0x54, count: workload.jpegBytes)
+        let differentJPEG = Data(repeating: 0x45, count: workload.jpegBytes)
+        let sidecar = Data("Synthetic XMP fixture".utf8)
+        let sourceMembers = [("ARW", raw), ("JPG", jpeg), ("xmp", sidecar)]
+        var groups: [PhotoCopyGroup] = []
+        for index in 0..<workload.captureCount {
+            let name = "Frame-\(index)"
+            var members: [URL] = []
+            for (ext, data) in sourceMembers {
+                let input = source.appending(path: "\(name).\(ext)")
+                try data.write(to: input)
+                members.append(input)
+                let suffix = workload == .numbered ? "_3" : ""
+                try files.copyItem(at: input, to: destination.appending(path: "\(name)\(suffix).\(ext)"))
+                if workload == .numbered {
+                    for competingSuffix in ["", "_2"] {
+                        let competing = destination.appending(path: "\(name)\(competingSuffix).\(ext)")
+                        if ext == "JPG" {
+                            let bytes = competingSuffix.isEmpty ? differentJPEG.dropLast() : differentJPEG
+                            try bytes.write(to: competing)
+                        } else {
+                            try files.copyItem(at: input, to: competing)
+                        }
+                    }
+                }
+            }
+            groups.append(PhotoCopyGroup(files: members))
+        }
+
+        let fileCount = groups.count * sourceMembers.count
+        var results: [CopyTrial] = []
+        for trial in 1...trials {
+            let journal = scratch.appending(path: "trial-\(trial).sqlite")
+            let operations = try FileOperations(journalURL: journal)
+            let previewStart = ContinuousClock.now
+            let preview = try await operations.previewPhotoCopy(groups: groups, destination: destination, conflicts: .review)
+            let previewMS = ms(since: previewStart)
+            guard preview.nameConflicts.isEmpty, preview.alreadyPresentFileCount == fileCount,
+                  preview.items.count == fileCount, preview.captureRanges.count == groups.count else {
+                throw BenchmarkError.copyVerification
+            }
+            let confirmationStart = ContinuousClock.now
+            let job = try await operations.confirmPhotoCopy(preview, after: nil)
+            let confirmationMS = ms(since: confirmationStart)
+            let runStart = ContinuousClock.now
+            let result = try await operations.runReportingProgress(jobID: job.id) { _ in }
+            let runMS = ms(since: runStart)
+            guard result.job.isComplete, result.job.completedCount == fileCount else {
+                throw BenchmarkError.copyVerification
+            }
+            results.append(CopyTrial(previewMS: previewMS, confirmationMS: confirmationMS, runMS: runMS))
+        }
+        try writeReport(CopyReport(
+            workload: workload, macOS: ProcessInfo.processInfo.operatingSystemVersionString,
+            captures: groups.count, files: fileCount,
+            sourceBytes: groups.count * sourceMembers.reduce(0) { $0 + $1.1.count }, trials: results
+        ))
+    }
+
+    private static func writeReport(_ report: some Encodable) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         FileHandle.standardOutput.write(try encoder.encode(report))
