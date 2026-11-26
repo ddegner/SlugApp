@@ -152,7 +152,7 @@ Read lightweight job summaries and load file details for the selected job on a s
 
 ### Folders, filters, and Settings
 
-Use a compact native list for Open Folders, Favorites, and Recent on the Contact Sheet background. Show the location before the folder name on one line. Give duplicate names enough parent path to distinguish them. Keep the full path in the tooltip and accessibility value. An unavailable row offers Reconnect, which checks the chosen folder against the recorded path and refreshes the existing tab with its filters, selection, and focus. Keep Favorites and Recent visible when their folder opens. Folder selection stays separate from photo selection.
+Use a compact native list for Open Folders, Favorites, and Recent on the Contact Sheet background. Show just the folder name in each row. Use the full path in the hover tooltip and accessibility value to identify folders that have the same name. An unavailable row offers Reconnect, which checks the chosen folder against the recorded path and refreshes the existing tab with its filters, selection, and focus. Keep Favorites and Recent visible when their folder opens. Folder selection stays separate from photo selection.
 
 Show the active filters and the option to clear them in the existing review footer. Clear filters together and keep the sort and photo selection. Indicate background rating and label reads while photos remain visible. Review Settings shows the current external editor. Auto Ingest Settings exposes the approved card, destinations, and saved rule options in a disclosure. `⌘E` opens the focused original in the selected editor.
 

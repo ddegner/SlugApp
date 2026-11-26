@@ -8,7 +8,6 @@ struct FolderSidebarView: View {
         let favorites = workspace.favorites
         let favoritePaths = Set(favorites.map(\.path))
         let recents = workspace.recents.filter { !favoritePaths.contains($0.path) }
-        let names = FolderNames(workspace.tabs.map { $0.lease.url.path } + favorites.map(\.path) + recents.map(\.path))
         let savedRows = Set(favorites.map { RowID.favorite($0.path) } + recents.map { RowID.recent($0.path) })
         VStack(spacing: 0) {
             sidebarButton("Open Folder…", icon: "folder.badge.plus", action: workspace.openFolder)
@@ -17,7 +16,7 @@ struct FolderSidebarView: View {
                 if !workspace.tabs.isEmpty {
                     Section("Open Folders") {
                         ForEach(workspace.tabs) { tab in
-                            openRow(tab, names: names, favoritePaths: favoritePaths)
+                            openRow(tab, favoritePaths: favoritePaths)
                                 .tag(RowID.open(tab.id))
                         }
                     }
@@ -25,7 +24,7 @@ struct FolderSidebarView: View {
                 if !favorites.isEmpty {
                     Section("Favorites") {
                         ForEach(favorites) { reference in
-                            savedRow(reference, names: names, isFavorite: true)
+                            savedRow(reference, isFavorite: true)
                                 .tag(RowID.favorite(reference.path))
                         }
                     }
@@ -33,7 +32,7 @@ struct FolderSidebarView: View {
                 if !recents.isEmpty {
                     Section("Recent") {
                         ForEach(recents) { reference in
-                            savedRow(reference, names: names, isFavorite: false)
+                            savedRow(reference, isFavorite: false)
                                 .tag(RowID.recent(reference.path))
                         }
                     }
@@ -129,42 +128,42 @@ struct FolderSidebarView: View {
         .padding(.vertical, 5)
     }
 
-    private func openRow(_ tab: ReviewTab, names: FolderNames, favoritePaths: Set<String>) -> some View {
+    private func openRow(_ tab: ReviewTab, favoritePaths: Set<String>) -> some View {
         let url = tab.lease.url
+        let name = tab.title
         let unavailable = workspace.isSidebarFolderUnavailable(tab)
         let problem = unavailable ? (workspace.folderReconnectProblems[url.path] ?? tab.scanError ?? "Folder unavailable") : nil
         let isFavorite = favoritePaths.contains(url.path)
-        let label = names.name(for: url.path)
-        return FolderSidebarRow(name: label, path: url.path, problem: problem) {
-            if unavailable { reconnect(url.path, name: label.leaf).labelStyle(.iconOnly) }
+        return FolderSidebarRow(name: name, path: url.path, problem: problem) {
+            if unavailable { reconnect(url.path, name: name).labelStyle(.iconOnly) }
             if workspace.activeID == tab.id {
                 favorite(url, isFavorite: isFavorite).labelStyle(.iconOnly)
             }
-            Button("Close \(label.leaf)", systemImage: "xmark") { workspace.close(tab) }
-                .labelStyle(.iconOnly).help("Close \(label.leaf)")
+            Button("Close \(name)", systemImage: "xmark") { workspace.close(tab) }
+                .labelStyle(.iconOnly).help("Close \(name)")
         }
         .contextMenu {
-            if unavailable { reconnect(url.path, name: label.leaf) }
+            if unavailable { reconnect(url.path, name: name) }
             favorite(url, isFavorite: isFavorite)
             Button("Close Folder", systemImage: "xmark") { workspace.close(tab) }
         }
     }
 
-    private func savedRow(_ reference: FolderReference, names: FolderNames, isFavorite: Bool) -> some View {
+    private func savedRow(_ reference: FolderReference, isFavorite: Bool) -> some View {
         let path = reference.path
         let url = URL(filePath: path, directoryHint: .isDirectory)
-        let label = names.name(for: path)
+        let name = reference.name
         let problem = savedProblem(at: path)
         let rowID: RowID = isFavorite ? .favorite(path) : .recent(path)
-        return FolderSidebarRow(name: label, path: path, problem: problem, activate: {
+        return FolderSidebarRow(name: name, path: path, problem: problem, activate: {
             selection = rowID
             _ = activate(rowID)
         }) {
-            if problem != nil { reconnect(path, name: label.leaf).labelStyle(.iconOnly) }
+            if problem != nil { reconnect(path, name: name).labelStyle(.iconOnly) }
         }
         .contextMenu {
             if problem != nil {
-                reconnect(path, name: label.leaf)
+                reconnect(path, name: name)
                 Button("Retry Open Folder", systemImage: "arrow.clockwise") { retrySavedFolder(reference) }
             } else {
                 Button("Open Folder", systemImage: "folder") { workspace.openSidebarFolder(reference) }
@@ -202,7 +201,7 @@ struct FolderSidebarView: View {
 }
 
 private struct FolderSidebarRow<Actions: View>: View {
-    let name: FolderNames.Name
+    let name: String
     let path: String
     let problem: String?
     var activate: (() -> Void)? = nil
@@ -228,50 +227,12 @@ private struct FolderSidebarRow<Actions: View>: View {
     }
 
     private var folderLabel: some View {
-        Text(verbatim: name.location)
+        Text(verbatim: name)
             .font(.callout)
             .lineLimit(1)
             .truncationMode(.middle)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel(Text(verbatim: name.location))
             .accessibilityValue(Text(verbatim: problem.map { "\(path), \($0)" } ?? path))
-            .help(problem.map { "\(path)\n\($0)" } ?? path)
+            .help(path)
     }
-}
-
-private struct FolderNames {
-    struct Name {
-        let leaf: String
-        var parent: String?
-
-        var location: String { parent.map { NSString.path(withComponents: [$0, leaf]) } ?? leaf }
-    }
-
-    private let names: [String: Name]
-
-    init(_ paths: [String]) {
-        let components = Dictionary(uniqueKeysWithValues: Set(paths).map { ($0, ($0 as NSString).pathComponents) })
-        let groups = Dictionary(grouping: components.keys) { (components[$0]?.last ?? $0).lowercased() }
-        var names: [String: Name] = [:]
-        for (_, group) in groups {
-            for path in group {
-                let parts = components[path, default: []]
-                var name = Name(leaf: parts.last ?? path)
-                let parents = parts.dropLast()
-                if parents.count > 1 {
-                    let depth = (1...parents.count).first { depth in
-                        let suffix = parents.suffix(depth)
-                        return group.allSatisfy { other in
-                            other == path || !components[other, default: []].dropLast().suffix(depth).elementsEqual(suffix)
-                        }
-                    } ?? parents.count
-                    name.parent = NSString.path(withComponents: Array(parents.suffix(depth)))
-                }
-                names[path] = name
-            }
-        }
-        self.names = names
-    }
-
-    func name(for path: String) -> Name { names[path] ?? Name(leaf: path) }
 }
