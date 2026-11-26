@@ -309,6 +309,19 @@ All 56 events reached their settled photo samples. Pair B had identical sampled 
 
 A separate idle Time Profiler pass sampled new rows. In the selected 3.87-second window, decode was the nearest Frame Review function in 1,862 worker samples and the scheduler itself in 43. An optimized harness then compared the released two-worker grid with a three-worker candidate across 72 matched cold JPEG pages of 36 thumbnails. Median full-page decode fell from 96.60 to 66.35 ms and p95 from 108.62 to 83.36 ms. Priority Preview p95 went from 25.00 to 25.51 ms when requested with all 36 thumbnails outstanding. First-thumbnail median was 5.43 and 5.54 ms, respectively. The candidate keeps a slot available for Preview. The signed prototype passed the 37 tests that preceded the native follow-up. [Prototype patch, build identities, tests, and core timings](../Build/Benchmarks/grid-scroll-2026-11-24/worker-prototype)
 
+### Native resize and File Size sort during two-destination Ingest
+
+The signed `17a9022` process used the same Contact Sheet window for an idle and active pass through two warm mixed-aspect folders. The 10,000-photo pass used a single native Return from a highlighted File Size menu item. The first three photos matched the predicted byte-count and filename order. Both traces matched the independent pre-command and sorted RGB samples. The 2,000-photo pass tiled the window left through the native Window menu at the same thumbnail size and with the same frame selected. The width changed from 1,380 to 1,028 points in both passes.
+
+| Metric | Idle | During Ingest |
+| --- | ---: | ---: |
+| Return to settled pixels, 10,000 photos | 665–741 ms | 619–706 ms |
+| Visible geometry change to settled pixels, 2,000 photos | 514–642 ms | 646–792 ms |
+
+The drag pilot held the original bounds and its capture stream stopped. The scored tiling pass used frame timestamps for the visible geometry and pixel transitions. The File Size bounds overlap. This single pair per action leaves the latency distribution and the source of the delay open. Sorting was warm because calibration populated its prior result.
+
+Both output counters rose across each measured active interval. The two destinations were distinct APFS volumes on the same Mac's storage. The Log reported 20,144 file actions verified, and the separate receipt for each destination matched 10,072 files and 2,800,514,842 bytes by SHA-256. [Screenshots, raw traces, scorers, and copy receipts](../Build/Benchmarks/native-contact-sheet-2026-11-26/README.md)
+
 ### Three grid workers in the signed release
 
 The installed release now allows up to three simultaneous grid ImageIO jobs and four total ImageIO jobs. With three grid jobs active, the fourth slot is available to Preview within the existing memory reservation. Preview-only concurrency stays at three. Speculative work starts only when the grid has no active worker.
