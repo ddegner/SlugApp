@@ -24,11 +24,21 @@ struct BatchTemplateReviewTests {
             let original = try folderBytes(tab)
 
             let execution = try await workspace.startBatchTemplate(template)
+            #expect(workspace.displayedJobStatus?.id == execution.jobID)
+            #expect(workspace.displayedJobStatus?.phase == .checking)
+            #expect(workspace.displayedJobStatus?.progressLabel == "0 of 5 frames checked")
             let result = try await waitForResult(execution, in: workspace)
 
             #expect(execution.total == approvedIDs.count)
             #expect(result.outcomes.map(\.id) == approvedIDs)
             #expect(result.outcomes.map(\.status) == Array(repeating: .saved, count: selected.count))
+            #expect(workspace.displayedJobStatus?.id == execution.jobID && workspace.displayedJobStatus?.phase == .done)
+            #expect(workspace.displayedJobStatus?.progressLabel == "5 of 5 frames verified")
+            #expect(workspace.displayedJobStatus?.canStop == false && workspace.notice == nil)
+            await workspace.jobLog.flush()
+            let log = await workspace.jobLog.snapshot(matching: .init(jobID: execution.jobID, order: .oldestFirst))
+            #expect(log.entries.map(\.step) == ["Started", "Writing sidecars", "Done"])
+            #expect(log.entries.allSatisfy { $0.workflow == .batchMetadata && $0.affectedPath == tab.lease.url.path })
             for capture in selected {
                 let saved = try await workspace.metadata.read(capture.sidecar)
                 #expect(saved.metadata.caption == caption(for: capture.primary.url) + suffix)
@@ -66,6 +76,13 @@ struct BatchTemplateReviewTests {
             }
             #expect(try folderBytes(tab) == beforeApply)
             #expect(try await external.read(drifted.sidecar) == latest)
+            #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+            #expect(workspace.displayedJobStatus?.progressLabel == "0 of 5 frames verified")
+            #expect(workspace.notice == nil)
+            await workspace.jobLog.flush()
+            let errors = await workspace.jobLog.snapshot(matching: .init(jobID: execution.jobID, errorsOnly: true, order: .oldestFirst))
+            #expect(errors.entries.map(\.step) == ["Conflict", "Needs attention"])
+            #expect(errors.entries.first?.affectedPath == drifted.sidecar.path)
         }
     }
 
@@ -82,6 +99,7 @@ struct BatchTemplateReviewTests {
 
             #expect(mixed.outcomes.map(\.status) == [.saved, .failed, .saved, .saved, .saved])
             #expect(mixed.retryableIDs == [failed.id])
+            #expect(workspace.displayedJobStatus?.progressLabel == "4 of 5 frames verified")
             #expect(try Data(contentsOf: failed.sidecar) == original[failed.sidecar.lastPathComponent])
             let afterFirstApply = try folderBytes(tab)
             let repair = selected[0].sidecar
@@ -97,6 +115,14 @@ struct BatchTemplateReviewTests {
             let finished = try await waitForResult(retry, in: workspace)
 
             #expect(retry.total == 1)
+            #expect(retry.jobID == firstApply.jobID && finished.jobID == firstApply.jobID)
+            #expect(workspace.displayedJobStatus?.phase == .done)
+            #expect(workspace.displayedJobStatus?.progressLabel == "5 of 5 frames verified")
+            await workspace.jobLog.flush()
+            let log = await workspace.jobLog.snapshot(matching: .init(jobID: retry.jobID, order: .oldestFirst))
+            #expect(log.entries.map(\.step) == ["Started", "Writing sidecars", "Failed", "Needs attention",
+                                                 "Retry started", "Writing sidecars", "Done"])
+            #expect(log.entries.first { $0.step == "Failed" }?.affectedPath == failed.sidecar.path)
             #expect(finished.outcomes.map(\.id) == selected.map(\.id))
             #expect(finished.outcomes.map(\.status) == Array(repeating: .saved, count: selected.count))
             #expect(finished.retryableIDs.isEmpty)
@@ -105,6 +131,20 @@ struct BatchTemplateReviewTests {
             let afterRetry = try folderBytes(tab)
             #expect(afterRetry.filter { $0.key != failed.sidecar.lastPathComponent }
                 == afterFirstApply.filter { $0.key != failed.sidecar.lastPathComponent })
+        }
+    }
+
+    @Test func confirmedUnchangedFramesCountAsVerifiedWithoutRewritingTheirSidecars() async throws {
+        try await withFrames { workspace, tab, frames in
+            let first = frames[0], second = frames[1]
+            tab.selection = [first.id, second.id]
+            let original = try await workspace.metadata.read(first.sidecar)
+            let execution = try await workspace.startBatchTemplate(CaptionTemplate(caption: caption(for: first.primary.url)))
+            let result = try await waitForResult(execution, in: workspace)
+            #expect(result.outcomes.map(\.status) == [.unchanged, .saved])
+            #expect(workspace.displayedJobStatus?.phase == .done)
+            #expect(workspace.displayedJobStatus?.progressLabel == "2 of 2 frames verified")
+            #expect(try await workspace.metadata.read(first.sidecar) == original)
         }
     }
 

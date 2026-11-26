@@ -65,8 +65,8 @@ struct DNGEmbeddingTests {
 
         #expect(workspace.metadataPending.isEmpty)
         #expect(workspace.metadataEmbeddingProgress == nil)
-        #expect(workspace.notice?.contains("1 DNG updated") == true)
-        #expect(workspace.notice?.contains("D.DNG") == true)
+        #expect(workspace.displayedJobStatus?.message?.contains("1 DNG updated") == true)
+        #expect(workspace.displayedJobStatus?.message?.contains("D.DNG") == true)
         #expect(tab.captures.map(\.id) == request.selectionIDs)
         #expect(tab.selection == Set(request.selectionIDs))
         let refreshed = try #require(tab.byID[originalPair.id])
@@ -122,7 +122,7 @@ struct DNGEmbeddingTests {
         while let scan = tab.scanTask { await scan.value }
         let refreshed = try #require(tab.byID[capture.id])
         #expect(refreshed.primary.revision != capture.primary.revision)
-        #expect(workspace.notice == "1 DNG updated, 0 unchanged, 0 couldn’t be updated.")
+        #expect(workspace.displayedJobStatus?.message == "1 DNG updated, 0 unchanged, 0 couldn’t be updated.")
 
         let independent = MediaPipeline()
         for ((representation, pixels), previous) in zip(sizes, originalPreviews) {

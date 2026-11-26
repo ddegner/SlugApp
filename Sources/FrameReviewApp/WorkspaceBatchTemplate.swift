@@ -49,6 +49,7 @@ struct BatchTemplateResult {
         }
     }
 
+    let jobID: UUID
     let review: BatchTemplateReview
     let outcomes: [Outcome]
 
@@ -61,12 +62,33 @@ struct BatchTemplateResult {
 
 @MainActor @Observable
 final class BatchTemplateExecution {
+    let jobID: UUID
     let total: Int
+    let destination: String
+    private let previousVerified: Int
+    private let scopeTotal: Int
     var checked = 0
     var processed = 0
+    var verified = 0
+    var isWriting = false
     var result: BatchTemplateResult?
 
-    init(total: Int) { self.total = total }
+    init(review: BatchTemplateReview, prior: BatchTemplateResult?) {
+        let targetCount = review.targets.count
+        jobID = prior?.jobID ?? UUID()
+        total = targetCount
+        destination = review.lease.url.path
+        previousVerified = prior?.outcomes.count(where: { !$0.status.needsAttention }) ?? 0
+        scopeTotal = prior?.outcomes.count ?? targetCount
+    }
+
+    var jobStatus: JobStatus {
+        JobStatus(id: jobID, workflow: .batchMetadata, phase: isWriting ? .running : .checking,
+                  progress: isWriting ? .init(completed: previousVerified + verified, total: scopeTotal)
+                      : .init(completed: checked, total: total),
+                  destination: destination,
+                  message: isWriting ? "Writing and verifying XMP sidecars." : "Checking the selected frames and sidecars.")
+    }
 }
 
 struct BatchTemplateReviewError: LocalizedError {
@@ -165,25 +187,37 @@ extension Workspace {
         if let prior, (ids != prior.retryableIDs || review.tabID != prior.review.tabID || review.lease !== prior.review.lease) {
             throw BatchTemplateReviewError("The retry must include only the unwritten files.")
         }
-        let taskID = UUID().uuidString
-        let execution = BatchTemplateExecution(total: captures.count)
+        let execution = BatchTemplateExecution(review: review, prior: prior)
+        let taskID = execution.jobID.uuidString
+        batchTemplateExecutions.append(execution)
+        let startMessage = if prior == nil {
+            "Checking \(execution.total) selected frames before writing XMP sidecars."
+        } else {
+            "Rechecking \(execution.total) unwritten frames."
+        }
+        recordJobLog(jobID: execution.jobID, workflow: .batchMetadata, step: prior == nil ? "Started" : "Retry started",
+                     message: startMessage, affectedPath: execution.destination)
         metadataPending.formUnion(ids)
         for id in ids { metadataWriteGeneration[id, default: 0] += 1 }
         focusedMetadataWrites[taskID] = Task {
             defer {
+                batchTemplateExecutions.removeAll { $0 === execution }
                 focusedMetadataWrites.removeValue(forKey: taskID)
                 metadataPending.subtract(ids)
                 loadFocusedMetadata()
             }
             let outcomes = await performBatchTemplate(review, in: tab, execution: execution)
+            let result: BatchTemplateResult
             if let prior {
                 let updates = Dictionary(uniqueKeysWithValues: outcomes.map { ($0.id, $0) })
-                execution.result = BatchTemplateResult(
-                    review: prior.review, outcomes: prior.outcomes.map { updates[$0.id] ?? $0 }
+                result = BatchTemplateResult(
+                    jobID: execution.jobID, review: prior.review, outcomes: prior.outcomes.map { updates[$0.id] ?? $0 }
                 )
             } else {
-                execution.result = BatchTemplateResult(review: review, outcomes: outcomes)
+                result = BatchTemplateResult(jobID: execution.jobID, review: review, outcomes: outcomes)
             }
+            execution.result = result
+            showBatchTemplateOutcome(result, destination: execution.destination)
         }
         return execution
     }
@@ -212,6 +246,11 @@ extension Workspace {
             if index.isMultiple(of: 16) || index == review.targets.count - 1 { execution.checked = index + 1 }
         }
         if !preflight.isEmpty {
+            for target in review.targets {
+                if let issue = preflight[target.capture.id] {
+                    logBatchTemplateIssue(issue, target: target, jobID: execution.jobID)
+                }
+            }
             return captures.map { preflight[$0.id] ?? .init($0, .unwritten) }
         }
         if let error = batchScopeIssue(tab, lease: review.lease, selection: review.selection,
@@ -219,28 +258,65 @@ extension Workspace {
             return captures.map { .init($0, .unwritten, error.localizedDescription) }
         }
 
+        execution.isWriting = true
+        recordJobLog(jobID: execution.jobID, workflow: .batchMetadata, step: "Writing sidecars",
+                     message: "Checked all \(execution.total) frames in this attempt.", affectedPath: execution.destination)
         var effects = BatchTemplateMetadataEffects()
         var outcomes: [BatchTemplateResult.Outcome] = []
         outcomes.reserveCapacity(review.targets.count)
+        var verified = 0
         for (index, target) in review.targets.enumerated() {
             let capture = target.capture
+            let outcome: BatchTemplateResult.Outcome
             do {
                 let result = try await metadata.apply(target.write)
                 recordBatchTemplateMetadata(result, for: capture, effects: &effects)
                 let status: BatchTemplateResult.Outcome.Status = result.version == target.write.expectedVersion ? .unchanged : .saved
-                outcomes.append(.init(capture, status))
+                outcome = .init(capture, status)
+                verified += 1
             } catch let failure as XMPSidecarWriteFailure {
                 metadataErrors[capture.id] = failure.localizedDescription
-                outcomes.append(batchFailure(for: capture, error: failure.underlyingError,
-                                             publicationPossible: failure.publication != .notPublished))
+                outcome = batchFailure(for: capture, error: failure.underlyingError,
+                                       publicationPossible: failure.publication != .notPublished)
             } catch {
                 metadataErrors[capture.id] = error.localizedDescription
-                outcomes.append(batchFailure(for: capture, error: error, publicationPossible: true))
+                outcome = batchFailure(for: capture, error: error, publicationPossible: true)
             }
-            if index.isMultiple(of: 16) || index == review.targets.count - 1 { execution.processed = index + 1 }
+            outcomes.append(outcome)
+            if outcome.status.needsAttention { logBatchTemplateIssue(outcome, target: target, jobID: execution.jobID) }
+            if index.isMultiple(of: 16) || index == review.targets.count - 1 {
+                execution.processed = index + 1
+                execution.verified = verified
+            }
         }
         finishBatchTemplateMetadata(effects, in: tab)
         return outcomes
+    }
+
+    private func logBatchTemplateIssue(
+        _ issue: BatchTemplateResult.Outcome, target: BatchTemplateReview.Target, jobID: UUID
+    ) {
+        recordJobLog(jobID: jobID, workflow: .batchMetadata, severity: .error, step: issue.status.rawValue,
+                     message: batchTemplateIssueMessage(issue), affectedPath: target.write.sidecar.path)
+    }
+
+    private func showBatchTemplateOutcome(_ result: BatchTemplateResult, destination: String) {
+        let saved = result.outcomes.count(where: { $0.status == .saved })
+        let unchanged = result.outcomes.count(where: { $0.status == .unchanged })
+        let attention = result.outcomes.count - saved - unchanged
+        let summary = "\(saved) updated · \(unchanged) unchanged · \(attention) need attention"
+        let issue = result.outcomes.first { $0.status.needsAttention && $0.status != .unwritten }
+        let reason = issue.map(batchTemplateIssueMessage)
+            ?? result.outcomes.first(where: { $0.status == .unwritten && $0.detail != nil })?.detail
+        let message = reason.map { "\($0)\n\(summary)" } ?? summary
+        showJobOutcome(JobStatus(id: result.jobID, workflow: .batchMetadata,
+                                 phase: attention == 0 ? .done : .needsAttention,
+                                 progress: .init(completed: saved + unchanged, total: result.outcomes.count),
+                                 destination: destination, message: message))
+    }
+
+    private func batchTemplateIssueMessage(_ issue: BatchTemplateResult.Outcome) -> String {
+        "\(issue.filename). \(issue.detail ?? issue.status.rawValue)"
     }
 
     private func batchScopeIssue(

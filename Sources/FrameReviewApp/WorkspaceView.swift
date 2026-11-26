@@ -34,8 +34,8 @@ struct WorkspaceView: View {
                     landing
                 }
             }
-            if workspace.activeTab?.canReviewPhotos == true || workspace.metadataEmbeddingProgress != nil
-                || workspace.runningTransfer || workspace.exports.isWorking || workspace.operationMessage != nil {
+            if workspace.activeTab?.canReviewPhotos == true || workspace.displayedJobStatus != nil
+                || workspace.operationMessage != nil {
                 Divider()
                 WorkspaceStatusBar(workspace: workspace)
             }
@@ -645,13 +645,7 @@ struct WorkspaceOperationStatus: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if let embedding = workspace.metadataEmbeddingProgress {
-                ProgressView(value: Double(embedding.processed), total: Double(embedding.total))
-                    .frame(width: 58)
-                Text("Embedding \(embedding.format.rawValue) metadata \(embedding.processed)/\(embedding.total)")
-                    .monospacedDigit()
-                    .lineLimit(1)
-            } else if let status = workspace.displayedJobStatus {
+            if let status = workspace.displayedJobStatus {
                 Button { showsDetails.toggle() } label: {
                     HStack(spacing: 6) {
                         if status.phase.active {
@@ -664,6 +658,9 @@ struct WorkspaceOperationStatus: View {
                         Text(status.headline).lineLimit(1)
                         if status.phase.active, let label = status.progressLabel {
                             Text(label).monospacedDigit().lineLimit(1)
+                        } else if status.phase == .needsAttention,
+                                  let reason = status.message?.split(whereSeparator: \.isNewline).first {
+                            Text(String(reason)).lineLimit(1)
                         }
                     }
                     .foregroundStyle(status.phase == .needsAttention ? Color.orange : Color.secondary)

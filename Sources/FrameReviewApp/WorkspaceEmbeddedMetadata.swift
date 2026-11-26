@@ -49,11 +49,23 @@ struct MetadataEmbeddingRequest {
 }
 
 struct MetadataEmbeddingProgress {
+    let jobID: UUID
     let tabID: UUID
-    let taskID: String
     let format: MetadataEmbeddingFormat
-    var processed: Int
+    let destination: String
     let total: Int
+    var processed = 0
+    var verified = 0
+    var stopRequested = false
+
+    var taskID: String { jobID.uuidString }
+
+    var jobStatus: JobStatus {
+        JobStatus(id: jobID, workflow: .embedMetadata, phase: stopRequested ? .stopping : .running,
+                  progress: .init(completed: verified, total: total), destination: destination,
+                  message: stopRequested ? "Finishing the current file." : "Writing saved metadata to \(format.rawValue) files.",
+                  canStop: !stopRequested && processed < total)
+    }
 }
 
 struct MetadataEmbeddingRefresh {
@@ -96,12 +108,16 @@ extension Workspace {
         }
         let lease = tab.lease
         let ids = request.captures.map(\.id)
-        guard let taskID = ids.first else { return nil }
+        guard !ids.isEmpty else { return nil }
+        let progress = MetadataEmbeddingProgress(jobID: UUID(), tabID: tab.id, format: request.format,
+                                                 destination: lease.url.path, total: ids.count)
+        let taskID = progress.taskID
         metadataPending.formUnion(ids)
         for id in ids { metadataWriteGeneration[id, default: 0] += 1 }
-        metadataEmbeddingProgress = MetadataEmbeddingProgress(
-            tabID: tab.id, taskID: taskID, format: request.format, processed: 0, total: ids.count
-        )
+        metadataEmbeddingProgress = progress
+        recordJobLog(jobID: progress.jobID, workflow: .embedMetadata, step: "Started",
+                     message: "Embedding saved metadata in \(progress.total) \(request.format.rawValue) files.",
+                     affectedPath: progress.destination)
         metadataEmbeddingRequest = nil
         let task = Task {
             defer {
@@ -113,10 +129,11 @@ extension Workspace {
             }
             var written = 0
             var unchanged = 0
-            var failures: [String] = []
+            var failed = 0
+            var firstFailure: String?
             await prepareArrangementForEmbedding(in: tab, lease: lease)
             for capture in request.captures {
-                guard !Task.isCancelled else { break }
+                guard !Task.isCancelled, metadataEmbeddingProgress?.stopRequested != true else { break }
                 guard let file = request.format.member(of: capture) else { continue }
                 do {
                     let updated = try await embedSavedMetadata(from: capture, in: file, tab: tab, lease: lease)
@@ -131,23 +148,33 @@ extension Workspace {
                 } catch is CancellationError {
                     break
                 } catch {
-                    failures.append("\(file.url.lastPathComponent). \(error.localizedDescription)")
+                    failed += 1
+                    let message = "\(file.url.lastPathComponent). \(error.localizedDescription)"
+                    if firstFailure == nil { firstFailure = message }
+                    recordJobLog(jobID: progress.jobID, workflow: .embedMetadata, severity: .error,
+                                 step: "Embed \(request.format.rawValue)", message: message, affectedPath: file.url.path)
                 }
-                metadataEmbeddingProgress?.processed += 1
+                if var current = metadataEmbeddingProgress {
+                    current.processed += 1
+                    current.verified = written + unchanged
+                    metadataEmbeddingProgress = current
+                }
             }
-            if (written > 0 || !failures.isEmpty), tab.lease === lease, tabs.contains(where: { $0 === tab }) {
+            if (written > 0 || failed > 0), tab.lease === lease, tabs.contains(where: { $0 === tab }) {
                 scan(tab)
                 // A folder scan already in progress can schedule the current scan when it finishes.
                 await tab.scanTask?.value
                 await tab.scanTask?.value
             }
             let stopped = (metadataEmbeddingProgress?.processed ?? 0) < ids.count
-            if stopped, written == 0, failures.isEmpty { return }
             let noun = request.format.rawValue + (written == 1 ? "" : "s")
-            let summary = "\(written) \(noun) updated, \(unchanged) unchanged, \(failures.count) couldn’t be updated."
+            let summary = "\(written) \(noun) updated, \(unchanged) unchanged, \(failed) couldn’t be updated."
             let result = stopped ? "Embedding stopped. " + summary : summary
-            if !Task.isCancelled, contactSheetWindow?.isVisible != true, previewWindow?.isVisible != true { showGrid() }
-            notice = failures.isEmpty ? result : result + "\n\n" + failures.prefix(8).joined(separator: "\n")
+            let message = firstFailure.map { "\($0)\n\(result)" } ?? result
+            showJobOutcome(JobStatus(id: progress.jobID, workflow: .embedMetadata,
+                                     phase: failed > 0 ? .needsAttention : (stopped ? .stopped : .done),
+                                     progress: .init(completed: written + unchanged, total: progress.total),
+                                     destination: progress.destination, message: message))
         }
         focusedMetadataWrites[taskID] = task
         return task
@@ -168,6 +195,13 @@ extension Workspace {
             from: capture.sidecar, in: file, sourceFiles: sourceFiles
         ) { [staged = refresh.staged] candidate in
             staged.withLock { $0 = candidate }
+        }
+        if updated == file {
+            // A no-op can return before checking the image when there are no saved fields to embed.
+            let isCurrent = await Task.detached(priority: .utility) {
+                file.isCurrent() && sourceFiles.allSatisfy { $0.isCurrent() }
+            }.value
+            guard isCurrent else { throw XMPStoreError.sourceChanged }
         }
         if let staged = refresh.staged.withLock({ $0 }) {
             media.promoteCachedRenditions(from: staged, to: updated)
@@ -198,6 +232,13 @@ extension Workspace {
             focusedMetadataWrites[progress.taskID]?.cancel()
         }
         if metadataEmbeddingRequest?.tabID == tab.id { metadataEmbeddingRequest = nil }
+    }
+
+    func stopMetadataEmbedding(jobID: UUID) {
+        guard let progress = metadataEmbeddingProgress, progress.jobID == jobID, progress.jobStatus.canStop else { return }
+        metadataEmbeddingProgress?.stopRequested = true
+        recordJobLog(jobID: jobID, workflow: .embedMetadata, step: "Stop requested",
+                     message: "Will stop after the current file is verified.", affectedPath: progress.destination)
     }
 
     private func canEmbedMetadata(for capture: PhotoCapture, in tab: ReviewTab) -> Bool {

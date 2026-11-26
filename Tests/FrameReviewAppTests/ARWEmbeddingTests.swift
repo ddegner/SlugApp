@@ -47,8 +47,8 @@ struct ARWEmbeddingTests {
 
         #expect(workspace.metadataEmbeddingProgress == nil)
         #expect(workspace.metadataPending.isEmpty)
-        #expect(workspace.notice?.contains("0 Sony ARWs updated, 1 unchanged, 1 couldn’t be updated.") == true)
-        #expect(workspace.notice?.contains("A.ARW.") == true)
+        #expect(workspace.displayedJobStatus?.message?.contains("0 Sony ARWs updated, 1 unchanged, 1 couldn’t be updated.") == true)
+        #expect(workspace.displayedJobStatus?.message?.contains("A.ARW.") == true)
         #expect(try untouched.map { try Data(contentsOf: $0) } == before)
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: noSidecar).path))
         #expect(tab.selection == Set(request.selectionIDs))
@@ -119,7 +119,7 @@ struct ARWEmbeddingTests {
 
         #expect(workspace.metadataPending.isEmpty)
         #expect(workspace.metadataEmbeddingProgress == nil)
-        #expect(workspace.notice?.contains("1 Sony ARW updated, 0 unchanged, 0 couldn’t be updated.") == true)
+        #expect(workspace.displayedJobStatus?.message?.contains("1 Sony ARW updated, 0 unchanged, 0 couldn’t be updated.") == true)
         #expect(tab.selection == selected)
         #expect(tab.focus == pair.id)
         let refreshed = try #require(tab.byID[pair.id])
@@ -223,7 +223,7 @@ struct ARWEmbeddingTests {
             #expect(workspace.metadataEmbeddingProgress?.processed == 0)
             release.signal()
             await task.value
-            #expect(workspace.notice?.contains("0 Sony ARWs updated, 0 unchanged, 1 couldn’t be updated.") == true)
+            #expect(workspace.displayedJobStatus?.message?.contains("0 Sony ARWs updated, 0 unchanged, 1 couldn’t be updated.") == true)
             #expect(tab.byID[before.id]?.primary == outside.primary)
             expectCachedPreviews(outsidePreviews, for: outside, in: workspace)
             #expect(try Data(contentsOf: arw) == originalBytes)
@@ -233,7 +233,7 @@ struct ARWEmbeddingTests {
             let completed = try #require(tab.byID[before.id])
             #expect(completed.primary == staged)
             expectCachedPreviews(originalPreviews, for: completed, in: workspace)
-            #expect(workspace.notice == "1 Sony ARW updated, 0 unchanged, 0 couldn’t be updated.")
+            #expect(workspace.displayedJobStatus?.message == "1 Sony ARW updated, 0 unchanged, 0 couldn’t be updated.")
         }
     }
 

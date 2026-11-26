@@ -39,8 +39,8 @@ struct NEFEmbeddingTests {
         #expect(workspace.metadataEmbeddingProgress?.total == 2)
         await operation.value
 
-        #expect(workspace.notice?.contains("0 Nikon NEFs updated, 1 unchanged, 1 couldn’t be updated.") == true)
-        #expect(workspace.notice?.contains("A.NEF.") == true)
+        #expect(workspace.displayedJobStatus?.message?.contains("0 Nikon NEFs updated, 1 unchanged, 1 couldn’t be updated.") == true)
+        #expect(workspace.displayedJobStatus?.message?.contains("A.NEF.") == true)
         #expect(workspace.metadataPending.isEmpty)
         #expect(workspace.metadataEmbeddingProgress == nil)
         #expect(tab.selection == Set(request.selectionIDs))
@@ -79,7 +79,7 @@ struct NEFEmbeddingTests {
         await (try #require(workspace.embedMetadata(request))).value
         while let scan = tab.scanTask { await scan.value }
 
-        try #require(workspace.notice == "1 Nikon NEF updated, 0 unchanged, 0 couldn’t be updated.")
+        try #require(workspace.displayedJobStatus?.message == "1 Nikon NEF updated, 0 unchanged, 0 couldn’t be updated.")
         #expect(workspace.metadataPending.isEmpty)
         #expect(tab.selection == [pair.id])
         #expect(tab.focus == pair.id)

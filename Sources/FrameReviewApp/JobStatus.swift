@@ -14,6 +14,8 @@ extension JobLogWorkflow {
         case .copyPhotos: "Copying photos"
         case .rename: "Renaming"
         case .export: "Exporting"
+        case .batchMetadata: "Applying metadata"
+        case .embedMetadata: "Embedding metadata"
         default: rawValue
         }
     }
@@ -68,10 +70,13 @@ struct JobStatus: Equatable {
 
     var progressLabel: String? {
         guard let progress else { return nil }
-        if workflow == .export {
-            return "\(progress.completed) of \(progress.total) photos prepared"
+        let singular = progress.total == 1
+        let units = switch workflow {
+        case .export: singular ? "photo prepared" : "photos prepared"
+        case .batchMetadata: "\(singular ? "frame" : "frames") \(phase == .checking ? "checked" : "verified")"
+        default: singular ? "file verified" : "files verified"
         }
-        return "\(progress.completed) of \(progress.total) files verified"
+        return "\(progress.completed) of \(progress.total) \(units)"
     }
 
     static func transfer(_ summary: FileJobSummary, progress: LiveTransferProgress?, phase: Phase, message: String? = nil) -> Self {
@@ -108,6 +113,8 @@ struct JobStatus: Equatable {
 
 extension Workspace {
     var displayedJobStatus: JobStatus? {
+        if let embedding = metadataEmbeddingProgress { return embedding.jobStatus }
+        if let batch = batchTemplateExecutions.last { return batch.jobStatus }
         if runningTransfer, let summary = currentJobSummary {
             return .transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running)
         }
@@ -156,12 +163,17 @@ extension Workspace {
 
     func stopJob(_ status: JobStatus) {
         guard let current = displayedJobStatus, current.id == status.id, current.canStop else { return }
-        if status.workflow == .export {
+        switch status.workflow {
+        case .export:
             recordJobLog(jobID: status.id, workflow: .export, step: "Stop requested",
                          message: "Requested a cooperative stop.")
             Task { await exports.stop() }
-        } else {
+        case .embedMetadata:
+            stopMetadataEmbedding(jobID: status.id)
+        case .ingest, .copyPhotos, .rename:
             stopTransfer()
+        default:
+            break
         }
     }
 }

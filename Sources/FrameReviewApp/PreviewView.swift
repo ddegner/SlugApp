@@ -36,12 +36,14 @@ struct PreviewWindowView: View {
                     showsFilmstrip: showsFilmstrip, showsDetails: showsDetails
                 )
                 .id(tab.id)
-            } else if let tab {
-                ReviewFolderUnavailableView(workspace: workspace, tab: tab)
             } else {
-                ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if workspace.metadataEmbeddingProgress != nil || workspace.runningTransfer || workspace.operationMessage != nil {
+                if let tab {
+                    ReviewFolderUnavailableView(workspace: workspace, tab: tab)
+                } else {
+                    ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if workspace.displayedJobStatus != nil || workspace.operationMessage != nil {
                     Divider()
                     WorkspaceOperationStatus(workspace: workspace)
                         .padding(.horizontal, 12)

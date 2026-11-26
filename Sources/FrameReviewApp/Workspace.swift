@@ -112,6 +112,7 @@ final class Workspace {
         didSet { if metadataEmbeddingRequest == nil { startQueuedAutoIngest() } }
     }
     var metadataEmbeddingProgress: MetadataEmbeddingProgress?
+    var batchTemplateExecutions: [BatchTemplateExecution] = []
     var noticeWindow: ReviewWindow = .contactSheet
     var notice: String? {
         didSet {
