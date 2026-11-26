@@ -157,9 +157,7 @@ final class Workspace {
     var transferStopRequested = false
     var jobOutcomes: [JobStatus] = []
     @ObservationIgnored var jobOutcomeExpirations: [UUID: Task<Void, Never>] = [:]
-    var runningTransfer = false {
-        didSet { if !runningTransfer { startQueuedAutoIngest() } }
-    }
+    var runningTransfer = false
     var autoIngestStatus: String?
 
     private enum QuitPhase { case idle, confirming, stopping }
@@ -176,6 +174,7 @@ final class Workspace {
     @ObservationIgnored var seenAutoIngestMounts: [String: String] = [:]
     @ObservationIgnored var activeAutoIngestMount: URL?
     @ObservationIgnored var autoIngestTask: Task<Void, Never>?
+    @ObservationIgnored var isConfirmingAutoIngest = false
     @ObservationIgnored var historyTask: Task<Void, Never>?
     @ObservationIgnored var historyIndexTask: Task<Void, Never>?
     @ObservationIgnored var historyDetailTask: Task<Void, Never>?

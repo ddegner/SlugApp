@@ -116,7 +116,7 @@ extension Workspace {
 
     private var canStartAutomaticTransfer: Bool {
         !isQuitting && dialog == nil && !hasReviewModal && !runningTransfer && transferCommitTask == nil && !exports.isWorking
-            && transferReconnectPanel == nil && transferReservations != nil && metadataPending.isEmpty
+            && transferReconnectPanel == nil && historyTask == nil && transferReservations != nil && metadataPending.isEmpty
     }
 
     /// Returns false when a foreground operation needs to finish before trying this mount again.
@@ -157,7 +157,8 @@ extension Workspace {
             )
             try Task.checkCancellation()
             guard saved.autoIngestRules?.contains(rule) == true else { return true }
-            guard canStartAutomaticTransfer else { return false }
+            guard canStartAutomaticTransfer,
+                  !unfinishedTransferJobs.contains(where: { $0.autoIngestRuleID == rule.id }) else { return false }
             try validateAutomaticIngest(leases: leases, rule: rule, mount: mount)
             if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
                 throw AutoIngestError.reserved(block)
@@ -171,14 +172,18 @@ extension Workspace {
             draft.primary = leases.primary
             draft.backup = leases.backup
             draft.ingestOptions = rule.options
+            isConfirmingAutoIngest = true
             let commit = Task {
-                defer { transferCommitTask = nil }
+                defer {
+                    isConfirmingAutoIngest = false
+                    if transferTask == nil { refreshHistory() }
+                    transferCommitTask = nil
+                }
                 do {
                     let job = try await operations.confirmIngest(preview, after: rule.options.finishAction, autoIngestRuleID: rule.id)
                     guard startConfirmedTransfer(draft, job: job, alreadyPersisted: true) != nil else {
                         let reason = draft.error ?? "Resume the transfer from Log."
                         showAutoIngestError(reason, card: rule.cardName, mount: mount, attemptID: attemptID, job: job)
-                        refreshHistory()
                         return
                     }
                     autoIngestStatus = "Auto Ingest started for \(rule.cardName)."
@@ -186,7 +191,6 @@ extension Workspace {
                     return
                 } catch {
                     showAutoIngestError(error.localizedDescription, card: rule.cardName, mount: mount, attemptID: attemptID)
-                    refreshHistory()
                 }
             }
             transferCommitTask = commit

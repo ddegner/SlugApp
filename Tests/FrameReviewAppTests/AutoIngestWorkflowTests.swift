@@ -273,6 +273,124 @@ struct AutoIngestWorkflowTests {
         #expect(try Data(contentsOf: fixture.output("Second.JPG")) == Data(contentsOf: secondSource))
     }
 
+    @Test(arguments: [false, true])
+    func queuedCardWaitsForTheRefreshedTransferHistory(_ previousJobFinished: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.write("First.JPG", contents: "the prior transfer's source")
+        let rule = try fixture.rule()
+        let workspace = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: Probe())
+        workspace.saveAutoIngestRule(rule)
+        await workspace.writeTask?.value
+        let operations = try #require(workspace.operations)
+        let preview = try await operations.previewIngest(
+            groups: [IngestGroup(files: [first], relativeDirectory: ["Delivery"], sourceRoot: fixture.source)],
+            primary: fixture.destination
+        )
+        if !previousJobFinished { await readyHistory(in: workspace) }
+        let previous = try await operations.confirmIngest(preview, autoIngestRuleID: rule.id)
+        if previousJobFinished {
+            await readyHistory(in: workspace)
+            #expect(workspace.unfinishedTransferJobs.map(\.id) == [previous.id])
+            workspace.currentJob = try await operations.run(jobID: previous.id)
+            #expect(workspace.currentJob?.isComplete == true)
+            _ = try fixture.write("Next.JPG", contents: "a new photo on the queued card")
+        } else {
+            #expect(workspace.unfinishedTransferJobs.isEmpty)
+            workspace.currentJob = previous
+            workspace.transferReservations?[previous.id] = TransferReservation(job: previous)
+        }
+
+        // Hold the existing projection in place until the test explicitly starts the real refresh.
+        workspace.runningTransfer = true
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        let staleProjection = Task<Void, Never> { _ = try? await Task.sleep(for: .seconds(30)) }
+        defer { staleProjection.cancel() }
+        workspace.historyTask = staleProjection
+        workspace.runningTransfer = false
+        workspace.startQueuedAutoIngest()
+        #expect(workspace.autoIngestTask == nil)
+        #expect(workspace.queuedAutoIngestMounts == [fixture.mount.standardizedFileURL])
+        await workspace.autoIngestTask?.value
+
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+        await settle(workspace)
+
+        let jobs = try await operations.jobs()
+        #expect(jobs.count == (previousJobFinished ? 2 : 1))
+        #expect(jobs.filter { !$0.isComplete }.isEmpty)
+        #expect(jobs.contains { $0.id == previous.id })
+        #expect(try Data(contentsOf: fixture.output("First.JPG")) == Data(contentsOf: first))
+        if previousJobFinished {
+            #expect(try Data(contentsOf: fixture.output("Next.JPG")) == Data("a new photo on the queued card".utf8))
+        }
+        let log = await workspace.jobLog.snapshot(matching: .init(workflow: .autoIngest, errorsOnly: true))
+        #expect(log.entries.isEmpty)
+    }
+
+    @Test func autoIngestHoldsItsCheckedReservationsThroughDurableRegistration() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let photo = try fixture.write("Frame.JPG", contents: "auto ingest source")
+        let holderSource = fixture.root.appending(path: "Journal Gate.JPG")
+        let holderDestination = fixture.root.appending(path: "Journal Gate Output", directoryHint: .isDirectory)
+        try Data("independent photo".utf8).write(to: holderSource)
+        try FileManager.default.createDirectory(at: holderDestination, withIntermediateDirectories: false)
+        let rule = try fixture.rule()
+        let probe = Probe()
+        let holderEntered = DispatchSemaphore(value: 0)
+        let releaseHolder = DispatchSemaphore(value: 0)
+        defer { releaseHolder.signal() }
+        let workspace = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: probe, transferFault: { item, point in
+            guard item.source.lastPathComponent == "Journal Gate.JPG", case .beforePublish = point else { return }
+            holderEntered.signal()
+            guard releaseHolder.wait(timeout: .now() + .seconds(15)) == .success else {
+                throw FileOperationError.journal("The Auto Ingest registration test did not release the journal gate.")
+            }
+        })
+        let operations = try #require(workspace.operations)
+        let holder = try await operations.planCopy(groups: [[holderSource]], primary: holderDestination)
+        let holding = OSAllocatedUnfairLock(initialState: Task<Bool, Never>?.none)
+        probe.afterRevalidation = {
+            let task = Task.detached { (try? await operations.run(jobID: holder.id).isComplete) ?? false }
+            holding.withLock { $0 = task }
+            guard holderEntered.wait(timeout: .now() + .seconds(5)) == .success else {
+                throw FileOperationError.journal("The Auto Ingest registration test did not acquire the journal gate.")
+            }
+        }
+        workspace.saveAutoIngestRule(rule)
+        await workspace.writeTask?.value
+        await readyHistory(in: workspace)
+
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        let deadline = ContinuousClock.now + .seconds(8)
+        while workspace.transferCommitTask == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(workspace.transferCommitTask != nil)
+        #expect(!FileManager.default.fileExists(atPath: fixture.output("Frame.JPG").path))
+        workspace.refreshHistory()
+        let concurrentRefresh = workspace.historyTask
+        #expect(concurrentRefresh == nil)
+        if let concurrentRefresh {
+            // Model the error response a spawned concurrent refresh could publish after admission.
+            concurrentRefresh.cancel()
+            workspace.historyTask = nil
+            workspace.transferReservations = nil
+        }
+        releaseHolder.signal()
+        let holderTask = try #require(holding.withLock { $0 })
+        #expect(await holderTask.value)
+        await settle(workspace)
+
+        let autoJobs = try await operations.jobs().filter { $0.autoIngestRuleID == rule.id }
+        #expect(autoJobs.count == 1)
+        #expect(autoJobs.first?.isComplete == true)
+        #expect(try Data(contentsOf: fixture.output("Frame.JPG")) == Data(contentsOf: photo))
+        #expect(await workspace.jobLog.snapshot(matching: .init(errorsOnly: true)).entries.isEmpty)
+    }
+
     @Test func anAutomaticRuleRestoresAndAppliesItsFrozenEditorialTemplate() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

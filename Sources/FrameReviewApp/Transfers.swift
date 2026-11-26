@@ -519,15 +519,21 @@ extension Workspace {
     }
 
     func refreshHistory() {
-        // Copy has already admitted the reviewed paths against this projection and is persisting the job.
-        guard !runningTransfer, dialog?.purpose != .copyPhotos || handoffAdmissionCaptureIDs.isEmpty else { return }
+        // Keep the checked reservations in place while an accepted plan is being written.
+        guard !runningTransfer, !isConfirmingAutoIngest,
+              dialog?.purpose != .copyPhotos || handoffAdmissionCaptureIDs.isEmpty else { return }
         guard let operations else {
             operationMessage = operationsError
             return
         }
         historyTask?.cancel()
         historyTask = Task {
-            defer { if !Task.isCancelled { historyTask = nil } }
+            defer {
+                if !Task.isCancelled {
+                    historyTask = nil
+                    startQueuedAutoIngest()
+                }
+            }
             do {
                 let jobs = try await operations.unfinishedJobs()
                 let reservations = await Task.detached(priority: .utility) {
@@ -538,10 +544,8 @@ extension Workspace {
                     return reservations
                 }.value
                 guard !Task.isCancelled else { return }
-                let wasCheckingHistory = transferReservations == nil
                 unfinishedTransferJobs = jobs
                 transferReservations = reservations
-                if wasCheckingHistory { startQueuedAutoIngest() }
             }
             catch {
                 guard !Task.isCancelled else { return }
