@@ -752,14 +752,19 @@ private struct JobStatusDetails: View {
             }
             if let message = status.message { Text(verbatim: message).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                if status.canStop { Button("Stop") { workspace.stopJob(status) } }
+                if status.canStop {
+                    Button("Stop") { workspace.stopJob(status) }
+                        .accessibilityLabel("Stop \(status.workflow.rawValue)")
+                }
                 if !status.phase.active && status.phase != .done {
                     Button("Dismiss") { workspace.dismissJobOutcome(status.id) }
                 }
                 Spacer()
                 Button("View Log") { workspace.openJobLog(jobID: status.id) }
+                    .accessibilityLabel("View \(status.workflow.rawValue) Log")
             }
         }
+        .lineLimit(nil)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
     }

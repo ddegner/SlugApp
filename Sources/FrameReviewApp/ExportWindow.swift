@@ -257,17 +257,17 @@ struct ExportWindowView: View {
             }
             Spacer()
             switch workflow.activity {
-            case let .preparing(_, completed, total):
+            case let .preparing(id, completed, total):
                 ProgressView("Preparing \(completed) of \(total)", value: Double(completed), total: Double(total))
                     .controlSize(.small)
                     .frame(maxWidth: 180)
-                Button("Stop") { Task { await workflow.stop() } }
-            case .checkingRetry:
+                Button("Stop") { Task { await workflow.stop(jobID: id) } }
+            case let .checkingRetry(id):
                 ProgressView("Checking export…").controlSize(.small)
-                Button("Stop") { Task { await workflow.stop() } }
-            case let .sending(_, stopRequested):
+                Button("Stop") { Task { await workflow.stop(jobID: id) } }
+            case let .sending(id, stopRequested):
                 ProgressView(stopRequested ? "Stop requested" : "Exporting…").controlSize(.small)
-                Button("Stop") { Task { await workflow.stop() } }.disabled(stopRequested)
+                Button("Stop") { Task { await workflow.stop(jobID: id) } }.disabled(stopRequested)
             case nil:
                 if workflow.showsResults {
                     Button("Check Result") { workspace.checkExportResult() }
