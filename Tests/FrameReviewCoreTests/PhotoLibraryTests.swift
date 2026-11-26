@@ -103,10 +103,14 @@ struct PhotoLibraryTests {
             let baseJPEG = try Data(contentsOf: editorialOnly)
             let editorialSegment = try JPEGTestFixture.xmpSegment(packet)
             try JPEGTestFixture.inserting([editorialSegment], in: baseJPEG).write(to: editorialOnly)
-            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: editorialOnly.path)
+            let created = Date(timeIntervalSince1970: 1_200_000_000)
+            try FileManager.default.setAttributes(
+                [.creationDate: created, .modificationDate: modified], ofItemAtPath: editorialOnly.path
+            )
             #expect(PhotoLibrary.captureDateCreatedText(for: editorialOnly) == nil)
             let editorialCapture = try #require(try await readAll(root, recursive: false).first { $0.filename == "EditorialOnly.jpg" })
             #expect(PhotoLibrary.captureDate(for: editorialCapture) == modified)
+            #expect(PhotoLibrary.captureDates(for: [editorialCapture], usesFileCreationFallback: true)[editorialCapture.id] == created)
             #expect(PhotoLibrary.captureDateCreatedText(for: root.appendingPathComponent("Missing.jpg")) == nil)
 
             let capture = root.appendingPathComponent("Capture_0.jpg")

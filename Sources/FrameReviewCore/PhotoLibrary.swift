@@ -48,6 +48,12 @@ public struct PhotoFile: Codable, Hashable, Sendable {
     /// An inode and birth time remain stable through renames. Scope this value to the verified folder volume.
     public var physicalIdentity: String? { inodeBirth?.key }
 
+    public var created: Date? {
+        inodeBirth.map {
+            Date(timeIntervalSince1970: Double($0.birthSeconds) + Double($0.birthNanoseconds) * 1e-9)
+        }
+    }
+
     init?(url: URL, kind: Kind) {
         var info = stat()
         let result = url.withUnsafeFileSystemRepresentation { path in
@@ -797,7 +803,7 @@ public enum PhotoLibrary {
     }
 
     public static func captureDate(for capture: PhotoCapture) -> Date? {
-        captureDate(for: capture) { includesOffset in
+        captureDate(for: capture, fallback: capture.primary.modified) { includesOffset in
             captureDateFormatter(timeZone: .current, includesOffset: includesOffset)
         }
     }
@@ -813,19 +819,21 @@ public enum PhotoLibrary {
         return CaptureClock(capture.original, subseconds: capture.subseconds, offset: capture.offset)?.editorialText
     }
 
-    public static func captureDates(for captures: [PhotoCapture]) -> [String: Date] {
+    public static func captureDates(for captures: [PhotoCapture], usesFileCreationFallback: Bool = false) -> [String: Date] {
         let timeZone = TimeZone.current
         let local = captureDateFormatter(timeZone: timeZone, includesOffset: false)
         let offset = captureDateFormatter(timeZone: timeZone, includesOffset: true)
         var dates = Dictionary<String, Date>(minimumCapacity: captures.count)
         for capture in captures {
             if Task.isCancelled { break }
-            dates[capture.id] = captureDate(for: capture) { $0 ? offset : local }
+            let file = capture.primary
+            let fallback = (usesFileCreationFallback ? file.created : nil) ?? file.modified
+            dates[capture.id] = captureDate(for: capture, fallback: fallback) { $0 ? offset : local }
         }
         return dates
     }
 
-    private static func captureDate(for capture: PhotoCapture, formatter: (Bool) -> DateFormatter) -> Date? {
+    private static func captureDate(for capture: PhotoCapture, fallback: Date?, formatter: (Bool) -> DateFormatter) -> Date? {
         let image = capture.primary
         let metadata = TIFFCaptureMetadata.readWithProvenance(from: image.url)
         let clock: CaptureClock?
@@ -839,13 +847,13 @@ public enum PhotoLibrary {
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options)
                       as? [CFString: Any],
                   let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any],
-                  let original = exif[kCGImagePropertyExifDateTimeOriginal] as? String else { return image.modified }
+                  let original = exif[kCGImagePropertyExifDateTimeOriginal] as? String else { return fallback }
             clock = CaptureClock(original, subseconds: exif[kCGImagePropertyExifSubsecTimeOriginal] as? String,
                                  offset: exif[kCGImagePropertyExifOffsetTimeOriginal] as? String)
         }
         guard let clock,
               let date = formatter(clock.offset != nil).date(from: clock.original + (clock.offset ?? ""))
-        else { return image.modified }
+        else { return fallback }
         // DateFormatter's fractional-second formats use millisecond precision.
         let fraction = clock.subseconds.flatMap { Double("0.\($0)") } ?? 0
         return date.addingTimeInterval(fraction)

@@ -1552,8 +1552,8 @@ final class ReviewTab: Identifiable {
         case .filename: break
         case .captured, .modified:
             filtered.sort { lhs, rhs in
-                let a = sort == .captured ? dates[lhs.id] ?? lhs.primary.modified : lhs.primary.modified
-                let b = sort == .captured ? dates[rhs.id] ?? rhs.primary.modified : rhs.primary.modified
+                let a = sort == .captured ? dates[lhs.id] ?? lhs.primary.created ?? lhs.primary.modified : lhs.primary.modified
+                let b = sort == .captured ? dates[rhs.id] ?? rhs.primary.created ?? rhs.primary.modified : rhs.primary.modified
                 if a == b { return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending }
                 return (a ?? .distantPast) < (b ?? .distantPast)
             }
