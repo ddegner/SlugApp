@@ -414,36 +414,118 @@ struct ReviewWindowTests {
 
     @Test func contactSheetRoutesPinchThroughTheGridAndScrollView() async throws {
         try await withReview { workspace, tab, captures in
-            workspace.preferences.thumbnailSize = 176
-            let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
-            let scroll = try #require(controller.view as? NSScrollView)
-            let grid = try #require(scroll.documentView as? GridSurface)
-            let layout = try #require(grid.collectionViewLayout as? OriginalAspectLayout)
-            let data = try #require(grid.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
-            let window = UnorderedTestWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 880, height: 580),
-                styleMask: [.titled], backing: .buffered, defer: true
-            )
-            window.contentView = scroll
-            defer {
-                controller.cancelPrefetch()
-                window.contentView = nil
+            try withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+                let data = try #require(grid.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
+                try #require(data.snapshot().itemIdentifiers == captures.map(\.id))
+                let location = grid.convert(CGPoint(x: 100, y: 80), to: nil)
+
+                grid.magnify(with: TestPinchEvent(phase: .began, amount: 0.02, location: location))
+                #expect(workspace.preferences.thumbnailSize == 176)
+                scroll.magnify(with: TestPinchEvent(phase: .changed, amount: 0.02, location: location))
+                #expect(workspace.preferences.thumbnailSize == 190)
+                grid.magnify(with: TestPinchEvent(phase: .cancelled, amount: 1, location: location))
+                grid.magnify(with: TestPinchEvent(phase: .changed, amount: 1, location: location))
+                #expect(workspace.preferences.thumbnailSize == 190)
+
+                controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+                #expect(layout.preferredWidth == 190)
+                #expect(data.snapshot().itemIdentifiers == captures.map(\.id))
             }
-            window.reportVisible(true)
-            try #require(data.snapshot().itemIdentifiers == captures.map(\.id))
-            let location = grid.convert(CGPoint(x: 100, y: 80), to: nil)
-
-            grid.magnify(with: TestPinchEvent(phase: .began, amount: 0.02, location: location))
-            #expect(workspace.preferences.thumbnailSize == 176)
-            scroll.magnify(with: TestPinchEvent(phase: .changed, amount: 0.02, location: location))
-            #expect(workspace.preferences.thumbnailSize == 190)
-            grid.magnify(with: TestPinchEvent(phase: .cancelled, amount: 1, location: location))
-            #expect(workspace.preferences.thumbnailSize == 190)
-
-            controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
-            #expect(layout.preferredWidth == 190)
-            #expect(data.snapshot().itemIdentifiers == captures.map(\.id))
         }
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func contactSheetRetainsThePinchedPhotoInAScrolledGrid(
+        _ interruptsWithNotice: Bool, _ startsInGutter: Bool
+    ) async throws {
+        let photoNames = (1...160).map { String(format: "Frame%03d.JPG", $0) }
+        try await withReview(photoNames: photoNames) { workspace, tab, _ in
+            try withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+                let index = IndexPath(item: 50, section: 0)
+                let original = try #require(layout.layoutAttributesForItem(at: index)?.frame)
+                let clip = scroll.contentView
+                clip.scroll(to: CGPoint(x: 0, y: original.midY - 190))
+                scroll.reflectScrolledClipView(clip)
+                scroll.layoutSubtreeIfNeeded()
+                let viewport = scroll.documentVisibleRect
+                try #require(viewport.minY > 0 && viewport.contains(original))
+                let offset = original.midY - viewport.minY
+                let point = CGPoint(x: startsInGutter ? original.minX - 1 : original.midX, y: original.midY)
+                try #require(grid.indexPathForItem(at: point) == (startsInGutter ? nil : index))
+                let location = grid.convert(point, to: nil)
+
+                grid.magnify(with: TestPinchEvent(phase: .began, amount: 0.15, location: location))
+                try #require(workspace.preferences.thumbnailSize == 204)
+                if interruptsWithNotice {
+                    workspace.notice = "Test interruption"
+                    #expect(!controller.handleThumbnailPinch(TestPinchEvent(phase: .changed, amount: 1, location: location)))
+                    workspace.notice = nil
+                }
+                controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+                let updated = try #require(layout.layoutAttributesForItem(at: index)?.frame)
+                let updatedOffset = updated.midY - scroll.documentVisibleRect.minY
+
+                if interruptsWithNotice {
+                    #expect(abs(updatedOffset - offset) > 10)
+                    grid.magnify(with: TestPinchEvent(phase: .changed, amount: 0.12, location: location))
+                    #expect(workspace.preferences.thumbnailSize == 204)
+                    grid.magnify(with: TestPinchEvent(phase: .began, amount: 0.12, location: location))
+                    #expect(workspace.preferences.thumbnailSize == 232)
+                } else {
+                    #expect(abs(updatedOffset - offset) <= 1)
+                    scroll.magnify(with: TestPinchEvent(phase: .ended, amount: 0.12, location: location))
+                    try #require(workspace.preferences.thumbnailSize == 232)
+                    controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+                    let final = try #require(layout.layoutAttributesForItem(at: index)?.frame)
+                    #expect(abs(final.midY - scroll.documentVisibleRect.minY - offset) <= 1)
+                }
+            }
+        }
+    }
+
+    @Test func contactSheetIgnoresPinchDuringQuitAndInFilmstrip() async throws {
+        try await withReview { workspace, tab, _ in
+            try withPinchGrid(workspace, tab, filmstrip: true) { controller, _, grid, _ in
+                let location = grid.convert(CGPoint(x: 100, y: 45), to: nil)
+                let event = TestPinchEvent(phase: .began, amount: 0.25, location: location)
+                #expect(!controller.handleThumbnailPinch(event))
+                #expect(workspace.preferences.thumbnailSize == 176)
+            }
+
+            var quit: Task<Bool, Never>?
+            try withPinchGrid(workspace, tab) { controller, _, grid, _ in
+                let location = grid.convert(CGPoint(x: 100, y: 80), to: nil)
+                let event = TestPinchEvent(phase: .began, amount: 0.25, location: location)
+                quit = workspace.prepareToQuit { true }
+                try #require(workspace.isQuitting)
+                #expect(!controller.handleThumbnailPinch(event))
+                #expect(workspace.preferences.thumbnailSize == 176)
+            }
+            #expect(await quit?.value == true)
+        }
+    }
+
+    private func withPinchGrid(
+        _ workspace: Workspace, _ tab: ReviewTab, filmstrip: Bool = false,
+        _ body: (GridController, NSScrollView, GridSurface, OriginalAspectLayout) throws -> Void
+    ) throws {
+        workspace.preferences.thumbnailSize = 176
+        let controller = GridController(workspace: workspace, tab: tab, filmstrip: filmstrip)
+        let scroll = try #require(controller.view as? NSScrollView)
+        let grid = try #require(scroll.documentView as? GridSurface)
+        let layout = try #require(grid.collectionViewLayout as? OriginalAspectLayout)
+        let window = UnorderedTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 880, height: 580),
+            styleMask: [.titled], backing: .buffered, defer: true
+        )
+        window.contentView = scroll
+        defer {
+            controller.cancelPrefetch()
+            window.contentView = nil
+        }
+        window.reportVisible(true)
+        scroll.layoutSubtreeIfNeeded()
+        try body(controller, scroll, grid, layout)
     }
 
     private final class UnorderedTestWindow: NSWindow {
@@ -456,13 +538,16 @@ struct ReviewWindowTests {
         }
     }
 
-    private func withReview(_ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void) async throws {
+    private func withReview(
+        photoNames: [String] = ["A.JPG", "B.JPG", "C.JPG", "D.JPG"],
+        _ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
+    ) async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: "frame-review-window-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try manager.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }
-        for name in ["A.JPG", "B.JPG", "C.JPG", "D.JPG"] {
+        for name in photoNames {
             try Data([1]).write(to: photos.appending(path: name))
         }
 
@@ -478,7 +563,7 @@ struct ReviewWindowTests {
         for try await batch in PhotoLibrary.scan(photos) where batch.isComplete {
             tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
         }
-        try #require(tab.captures.count == 4)
+        try #require(tab.captures.count == photoNames.count)
 
         try await body(workspace, tab, tab.captures)
         await workspace.writeTask?.value

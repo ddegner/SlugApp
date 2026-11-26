@@ -113,10 +113,6 @@ final class GridSurface: NSCollectionView {
         if event.clickCount == 2 { owner.workspace.openPreview() }
     }
 
-    override func magnify(with event: NSEvent) {
-        if owner?.handleThumbnailPinch(event) != true { super.magnify(with: event) }
-    }
-
     override func keyDown(with event: NSEvent) {
         if let owner, !owner.filmstrip,
            owner.workspace.activeID == owner.tab.id,
@@ -271,8 +267,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
-        thumbnailPinch = nil
-        pendingPinchResize = nil
+        resetThumbnailPinch()
         cancelViewportRatings()
     }
 
@@ -321,8 +316,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
             scheduleViewportRatings()
         } else {
-            thumbnailPinch = nil
-            pendingPinchResize = nil
+            resetThumbnailPinch()
             cancelPrefetch()
             for case let tile as PhotoTile in sheet.visibleItems() { tile.cancelVisible() }
         }
@@ -450,16 +444,26 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
     }
 
+    private func resetThumbnailPinch() {
+        thumbnailPinch = nil
+        pendingPinchResize = nil
+    }
+
     func handleThumbnailPinch(_ event: NSEvent) -> Bool {
-        guard !filmstrip, allowsThumbnailWork, workspace.activeID == tab.id,
-              let window = view.window, workspace.permitsReviewInteraction(in: window) else { return false }
-        if event.phase.contains(.cancelled) {
+        guard !filmstrip, allowsThumbnailWork, workspace.activeID == tab.id, !workspace.isQuitting,
+              let window = view.window, workspace.permitsReviewInteraction(in: window) else {
+            resetThumbnailPinch()
+            return false
+        }
+        let phase = event.phase
+        if phase.contains(.cancelled) {
             thumbnailPinch = nil
             return true
         }
 
         let width = workspace.preferences.thumbnailSize
-        if event.phase.contains(.began) || thumbnailPinch == nil {
+        // Remaining events from an interrupted gesture cannot start a new resize.
+        if phase.contains(.began) {
             let point = sheet.convert(event.locationInWindow, from: nil)
             thumbnailPinch = (ContactSheetThumbnailPinch(width: width), thumbnailAnchor(at: point))
         }
@@ -468,7 +472,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             pendingPinchResize = thumbnailPinch?.anchor.map { (resized, $0) }
             workspace.preferences.thumbnailSize = resized
         }
-        if event.phase.contains(.ended) { thumbnailPinch = nil }
+        if phase.contains(.ended) { thumbnailPinch = nil }
         return true
     }
 
