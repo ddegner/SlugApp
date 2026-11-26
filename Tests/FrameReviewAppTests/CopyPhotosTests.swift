@@ -8,6 +8,77 @@ import Testing
 
 @MainActor
 struct CopyPhotosTests {
+    @Test func stoppedIngestReservesAnIncompletePairAgainstManualCopy() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let rawBytes = Data("original RAW".utf8)
+        let jpegBytes = try jpeg(.green)
+        try fixture.writeSources(["Frame.ARW": rawBytes, "Frame.JPG": jpegBytes])
+        let raw = fixture.photos.appending(path: "Frame.ARW")
+        let sourceJPEG = fixture.photos.appending(path: "Frame.JPG")
+        let output = fixture.root.appending(path: "Ingested", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+
+        let (workspace, _) = try await fixture.open { item, checkpoint in
+            if item.source.pathExtension == "JPG", case .beforePublish = checkpoint {
+                throw FileOperationError.journal("Stop before publishing the JPEG companion")
+            }
+        }
+        defer { workspace.tabs.forEach(workspace.close) }
+        let operations = try #require(workspace.operations)
+        let ingest = try await operations.previewIngest(groups: [IngestGroup(files: [raw, sourceJPEG])], primary: output)
+        let planned = try await operations.confirmIngest(ingest)
+        await #expect(throws: FileOperationError.self) {
+            _ = try await operations.run(jobID: planned.id)
+        }
+        let stopped = try #require(try await operations.job(id: planned.id))
+        let outputRAW = output.appending(path: "Frame.ARW")
+        let outputJPEG = output.appending(path: "Frame.JPG")
+        #expect(stopped.kind == .copy)
+        #expect(!stopped.isPhotoCopy)
+        try #require(stopped.completedCount == 1 && !stopped.isComplete)
+        #expect(try Data(contentsOf: outputRAW) == rawBytes)
+        #expect(!FileManager.default.fileExists(atPath: outputJPEG.path))
+        let canonicalOutput = output.resolvingSymlinksInPath()
+        let outputID = CopyDestinations.captureID(for: canonicalOutput.appending(path: "Frame.ARW"))
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+        #expect(workspace.transferReservations?[stopped.id]?.captureIDs.contains(outputID) == true)
+
+        workspace.selectAll()
+        try #require(workspace.canHandoff)
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        workspace.setCopyPhotoOptions(CopyPhotoOptions(destination: .chooseEachTime), for: draft)
+        draft.primary = FolderLease(output)
+        try await #require(workspace.previewTransfer(draft)).value
+        let copy = try #require(draft.copyPreview)
+        try #require(copy.nameConflicts.isEmpty && copy.alreadyPresentFileCount == 1)
+        try #require(Set(copy.items.map(\.destination.path)) == [
+            canonicalOutput.appending(path: "Frame.ARW").path,
+            canonicalOutput.appending(path: "Frame.JPG").path
+        ])
+
+        let attempt = workspace.commitTransfer(draft)
+        await attempt?.value
+        await workspace.transferTask?.value
+        #expect(attempt == nil)
+        #expect(draft.error?.contains("companion files") == true)
+        #expect(try await operations.jobs().map(\.id) == [stopped.id])
+        #expect(!FileManager.default.fileExists(atPath: outputJPEG.path))
+        workspace.cancelTransferDraft(draft)
+
+        workspace.addTab(FolderLease(output))
+        let outputTab = try #require(workspace.activeTab)
+        await outputTab.scanTask?.value
+        workspace.selectAll()
+        let incomplete = try #require(workspace.currentSelection.first)
+        #expect(incomplete.primary.url.resolvingSymlinksInPath().path == outputRAW.resolvingSymlinksInPath().path)
+        #expect(!workspace.canHandoff)
+        workspace.beginCopyPhotos()
+        #expect(workspace.dialog == nil)
+    }
+
     @Test func firstCopyOffersEditSubfolderAndCanOpenTheVerifiedDestination() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

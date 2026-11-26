@@ -592,7 +592,7 @@ struct IngestWorkflowTests {
         #expect(try String(contentsOf: lockedRaw, encoding: .utf8) == "locked raw")
     }
 
-    @Test func selectionSourceIncludesOnlyVisibleSelectedCaptures() async throws {
+    @Test func folderSourceIsIndependentOfTheContactSheetSelectionAndFilter() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         _ = try fixture.write("Retain.JPG", under: fixture.review, contents: "visible")
@@ -608,12 +608,17 @@ struct IngestWorkflowTests {
         workspace.beginIngest()
         let draft = try #require(workspace.dialog)
         draft.primary = FolderLease(fixture.destination)
-        workspace.addIngestSelection(to: draft)
+        _ = workspace.access.authorize(fixture.review)
+        workspace.chooseIngestFolders(draft, startingAt: fixture.review)
+        let sources = draft.ingestSources.map { $0.lease.url.resolvingSymlinksInPath().path }
+        #expect(sources == [fixture.review.resolvingSymlinksInPath().path])
+        #expect(!workspace.hasTransferPicker(for: draft))
+        for task in draft.ingestScans.values { await task.value }
         let planning = try #require(workspace.previewTransfer(draft))
         await planning.value
-        let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Selection preview unavailable"))
-        #expect(preview.captureCount == 1)
-        #expect(Set(preview.items.map(\.source.lastPathComponent)) == ["Retain.JPG", "Retain.xmp"])
+        let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Folder preview unavailable"))
+        #expect(preview.captureCount == 2)
+        #expect(Set(preview.items.map(\.source.lastPathComponent)) == ["Hide.JPG", "Retain.JPG", "Retain.xmp"])
         #expect(tab.selection.count == 2)
         workspace.dialog = nil
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)

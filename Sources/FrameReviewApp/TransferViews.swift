@@ -14,7 +14,7 @@ struct TransferCaptionTemplatePicker: View {
 
     var body: some View {
         Picker(label, selection: $selection) {
-            Text("Keep existing metadata").tag(TransferCaptionTemplateChoice.none)
+            Text("Keep Existing").tag(TransferCaptionTemplateChoice.none)
             Text("Current Template").tag(TransferCaptionTemplateChoice.current)
                 .disabled(!currentAvailable)
             if !named.isEmpty {
@@ -37,21 +37,25 @@ struct TransferCaptionTemplatePicker: View {
 
 struct TransferOptionSection<Content: View>: View {
     let title: String
-    let summary: String
+    let summary: String?
     @ViewBuilder let content: () -> Content
+    @State private var isExpanded = false
 
-    init(_ title: String, summary: String, @ViewBuilder content: @escaping () -> Content) {
+    init(_ title: String, summary: String? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.summary = summary
         self.content = content
     }
 
     var body: some View {
-        DisclosureGroup {
+        DisclosureGroup(isExpanded: $isExpanded) {
             content()
         } label: {
-            LabeledContent(title) {
-                Text(summary).foregroundStyle(.secondary).lineLimit(1)
+            HStack {
+                Text(title)
+                if !isExpanded, let summary {
+                    Text(summary).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
         }
     }
@@ -61,13 +65,15 @@ struct TransferOutputExample: View {
     let path: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Example output").font(.callout.weight(.medium))
-            Text(path).font(.caption.monospaced()).foregroundStyle(.secondary)
-                .lineLimit(2).truncationMode(.middle).help(path)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        Text(verbatim: path)
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+            .truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("Example output")
+            .accessibilityValue(path)
+            .help(path)
     }
 }
 
@@ -144,7 +150,6 @@ struct TransferSheet: View {
                     options: Binding(get: { draft.ingestOptions }, set: { workspace.setIngestOptions($0, in: draft) }),
                     sources: draft.ingestSources.map(\.row),
                     mounted: draft.ingestMountedVolumes,
-                    selectionCount: workspace.canHandoff ? workspace.currentSelection.count : 0,
                     primaryPath: draft.primary?.url.path,
                     backupPath: draft.backup?.url.path,
                     provisionalExample: ingestExample,
@@ -156,7 +161,6 @@ struct TransferSheet: View {
                     presets: workspace.saved.ingestPresets ?? [],
                     addFolder: { workspace.chooseIngestFolders(draft) },
                     addMounted: { workspace.chooseIngestFolders(draft, startingAt: $0) },
-                    addSelection: { workspace.addIngestSelection(to: draft) },
                     rescan: { workspace.rescanIngestSource($0, in: draft) },
                     removeSource: { workspace.removeIngestSource($0, in: draft) },
                     chooseDestination: { workspace.chooseDestination(draft, backup: $0) },

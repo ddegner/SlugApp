@@ -723,6 +723,10 @@ public actor XMPStore {
     }
 
     public func readEmbedded(_ image: URL) throws -> XMPMetadata {
+        try Self.readEmbeddedForReview(image)
+    }
+
+    private static func readEmbeddedForReview(_ image: URL) throws -> XMPMetadata {
         try Task.checkCancellation()
         var storedNikonPacket: XMPPacket?
         var storedTIFFDate: TIFFCaptureMetadata.EditorialDate?
@@ -919,7 +923,8 @@ public actor XMPStore {
         fixedDateBirthClock: () -> String?, variableCaptureDayFallback: () -> String?,
         variableCaptureShortDate: String? = nil,
         metadataReaderVersion: ImageMetadataReaderVersion = .current,
-        locale: Locale = .current, calendar: Calendar = .current
+        locale: Locale = .current, calendar: Calendar = .current,
+        prefersNikonReviewCaption: Bool = false
     ) throws -> XMPPatch {
         var output = patch
         output.captionPlacement = nil
@@ -971,6 +976,9 @@ public actor XMPStore {
         }
         let addsCaption: Bool = if case .set(let text) = patch.caption { patch.captionPlacement != nil && !text.isEmpty }
                                else { false }
+        let inheritsCaption = addsCaption && before.caption == nil
+        let inheritsNikonReviewCaption = inheritsCaption && prefersNikonReviewCaption &&
+            sourceImage?.pathExtension.caseInsensitiveCompare("nef") == .orderedSame
         let appendedKeywords: [String]?
         if case .append(let keywords) = patch.keywords, sourceImage != nil, try !packet.hasExplicitKeywords() {
             appendedKeywords = keywords
@@ -982,7 +990,7 @@ public actor XMPStore {
         let needsEmbeddedVariableIPTC = variables.compactMap(\.iptcField).contains {
             replacements[$0] == nil && before.iptc[$0] == nil
         }
-        if let sourceImage, (addsCaption && before.caption == nil) || appendedKeywords != nil || needsEmbeddedIPTC {
+        if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || appendedKeywords != nil || needsEmbeddedIPTC {
             embedded = try readEmbeddedValues(sourceImage, metadataReaderVersion: metadataReaderVersion)
         } else if let sourceImage, needsEmbeddedVariableIPTC {
             embedded = try readEmbeddedIfAvailable(sourceImage, metadataReaderVersion: metadataReaderVersion)
@@ -1028,7 +1036,12 @@ public actor XMPStore {
             if text.isEmpty {
                 output.caption = .unchanged
             } else {
-                let oldCaption = before.caption ?? embedded?.caption ?? ""
+                let inheritedCaption = if inheritsNikonReviewCaption, let sourceImage {
+                    try readEmbeddedForReview(sourceImage).caption
+                } else {
+                    embedded?.caption
+                }
+                let oldCaption = before.caption ?? inheritedCaption ?? ""
                 output.caption = .set(placement == .prefix ? text + oldCaption : oldCaption + text)
             }
         }
@@ -1240,7 +1253,7 @@ public actor XMPStore {
     }
 
     public func apply(_ plan: XMPSidecarWritePlan) throws -> XMPSnapshot {
-        var published = false
+        var publication = XMPSidecarWriteFailure.Publication.notPublished
         do {
             try Task.checkCancellation()
             let directory = try Self.reviewedDirectory(for: plan)
@@ -1257,7 +1270,8 @@ public actor XMPStore {
             }
             let saved = try directory.publish(
                 replacement.data, replacing: current, keepingData: false,
-                didPublish: { published = true }, afterExchange: afterExchange
+                didPublish: { publication = .uncertain },
+                didRestoreDisplacedVersion: { publication = .notPublished }, afterExchange: afterExchange
             ) { [beforePublish] in
                 try beforePublish?()
                 _ = try Self.reviewedDirectory(for: plan)
@@ -1274,7 +1288,7 @@ public actor XMPStore {
                 hasExplicitLabel: verified.hasExplicitLabel
             )
         } catch {
-            throw XMPSidecarWriteFailure(publication: published ? .uncertain : .notPublished, underlyingError: error)
+            throw XMPSidecarWriteFailure(publication: publication, underlyingError: error)
         }
     }
 
@@ -1295,13 +1309,13 @@ public actor XMPStore {
 
     private static func resolveSidecarPatch(
         _ patch: XMPPatch, packet: XMPPacket, before: XMPMetadata, image: PhotoFile?, timeZone: TimeZone,
-        locale: Locale = .current, calendar: Calendar = .current
+        locale: Locale = .current, calendar: Calendar = .current, prefersNikonReviewCaption: Bool = false
     ) throws -> XMPPatch {
         try resolvingTemplateActions(
             in: patch, packet: packet, before: before, sourceImage: image?.url,
             fixedDateBirthClock: { image.flatMap { Self.birthClock(in: $0.url, timeZone: timeZone) } },
             variableCaptureDayFallback: { image.flatMap { Self.birthDay(in: $0.url, timeZone: timeZone) } },
-            locale: locale, calendar: calendar
+            locale: locale, calendar: calendar, prefersNikonReviewCaption: prefersNikonReviewCaption
         )
     }
 
@@ -1311,8 +1325,11 @@ public actor XMPStore {
     ) throws -> PreparedSidecarWrite {
         let packet = try XMPPacket(current.data)
         let before = try packet.snapshot(version: current.version)
+        // New in-place batch writes inherit the NEF caption shown in Frame Details. Transfer plans
+        // use their captured reader version and must continue to render their previously reviewed bytes.
         let resolved = try resolveSidecarPatch(
-            patch, packet: packet, before: before.metadata, image: image, timeZone: timeZone, locale: locale, calendar: calendar
+            patch, packet: packet, before: before.metadata, image: image, timeZone: timeZone, locale: locale, calendar: calendar,
+            prefersNikonReviewCaption: true
         )
         return PreparedSidecarWrite(before: before, replacement: try replacementPacket(resolved, packet: packet, before: before))
     }
@@ -2855,6 +2872,7 @@ private final class MetadataFileDirectory: Sendable {
         keepingData: Bool = true,
         willExchange: (@Sendable (stat) -> Void)? = nil,
         didPublish: (() -> Void)? = nil,
+        didRestoreDisplacedVersion: (() -> Void)? = nil,
         afterExchange: (@Sendable () -> Void)? = nil,
         beforePublish: (@Sendable () throws -> Void)?
     ) throws -> MetadataFileContents {
@@ -2896,14 +2914,14 @@ private final class MetadataFileDirectory: Sendable {
         if current.version.exists {
             let displaced = try recoveryRead(temporary)
             guard displaced.version == current.version else {
-                if (try? read(keepingData: false).version) == newVersion,
-                   renameatx_np(descriptor, temporary, descriptor, name, UInt32(RENAME_SWAP)) == 0,
-                   (try? read(temporary, keepingData: false).version) == newVersion {
-                    cleanup = true
-                    _ = fsync(descriptor)
-                    throw XMPStoreError.conflict
+                do {
+                    try restoreDisplacedVersion(displaced.version, published: newVersion, using: temporary)
+                } catch {
+                    throw recoveryError(temporary)
                 }
-                throw recoveryError(temporary)
+                cleanup = true
+                didRestoreDisplacedVersion?()
+                throw XMPStoreError.conflict
             }
         }
         let saved: MetadataFileContents
@@ -2923,6 +2941,28 @@ private final class MetadataFileDirectory: Sendable {
         }
         cleanup = true
         return saved
+    }
+
+    private func restoreDisplacedVersion(_ displaced: XMPVersion, published: XMPVersion, using temporary: String) throws {
+        try requireCurrentDirectory()
+        guard displaced.exists, try read(temporary, keepingData: false).version == displaced,
+              try read(keepingData: false).version == published else {
+            throw XMPStoreError.conflict
+        }
+        guard renameatx_np(descriptor, temporary, descriptor, name, UInt32(RENAME_SWAP)) == 0 else {
+            throw XMPStoreError.io("Restore displaced metadata file", errno)
+        }
+        guard fsync(descriptor) == 0 else { throw XMPStoreError.io("Sync XMP folder", errno) }
+        guard try read(temporary, keepingData: false).version == published,
+              try read(keepingData: false).version == displaced else {
+            throw XMPStoreError.conflict
+        }
+        try requireCurrentDirectory()
+    }
+
+    private func requireCurrentDirectory() throws {
+        let visible = try MetadataFileDirectory(parent.appendingPathComponent(name), kind: kind)
+        guard try visible.identity() == identity() else { throw XMPStoreError.conflict }
     }
 
     private func requireWritableAPFS() throws {

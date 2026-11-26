@@ -332,7 +332,7 @@ private struct ReviewCommands: Commands {
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(!workspace.canRename)
             Button("Copy Photos…", action: workspace.beginCopyPhotos)
-                .disabled(workspace.hasReviewModal || !workspace.canCopyPhotos)
+                .disabled(workspace.hasReviewModal || !workspace.canHandoff)
             Button("Open in Editor", action: workspace.openInEditor)
                 .keyboardShortcut("e")
                 .disabled(!workspace.canOpenInEditor)

@@ -6,18 +6,13 @@ import FrameReviewCore
 struct IngestSourceEntry: Identifiable {
     let id = UUID()
     let lease: FolderLease
-    let isSelection: Bool
     var captures: [PhotoCapture] = []
     var scanning = false
     var problem: String?
 
     var row: IngestSourceRow {
-        let count = captures.count
-        let detail = problem ?? (scanning ? "Reading source…" : "\(count) \(count == 1 ? "capture" : "captures")")
-        return IngestSourceRow(
-            id: id, name: isSelection ? "Selected in \(lease.url.lastPathComponent)" : lease.url.lastPathComponent,
-            detail: detail, canRescan: !isSelection && !scanning
-        )
+        let status = problem ?? (!scanning && captures.isEmpty ? "No photos found." : nil)
+        return .init(id: id, url: lease.url, scanning: scanning, problem: status)
     }
 }
 
@@ -105,7 +100,12 @@ extension Workspace {
 
     func chooseIngestFolders(_ draft: TransferDraft, startingAt volume: URL? = nil) {
         guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return }
-        pickFolders("Choose card or source folders", prompt: "Add Sources", startingAt: volume, multiple: true,
+        if let volume, let lease = try? access.authorization(for: volume),
+           lease.url.resolvingSymlinksInPath().path == volume.resolvingSymlinksInPath().path {
+            addIngestFolders([lease], to: draft)
+            return
+        }
+        pickFolders("Add Folder", prompt: "Add", startingAt: volume, multiple: true,
                     transferDraft: draft) { [weak self, weak draft] urls in
             guard let self, let draft, canEditTransferDraft(draft) else { return }
             addIngestFolders(urls.map { access.authorize($0) }, to: draft)
@@ -120,7 +120,7 @@ extension Workspace {
                 overlapping.append(lease.url.lastPathComponent)
                 continue
             }
-            let source = IngestSourceEntry(lease: lease, isSelection: false)
+            let source = IngestSourceEntry(lease: lease)
             draft.ingestSources.append(source)
             rescanIngestSource(source.id, in: draft)
         }
@@ -129,22 +129,9 @@ extension Workspace {
         }
     }
 
-    func addIngestSelection(to draft: TransferDraft) {
-        guard dialog === draft, canHandoff, let tab = activeTab else { return }
-        guard !ingestSourceOverlaps(tab.lease, in: draft) else {
-            draft.error = "The selected photos are in a folder already added to this ingest."
-            return
-        }
-        let captures = currentSelection
-        guard !captures.isEmpty else { return }
-        draft.invalidatePlan()
-        draft.ingestSources.append(IngestSourceEntry(lease: tab.lease, isSelection: true, captures: captures))
-    }
-
     func rescanIngestSource(_ id: UUID, in draft: TransferDraft) {
         guard dialog === draft, !draft.preparing, !draft.committing,
-              let slot = draft.ingestSources.firstIndex(where: { $0.id == id }),
-              !draft.ingestSources[slot].isSelection else { return }
+              let slot = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
         let lease = draft.ingestSources[slot].lease
         draft.invalidatePlan()
         draft.ingestSources[slot].scanning = true

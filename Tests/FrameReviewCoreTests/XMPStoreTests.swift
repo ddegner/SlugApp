@@ -202,6 +202,90 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
+    func testPlannedWriteClassifiesAVerifiedInverseSwapAsNotPublished() async throws {
+        try await withFixture { sidecar in
+            let clean = XMPStore()
+            let empty = try await clean.read(sidecar)
+            _ = try await clean.apply(XMPPatch(caption: .set("Original caption")), to: sidecar, expected: empty.version)
+            let plan = try await clean.planSidecarWrite(XMPPatch(caption: .set("Batch caption")), to: sidecar)
+            let external = Data("Written by another app after the final check".utf8)
+            let writer = XMPStore(beforePublish: { try external.write(to: sidecar, options: .atomic) })
+
+            do {
+                _ = try await writer.apply(plan)
+                XCTFail("Expected the displaced version to prevent the batch write")
+            } catch let failure as XMPSidecarWriteFailure {
+                XCTAssertEqual(failure.publication, .notPublished)
+                XCTAssertEqual(failure.underlyingError as? XMPStoreError, .conflict)
+            }
+
+            XCTAssertEqual(try Data(contentsOf: sidecar), external)
+            let entries = try FileManager.default.contentsOfDirectory(atPath: sidecar.deletingLastPathComponent().path)
+            XCTAssertEqual(entries, [sidecar.lastPathComponent])
+        }
+    }
+
+    func testPlannedWritePreservesDisplacedVersionWhenAnotherWriterChangesThePublicFile() async throws {
+        try await withFixture { sidecar in
+            let clean = XMPStore()
+            let empty = try await clean.read(sidecar)
+            _ = try await clean.apply(XMPPatch(caption: .set("Original caption")), to: sidecar, expected: empty.version)
+            let plan = try await clean.planSidecarWrite(XMPPatch(caption: .set("Batch caption")), to: sidecar)
+            let displaced = Data("Written shortly before the exchange".utf8)
+            let latest = Data("Written after the exchange".utf8)
+            let writer = XMPStore(beforePublish: { try displaced.write(to: sidecar, options: .atomic) }, afterExchange: {
+                try? latest.write(to: sidecar, options: .atomic)
+            })
+
+            do {
+                _ = try await writer.apply(plan)
+                XCTFail("Expected the later public version to prevent inverse swap")
+            } catch let failure as XMPSidecarWriteFailure {
+                XCTAssertEqual(failure.publication, .uncertain)
+                guard case let .recoveryCopy(copy) = failure.underlyingError as? XMPStoreError else {
+                    return XCTFail("Expected the displaced file to be retained")
+                }
+                XCTAssertEqual(try Data(contentsOf: copy), displaced)
+            }
+
+            XCTAssertEqual(try Data(contentsOf: sidecar), latest)
+        }
+    }
+
+    func testPlannedWriteStaysUncertainWhenThePublicDirectoryIsReplaced() async throws {
+        try await withFixture { sidecar in
+            let folder = sidecar.deletingLastPathComponent()
+            let moved = folder.deletingLastPathComponent().appendingPathComponent("FrameReview-Moved-(UUID())", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: moved) }
+            let clean = XMPStore()
+            let empty = try await clean.read(sidecar)
+            _ = try await clean.apply(XMPPatch(caption: .set("Original caption")), to: sidecar, expected: empty.version)
+            let plan = try await clean.planSidecarWrite(XMPPatch(caption: .set("Batch caption")), to: sidecar)
+            let displaced = Data("Written shortly before the exchange".utf8)
+            let visible = Data("Owned by the new folder".utf8)
+            let writer = XMPStore(beforePublish: { try displaced.write(to: sidecar, options: .atomic) }, afterExchange: {
+                try? FileManager.default.moveItem(at: folder, to: moved)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                try? visible.write(to: sidecar, options: .atomic)
+            })
+
+            do {
+                _ = try await writer.apply(plan)
+                XCTFail("Expected the directory identity change to prevent inverse swap")
+            } catch let failure as XMPSidecarWriteFailure {
+                XCTAssertEqual(failure.publication, .uncertain)
+                guard case let .recoveryCopy(copy) = failure.underlyingError as? XMPStoreError else {
+                    return XCTFail("Expected the displaced file to be retained")
+                }
+                XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(copy.lastPathComponent)), displaced)
+            }
+
+            let actual = try await clean.read(moved.appendingPathComponent(sidecar.lastPathComponent))
+            XCTAssertEqual(actual.metadata.caption, "Batch caption")
+            XCTAssertEqual(try Data(contentsOf: sidecar), visible)
+        }
+    }
+
     func testUnpreviewedWriteUsesTheReviewedShortDateLocaleAndCalendar() async throws {
         try await withFixture { sidecar in
             let raw = sidecar.deletingPathExtension().appendingPathExtension("arw")

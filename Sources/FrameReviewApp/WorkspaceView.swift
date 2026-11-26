@@ -156,7 +156,7 @@ struct WorkspaceView: View {
         }
         ToolbarItem(id: "contact-sheet.copy-photos", placement: .secondaryAction) {
             ReviewToolbarButton("Copy Photos", systemImage: "document.on.document", help: "Copy the selected photos in view", action: workspace.beginCopyPhotos)
-                .disabled(commandsBlocked || !workspace.canCopyPhotos)
+                .disabled(commandsBlocked || !workspace.canHandoff)
         }
         ToolbarItem(id: "contact-sheet.external-editor", placement: .secondaryAction) {
             ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square", help: "Open in Editor (⌘E)", action: workspace.openInEditor)

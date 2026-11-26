@@ -137,7 +137,7 @@ extension Workspace {
             }
 
             autoIngestStatus = "Reading \(rule.cardName) for Auto Ingest…"
-            var source = IngestSourceEntry(lease: leases.source, isSelection: false)
+            var source = IngestSourceEntry(lease: leases.source)
             for try await scan in PhotoLibrary.scan(leases.source.url, recursive: true) where scan.isComplete {
                 source.captures = scan.captures
             }
@@ -163,7 +163,7 @@ extension Workspace {
                 return true
             }
             let draft = TransferDraft(purpose: .ingest, prefix: "")
-            draft.ingestSources = [IngestSourceEntry(lease: leases.source, isSelection: false)]
+            draft.ingestSources = [IngestSourceEntry(lease: leases.source)]
             draft.primary = leases.primary
             draft.backup = leases.backup
             draft.ingestOptions = rule.options

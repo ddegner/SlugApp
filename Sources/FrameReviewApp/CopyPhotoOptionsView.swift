@@ -23,12 +23,12 @@ struct CopyPhotoOptionsView: View {
                 destinationOptions
                 Divider()
                 TransferOptionSection("Files", summary: filesSummary) {
-                    Picker("RAW+JPEG Pairs", selection: $options.components) {
+                    Picker("RAW+JPEG", selection: $options.components) {
                         ForEach(CopyPhotoComponents.allCases, id: \.self) { value in
                             Text(value.rawValue).tag(value)
                         }
                     }
-                    Toggle("Include associated WAV files", isOn: $options.includeAudio)
+                    Toggle("Include WAV", isOn: $options.includeAudio)
                 }
                 Divider()
                 TransferOptionSection("Naming", summary: namingSummary) { namingOptions }
@@ -37,13 +37,23 @@ struct CopyPhotoOptionsView: View {
                     TransferCaptionTemplatePicker(
                         selection: templateSelection, currentAvailable: templateAvailable, named: captionTemplates
                     )
+                    .labelsHidden()
+                }
+                Divider()
+                TransferOptionSection("After Copying", summary: completionSummary) {
+                    Picker("After Copying", selection: $options.completion) {
+                        ForEach(CopyPhotoCompletion.allCases, id: \.self) { value in
+                            Text(value.rawValue).tag(value)
+                        }
+                    }
+                    .labelsHidden()
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0))
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: 435)
+        .frame(height: 355)
         .toolbar {
             ToolbarItem { presetsMenu }
         }
@@ -59,32 +69,25 @@ struct CopyPhotoOptionsView: View {
     private var destinationOptions: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("Destination")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
+                Picker("Copy To", selection: $options.destination) {
+                    ForEach(CopyPhotoDestination.allCases, id: \.self) { value in
+                        Text(value.rawValue).tag(value)
+                    }
+                }
                 Spacer(minLength: 8)
-                Text("\(captureCount) selected \(captureCount == 1 ? "photo" : "photos")")
+                Text("\(captureCount) selected")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
-            Picker("Copy To", selection: $options.destination) {
-                ForEach(CopyPhotoDestination.allCases, id: \.self) { value in
-                    Text(value.rawValue).tag(value)
-                }
             }
             if options.destination.usesFolderPicker { destinationFolder }
             if options.destination != .sourceFolder {
                 patternField(
                     "Subfolder", text: $options.subfolderPattern,
-                    prompt: options.destination == .sourceSubfolder ? "Enter a name" : "Optional",
                     variables: ["job", "date"], appendLabel: "Append Subfolder Variable"
                 )
                 if options.subfolderPattern.contains("{job}") { jobNameField }
-            }
-            if let provisionalExample { TransferOutputExample(path: provisionalExample) }
-            Picker("After Copying", selection: $options.completion) {
-                ForEach(CopyPhotoCompletion.allCases, id: \.self) { value in
-                    Text(value.rawValue).tag(value)
+                if !usesFilenamePattern, options.subfolderPattern.contains("{"), let provisionalExample {
+                    example(provisionalExample)
                 }
             }
         }
@@ -93,9 +96,10 @@ struct CopyPhotoOptionsView: View {
     private var namingOptions: some View {
         Group {
             patternField(
-                "Filename Pattern", text: $options.filenamePattern, prompt: "Keep original names",
+                "Filename Pattern", text: $options.filenamePattern,
                 variables: ["job", "date", "original", "sequence"], appendLabel: "Append Filename Variable"
             )
+            .help("Leave blank to keep original names")
             if options.filenamePattern.contains("{job}")
                 && (options.destination == .sourceFolder || !options.subfolderPattern.contains("{job}")) {
                 jobNameField
@@ -112,6 +116,7 @@ struct CopyPhotoOptionsView: View {
                     }
                 }
             }
+            if usesFilenamePattern, let provisionalExample { example(provisionalExample) }
             Picker("Name Conflicts", selection: $options.collision) {
                 ForEach(CopyPhotoCollision.allCases, id: \.self) { value in
                     Text(value.rawValue).tag(value)
@@ -130,11 +135,11 @@ struct CopyPhotoOptionsView: View {
     }
 
     private func patternField(
-        _ title: String, text: Binding<String>, prompt: String, variables: [String], appendLabel: String
+        _ title: String, text: Binding<String>, variables: [String], appendLabel: String
     ) -> some View {
         labeledField(title) {
             HStack(spacing: 6) {
-                TextField(title, text: text, prompt: Text(prompt))
+                TextField(title, text: text, prompt: Text(""))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: .infinity)
@@ -154,6 +159,18 @@ struct CopyPhotoOptionsView: View {
         }
     }
 
+    private func example(_ path: String) -> some View {
+        Label {
+            Text(verbatim: path).lineLimit(2).truncationMode(.middle)
+        } icon: {
+            Image(systemName: "arrow.turn.down.right")
+        }
+        .font(.caption.monospaced())
+        .foregroundStyle(.secondary)
+        .accessibilityLabel("Example output: \(path)")
+        .help("Example output: \(path)")
+    }
+
     private func labeledField<Field: View>(_ title: String, @ViewBuilder content: () -> Field) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
@@ -164,7 +181,7 @@ struct CopyPhotoOptionsView: View {
     }
 
     private var presetsMenu: some View {
-        Menu(presets.first(where: { $0.options == options })?.name ?? "Custom Settings") {
+        Menu(presets.first(where: { $0.options == options })?.name ?? "Presets") {
             ForEach(presets) { preset in
                 Button(preset.name) { loadPreset(preset) }
             }
@@ -186,25 +203,35 @@ struct CopyPhotoOptionsView: View {
 
     private var trimmedPresetName: String { presetName.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var filesSummary: String {
-        options.components.rawValue + (options.includeAudio ? " · Include WAV" : "")
+    private var filesSummary: String? {
+        let parts = [options.components == .both ? nil : options.components.rawValue,
+                     options.includeAudio ? nil : "WAV excluded"].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private var namingSummary: String {
-        let names = options.filenamePattern.isEmpty ? "Keep original names" : options.filenamePattern
-        switch options.collision {
-        case .review: return names
-        case .skip: return names + " · Skip conflicts"
-        case .unique: return names + " · Choose unique names"
+    private var filenamePattern: String { options.filenamePattern.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var usesFilenamePattern: Bool { !filenamePattern.isEmpty }
+
+    private var namingSummary: String? {
+        let collision: String? = switch options.collision {
+        case .review: nil
+        case .skip: "Skip conflicts"
+        case .unique: "Unique names"
         }
+        let parts = [usesFilenamePattern ? filenamePattern : nil, collision].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private var metadataSummary: String {
+    private var metadataSummary: String? {
         switch templateSelection.wrappedValue {
-        case .none, .job: "Keep existing metadata"
+        case .none, .job: nil
         case .current: templateAvailable ? "Current Template" : "Current Template unavailable"
         case .named(let id): captionTemplates.first(where: { $0.id == id })?.name ?? "Template unavailable"
         }
+    }
+
+    private var completionSummary: String? {
+        options.completion == .none ? nil : options.completion.rawValue
     }
 
     private var templateSelection: Binding<TransferCaptionTemplateChoice> {
@@ -226,27 +253,27 @@ struct CopyPhotoOptionsView: View {
         }
     }
 
-    private var destinationFolder: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(folderPath ?? "Choose a destination folder")
+    @ViewBuilder private var destinationFolder: some View {
+        if let folderPath {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(verbatim: folderPath)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2).truncationMode(.middle).help(folderPath ?? "")
+                    .lineLimit(2).truncationMode(.middle).help(folderPath)
                     .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if needsDestinationReconnect {
-                    Label("Destination unavailable", systemImage: "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(.orange)
+                    Button("Reconnect…", systemImage: "exclamationmark.triangle", action: chooseFolder)
+                        .accessibilityLabel("Reconnect Copy Destination")
+                } else {
+                    Button("Change Copy Destination", systemImage: "folder", action: chooseFolder)
+                        .labelStyle(.iconOnly)
+                        .help("Change Copy Destination")
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button(destinationButton, action: chooseFolder)
-                .accessibilityLabel(needsDestinationReconnect ? "Reconnect Copy Destination" : "Choose Copy Destination")
+        } else {
+            Button("Choose Folder…", systemImage: "folder", action: chooseFolder)
+                .accessibilityLabel("Choose Copy Destination")
         }
-    }
-
-    private var destinationButton: String {
-        if needsDestinationReconnect { return "Reconnect…" }
-        return chosenPath == nil ? "Choose…" : "Change…"
     }
 
     private var folderPath: String? {

@@ -83,7 +83,7 @@ Use the installed Photo Mechanic **Ingest** dialog as the workflow reference. Or
 
 | Choice | Behavior |
 | --- | --- |
-| Sources | Mounted disks, explicitly added folders, or the current selection. Offer rescan, multiple sources, and a choice to combine them or keep them separate. Provide incremental ingest based on verified transfers. Auto Ingest on card mount is a separate opt-in. |
+| Sources | List mounted external drives directly and offer **Add Folder**. Include any added folders in the same list. Offer rescan from the source row and combine sources or keep them separate. Provide incremental ingest based on verified transfers. Auto Ingest on card mount is a separate opt-in. |
 | Destinations | Choose a primary root and optional secondary root. Copy directly to the roots or create dated, named, or sequential job folders under them. Choose whether to flatten, keep the source folder name, or preserve the source directory structure. |
 | Files | Offer locked/unlocked and RAW/non-RAW filters. Keep companions aligned with the chosen capture components. |
 | Naming and metadata | Keep names or evaluate a filename pattern and sequence. Offer a job-local or saved IPTC template, with a visible preview of resolved paths and example names. Permit reusable option presets. |
@@ -147,6 +147,8 @@ Photo Mechanic allows literal text and variables in both filename and folder pat
 Use a native variable picker beside each Ingest pattern. Show the job, date, original stem, and counters where each variable applies. Resolve capture-dependent patterns off the main thread, using one date and filename stem for the capture and its companions. Accept safe relative folder components, then show exactly what will be created under each approved destination in Review Plan. The setup example can stay provisional while the exact plan reads camera metadata. Let a photographer choose a shared template or open the full IPTC/XMP editor. Stage edits to a shared template as a copy for this Ingest so job-specific changes do not change the reusable template.
 
 Use the Preview inspector’s disclosure style in Ingest and Copy Photos. Give destination paths and naming fields the full usable width. Separate sections with dividers. Keep sources and job naming prominent in Ingest and lead with the selected photos and destination in Copy Photos.
+
+Show actual choices first. Ingest lists drives, the folder chooser, destination, naming fields, and metadata. Keep backup setup, file filters, and completion controls under Options. Show a configured backup beside the destination. Use the pencil for template editing and the variable symbol for filename and folder patterns. Show an example when a custom pattern affects the output.
 
 When Copy Photos stops, the photographer can select the whole batch again and use the same destination and naming. Verify the actual destination files, including any published companions, against the bytes the current copy would produce. Keep verified files in place and copy missing members. Show differences as ordinary destination conflicts. Test repeating a partially completed copy in a fresh workspace with its photo files and a separate transfer history.
 
