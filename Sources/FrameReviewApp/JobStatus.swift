@@ -162,8 +162,9 @@ extension Workspace {
         jobOutcomeExpirations[status.id] = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) }
             catch { return }
-            self?.jobOutcomes.removeAll { $0.id == status.id }
-            self?.jobOutcomeExpirations.removeValue(forKey: status.id)
+            guard !Task.isCancelled, let self, self.jobOutcomes.contains(status) else { return }
+            self.jobOutcomes.removeAll { $0.id == status.id }
+            self.jobOutcomeExpirations.removeValue(forKey: status.id)
         }
     }
 

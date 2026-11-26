@@ -113,7 +113,7 @@ struct JobLogTransferActions: View {
     var body: some View {
         let latest = displayed == request ? recovery : nil
         HStack(spacing: 10) {
-            if let message = message ?? readError {
+            if displayed == request, let message = message ?? readError {
                 Text(verbatim: message).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(message)
             } else if latest?.repeatCopy == true {
                 Text("Repeat Copy Photos with the same selection and destination.")
@@ -142,6 +142,7 @@ struct JobLogTransferActions: View {
         .padding(.vertical, 7)
         .task(id: request) {
             let requested = request
+            message = nil
             do {
                 let value = try await workspace.readTransferRecovery(jobID: requested.jobID)
                 guard !Task.isCancelled, requested == request else { return }

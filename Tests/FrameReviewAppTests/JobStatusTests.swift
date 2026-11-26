@@ -43,6 +43,11 @@ struct JobStatusTests {
         #expect(workspace.displayedJobStatuses == [export, ingest])
         workspace.showJobOutcome(JobStatus(id: export.id, workflow: .export, phase: .done))
         #expect(workspace.displayedJobStatuses.map(\.id) == [export.id, ingest.id])
+        let supersededExpiry = workspace.jobOutcomeExpirations[export.id]
+        let updatedExport = JobStatus(id: export.id, workflow: .export, phase: .needsAttention, message: "Receipt changed.")
+        workspace.showJobOutcome(updatedExport)
+        await supersededExpiry?.value
+        #expect(workspace.displayedJobStatuses == [updatedExport, ingest])
         workspace.dismissJobOutcome(ingest.id)
         #expect(workspace.displayedJobStatuses.map(\.id) == [export.id])
         workspace.dismissJobOutcome(export.id)
