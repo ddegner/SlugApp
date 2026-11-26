@@ -1,3 +1,4 @@
+import AppKit
 import Dispatch
 import Foundation
 import ImageIO
@@ -621,6 +622,93 @@ struct IngestWorkflowTests {
         #expect(Set(preview.items.map(\.source.lastPathComponent)) == ["Hide.JPG", "Retain.JPG", "Retain.xmp"])
         #expect(tab.selection.count == 2)
         workspace.dialog = nil
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
+    }
+
+    @Test func unmountClearsTheReviewedCardAndKeepsOtherSourcesReady() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let cardFolder = card.appending(path: "DCIM", directoryHint: .isDirectory)
+        let other = try fixture.folder("Card Backup")
+        _ = try fixture.write("Frame.JPG", under: cardFolder, contents: "original")
+        _ = try fixture.write("Other.JPG", under: other, contents: "unaffected")
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.startReviewMonitoring()
+        await workspace.historyTask?.value
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions.completion = .closed
+        workspace.addIngestFolders([FolderLease(cardFolder), FolderLease(other)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        let disconnectedID = try #require(draft.ingestSources.first?.id)
+        await (try #require(workspace.previewTransfer(draft))).value
+        #expect(draft.ingestPreview?.captureCount == 2)
+
+        try FileManager.default.moveItem(at: card, to: fixture.root.appending(path: "Unmounted"))
+        _ = try fixture.write("Frame.JPG", under: cardFolder, contents: "replacement")
+        let notifications = NSWorkspace.shared.notificationCenter
+        notifications.post(name: NSWorkspace.didUnmountNotification, object: nil,
+                           userInfo: [NSWorkspace.volumeURLUserInfoKey: card])
+        notifications.post(name: NSWorkspace.didMountNotification, object: nil,
+                           userInfo: [NSWorkspace.volumeURLUserInfoKey: card])
+        let deadline = ContinuousClock.now + .seconds(1)
+        while draft.ingestSources.first?.problem == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(draft.ingestSources.first?.problem == "Source disconnected. Read it again.")
+        #expect(draft.ingestSources.first?.captures.isEmpty == true)
+        #expect(draft.ingestSources.last?.captures.map(\.filename) == ["Other.JPG"])
+        #expect(draft.ingestSources.last?.problem == nil)
+        #expect(draft.ingestPreview == nil)
+        #expect(workspace.previewTransfer(draft) == nil)
+        #expect(workspace.commitTransfer(draft) == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
+
+        workspace.rescanIngestSource(disconnectedID, in: draft)
+        await (try #require(draft.ingestScans[disconnectedID])).value
+        #expect(draft.ingestSources.first?.problem == nil)
+        await (try #require(workspace.previewTransfer(draft))).value
+        #expect(draft.ingestPreview?.captureCount == 2)
+        await (try #require(workspace.commitTransfer(draft))).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        #expect(try String(contentsOf: fixture.destination.appending(path: "Frame.JPG"), encoding: .utf8) == "replacement")
+        #expect(try String(contentsOf: fixture.destination.appending(path: "Other.JPG"), encoding: .utf8) == "unaffected")
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
+    @Test(arguments: [false, true])
+    func anUnannouncedSourceReplacementCannotBeReviewedOrCommitted(reviewed: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        _ = try fixture.write("Frame.JPG", under: card, contents: "original")
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        if reviewed {
+            await (try #require(workspace.previewTransfer(draft))).value
+            try #require(draft.ingestPreview != nil)
+        }
+        try FileManager.default.moveItem(at: card, to: fixture.root.appending(path: "Unmounted"))
+        _ = try fixture.write("Frame.JPG", under: card, contents: "replacement")
+
+        let attempted = reviewed ? workspace.commitTransfer(draft) : workspace.previewTransfer(draft)
+        await (try #require(attempted)).value
+        #expect(draft.ingestSources.first?.problem == "Source changed. Read it again.")
+        #expect(draft.ingestSources.first?.captures.isEmpty == true)
+        #expect(draft.ingestPreview == nil)
+        #expect(!draft.qualifies)
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
     }
 

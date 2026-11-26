@@ -728,7 +728,10 @@ final class Workspace {
             if let draft = dialog, draft.purpose == .ingest { refreshIngestMountedVolumes(draft) }
             if let url = event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
                 if event.name == NSWorkspace.didMountNotification { queueAutoIngestMount(at: url) }
-                if event.name == NSWorkspace.didUnmountNotification { removeAutoIngestMount(at: url) }
+                if event.name == NSWorkspace.didUnmountNotification {
+                    if let draft = dialog, draft.purpose == .ingest { ingestVolumeDidUnmount(at: url, in: draft) }
+                    removeAutoIngestMount(at: url)
+                }
             }
         }
         .store(in: &reviewNotifications)

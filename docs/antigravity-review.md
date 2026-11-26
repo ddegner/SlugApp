@@ -35,7 +35,15 @@ The production review of `ceb1e25` completed in the same conversation. It flagge
 
 Orchestrator with Gemini 4 Neon Extra High reviewed `c521d3f` in the same conversation. It found that the Copy reservation exception also bypassed incomplete Ingest jobs. Copy now keeps the normal reservation check while stopped manual Copy jobs release their own reservations. The regression interrupts a paired Ingest after RAW publication and tests Copy at the source and destination boundaries.
 
-The reviewer also flagged per-file journal commits for matching outputs and repeated hashing while checking numbered alternatives. Both need measurement against repeated large RAW and JPEG batches. Preserve execution-time version checks for complete and partial groups.
+The reviewer also flagged per-file journal commits for matching outputs and repeated hashing while checking numbered alternatives. Copy now checks all member sizes before hashing and starts with smaller companions. It commits checked, already-present files in bounded transactions, flushing before staging missing files. The optimized benchmark measured a 47% shorter numbered preview and an 83% shorter execution phase for 3,000 already-present files, with execution-time version checks retained. [Method and timings](benchmark-method.md#repeat-copy)
+
+### Direct Ingest sources and metadata follow-up
+
+Orchestrator with Gemini 4 Neon Extra High reviewed `c521d3f..1d9358a` in the same conversation. The provider recorded the request at step 523 and the final response at step 582. A replacement card at the same mount path could inherit the preceding card's capture list. Ingest now clears the affected scan and plan on unmount, requires an explicit reread, and checks directory and volume identity around scans and planning and before confirmation. The signed app was exercised with two read-only images mounted at the same path. The new review listed the replacement's files. [Verification](verification.md#post-alpha-transfer-checkpoint)
+
+The review found that an undecodable Nikon RAW may have a readable XMP packet that Batch Template does not use for append inheritance. A source trace confirms that an incorrect sidecar could mask the embedded value in Frame Details. Batch Template only writes the sidecar. This branch needs a fixture with a valid Nikon packet and no ImageIO decode, and a matching fixture without a packet. Nikon keyword and other IPTC append inheritance and variable expansion also need comparison against Frame Details and frozen transfer replay.
+
+Other items for follow-up are early destination-containment checks before scanning a whole drive, mount-list request ordering, a possible read-only bookmark issue on physical cards, and releasing retained folder access for stopped manual Copy jobs. The reviewer found no new issue in incomplete-Ingest reservations or restored-sidecar reporting.
 
 ## Neon Orchestrator
 

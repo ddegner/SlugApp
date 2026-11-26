@@ -6,13 +6,27 @@ import FrameReviewCore
 struct IngestSourceEntry: Identifiable {
     let id = UUID()
     let lease: FolderLease
+    fileprivate var identity: IngestSourceIdentity?
     var captures: [PhotoCapture] = []
     var scanning = false
     var problem: String?
 
+    init(lease: FolderLease) { self.lease = lease }
+
     var row: IngestSourceRow {
         let status = problem ?? (!scanning && captures.isEmpty ? "No photos found." : nil)
         return .init(id: id, url: lease.url, scanning: scanning, problem: status)
+    }
+}
+
+private struct IngestSourceIdentity: Equatable, Sendable {
+    let directory: IngestDirectorySnapshot
+    private let volumeUUID: String?
+
+    init?(_ source: URL) {
+        guard let directory = IngestDirectorySnapshot(source) else { return nil }
+        self.directory = directory
+        volumeUUID = directory.volumeUUID
     }
 }
 
@@ -134,26 +148,68 @@ extension Workspace {
               let slot = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
         let lease = draft.ingestSources[slot].lease
         draft.invalidatePlan()
+        draft.ingestSources[slot].captures = []
         draft.ingestSources[slot].scanning = true
         draft.ingestSources[slot].problem = nil
         draft.ingestScans[id]?.cancel()
         draft.ingestScans[id] = Task { [weak draft] in
+            let scanned: Result<(IngestSourceIdentity, [PhotoCapture]), any Error>
             do {
+                guard let identity = await Task.detached(priority: .utility, operation: {
+                    IngestSourceIdentity(lease.url)
+                }).value else { throw IngestInputError.unavailableSource }
+                try Task.checkCancellation()
+                var captures: [PhotoCapture] = []
                 for try await result in PhotoLibrary.scan(lease.url, recursive: true) where result.isComplete {
-                    guard !Task.isCancelled, let draft,
-                          let index = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
-                    draft.ingestSources[index].captures = result.captures
+                    captures = result.captures
                 }
+                guard await Task.detached(priority: .utility, operation: {
+                    IngestSourceIdentity(lease.url) == identity
+                }).value else { throw IngestInputError.changedSource(id) }
+                scanned = .success((identity, captures))
             } catch {
-                guard !Task.isCancelled, let draft,
-                      let index = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
-                draft.ingestSources[index].problem = error.localizedDescription
+                scanned = .failure(error)
             }
             guard !Task.isCancelled, let draft,
                   let index = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
+            switch scanned {
+            case let .success((identity, captures)):
+                draft.ingestSources[index].identity = identity
+                draft.ingestSources[index].captures = captures
+            case let .failure(error):
+                draft.ingestSources[index].problem = error.localizedDescription
+            }
             draft.ingestSources[index].scanning = false
             draft.ingestScans.removeValue(forKey: id)
         }
+    }
+
+    func ingestVolumeDidUnmount(at volume: URL, in draft: TransferDraft) {
+        guard dialog === draft, volume.isFileURL else { return }
+        let path = volume.standardizedFileURL.pathComponents
+        let resolved = IngestDirectorySnapshot(volume)?.url.pathComponents ?? path
+        let affected = draft.ingestSources.indices.filter { index in
+            let source = draft.ingestSources[index]
+            return source.lease.url.pathComponents.starts(with: path)
+                || (source.identity?.directory.url.pathComponents.starts(with: resolved) ?? false)
+        }
+        invalidateIngestSources(affected, in: draft, problem: "Source disconnected. Read it again.")
+    }
+
+    private func invalidateIngestSources(_ indices: [Int], in draft: TransferDraft, problem: String) {
+        guard !indices.isEmpty else { return }
+        draft.invalidatePlan()
+        for index in indices {
+            draft.ingestScans.removeValue(forKey: draft.ingestSources[index].id)?.cancel()
+            draft.ingestSources[index].captures = []
+            draft.ingestSources[index].scanning = false
+            draft.ingestSources[index].problem = problem
+        }
+    }
+
+    private func invalidateChangedIngestSource(_ id: UUID, in draft: TransferDraft) {
+        guard let index = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
+        invalidateIngestSources([index], in: draft, problem: IngestInputError.changedSource(id).localizedDescription)
     }
 
     func removeIngestSource(_ id: UUID, in draft: TransferDraft) {
@@ -240,15 +296,20 @@ extension Workspace {
         let date = Date()
         return draft.preparePreview { request in
             defer { withExtendedLifetime([primary, backup].compactMap { $0 } + sources.map(\.lease)) {} }
-            let preview = try await self.planIngest(
-                sources: sources, options: options, patch: metadata.patch, date: date,
-                primary: primary, backup: backup, operations: operations
-            )
-            guard draft.isCurrentPreview(request), self.dialog === draft, draft.ingestOptions == options,
-                  draft.primary === primary, draft.backup === backup else { return }
-            draft.ingestPreview = preview
-            draft.previewCaptionTemplateName = metadata.name
-            draft.previewCaptionTemplateHasChanges = metadata.patch != nil
+            do {
+                let preview = try await self.planIngest(
+                    sources: sources, options: options, patch: metadata.patch, date: date,
+                    primary: primary, backup: backup, operations: operations
+                )
+                guard draft.isCurrentPreview(request), self.dialog === draft, draft.ingestOptions == options,
+                      draft.primary === primary, draft.backup === backup else { return }
+                draft.ingestPreview = preview
+                draft.previewCaptionTemplateName = metadata.name
+                draft.previewCaptionTemplateHasChanges = metadata.patch != nil
+            } catch IngestInputError.changedSource(let id) {
+                guard draft.isCurrentPreview(request), self.dialog === draft else { return }
+                self.invalidateChangedIngestSource(id, in: draft)
+            }
         }
     }
 
@@ -281,7 +342,8 @@ extension Workspace {
         primary: FolderLease, backup: FolderLease?, operations: FileOperations
     ) async throws -> IngestPreview {
         let worker = Task.detached(priority: .utility) {
-            try Self.makeIngestGroups(sources, options: options, patch: patch, date: date)
+            try Self.checkIngestSources(sources)
+            return try Self.makeIngestGroups(sources, options: options, patch: patch, date: date)
         }
         let groups = try await withTaskCancellationHandler {
             try await worker.value
@@ -289,9 +351,25 @@ extension Workspace {
             worker.cancel()
         }
         try Task.checkCancellation()
-        return try await operations.previewIngest(
+        let preview = try await operations.previewIngest(
             groups: groups, primary: primary.url, backup: backup?.url, incremental: options.incremental
         )
+        try await recheckIngestSources(sources)
+        return preview
+    }
+
+    private func recheckIngestSources(_ sources: [IngestSourceEntry]) async throws {
+        try await Task.detached(priority: .utility) { try Self.checkIngestSources(sources) }.value
+        try Task.checkCancellation()
+    }
+
+    nonisolated private static func checkIngestSources(_ sources: [IngestSourceEntry]) throws {
+        for source in sources {
+            try Task.checkCancellation()
+            if let identity = source.identity, IngestSourceIdentity(source.lease.url) != identity {
+                throw IngestInputError.changedSource(source.id)
+            }
+        }
     }
 
     func commitIngest(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
@@ -301,6 +379,7 @@ extension Workspace {
             return nil
         }
         let options = draft.ingestOptions
+        let sources = draft.ingestSources
         draft.committing = true
         draft.error = nil
         let task = Task {
@@ -309,6 +388,8 @@ extension Workspace {
                 transferCommitTask = nil
             }
             do {
+                try await recheckIngestSources(sources)
+                guard draft.ingestPreview != nil else { return }
                 let job = try await operations.confirmIngest(preview, after: options.finishAction)
                 guard startConfirmedTransfer(draft, job: job, alreadyPersisted: true) != nil else { return }
                 var next = options
@@ -319,6 +400,8 @@ extension Workspace {
                 }
                 saved.ingestOptions = next
                 saveWorkspace()
+            } catch IngestInputError.changedSource(let id) {
+                invalidateChangedIngestSource(id, in: draft)
             } catch {
                 draft.error = error.localizedDescription
             }
@@ -460,6 +543,8 @@ extension Workspace {
 private enum IngestInputError: LocalizedError {
     case ambiguous(String)
     case outsideSource(String)
+    case unavailableSource
+    case changedSource(UUID)
     case emptyTemplate
     case noMatchingFiles
 
@@ -467,6 +552,8 @@ private enum IngestInputError: LocalizedError {
         switch self {
         case .ambiguous(let filename): "\(filename) has overlapping companion names. Resolve them before ingesting."
         case .outsideSource(let filename): "\(filename) is outside its reviewed source."
+        case .unavailableSource: "Source unavailable. Read it again."
+        case .changedSource: "Source changed. Read it again."
         case .emptyTemplate: "Enter metadata or choose Keep existing metadata."
         case .noMatchingFiles: "No photos match the current file and lock filters."
         }

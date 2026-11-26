@@ -150,19 +150,13 @@ private struct AutoIngestDirectoryIdentity: Codable, Equatable {
     let createdNanoseconds: Int
 
     init(_ folder: URL) throws {
-        guard let url = canonicalDirectory(folder),
-              let values = try? url.resourceValues(forKeys: [.volumeUUIDStringKey]),
-              let uuid = normalizedAutoIngestUUID(values.volumeUUIDString) else {
-            throw AutoIngestAccessError.changedFolder(folder.lastPathComponent)
-        }
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+        guard let directory = IngestDirectorySnapshot(folder), let uuid = normalizedAutoIngestUUID(directory.volumeUUID) else {
             throw AutoIngestAccessError.changedFolder(folder.lastPathComponent)
         }
         volumeUUID = uuid
-        inode = info.st_ino
-        createdSeconds = info.st_birthtimespec.tv_sec
-        createdNanoseconds = info.st_birthtimespec.tv_nsec
+        inode = directory.inode
+        createdSeconds = directory.createdSeconds
+        createdNanoseconds = directory.createdNanoseconds
     }
 }
 
@@ -189,11 +183,7 @@ private func normalizedAutoIngestUUID(_ raw: String?) -> String? {
 }
 
 private func canonicalDirectory(_ url: URL) -> URL? {
-    guard url.isFileURL, let path = realpath(url.path, nil) else { return nil }
-    defer { free(path) }
-    var info = stat()
-    guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
-    return URL(fileURLWithFileSystemRepresentation: path, isDirectory: true, relativeTo: nil)
+    IngestDirectorySnapshot(url)?.url
 }
 
 private func requireAutoIngestAPFSDestination(_ url: URL) throws {
