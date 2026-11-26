@@ -328,6 +328,19 @@ A separate Release diagnostic build at `77e8e16` used the same 10,000-photo fixt
 
 One diagnostic 2,000-photo Window → Move & Resize → Left pass changed the window from 1,380 × 880 to 1,028 × 1,290 points. The capture bracketed visible geometry to settled pixels at 480–585 ms using its own final samples. Eight measured row builds totaled 3.9 ms. These are idle diagnostic traces. They leave thumbnail delivery and window animation to be isolated in a separate comparison. [Timeline, raw traces, and diagnostic patch](../Build/Benchmarks/native-sort-profile-2026-11-26/README.md)
 
+#### Native submenu versus direct command
+
+The signed `0040878` diagnostic build mapped grid-focused Return to the same File Size action used by the native submenu. Four warm idle trials ran in one process, with the same 10,000 photos, viewport, selection, and independently calibrated start and end pixels. The order was direct, submenu, submenu, direct.
+
+| Return route | Return to sort handler | Return to settled pixels |
+| --- | ---: | ---: |
+| Direct from the focused grid | 1–45 ms | 46–99 ms and 96–151 ms |
+| From the open Custom Sorts submenu | 449–556 ms | 543–605 ms and 715–773 ms |
+
+The trials isolate the larger delay to the route through the open submenu before the common app handler. They measure key-down through automated native input and leave key release, menu tracking, and the SwiftUI action bridge unresolved. The direct route is a diagnostic. [Native screenshot, paired traces, and scorer](../Build/Benchmarks/native-sort-dispatch-2026-11-26/README.md)
+
+The earlier warm traces also spent 67–80 ms on a redundant detached sort after submitting the cached order. The release code now reuses a complete stock File Size result on the same verified capture revision and locale. A changed revision, a relevant pending write, a forced refresh, or an incomplete result runs the resolver. The regression verifies removal of the redundant worker and keeps the existing projected order and selection. [Workflow tests](../Tests/FrameReviewAppTests/CustomSortWorkflowTests.swift)
+
 ### Three grid workers in the signed release
 
 The installed release now allows up to three simultaneous grid ImageIO jobs and four total ImageIO jobs. With three grid jobs active, the fourth slot is available to Preview within the existing memory reservation. Preview-only concurrency stays at three. Speculative work starts only when the grid has no active worker.
