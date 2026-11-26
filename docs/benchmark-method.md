@@ -50,6 +50,8 @@ Use a window-scoped recording and the actual timestamps of complete frames. Put 
 
 `FirstThumbnailLayerAssignment` marks an AppKit layer assignment. `PreviewDecodeTask` measures a preview task through state assignment, cancellation, or failure. These signposts aid diagnosis. The comparative gate uses visible image pixels and an input timestamp on the same clock.
 
+The current paired Preview calibration used signed Frame Review source `651b91a` and Photo Mechanic 2026.6 build 9175. Both showed the same 1,800 × 1,200 RAW+JPEG pair in Fit at a 2,056 × 1,290-point window size. The observer verified 40 non-repeating Right events and 41 ordered image states in each app. The fixture’s 96 files matched their recorded SHA-256 hashes. These captures establish the image sequence for the later timed trial. [Calibration traces and verification](../Build/Benchmarks/main-perf-2026-11-26/paired-preview-651b91a)
+
 ## Sidecar reads during review
 
 An optimized comparison on 2,000 and 10,000 generated captures tested complete, missing, and mixed sidecars. Opening the XMP directly reduced the median 16-capture batch p95 by 7–14% across the six cases. Total metadata read time fell by 5–18%. All 192 runs produced the same ordered rating and label values for the corresponding corpus. The first warmed batch improved in five of six cases. The production reader retains the SHA-256 and before-and-after file checks. These timings cover rating and color-label loads, including sorting and filtering. Thumbnail presentation is measured separately. [Method, timing table, and raw runs](../Build/Benchmarks/review-mark-io-2026-11-25)
