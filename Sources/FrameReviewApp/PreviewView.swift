@@ -53,7 +53,7 @@ struct PreviewWindowView: View {
         .focusedSceneValue(\.previewPanels, PreviewPanelBindings(filmstrip: $showsFilmstrip, details: $showsDetails))
         .toolbar(id: "frame-review.preview.v1") {
             ToolbarItem(id: "preview.contact-sheet", placement: .secondaryAction) {
-                ReviewToolbarButton("Contact Sheet", systemImage: "square.grid.2x2", help: "Show the Contact Sheet (⌘1)", action: workspace.showGrid)
+                ReviewToolbarButton("Contact Sheet", systemImage: "square.grid.2x2", help: "Show the Contact Sheet (⌥⌘1)", action: workspace.showGrid)
                     .disabled(commandsBlocked)
             }
             ToolbarItem(id: "preview.filmstrip", placement: .secondaryAction) {
@@ -73,12 +73,18 @@ struct PreviewWindowView: View {
                 .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
+            ToolbarItem(id: "preview.filter", placement: .secondaryAction) {
+                ReviewToolbarFilters(workspace: workspace, tab: tab)
+                    .disabled(commandsBlocked || tab?.canReviewPhotos != true)
+            }
+            .visibilityPriority(.high)
+            ToolbarSpacer(.fixed, placement: .secondaryAction)
             ToolbarItem(id: "preview.one-up", placement: .secondaryAction) {
-                ReviewToolbarButton("1-Up", systemImage: "photo", help: "Show one frame (⌘2)", action: workspace.openPreview)
+                ReviewToolbarButton("1-Up", systemImage: "photo", help: "Show one frame (⌥⌘2)", action: workspace.openPreview)
                     .disabled(focusCommandsBlocked || mode == .preview)
             }
             ToolbarItem(id: "preview.compare", placement: .secondaryAction) {
-                ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Compare frames (⌘3)", action: workspace.openComparison)
+                ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Compare frames (⌥⌘3)", action: workspace.openComparison)
                     .disabled(focusCommandsBlocked || mode == .compare)
             }
             ToolbarItem(id: "preview.pin-reference", placement: .secondaryAction) {
@@ -212,7 +218,7 @@ private struct PreviewView: View {
 
     private var informationControls: some View {
         HStack(spacing: 10) {
-            ReviewFilterStatus(workspace: workspace, tab: tab)
+            ReviewFilterProgress(tab: tab)
             WorkspaceOperationStatus(workspace: workspace)
                 .lineLimit(1)
             if mode == .compare {

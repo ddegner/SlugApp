@@ -158,6 +158,102 @@ struct MarkNavigationTests {
         }
     }
 
+    @Test func photoMechanicFilterKeysUpdateBothReviewSurfacesAndPreserveSelection() async throws {
+        try await withReview { workspace, tab, captures in
+            let chosen = captures[1]
+            let tagged = captures[0]
+            let other = captures[2]
+            workspace.saved.marks = [tagged.id: LocalMark(picked: true)]
+            workspace.ratings = [tagged.id: 5, chosen.id: 2, other.id: 4]
+            workspace.portableLabels = [tagged.id: "Trash", chosen.id: "", other.id: "Red", captures[3].id: ""]
+            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings,
+                                labels: workspace.portableLabels)
+            tab.choose(chosen.id, extending: false, toggling: false)
+            let all = try functionKey(1)
+            let selected = try functionKey(2)
+            let taggedOnly = try functionKey(3)
+            let untagged = try functionKey(4)
+            let fourStars = try functionKey(4, modifiers: [.command, .shift])
+            let trash = try functionKey(8, modifiers: [.command, .control])
+            let noColor = try functionKey(9, modifiers: [.command, .control])
+            let unmatched = try functionKey(1, modifiers: [.command, .option])
+
+            for mode in [ReviewMode.grid, .preview, .compare] {
+                #expect(workspace.handleReviewShortcut(selected, surfaceMode: mode))
+                #expect(tab.scope == .selected)
+                #expect(tab.visible == [chosen])
+                #expect(workspace.handleReviewShortcut(taggedOnly, surfaceMode: mode))
+                #expect(tab.scope == .picks)
+                #expect(tab.visible == [tagged])
+                #expect(workspace.handleReviewShortcut(untagged, surfaceMode: mode))
+                #expect(tab.scope == .untagged)
+                #expect(tab.visible == Array(captures.dropFirst()))
+                #expect(workspace.handleReviewShortcut(all, surfaceMode: mode))
+                #expect(tab.scope == .all)
+                #expect(tab.visible == captures)
+                #expect(workspace.handleReviewShortcut(fourStars, surfaceMode: mode))
+                #expect(tab.minimumRating == 4)
+                #expect(tab.visible == [tagged, other])
+                #expect(workspace.handleReviewShortcut(trash, surfaceMode: mode))
+                #expect(tab.label == .trash)
+                #expect(tab.visible == [tagged])
+                #expect(workspace.handleReviewShortcut(noColor, surfaceMode: mode))
+                #expect(tab.label == LocalLabel.none)
+                #expect(tab.visible.isEmpty)
+                #expect(tab.selection == [chosen.id])
+                #expect(!workspace.handleReviewShortcut(unmatched, surfaceMode: mode))
+                workspace.clearReviewFilters(in: tab)
+            }
+        }
+    }
+
+    @Test func photoMechanicMarkKeysWriteOnlyTheCurrentCaptureAndKeepItsFilterSettings() async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.preferences.autoAdvance = false
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            let target = captures[1]
+            let fiveStars = try keyEvent(23, characters: "5", modifiers: .control)
+            let trash = try keyEvent(28, characters: "8", modifiers: .command)
+            let clearColor = try keyEvent(29, characters: "0", modifiers: .command)
+            let clearRating = try keyEvent(29, characters: "0", modifiers: .control)
+            for mode in [ReviewMode.grid, .preview] {
+                tab.choose(target.id, extending: false, toggling: false)
+                #expect(workspace.handleReviewShortcut(fiveStars, surfaceMode: mode))
+                await workspace.focusedMetadataWrites[target.id]?.value
+                #expect(try await workspace.metadata.read(target.sidecar).metadata.rating == 5)
+                #expect(workspace.handleReviewShortcut(trash, surfaceMode: mode))
+                await workspace.focusedMetadataWrites[target.id]?.value
+                #expect(try await workspace.metadata.read(target.sidecar).metadata.label == "Trash")
+                #expect(workspace.handleReviewShortcut(clearColor, surfaceMode: mode))
+                await workspace.focusedMetadataWrites[target.id]?.value
+                #expect(try await workspace.metadata.read(target.sidecar).metadata.label == nil)
+                #expect(workspace.handleReviewShortcut(clearRating, surfaceMode: mode))
+                await workspace.focusedMetadataWrites[target.id]?.value
+                #expect(try await workspace.metadata.read(target.sidecar).metadata.rating == 0)
+                #expect(tab.minimumRating == 0)
+                #expect(tab.label == nil)
+            }
+            for capture in captures where capture.id != target.id {
+                #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+            }
+        }
+    }
+
+    @Test func taggingWhileShowingUntaggedRemovesTheFrameAndAdvances() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            let target = captures[1]
+            tab.choose(target.id, extending: false, toggling: false)
+            let untagged = try functionKey(4)
+            let tag = try keyEvent(17, characters: "t")
+            #expect(workspace.handleReviewShortcut(untagged, surfaceMode: .preview))
+            #expect(workspace.handleReviewShortcut(tag, surfaceMode: .preview))
+            #expect(workspace.saved.marks[target.id]?.picked == true)
+            #expect(tab.visible == captures.filter { $0.id != target.id })
+            #expect(tab.focused == captures[2])
+        }
+    }
+
     @Test func batchUnpickMovesToTheNextVisibleKeeperAndPreservesSelection() async throws {
         try await withReview { workspace, tab, captures in
             let first = captures[0]
@@ -257,6 +353,11 @@ struct MarkNavigationTests {
         workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) })
         tab.scope = .picks
         tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+    }
+
+    private func functionKey(_ number: Int, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        let character = try #require(UnicodeScalar(Int(NSF1FunctionKey) + number - 1))
+        return try keyEvent(122, characters: String(character), modifiers: modifiers.union(.function))
     }
 
     private func keyEvent(

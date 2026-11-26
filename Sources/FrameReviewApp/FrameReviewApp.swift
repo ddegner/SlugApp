@@ -329,6 +329,51 @@ private struct ReviewCommands: Commands {
         }
     }
 
+    private var canUseFilterMenu: Bool {
+        guard let window = NSApp?.keyWindow,
+              window === workspace.contactSheetWindow || window === workspace.previewWindow else { return false }
+        return workspace.activeTab?.canReviewPhotos == true && !workspace.isQuitting
+            && workspace.permitsReviewInteraction(in: window)
+    }
+
+    private var filterMenu: some View {
+        Menu("Filter Photos") {
+            Menu("Show") {
+                ForEach(ReviewScope.allCases) { scope in
+                    filterItem(.scope(scope))
+                }
+            }
+            Menu("Stars") {
+                ForEach(0...5, id: \.self) { rating in
+                    filterItem(.rating(rating))
+                }
+            }
+            Menu("Color Label") {
+                filterItem(.label(nil))
+                ForEach(LocalLabel.allCases) { label in
+                    filterItem(.label(label))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func filterItem(_ command: ReviewFilterCommand) -> some View {
+        let item = Button(command.title) {
+            if canUseFilterMenu { workspace.applyReviewFilter(command) }
+        }
+        if let key = command.functionKey {
+            let modifiers: EventModifiers = switch command {
+            case .scope: []
+            case .rating: [.command, .shift]
+            case .label: [.command, .control]
+            }
+            item.keyboardShortcut(KeyEquivalent(key), modifiers: modifiers)
+        } else {
+            item
+        }
+    }
+
     private var reviewActions: some View {
         Group {
             Button("Find Filename…", action: workspace.findFilename)
@@ -341,13 +386,15 @@ private struct ReviewCommands: Commands {
                    action: workspace.toggleFavorite)
                 .disabled(workspace.activeTab == nil)
             Button("Show Contact Sheet", action: workspace.showGrid)
-                .keyboardShortcut("1")
+                .keyboardShortcut("1", modifiers: [.command, .option])
             Button("Open Preview", action: workspace.openPreview)
-                .keyboardShortcut("2")
+                .keyboardShortcut("2", modifiers: [.command, .option])
                 .disabled(workspace.focusedCapture == nil)
             Button("Compare Frames", action: workspace.openComparison)
-                .keyboardShortcut("3")
+                .keyboardShortcut("3", modifiers: [.command, .option])
                 .disabled(workspace.focusedCapture == nil)
+            filterMenu
+                .disabled(!canUseFilterMenu)
             Button("Pin Reference", action: workspace.pinReference)
                 .disabled(surfaceMode != .compare || workspace.focusedCapture == nil)
             Button("Zoom to Eye") { previewEyeZoom?.perform() }

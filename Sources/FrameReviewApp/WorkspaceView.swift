@@ -90,7 +90,8 @@ struct WorkspaceView: View {
         let tab = workspace.activeTab
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
         ToolbarItem(id: "contact-sheet.filter", placement: .secondaryAction) {
-            filters(tab).disabled(commandsBlocked)
+            ReviewToolbarFilters(workspace: workspace, tab: tab)
+                .disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
         ToolbarItem(id: "contact-sheet.sort", placement: .secondaryAction) {
@@ -107,11 +108,11 @@ struct WorkspaceView: View {
     private var reviewActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         ToolbarItem(id: "contact-sheet.preview", placement: .secondaryAction) {
-            ReviewToolbarButton("Preview", systemImage: "photo", help: "Open Preview (Space or ⌘2)", action: workspace.openPreview)
+            ReviewToolbarButton("Preview", systemImage: "photo", help: "Open Preview (Space or ⌥⌘2)", action: workspace.openPreview)
                 .disabled(commandsBlocked || workspace.focusedCapture == nil)
         }
         ToolbarItem(id: "contact-sheet.compare", placement: .secondaryAction) {
-            ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Compare Frames (⌘3)", action: workspace.openComparison)
+            ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Compare Frames (⌥⌘3)", action: workspace.openComparison)
                 .disabled(commandsBlocked || workspace.focusedCapture == nil)
         }
         .defaultCustomization(.hidden)
@@ -231,38 +232,6 @@ struct WorkspaceView: View {
         }
     }
 
-    private func filters(_ tab: ReviewTab?) -> some View {
-        let summary = tab?.filterSummary
-        return Menu {
-            if let tab { filterChoices(tab) }
-        } label: {
-            ReviewToolbarLabel("Filter", systemImage: summary != nil
-                               ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-        }
-        .help(summary.map { "Filters: \($0)" } ?? "Filter photos")
-    }
-
-    @ViewBuilder
-    private func filterChoices(_ tab: ReviewTab) -> some View {
-        Picker("Show", selection: reviewSetting(\.scope, in: tab)) {
-            ForEach(ReviewScope.allCases) { scope in
-                Text(scope == .picks ? "Tagged" : scope.rawValue).tag(scope)
-            }
-        }
-        Picker("Rating", selection: reviewSetting(\.minimumRating, in: tab)) {
-            Text("Any rating").tag(0)
-            ForEach(1...5, id: \.self) { Text("\($0)★ and up").tag($0) }
-        }
-        Picker("Label", selection: reviewSetting(\.label, in: tab)) {
-            Text("All labels").tag(Optional<LocalLabel>.none)
-            ForEach(LocalLabel.allCases) { Text($0.title).tag(Optional($0)) }
-        }
-        if tab.filterSummary != nil {
-            Divider()
-            Button("Clear Filters", systemImage: "xmark.circle") { workspace.clearReviewFilters(in: tab) }
-        }
-    }
-
     private func sortMenu(_ tab: ReviewTab?) -> some View {
         Menu {
             if let tab { sortChoices(tab) }
@@ -274,20 +243,12 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func sortChoices(_ tab: ReviewTab) -> some View {
-        Picker("Sort By", selection: reviewSetting(\.sort, in: tab)) {
+        Picker("Sort By", selection: workspace.reviewSetting(\.sort, in: tab)) {
             ForEach(ReviewSort.allCases) { Text($0.rawValue).tag($0) }
         }
         .pickerStyle(.inline)
         Divider()
-        Toggle("Reverse Order", isOn: reviewSetting(\.reverse, in: tab))
-    }
-
-    private func reviewSetting<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<ReviewTab, Value>, in tab: ReviewTab) -> Binding<Value> {
-        Binding(get: { tab[keyPath: keyPath] }, set: { value in
-            guard tab.id == workspace.activeID, tab[keyPath: keyPath] != value else { return }
-            tab[keyPath: keyPath] = value
-            workspace.changeFilters()
-        })
+        Toggle("Reverse Order", isOn: workspace.reviewSetting(\.reverse, in: tab))
     }
 
     private func filenameFind(_ tab: ReviewTab) -> some View {
@@ -360,7 +321,7 @@ struct WorkspaceStatusBar: View {
             }
             HStack(spacing: 12) {
                 if let tab = workspace.activeTab, tab.canReviewPhotos {
-                    ReviewFilterStatus(workspace: workspace, tab: tab)
+                    ReviewFilterProgress(tab: tab)
                     if !tab.canWrite {
                         Label("Browse only", systemImage: "lock")
                             .fixedSize()
@@ -472,30 +433,152 @@ struct ReviewFooterSelection: View {
     }
 }
 
-struct ReviewFilterStatus: View {
+struct ReviewToolbarFilters: View {
     let workspace: Workspace
+    let tab: ReviewTab?
+    @Environment(\.reviewToolbarSize) private var size
+
+    var body: some View {
+        HStack(spacing: 5) {
+            scopeMenu
+            ratingMenu
+            colorMenu
+            if let tab, !tab.filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button(action: workspace.findFilename) {
+                    Label(tab.filenameQuery, systemImage: "magnifyingglass")
+                        .labelStyle(.titleAndIcon)
+                        .lineLimit(1)
+                        .frame(maxWidth: 82)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Filename Filter")
+                .accessibilityValue(tab.filenameQuery)
+                .help("Filename filter (\(tab.filenameQuery))")
+            }
+            Button {
+                if let tab { workspace.clearReviewFilters(in: tab) }
+            } label: {
+                Image(systemName: "xmark.circle")
+            }
+            .buttonStyle(.borderless)
+            .disabled(tab?.filterSummary == nil)
+            .accessibilityLabel("Clear Filters")
+            .help(tab?.filterSummary.map { "Clear Filters (\($0))" } ?? "Clear Filters")
+        }
+        .controlSize(.small)
+        .font(.caption)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var scopeMenu: some View {
+        let scope = tab?.scope ?? .all
+        return Menu {
+            if let tab {
+                Picker("Show", selection: workspace.reviewSetting(\.scope, in: tab)) {
+                    ForEach(ReviewScope.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
+            }
+        } label: {
+            filterLabel(scope == .all ? "All" : scope.title,
+                        symbol: scope == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                .foregroundStyle(scope == .all ? Color.primary : Color.accentColor)
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("View Scope Filter")
+        .accessibilityValue(scope.title)
+        .help("Show \(scope.title.lowercased()) (F1–F4)")
+    }
+
+    private var ratingMenu: some View {
+        let rating = tab?.minimumRating ?? 0
+        let title = rating == 0 ? "Any rating" : "\(rating) stars and up"
+        return Menu {
+            if let tab {
+                Picker("Rating", selection: workspace.reviewSetting(\.minimumRating, in: tab)) {
+                    Text("Any rating").tag(0)
+                    ForEach(1...5, id: \.self) { Text("\($0)★ and up").tag($0) }
+                }
+                .pickerStyle(.inline)
+            }
+        } label: {
+            filterLabel(rating > 0 ? "\(rating)+" : nil, symbol: rating > 0 ? "star.fill" : "star")
+                .foregroundStyle(rating > 0 ? Color.accentColor : Color.primary)
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Rating Filter")
+        .accessibilityValue(title)
+        .help("Rating filter (\(title)). ⇧⌘F1–F5")
+    }
+
+    private var colorMenu: some View {
+        let label = tab?.label
+        let title = label?.title ?? "All labels"
+        return Menu {
+            if let tab {
+                Picker("Color Class", selection: workspace.reviewSetting(\.label, in: tab)) {
+                    Text("All labels").tag(Optional<LocalLabel>.none)
+                    ForEach(LocalLabel.allCases) { option in
+                        Label {
+                            Text(option.title)
+                        } icon: {
+                            if let color = option.swatchColor {
+                                Image(systemName: "circle.fill").foregroundStyle(Color(nsColor: color))
+                            } else {
+                                Image(systemName: "circle.slash")
+                            }
+                        }
+                        .tag(Optional(option))
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+        } label: {
+            if let color = label?.swatchColor {
+                Circle()
+                    .fill(Color(nsColor: color))
+                    .overlay { Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1) }
+                    .frame(width: size.symbolSize, height: size.symbolSize)
+            } else {
+                filterLabel(nil, symbol: label == .some(.none) ? "circle.slash" : "paintpalette")
+                    .foregroundStyle(label != nil ? Color.accentColor : Color.primary)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Color Class Filter")
+        .accessibilityValue(title)
+        .help("Color class filter (\(title)). ⌃⌘F1–F9")
+    }
+
+    private func filterLabel(_ title: String?, symbol: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol)
+                .font(.system(size: size.symbolSize))
+            if let title {
+                Text(title).fontWeight(.medium)
+            }
+        }
+    }
+}
+
+private extension Workspace {
+    func reviewSetting<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<ReviewTab, Value>, in tab: ReviewTab) -> Binding<Value> {
+        Binding(get: { tab[keyPath: keyPath] }, set: { value in
+            guard tab.id == self.activeID, tab[keyPath: keyPath] != value else { return }
+            tab[keyPath: keyPath] = value
+            self.changeFilters()
+        })
+    }
+}
+
+struct ReviewFilterProgress: View {
     let tab: ReviewTab
 
     var body: some View {
-        if tab.filterSummary != nil || tab.metadataLoading {
-            HStack(spacing: 6) {
-                if let summary = tab.filterSummary {
-                    Button {
-                        workspace.clearReviewFilters(in: tab)
-                    } label: {
-                        Label(summary, systemImage: "xmark.circle.fill").lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear Filters")
-                    .accessibilityValue(summary)
-                    .help("Clear Filters (\(summary))")
-                }
-                if tab.metadataLoading {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel("Reading ratings and labels")
-                        .help("Reading ratings and labels…")
-                }
-            }
+        if tab.metadataLoading {
+            ProgressView().controlSize(.small)
+                .accessibilityLabel("Reading ratings and labels")
+                .help("Reading ratings and labels…")
         }
     }
 }

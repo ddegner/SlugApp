@@ -1029,6 +1029,22 @@ final class Workspace {
         loadFocusedMetadata()
     }
 
+    func applyReviewFilter(_ command: ReviewFilterCommand) {
+        guard let tab = activeTab, tab.canReviewPhotos, !isQuitting, !hasReviewModal else { return }
+        switch command {
+        case .scope(let scope):
+            guard tab.scope != scope else { return }
+            tab.scope = scope
+        case .rating(let rating):
+            guard tab.minimumRating != rating else { return }
+            tab.minimumRating = rating
+        case .label(let label):
+            guard tab.label != label else { return }
+            tab.label = label
+        }
+        changeFilters()
+    }
+
     func clearReviewFilters(in tab: ReviewTab) {
         guard tab.id == activeID, tab.filterSummary != nil else { return }
         tab.scope = .all
@@ -1168,9 +1184,15 @@ final class Workspace {
     }
 
     func togglePick(surfaceMode: ReviewMode? = nil) {
-        guard let tab = activeTab, let capture = tab.focused else { return }
-        updateMark(for: capture) { $0.picked.toggle() }
-        updateAfterMark(in: tab, refresh: tab.scope == .picks, advance: .focusedFrame, surfaceMode: surfaceMode)
+        guard let capture = activeTab?.focused else { return }
+        setFocusedPicked(saved.marks[capture.id]?.picked != true, surfaceMode: surfaceMode)
+    }
+
+    private func setFocusedPicked(_ picked: Bool, surfaceMode: ReviewMode?) {
+        guard let tab = activeTab, let capture = tab.focused,
+              (saved.marks[capture.id]?.picked == true) != picked else { return }
+        updateMark(for: capture) { $0.picked = picked }
+        updateAfterMark(in: tab, refresh: tab.scope.filtersByTag, advance: .focusedFrame, surfaceMode: surfaceMode)
     }
 
     func updateAfterMark(in tab: ReviewTab, refresh: Bool, advance: MarkAdvance?, surfaceMode: ReviewMode? = nil) {
@@ -1208,8 +1230,8 @@ final class Workspace {
         tab.cancelPendingReviewPosition()
         saved.marks = marks
         saveWorkspace()
-        if tab.scope == .picks {
-            updateAfterMark(in: tab, refresh: true, advance: picked ? nil : .removedSelection, surfaceMode: surfaceMode)
+        if tab.scope.filtersByTag {
+            updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
         }
     }
 
@@ -1232,12 +1254,32 @@ final class Workspace {
 
     func handleReviewShortcut(_ event: NSEvent, verticalGridStep: Int? = nil, surfaceMode: ReviewMode) -> Bool {
         guard activeTab?.canReviewPhotos != false else { return false }
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if !modifiers.isDisjoint(with: [.command, .option, .control]) {
-            guard modifiers.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "a" else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if let filter = ReviewFilterCommand(key: key, modifiers: modifiers) {
+            applyReviewFilter(filter)
+            return true
+        }
+        if modifiers == .control, let key, let rating = Int(key), (0...5).contains(rating) {
+            rate(rating, surfaceMode: surfaceMode)
+            return true
+        }
+        if modifiers == .command, let key, let number = Int(key), let label = LocalLabel(photoMechanicClass: number) {
+            setLabel(label, surfaceMode: surfaceMode)
+            return true
+        }
+        if modifiers == .command, key == "a" {
             selectAll()
             return true
         }
+        if modifiers == .command || modifiers == [.command, .shift] {
+            let symbol = event.characters?.first
+            if symbol == "+" || symbol == "-" {
+                setPickedForSelection(symbol == "+", surfaceMode: surfaceMode)
+                return true
+            }
+        }
+        guard modifiers.isDisjoint(with: [.command, .option, .control]) else { return false }
         let allowsTagShortcut = !modifiers.contains(.shift)
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let isPreviewStep = surfaceMode != .grid && (event.keyCode == 123 || event.keyCode == 124)
@@ -1269,7 +1311,10 @@ final class Workspace {
             return true
         default: break
         }
-        let key = event.charactersIgnoringModifiers?.lowercased()
+        if surfaceMode == .grid, let symbol = event.characters?.first, symbol == "+" || symbol == "-" {
+            setFocusedPicked(symbol == "+", surfaceMode: surfaceMode)
+            return true
+        }
         if let key, let value = Int(key), (0...5).contains(value) {
             rate(value, surfaceMode: surfaceMode)
             return true

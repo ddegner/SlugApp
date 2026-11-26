@@ -165,6 +165,10 @@ Show the active folder’s full path at the left of the Contact Sheet and Previe
 
 Open the Rename setup using the visible selection and actual filenames. Resolve late companions when the photographer asks to review the plan, then validate the same sources and destination names again at execution.
 
+The Contact Sheet and Preview toolbars show their current scope, rating threshold and color class in a shared control group. Each control opens its own choices. Active values stay visible and can be cleared together. Keep filenames and photo counts available in the footer.
+
+Use Photo Mechanic’s macOS shortcuts for both review windows. F1 through F4 choose All, Selected, Tagged and Untagged. ⇧⌘F1 through ⇧⌘F5 set the rating threshold. ⌃⌘F1 through ⌃⌘F8 show the corresponding color class, and ⌃⌘F9 shows unclassified photos. ⌃0 through ⌃5 set the current frame’s rating. ⌘0 through ⌘8 set its color class, and T toggles its tag. Window switching uses ⌥⌘1 through ⌥⌘3. Keep caption and filename text entry independent of these commands. [Camera Bits macOS shortcuts](https://docs.camerabits.com/support/solutions/articles/48000317772-keyboard-shortcuts-macos)
+
 ### Contact Sheet sorting and arrangements
 
 Frame Review currently offers filename, capture time, modification time, rating, and Reverse Order. Add Color Class and preserve the folder's sort and direction through relaunch. Verify forward and reverse order against Photo Mechanic with deliberate ties, varying case, absent keys, and RAW+JPEG companions. Check that Contact Sheet, Preview, Compare navigation, and selected-frame commands all follow the same visible order. [Photo Mechanic sorting guide](https://docs.camerabits.com/support/solutions/articles/48001143290-sorting-methods-making-arrangements) · [Native Photo Mechanic control map](photo-mechanic/02-macos-interface-map.md#contact-sheet)

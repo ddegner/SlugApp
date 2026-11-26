@@ -22,7 +22,17 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable {
     case blue = "Blue"
     case pink = "Pink"
     case violet = "Violet"
+    case trash = "Trash"
+
+    private static let classOrder: [Self] = [.none, .red, .orange, .amber, .green, .blue, .pink, .violet, .trash]
+
     var id: String { rawValue }
+    var photoMechanicClass: Int { Self.classOrder.firstIndex(of: self) ?? 0 }
+
+    init?(photoMechanicClass number: Int) {
+        guard Self.classOrder.indices.contains(number) else { return nil }
+        self = Self.classOrder[number]
+    }
 
     var title: String {
         switch self {
@@ -48,6 +58,7 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable {
         case .blue: .systemBlue
         case .pink: .systemPink
         case .violet: .systemPurple
+        case .trash: .black
         }
     }
 
@@ -65,9 +76,59 @@ struct LocalMark: Codable, Equatable {
 
 enum ReviewScope: String, Codable, CaseIterable, Identifiable {
     case all = "All frames"
-    case picks = "Picks"
     case selected = "Selected"
+    case picks = "Picks"
+    case untagged = "Untagged"
+
     var id: String { rawValue }
+    var title: String { self == .picks ? "Tagged" : rawValue }
+    var filtersByTag: Bool { self == .picks || self == .untagged }
+}
+
+enum ReviewFilterCommand {
+    case scope(ReviewScope)
+    case rating(Int)
+    case label(LocalLabel?)
+
+    private static let scopes: [ReviewScope] = [.all, .selected, .picks, .untagged]
+    private static let firstFunctionKey = Int(NSF1FunctionKey)
+
+    init?(key: String?, modifiers: NSEvent.ModifierFlags) {
+        guard let key, key.unicodeScalars.count == 1, let scalar = key.unicodeScalars.first else { return nil }
+        let number = Int(scalar.value) - Self.firstFunctionKey + 1
+        switch modifiers {
+        case [] where (1...4).contains(number):
+            self = .scope(Self.scopes[number - 1])
+        case [.command, .shift] where (1...5).contains(number):
+            self = .rating(number)
+        case [.command, .control] where (1...9).contains(number):
+            guard let label = LocalLabel(photoMechanicClass: number == 9 ? 0 : number) else { return nil }
+            self = .label(label)
+        default:
+            return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .scope(let scope): scope.title
+        case .rating(0): "Any Rating"
+        case .rating(1): "1 Star and Up"
+        case .rating(let number): "\(number) Stars and Up"
+        case .label(.none): "All Color Labels"
+        case .label(.some(.none)): "No Color Label"
+        case .label(.some(let label)): label.title
+        }
+    }
+
+    var functionKey: Character? {
+        let number: Int? = switch self {
+        case .scope(let scope): Self.scopes.firstIndex(of: scope).map { $0 + 1 }
+        case .rating(let rating): (1...5).contains(rating) ? rating : nil
+        case .label(let label): label.map { $0 == .none ? 9 : $0.photoMechanicClass }
+        }
+        return number.flatMap { UnicodeScalar(Self.firstFunctionKey + $0 - 1) }.map(Character.init)
+    }
 }
 
 enum ReviewMode: String, CaseIterable, Identifiable {
@@ -1157,7 +1218,7 @@ final class ReviewTab: Identifiable {
     var usesFolderReviewMarks: Bool { minimumRating > 0 || sort == .rating || label != nil }
     var filterSummary: String? {
         var filters: [String] = []
-        if scope != .all { filters.append(scope == .picks ? "Tagged" : "Selected") }
+        if scope != .all { filters.append(scope.title) }
         if minimumRating > 0 { filters.append("\(minimumRating)★ and up") }
         if let label { filters.append(label.title) }
         let query = filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1324,7 +1385,7 @@ final class ReviewTab: Identifiable {
             }
             let filenames = query.isEmpty ? nil : searchableFilenames
             filtered = captures.enumerated().compactMap { index, capture in
-                if scope == .picks, marks[capture.id]?.picked != true { return nil }
+                if scope.filtersByTag, (marks[capture.id]?.picked == true) != (scope == .picks) { return nil }
                 if scope == .selected, !selection.contains(capture.id) { return nil }
                 if minimumRating > 0, (ratings[capture.id] ?? 0) < minimumRating { return nil }
                 if let label {
