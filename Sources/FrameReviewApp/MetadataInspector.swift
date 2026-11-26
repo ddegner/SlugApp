@@ -877,7 +877,7 @@ struct TemplateEditor: View {
                 .help("Load a Photo Mechanic XMP template")
             Button("Export XMP…", systemImage: "square.and.arrow.up", action: exportTemplateFile)
                 .help("Export a Photo Mechanic XMP template")
-                .disabled(!valid)
+                .disabled(!editing.draft.hasContent)
         }
     }
 
@@ -980,7 +980,7 @@ struct TemplateEditor: View {
     }
 
     private func exportTemplateFile() {
-        guard editing.draft.validationError == nil else { return }
+        guard editing.draft.hasContent else { return }
         let data: Data
         do {
             data = try PhotoMechanicTemplate.encode(editing.draft.interchangePatch)

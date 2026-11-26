@@ -220,15 +220,15 @@ struct IngestOptionsView: View {
     @ViewBuilder private var metadataFields: some View {
         HStack {
             TransferCaptionTemplatePicker(
-                selection: templateSelection, currentAvailable: currentTemplate.hasContent,
+                selection: templateSelection, currentAvailable: currentTemplate.hasStoredValues,
                 named: captionTemplates, allowsJobTemplate: true, label: "Metadata Template"
             )
             Button("Edit Template…", systemImage: "pencil") { editingTemplate = true }
                 .help("Edit a copy of the metadata template for this ingest")
                 .fixedSize()
         }
-        if options.metadata == .saved && options.captionTemplateID == nil && !currentTemplate.hasContent {
-            Text("Save a caption template in Frame Details first.")
+        if options.metadata == .saved && options.captionTemplateID == nil && !currentTemplate.hasStoredValues {
+            Text("Current Template has no saved fields.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         if let invalid = jobTemplateError {
@@ -415,6 +415,7 @@ struct TransferMetadataTemplateEditor: View {
     @State private var source: TemplateChoice
     @State private var replacement: TemplateChoice?
     @State private var editing: CaptionTemplateEditSession
+    @State private var templateFieldsID = UUID()
     @MetadataTemplateLayoutPreference private var fieldLayout
     @Environment(\.dismiss) private var dismiss
 
@@ -440,7 +441,7 @@ struct TransferMetadataTemplateEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             MetadataTemplateHeader(title: "Ingest Metadata Template", layout: $fieldLayout)
             MetadataTemplateForm(template: $editing.draft, layout: fieldLayout)
-                .id(source.id)
+                .id(templateFieldsID)
             if let invalid {
                 Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
             }
@@ -486,5 +487,6 @@ struct TransferMetadataTemplateEditor: View {
     private func load(_ choice: TemplateChoice) {
         source = choice
         editing = CaptionTemplateEditSession(saved: choice.template)
+        templateFieldsID = UUID()
     }
 }

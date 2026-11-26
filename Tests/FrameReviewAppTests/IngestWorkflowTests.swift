@@ -333,6 +333,52 @@ struct IngestWorkflowTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
 
+    @Test(arguments: [false, true])
+    func inactiveIngestTemplateIsNamedInReviewAndKeepsExistingMetadata(useNamedTemplate: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let photo = try fixture.write("Frame.JPG", under: card, contents: "photo")
+        let sidecar = try fixture.write("Frame.xmp", under: card, contents: Self.sourceXMP)
+        let other = try fixture.write("Other.JPG", under: card, contents: "another photo")
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        var template = CaptionTemplate(caption: "Dormant caption")
+        template.setApplied(false, for: .common(.caption))
+        #expect(template.hasStoredValues && !template.hasContent)
+        workspace.saved.template = template
+        let named = useNamedTemplate ? try workspace.saveNamedCaptionTemplate(template, named: "Desk") : nil
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        let options = IngestOptions(metadata: .saved, captionTemplateID: named?.id, completion: .closed)
+        workspace.setIngestOptions(options, in: draft)
+        workspace.saveIngestPreset("Delivery", from: draft)
+        #expect(throws: (any Error).self) { try workspace.ingestCaptionTemplate(for: options) }
+        #expect(throws: (any Error).self) { try workspace.freezeAutoIngestPreset(IngestPreset(name: "Delivery", options: options)) }
+
+        let planning = try #require(workspace.previewTransfer(draft))
+        await planning.value
+        let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest review unavailable"))
+        #expect(draft.previewCaptionTemplateName == (named?.name ?? "Current Template"))
+        #expect(!draft.previewCaptionTemplateHasChanges)
+        #expect(!FileManager.default.fileExists(atPath: preview.primary.appending(path: "Frame.xmp").path))
+
+        let committing = try #require(workspace.commitTransfer(draft))
+        await committing.value
+        await workspace.transferTask?.value
+        for file in [photo, sidecar, other] {
+            #expect(try Data(contentsOf: preview.primary.appending(path: file.lastPathComponent)) == Data(contentsOf: file))
+        }
+        #expect(!FileManager.default.fileExists(atPath: preview.primary.appending(path: "Other.xmp").path))
+        #expect(workspace.saved.template == template)
+        #expect(workspace.saved.namedCaptionTemplates.first == named)
+        #expect(workspace.saved.ingestPresets?.first?.options == options)
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
     @Test func firstVerifiedOpensScannedNestedFolderWhileLaterCaptureIsHeld() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

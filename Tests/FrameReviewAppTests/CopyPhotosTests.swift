@@ -491,6 +491,50 @@ struct CopyPhotosTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
 
+    @Test(arguments: [false, true])
+    func inactiveCopyTemplateIsNamedInReviewAndKeepsExistingMetadata(useNamedTemplate: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals = [
+            "Frame.JPG": Data("original photo".utf8),
+            "Frame.xmp": Data(Self.sidecar.utf8),
+            "Other.JPG": Data("another photo".utf8)
+        ]
+        try fixture.writeSources(originals)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        var template = CaptionTemplate(caption: "Dormant caption")
+        template.setApplied(false, for: .common(.caption))
+        #expect(template.hasStoredValues && !template.hasContent)
+        workspace.saved.template = template
+        let named = useNamedTemplate ? try workspace.saveNamedCaptionTemplate(template, named: "Desk") : nil
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        let options = CopyPhotoOptions(
+            destination: .sourceSubfolder, subfolderPattern: "Delivery", applyTemplate: true,
+            captionTemplateID: named?.id
+        )
+        workspace.setCopyPhotoOptions(options, for: draft)
+        workspace.saveCopyPhotoPreset("Delivery", from: draft)
+
+        let planning = try #require(workspace.previewTransfer(draft))
+        await planning.value
+        let preview = try #require(draft.copyPreview, Comment(rawValue: draft.error ?? "Copy review unavailable"))
+        #expect(draft.previewCaptionTemplateName == (named?.name ?? "Current Template"))
+        #expect(!draft.previewCaptionTemplateHasChanges)
+        #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
+
+        let committing = try #require(workspace.commitTransfer(draft))
+        await committing.value
+        await workspace.transferTask?.value
+        #expect(try fixture.contents(of: preview.destination) == originals)
+        #expect(workspace.saved.template == template)
+        #expect(workspace.saved.namedCaptionTemplates.first == named)
+        #expect(workspace.saved.copyPhotoPresets?.first?.options == options)
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
     @Test func legacyTemplateDecodesAndOnlyExplicitEditorialChangesAreApplied() throws {
         let old = Data(#"{"caption":"","headline":"","keywordText":"","appendKeywords":true,"creator":"","credit":"","copyright":""}"#.utf8)
         var template = try JSONDecoder().decode(CaptionTemplate.self, from: old)

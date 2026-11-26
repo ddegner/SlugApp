@@ -43,6 +43,25 @@ struct CaptionTemplateFieldStateTests {
         #expect(template.xmpPatch.caption == .set(""))
     }
 
+    @Test func emptyLegacyLeaveAsIsFieldsApplyOnFirstMeaningfulEdit() throws {
+        var template = CaptionTemplate(caption: "Kept for future use")
+        template.setAction(.leaveAsIs, for: .caption)
+        template.setAction(.leaveAsIs, for: .headline)
+        template.setAction(.leaveAsIs, for: .keywords)
+        let data = try JSONEncoder().encode(template)
+        template = try JSONDecoder().decode(CaptionTemplate.self, from: data)
+
+        template.editText("Revised but still unchecked", for: .caption)
+        template.editText(" ", for: .headline)
+        #expect(template.appliedFields.isEmpty)
+
+        template.editText("Morning edition", for: .headline)
+        template.editKeywords(["Cambridge, MA"])
+        #expect(template.xmpPatch.caption == .unchanged)
+        #expect(template.xmpPatch.headline == .set("Morning edition"))
+        #expect(template.xmpPatch.keywords == .append(["Cambridge", "MA"]))
+    }
+
     @Test func uncheckedExtendedValuesAndOperationsSurviveSaveAndReopen() throws {
         let records = IPTCValue.records([IPTCRecord(fields: [.licensorName: .text("Sample Licensing")])])
         var template = try CaptionTemplate(importing: XMPPatch(
@@ -90,6 +109,67 @@ struct CaptionTemplateFieldStateTests {
         #expect(template.xmpPatch.dateCreatedSource == .fixedDay("2024-07-05"))
     }
 
+    @Test func selectingClearKeepsExtendedDraftValuesThroughNativeCoding() throws {
+        let title = IPTCValue.text("Press day")
+        let licensors = IPTCValue.records([IPTCRecord(fields: [.licensorName: .text("Sample Licensing")])])
+        let day = IPTCValue.text("2026-11-2")
+        var template = CaptionTemplate()
+        template.editExtendedValue(title, for: .objectTitle)
+        template.chooseExtendedAction(.append, for: .licensors)
+        template.editExtendedValue(licensors, for: .licensors)
+        template.chooseExtendedAction(.fixedDay, for: .dateCreated)
+        template.editExtendedValue(day, for: .dateCreated)
+        for field in [IPTCField.objectTitle, .licensors, .dateCreated] {
+            template.chooseExtendedAction(.clear, for: field)
+            #expect(template.xmpPatch.iptc[field] == .clear)
+        }
+        #expect(template.xmpPatch.iptcAppends.isEmpty)
+        #expect(template.xmpPatch.dateCreatedSource == nil)
+        #expect(template.validationError == nil)
+        template.setApplied(false, for: .iptc(.objectTitle))
+
+        let data = try JSONEncoder().encode(template)
+        var reopened = try JSONDecoder().decode(CaptionTemplate.self, from: data)
+        reopened.chooseExtendedAction(.set, for: .objectTitle)
+        reopened.chooseExtendedAction(.append, for: .licensors)
+        reopened.chooseExtendedAction(.fixedDay, for: .dateCreated)
+        #expect(reopened.iptcValue(for: .objectTitle) == title)
+        #expect(reopened.xmpPatch.iptc[.objectTitle] == nil)
+        #expect(reopened.xmpPatch.iptcAppends[.licensors] == licensors)
+        #expect(reopened.iptcValue(for: .dateCreated) == day)
+        #expect(reopened.validationError == .invalidFixedDay)
+    }
+
+    @Test func dynamicDateModePreservesAnExplicitUncheckedState() {
+        let dateField = MetadataTemplateField.iptc(.dateCreated)
+        var template = CaptionTemplate()
+        template.setApplied(false, for: dateField)
+        template.chooseExtendedAction(.today, for: .dateCreated)
+        #expect(template.iptcAction(for: .dateCreated) == .today)
+        #expect(template.xmpPatch.dateCreatedSource == nil)
+        template.chooseExtendedAction(.captureTime, for: .dateCreated)
+        #expect(template.iptcAction(for: .dateCreated) == .captureTime)
+        #expect(template.xmpPatch.dateCreatedSource == nil)
+        template.setApplied(true, for: dateField)
+        #expect(template.xmpPatch.dateCreatedSource == .captureTime)
+        template.setApplied(false, for: dateField)
+        template.chooseExtendedAction(.clear, for: .dateCreated)
+        #expect(template.xmpPatch.iptc[.dateCreated] == .clear)
+    }
+
+    @Test func literalDateCreatedBecomesTheCalendarDayWhenRestoredAsFixedDate() {
+        var template = CaptionTemplate()
+        template.editExtendedValue(.text("2026-11-26T23:00:00-05:00"), for: .dateCreated)
+        var directConversion = template
+        directConversion.chooseExtendedAction(.fixedDay, for: .dateCreated)
+
+        template.chooseExtendedAction(.clear, for: .dateCreated)
+        template.chooseExtendedAction(.fixedDay, for: .dateCreated)
+        #expect(template.xmpPatch == directConversion.xmpPatch)
+        #expect(template.xmpPatch.dateCreatedSource == .fixedDay("2026-11-26"))
+        #expect(template.validationError == nil)
+    }
+
     @Test func noRatingAndBlankLabelDifferFromUnratedAndExplicitLabelClear() {
         var template = CaptionTemplate()
         template.editRating(nil)
@@ -107,6 +187,27 @@ struct CaptionTemplateFieldStateTests {
         #expect(template.xmpPatch.label == .unchanged)
         template.setApplied(true, for: .xmpLabel)
         #expect(template.xmpPatch.label == .clear)
+    }
+
+    @Test func choosingLabelReplacementRestoresThePriorValueAndCheckbox() throws {
+        var template = CaptionTemplate()
+        template.clearXMPLabel()
+        template.chooseXMPLabelReplacement()
+        #expect(template.xmpPatch.label == .unchanged)
+
+        template.editXMPLabel("Needs review")
+        template.clearXMPLabel()
+        template.clearXMPLabel()
+        #expect(template.xmpPatch.label == .clear)
+        template.setApplied(false, for: .xmpLabel)
+
+        let data = try JSONEncoder().encode(template)
+        var reopened = try JSONDecoder().decode(CaptionTemplate.self, from: data)
+        reopened.chooseXMPLabelReplacement()
+        #expect(reopened.xmpLabel == .set("Needs review"))
+        #expect(reopened.xmpPatch.label == .unchanged)
+        reopened.setApplied(true, for: .xmpLabel)
+        #expect(reopened.xmpPatch.label == .set("Needs review"))
     }
 
     @Test func oldExplicitEmptyOperationsKeepTheirInterchangeBehavior() throws {

@@ -118,6 +118,7 @@ final class TransferDraft: Identifiable {
     var copyCaptures: [PhotoCapture] = []
     var copyPreview: PhotoCopyPreview?
     var previewCaptionTemplateName: String?
+    var previewCaptionTemplateHasChanges = false
     var committing = false
     var ingestOptions = IngestOptions()
     var ingestSources: [IngestSourceEntry] = []
@@ -197,6 +198,7 @@ final class TransferDraft: Identifiable {
         copyPreview = nil
         ingestPreview = nil
         previewCaptionTemplateName = nil
+        previewCaptionTemplateHasChanges = false
         error = nil
     }
 

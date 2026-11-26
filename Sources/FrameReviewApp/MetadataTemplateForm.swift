@@ -164,8 +164,8 @@ private struct MetadataTemplateFieldRow: View {
                  current: clearing ? "Clear" : nil) { choice in
                 if choice == .clear {
                     template.clearXMPLabel()
-                } else if clearing {
-                    template.xmpLabel = nil
+                } else {
+                    template.chooseXMPLabelReplacement()
                 }
             }
         case .rating:
@@ -276,14 +276,14 @@ struct MetadataTemplateApplySummary: View {
                 if fields.isEmpty {
                     Text("No fields will change.").foregroundStyle(.secondary)
                 } else {
-                    let clears = Set(CaptionTemplateSummary(template.xmpPatch).clearedFields)
+                    let clears = Set(CaptionTemplateSummary(template.xmpPatch).clearedTemplateFields)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 7) {
                             ForEach(hidden + visible) { field in
                                 HStack {
                                     Text(field.title)
                                     Spacer()
-                                    if template.isExplicitClear(field) || clears.contains(field.clearSummaryTitle) {
+                                    if clears.contains(field) {
                                         Text("Clear").foregroundStyle(.secondary)
                                     }
                                     if layout.section(for: field) == nil {
@@ -375,14 +375,5 @@ private extension MetadataTemplateField {
         default: ""
         }
         return "\(title) \(aliases) \(catalogGroup.title)"
-    }
-
-    var clearSummaryTitle: String {
-        switch self {
-        case .common(let field): field.title
-        case .iptc(let field): field.title
-        case .rating: "Rating"
-        default: title
-        }
     }
 }

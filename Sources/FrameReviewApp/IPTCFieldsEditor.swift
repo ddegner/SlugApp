@@ -485,27 +485,30 @@ struct IPTCListRows: View {
 
 struct CaptionTemplateSummary {
     let reviewMarkValues: [String]
-    let clearedFields: [String]
+    let clearedTemplateFields: [MetadataTemplateField]
     let dateCreatedSource: XMPDateCreatedSource?
     let hasTemplateVariables: Bool
 
+    var clearedFields: [String] { clearedTemplateFields.map(\.title) }
+
     init(_ patch: XMPPatch) {
         var values: [String] = []
-        var clears: [String] = []
-        for (field, change) in [
-            ("Caption", patch.caption), ("Headline", patch.headline), ("Creator", patch.creator),
-            ("Credit", patch.credit), ("Copyright", patch.copyright)
-        ] where Self.clearsText(change) {
-            clears.append(field)
+        var clears: [MetadataTemplateField] = []
+        let commonFields: [(CaptionTemplateField, XMPChange<String>)] = [
+            (.caption, patch.caption), (.headline, patch.headline), (.creator, patch.creator),
+            (.credit, patch.credit), (.copyright, patch.copyright)
+        ]
+        for (field, change) in commonFields where Self.clearsText(change) {
+            clears.append(.common(field))
         }
-        if patch.keywords == .clear || patch.keywords == .replace([]) { clears.append("Keywords") }
+        if patch.keywords == .clear || patch.keywords == .replace([]) { clears.append(.common(.keywords)) }
 
         switch patch.rating {
         case .set(let rating):
             let value = rating == 0 ? "Unrated" : "\(rating) \(rating == 1 ? "star" : "stars")"
             values.append("rating to \(value)")
         case .clear:
-            clears.append("Rating")
+            clears.append(.rating)
         case .unchanged:
             break
         }
@@ -519,15 +522,15 @@ struct CaptionTemplateSummary {
                 values.append("\(name) to \(label)")
             }
         }
-        if Self.clearsText(patch.label) { clears.append("XMP Label") }
+        if Self.clearsText(patch.label) { clears.append(.xmpLabel) }
         else if case .set(let label) = patch.label { values.append("XMP Label to \(Self.shortValue(label))") }
 
         let iptc = patch.iptc
         for field in IPTCField.allCases {
-            if let change = iptc[field], Self.clearsIPTC(change) { clears.append(field.title) }
+            if let change = iptc[field], Self.clearsIPTC(change) { clears.append(.iptc(field)) }
         }
         reviewMarkValues = values
-        clearedFields = clears
+        clearedTemplateFields = clears
         dateCreatedSource = patch.dateCreatedSource
         hasTemplateVariables = patch.hasTemplateVariables
     }
@@ -550,9 +553,10 @@ struct CaptionTemplateSummary {
         if hasTemplateVariables {
             details.append("Expand Photo Mechanic variables separately for each frame.")
         }
-        if !clearedFields.isEmpty {
-            let shown = clearedFields.prefix(5)
-            let remaining = clearedFields.count - shown.count
+        let clears = clearedFields
+        if !clears.isEmpty {
+            let shown = clears.prefix(5)
+            let remaining = clears.count - shown.count
             var names = shown.joined(separator: ", ")
             if remaining > 0 { names += " and \(remaining) more" }
             details.append("Clear " + names + ".")

@@ -23,6 +23,8 @@ Neon's second pass reviewed the separate transfer windows and preflight changes.
 
 Orchestrator with Gemini 4 Neon Extra High completed a read-only review of `d4aed26` in **Frame Review Alpha Code Review** (conversation `b44e4e2d-7580-4c58-8c21-57c7b1e309ce`). The reviewer recommended independent apply state, one form backed by the typed field catalog, and separate save and apply actions. It called out legacy empty replacements, zero-star ratings, unchecked invalid fixed dates, controlled vocabulary and record limits, and checking the effective patch when showing counts. The template implementation covers these paths. Freezing sidecar versions for reviewed before-and-after values and retrying only verified unwritten targets are part of the next [Batch change review](implementation-plan.md#batch-change-review).
 
+Neon then completed a second review of the production diff for the first template checkpoint. It found ambiguous clear labels for location and creator contact fields, a saved template with no checked fields disappearing from transfer review, legacy blank fields that could stay unchecked on first edit, and draft values discarded when changing some operations. The follow-up uses typed field identities, shows the selected template's no-change result, and keeps dormant values while the photographer switches actions. Reloading an Ingest draft resets the form's local row editors.
+
 ## Neon Orchestrator
 
 Orchestrator Gemini 4 Neon Extra High completed **Frame Review Complexity Review** in the local PhotoMechanicSwiftUI project. It reviewed the preview, grid, media cache, and metadata paths. Its two recommendations focused on the interface.

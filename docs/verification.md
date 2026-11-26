@@ -8,6 +8,8 @@ Ingest and Batch Template use the same native field chooser and form. The signed
 
 A disposable Ingest copied one JPEG, one Canon CR3, and their sidecars. ExifTool verified the new caption and creator, separate Cambridge and MA keywords, the explicit headline clear, and the original titles. A later Batch Template operation updated the caption and hidden Headline on both selected files. Reopening the Current Template showed its separately saved caption and dormant title. Source images, source sidecars, and copied image bytes matched their before hashes. [Signed metadata candidate](<../Build/Release/FrameReview Metadata Template Candidate.app>)
 
+Follow-up regressions distinguish a Location City clear from an active Creator City value and retain typed IPTC and XMP label values through a Clear and template reopen. Manual Ingest and Copy Photos reviews identify a selected template with all fields unchecked. Tests cover both the Current Template and named presets, verify byte-for-byte output for existing sidecars, and confirm that a missing sidecar stays absent.
+
 ## Post-alpha transfer checkpoint
 
 The signed QA build opened independent Ingest and Copy Photos windows with workflow-owned folder pickers. Ingest restored its pinned destination after relaunch, read two images from a disposable card folder, and opened the verified job folder with the requested names and sequence. Copy Photos planned the `Edit` subfolder and opened the verified result. Both sets of output bytes matched their sources. Reviewing a copy into the populated folder showed both collisions and blocked copying. Choosing unique names produced a new review, and canceling left the destination with exactly its original two files.

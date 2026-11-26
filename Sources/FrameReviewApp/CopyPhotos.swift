@@ -81,21 +81,20 @@ extension Workspace {
         let options = draft.copyOptions
         let captures = draft.copyCaptures
         let date = Date()
-        let patch: XMPPatch?
+        let metadata: (name: String?, patch: XMPPatch?)
         do {
             if options.applyTemplate {
                 let template = try saved.resolveCaptionTemplate(id: options.captionTemplateID)
                 if let invalid = template.validationError { throw invalid }
-                let candidate = template.xmpPatch
-                patch = candidate == XMPPatch() ? nil : candidate
+                let patch = template.xmpPatch
+                metadata = (saved.captionTemplateName(id: options.captionTemplateID), patch == XMPPatch() ? nil : patch)
             } else {
-                patch = nil
+                metadata = (nil, nil)
             }
         } catch {
             draft.error = error.localizedDescription
             return nil
         }
-        let templateName = patch.map { _ in saved.captionTemplateName(id: options.captionTemplateID) }
         let policy: PhotoCopyCollisionPolicy = switch collisionOverride ?? options.collision {
         case .review: .review
         case .skip: .skip
@@ -105,7 +104,7 @@ extension Workspace {
             defer { withExtendedLifetime([source, root]) {} }
             let subfolder = try options.destinationSubfolder(on: date)
             let worker = Task.detached(priority: .utility) {
-                try Self.copyPhotoGroups(captures, options: options, patch: patch, date: date)
+                try Self.copyPhotoGroups(captures, options: options, patch: metadata.patch, date: date)
             }
             let groups = try await withTaskCancellationHandler {
                 try await worker.value
@@ -119,7 +118,8 @@ extension Workspace {
             guard draft.isCurrentPreview(request), self.dialog === draft, draft.copyOptions == options,
                   draft.copyDestinationRoot === root else { return }
             draft.copyPreview = preview
-            draft.previewCaptionTemplateName = templateName
+            draft.previewCaptionTemplateName = metadata.name
+            draft.previewCaptionTemplateHasChanges = metadata.patch != nil
         }
     }
 

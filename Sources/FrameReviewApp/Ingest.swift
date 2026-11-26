@@ -245,7 +245,7 @@ extension Workspace {
         let options = draft.ingestOptions
         let metadata: (name: String?, patch: XMPPatch?)
         do {
-            metadata = try ingestCaptionTemplate(for: options)
+            metadata = try ingestCaptionTemplate(for: options, allowsInactiveSavedTemplate: true)
         } catch {
             draft.error = error.localizedDescription
             return nil
@@ -261,10 +261,13 @@ extension Workspace {
                   draft.primary === primary, draft.backup === backup else { return }
             draft.ingestPreview = preview
             draft.previewCaptionTemplateName = metadata.name
+            draft.previewCaptionTemplateHasChanges = metadata.patch != nil
         }
     }
 
-    func ingestCaptionTemplate(for options: IngestOptions) throws -> (name: String?, patch: XMPPatch?) {
+    func ingestCaptionTemplate(
+        for options: IngestOptions, allowsInactiveSavedTemplate: Bool = false
+    ) throws -> (name: String?, patch: XMPPatch?) {
         let template: CaptionTemplate
         let name: String
         switch options.metadata {
@@ -279,7 +282,10 @@ extension Workspace {
         }
         if let invalid = template.validationError { throw invalid }
         let patch = template.xmpPatch
-        guard patch != XMPPatch() else { throw IngestInputError.emptyTemplate }
+        if patch == XMPPatch() {
+            guard allowsInactiveSavedTemplate, options.metadata == .saved else { throw IngestInputError.emptyTemplate }
+            return (name, nil)
+        }
         return (name, patch)
     }
 

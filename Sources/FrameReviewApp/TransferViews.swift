@@ -124,10 +124,11 @@ struct TransferSheet: View {
     }
 
     private var commitTitle: String {
+        let keepsMetadata = draft.previewCaptionTemplateName != nil && !draft.previewCaptionTemplateHasChanges
         switch draft.purpose {
-        case .ingest: "Start Ingest"
-        case .rename: "Rename Files"
-        case .copyPhotos: "Copy Photos"
+        case .ingest: return keepsMetadata ? "Keep Metadata and Ingest" : "Start Ingest"
+        case .rename: return "Rename Files"
+        case .copyPhotos: return keepsMetadata ? "Keep Metadata and Copy" : "Copy Photos"
         }
     }
 
@@ -172,7 +173,7 @@ struct TransferSheet: View {
                     captureCount: draft.copyCaptures.count, provisionalExample: copyExample,
                     chosenPath: draft.primary?.url.path,
                     needsDestinationReconnect: draft.copyNeedsDestinationReconnect,
-                    templateAvailable: workspace.saved.template.hasContent,
+                    templateAvailable: workspace.saved.template.hasStoredValues,
                     captionTemplates: workspace.saved.namedCaptionTemplates,
                     presets: workspace.saved.copyPhotoPresets ?? [],
                     chooseFolder: { workspace.chooseCopyPhotoFolder(draft) },
@@ -251,10 +252,7 @@ struct TransferSheet: View {
                 .font(.headline)
             ingestDestination("Primary", url: preview.primary, counts: sizes[.primary])
             if let backup = preview.backup { ingestDestination("Backup", url: backup, counts: sizes[.backup]) }
-            if let name = draft.previewCaptionTemplateName {
-                Text("Use “\(name)” for the ingested XMP.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            captionTemplateSummary
             if preview.skippedCaptureCount > 0 {
                 Text("\(preview.skippedCaptureCount) previously verified \(preview.skippedCaptureCount == 1 ? "capture" : "captures") skipped")
                     .foregroundStyle(.secondary)
@@ -310,10 +308,7 @@ struct TransferSheet: View {
                 Text(names.joined(separator: ", ") + (skipped > names.count ? ", …" : ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let name = draft.previewCaptionTemplateName {
-                Text("Use “\(name)” for the copied XMP.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            captionTemplateSummary
             if !preview.items.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -332,6 +327,18 @@ struct TransferSheet: View {
                 }
                 .frame(height: min(300, CGFloat(preview.items.count * 44)))
                 .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    @ViewBuilder private var captionTemplateSummary: some View {
+        if let name = draft.previewCaptionTemplateName {
+            if draft.previewCaptionTemplateHasChanges {
+                Text("Apply “\(name)” to the output metadata.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Label("All fields in “\(name)” are unchecked. Keep existing metadata.", systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }

@@ -469,6 +469,18 @@ struct CaptionTemplateInterchangeTests {
         #expect(noOp.confirmationDetails.isEmpty)
     }
 
+    @Test func applySummaryDistinguishesLocationAndCreatorContactFields() {
+        let summary = CaptionTemplateSummary(XMPPatch(iptc: [
+            .city: .clear,
+            .contactCity: .set(.text("Boston")),
+            .country: .set(.text("United States")),
+            .contactCountry: .clear
+        ]))
+
+        #expect(summary.clearedTemplateFields == [.iptc(.city), .iptc(.contactCountry)])
+        #expect(summary.clearedFields == ["City", "Creator Country"])
+    }
+
     @Test func provisionalStructuredEntryKeepsTemplateInactiveUntilAnOptionalMemberHasContent() throws {
         let field = IPTCField.locationsShown
         var template = CaptionTemplate()

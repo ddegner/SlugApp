@@ -319,6 +319,11 @@ struct CaptionTemplate: Codable, Equatable {
         var requiresValue = false
     }
 
+    private struct IPTCValueBeforeClear: Codable, Equatable {
+        let value: IPTCValue
+        let wasFixedDay: Bool
+    }
+
     var caption: String
     var headline: String
     var keywordText: String {
@@ -334,6 +339,8 @@ struct CaptionTemplate: Codable, Equatable {
     private var storedActions: [CaptionTemplateField: CaptionTemplateAction]?
     private var storedIPTC: [IPTCField: XMPChange<IPTCValue>]?
     private var storedIPTCAppends: [IPTCField: IPTCValue]?
+    private var storedIPTCValuesBeforeClear: [IPTCField: IPTCValueBeforeClear]?
+    private var storedXMPLabelBeforeClear: String?
     private var dateCreatedSource: XMPDateCreatedSource?
     private var templateVariableStyle: XMPTemplateVariableStyle?
     private var storedFieldApplication: [MetadataTemplateField: FieldApplication]?
@@ -452,13 +459,32 @@ struct CaptionTemplate: Codable, Equatable {
     mutating func chooseExtendedAction(_ action: IPTCTemplateAction, for field: IPTCField) {
         guard IPTCTemplateAction.choices(for: field).contains(action) else { return }
         let id = MetadataTemplateField.iptc(field)
-        if action == .leaveAsIs {
+        guard action != .leaveAsIs else {
             setApplied(false, for: id)
             return
         }
         markAuthored(id)
+        if action == .clear, let value = iptcValue(for: field) {
+            var drafts = storedIPTCValuesBeforeClear ?? [:]
+            drafts[field] = IPTCValueBeforeClear(
+                value: value, wasFixedDay: iptcAction(for: field) == .fixedDay
+            )
+            storedIPTCValuesBeforeClear = drafts
+        }
         setIPTCAction(action, for: field)
-        if action == .clear { setApplied(true, for: id) }
+        switch action {
+        case .clear:
+            setApplied(true, for: id)
+        case .set, .append, .fixedDay:
+            if let draft = storedIPTCValuesBeforeClear?.removeValue(forKey: field) {
+                if storedIPTCValuesBeforeClear?.isEmpty == true { storedIPTCValuesBeforeClear = nil }
+                let value = action == .fixedDay && !draft.wasFixedDay
+                    ? .text(Self.calendarDay(from: draft.value)) : draft.value
+                editIPTC(field, value: value)
+            }
+        case .leaveAsIs, .today, .captureTime:
+            break
+        }
     }
 
     mutating func editText(_ value: String, for field: CaptionTemplateField) {
@@ -491,13 +517,22 @@ struct CaptionTemplate: Codable, Equatable {
 
     mutating func editXMPLabel(_ value: String) {
         markAuthored(.xmpLabel)
+        storedXMPLabelBeforeClear = nil
         xmpLabel = .set(value)
     }
 
     mutating func clearXMPLabel() {
         markAuthored(.xmpLabel)
+        if case .set(let value) = xmpLabel { storedXMPLabelBeforeClear = value }
         xmpLabel = .clear
         setApplied(true, for: .xmpLabel)
+    }
+
+    mutating func chooseXMPLabelReplacement() {
+        guard xmpLabel == .clear else { return }
+        markAuthored(.xmpLabel)
+        xmpLabel = storedXMPLabelBeforeClear.map(XMPChange.set)
+        storedXMPLabelBeforeClear = nil
     }
 
     func isExplicitClear(_ field: MetadataTemplateField) -> Bool {
@@ -512,7 +547,7 @@ struct CaptionTemplate: Codable, Equatable {
     private mutating func markAuthored(_ field: MetadataTemplateField) {
         var state = storedFieldApplication?[field] ?? FieldApplication()
         if storedFieldApplication?[field] == nil, case .common(let common) = field,
-           storedActions?[common] == .leaveAsIs {
+           storedActions?[common] == .leaveAsIs, hasApplicableContent(field) {
             state.isExcluded = true
         }
         state.requiresValue = true
@@ -607,9 +642,9 @@ struct CaptionTemplate: Codable, Equatable {
             iptc[field] = .set(value ?? field.kind.emptyValue)
         case .fixedDay:
             guard field == .dateCreated, iptcAction(for: field) != .fixedDay else { return }
-            let day = if case .text(let value) = iptcValue(for: field) { String(value.prefix(10)) } else { "" }
+            let day = Self.calendarDay(from: iptcValue(for: field))
             iptc[field] = nil
-            dateCreatedSource = .fixedDay(XMPDateCreatedSource.isValidFixedDay(day) ? day : "")
+            dateCreatedSource = .fixedDay(day)
         case .today, .captureTime:
             guard field == .dateCreated else { return }
             iptc[field] = nil
@@ -620,6 +655,12 @@ struct CaptionTemplate: Codable, Equatable {
             iptc[field] = nil
             iptcAppends[field] = value
         }
+    }
+
+    private static func calendarDay(from value: IPTCValue?) -> String {
+        guard case .text(let text) = value else { return "" }
+        let day = String(text.prefix(10))
+        return XMPDateCreatedSource.isValidFixedDay(day) ? day : ""
     }
 
     mutating func editIPTC(_ field: IPTCField, value: IPTCValue) {
