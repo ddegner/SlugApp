@@ -16,7 +16,7 @@ struct JobStatusTests {
 
         let statuses = workspace.displayedJobStatuses
         #expect(statuses.map(\.id) == [exportID, embeddingID])
-        #expect(statuses.allSatisfy(\.canStop))
+        #expect(statuses.map(\.canStop) == [true, true])
         workspace.stopJob(try #require(statuses.last))
         #expect(workspace.metadataEmbeddingProgress?.stopRequested == true)
         #expect(workspace.exports.activity == .preparing(exportID, completed: 2, total: 8))
