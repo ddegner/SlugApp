@@ -33,8 +33,12 @@ struct ExportWorkflowTests {
         #expect(registered.outcomes.isEmpty)
         #expect(registered.pending == 3)
 
-        try await fixture.store.requestStop(registered.id)
-        try await fixture.store.requestStop(registered.id)
+        #expect(registered.cooperativeStopRequested == nil)
+        let firstStop = try await fixture.store.requestStop(registered.id)
+        let repeatedStop = try await fixture.store.requestStop(registered.id)
+        #expect(firstStop.cooperativeStopRequested == true)
+        #expect(repeatedStop.revision == firstStop.revision)
+        #expect(JobStatus.exportOutcome(firstStop).phase == .awaitingResult)
         let marker = fixture.workingDirectory.appending(path: "stop")
         #expect(try Data(contentsOf: marker).isEmpty)
         let checked = try await fixture.store.reconcile(registered.id, runnerReturned: true, runnerIssue: "Exporter stopped.")
@@ -50,6 +54,7 @@ struct ExportWorkflowTests {
         #expect(recent.map(\.id) == [registered.id])
         #expect(persisted.manifest == fixture.manifest)
         #expect(persisted.runnerReturned)
+        #expect(persisted.cooperativeStopRequested == true)
         #expect(persisted.pending == 3)
         #expect(persisted.message == checked.message)
     }
@@ -150,6 +155,7 @@ struct ExportWorkflowTests {
 
         let returned = try await fixture.store.reconcile(jobID, runnerReturned: true, runnerIssue: "First attempt stopped.")
         #expect(returned.canRetry)
+        #expect(JobStatus.exportOutcome(returned).phase == .needsAttention)
         let reopened = ExportJobStore(root: fixture.root)
         let recent = try #require(try await reopened.recent().first)
         #expect(recent.canRetry)
@@ -158,6 +164,7 @@ struct ExportWorkflowTests {
         let retry = try await reopened.beginRetry(jobID, plugin: registration.plugin)
         #expect(!retry.runnerReturned)
         #expect(!retry.canRetry)
+        #expect(retry.cooperativeStopRequested == nil)
         #expect(retry.outcomes.first == accepted)
         #expect(retry.runnerIssue == nil)
         #expect(retry.message == nil)
@@ -176,6 +183,7 @@ struct ExportWorkflowTests {
         try fixture.writeResult(fixture.result([accepted] + updated))
         let completed = try await fixture.store.reconcile(jobID, runnerReturned: true)
         #expect(completed.outcomes == [accepted] + updated)
+        #expect(JobStatus.exportOutcome(completed).phase == .done)
         #expect(!completed.canRetry)
         #expect(!FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
     }
@@ -316,7 +324,9 @@ struct ExportWorkflowTests {
         try fixture.writeResult(fixture.result([accepted]))
         let checked = try await fixture.store.reconcile(jobID, runnerReturned: true)
         #expect(checked.canRetry)
-        try await fixture.store.requestStop(jobID)
+        let lateStop = try await fixture.store.requestStop(jobID)
+        #expect(lateStop.cooperativeStopRequested == nil)
+        #expect(JobStatus.exportOutcome(lateStop).phase == .awaitingResult)
         switch change {
         case "missing":
             try FileManager.default.removeItem(at: fixture.resultFile)
@@ -666,6 +676,11 @@ struct ExportWorkflowTests {
                                       captures: [.init(id: capture.id, status: .accepted, outputIdentifier: "First.JPG")])
         let receiptFile = relaunched.exports.store.jobDirectory(record.id).appending(path: "result.json")
         try JSONEncoder().encode(receipt).write(to: receiptFile, options: .atomic)
+        workspace.showExportResults()
+        try await waitForExportReceipt(after: record.revision, jobID: record.id, in: workspace)
+        #expect(workspace.displayedJobStatus?.id == record.id)
+        #expect(workspace.displayedJobStatus?.phase == .done)
+
         relaunched.checkExportResult(record.id)
         let deadline = ContinuousClock.now + .seconds(5)
         while relaunched.exports.records.first?.accepted != 1 && ContinuousClock.now < deadline {
@@ -673,9 +688,97 @@ struct ExportWorkflowTests {
         }
         #expect(relaunched.exports.records.map(\.id) == [record.id])
         #expect(relaunched.exports.records.first?.accepted == 1)
+        #expect(relaunched.displayedJobStatus?.phase == .done)
         await relaunched.jobLog.flush()
         let after = await relaunched.jobLog.snapshot(matching: .init(jobID: record.id))
         #expect(after.entries.contains { $0.step == "Check Result" && $0.message.hasPrefix("1 exported") })
+    }
+
+    @Test func aCooperativelyStoppedReceiptStaysStoppedAfterChecksAndRelaunch() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.select(tab.captures[1].id, modifiers: .command, surfaceMode: .grid)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false)]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "/chosen/output"
+        let finish = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { finish.continuation.finish() }
+
+        workspace.startExport(draft, runPlugin: { _, manifestURL, resultURL, verifyStage in
+            try verifyStage()
+            var iterator = finish.stream.makeAsyncIterator()
+            guard await iterator.next() != nil else { return }
+            let marker = manifestURL.deletingLastPathComponent().appending(path: "stop")
+            #expect(try Data(contentsOf: marker).isEmpty)
+            let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            try #require(manifest.captures.count == 2)
+            let result = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier,
+                                         captures: [.init(id: manifest.captures[0].id, status: .accepted, outputIdentifier: "one.JPG")])
+            try JSONEncoder().encode(result).write(to: resultURL, options: .atomic)
+        })
+        let deadline = ContinuousClock.now + .seconds(5)
+        while workspace.exports.selectedRecordID == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let id = try #require(workspace.exports.selectedRecordID)
+        await workspace.exports.stop(jobID: id)
+        finish.continuation.yield(())
+        try await waitForExport(workspace)
+
+        let initial = try #require(workspace.exports.selectedRecord)
+        #expect(initial.accepted == 1 && initial.pending == 1 && initial.failed == 0)
+        #expect(initial.cooperativeStopRequested == true)
+        #expect(workspace.displayedJobStatus?.phase == .stopped)
+        var revision = initial.revision
+        for _ in 0..<2 {
+            workspace.checkExportResult(id)
+            try await waitForExportReceipt(after: revision, jobID: id, in: workspace)
+            #expect(workspace.displayedJobStatus?.phase == .stopped)
+            revision = try #require(workspace.exports.selectedRecord?.revision)
+        }
+        await workspace.jobLog.flush()
+        let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
+        let relaunched = Workspace(supportDirectory: support)
+        relaunched.checkExportResult(id)
+        try await waitForExportReceipt(after: revision, jobID: id, in: relaunched)
+        #expect(relaunched.displayedJobStatus?.phase == .stopped)
+        await relaunched.jobLog.flush()
+        let log = await relaunched.jobLog.snapshot(matching: .init(jobID: id))
+        #expect(log.entries.count { $0.step == "Stop requested" } == 1)
+        #expect(log.entries.count { $0.step == "Check Result" } == 3)
+        #expect(!log.entries.contains { $0.step == "Awaiting export result" })
+    }
+
+    @Test func cancellingBeforeRegistrationDoesNotCreateAnExportLogJob() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.beginExport()
+        let workflow = workspace.exports
+        let draft = try #require(workflow.draft)
+        workflow.windowVisible = true
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false)]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "/chosen/output"
+        workflow.start(draft, runPlugin: { _, _, _, _ in Issue.record("An unregistered job launched.") },
+                       admitRegistration: { throw CancellationError() }, onSettled: {})
+        let status = try #require(workspace.displayedJobStatus)
+        #expect(status.phase == .preparing)
+        workspace.stopJob(status)
+        workspace.stopJob(status)
+        try await waitForExport(workspace)
+        #expect(draft.error == "Export preparation stopped.")
+        #expect(try await workflow.store.recent().isEmpty)
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: status.id))
+        #expect(log.entries.isEmpty)
     }
 
     @Test func aFailedResultCheckDoesNotAppearOnTheNextExport() async throws {
@@ -750,6 +853,7 @@ struct ExportWorkflowTests {
         await stop.value
 
         #expect(sawStop)
+        #expect(try await workflow.store.record(previousID).cooperativeStopRequested == nil)
         #expect(workflow.activity == .sending(successorID, stopRequested: false))
         #expect(workspace.displayedJobStatus?.id == successorID)
         #expect(workspace.displayedJobStatus?.message == nil)
@@ -804,6 +908,15 @@ struct ExportWorkflowTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(!workspace.exports.isWorking)
+    }
+
+    private func waitForExportReceipt(after revision: Int, jobID: UUID, in workspace: Workspace) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (workspace.exports.records.first { $0.id == jobID }?.revision ?? -1) <= revision,
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require((workspace.exports.records.first { $0.id == jobID }?.revision ?? -1) > revision)
     }
 
     private struct Fixture {

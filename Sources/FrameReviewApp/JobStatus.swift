@@ -91,17 +91,18 @@ struct JobStatus: Equatable, Identifiable {
         )
     }
 
-    static func exportOutcome(_ record: ExportJobRecord, stopRequested: Bool) -> Self {
+    static func exportOutcome(_ record: ExportJobRecord) -> Self {
         let phase: Phase
         if record.accepted == record.manifest.captures.count, record.runnerReturned, record.message == nil {
             phase = .done
         } else if record.refusedBeforeLaunch == true {
             phase = .needsAttention
-        } else if record.stoppedBeforeLaunch || record.interruptedOnQuit == true
-                    || (stopRequested && record.runnerReturned && record.failed == 0) {
+        } else if record.stoppedBeforeLaunch || record.interruptedOnQuit == true {
             phase = .stopped
         } else if record.failed > 0 || record.message != nil {
             phase = .needsAttention
+        } else if record.cooperativeStopRequested == true, record.runnerReturned {
+            phase = .stopped
         } else {
             phase = .awaitingResult
         }
@@ -178,8 +179,6 @@ extension Workspace {
         guard let current = activeJobStatuses.first(where: { $0.id == status.id }), current.canStop else { return }
         switch current.workflow {
         case .export:
-            recordJobLog(jobID: status.id, workflow: .export, step: "Stop requested",
-                         message: "Requested a cooperative stop.")
             Task { await exports.stop(jobID: current.id) }
         case .embedMetadata:
             stopMetadataEmbedding(jobID: status.id)

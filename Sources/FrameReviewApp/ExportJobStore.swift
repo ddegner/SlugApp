@@ -14,6 +14,7 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
     var stoppedBeforeLaunch = false
     var refusedBeforeLaunch: Bool? = nil
     var interruptedOnQuit: Bool? = nil
+    var cooperativeStopRequested: Bool? = nil
     var runnerIssue: String?
     var runnerIssueFromRetry: Bool? = nil
     var message: String?
@@ -159,7 +160,9 @@ actor ExportJobStore {
                 record.merge(receipt.result)
                 guard record.accepted < record.manifest.captures.count else { throw RetryError.alreadyComplete }
 
+                let wasStopped = record.cooperativeStopRequested
                 record.runnerReturned = false
+                record.cooperativeStopRequested = nil
                 record.retryReceiptDigest = receipt.digest
                 record.runnerIssue = nil
                 record.runnerIssueFromRetry = nil
@@ -170,6 +173,7 @@ actor ExportJobStore {
                     try Self.removeStop(in: directory)
                 } catch {
                     // This attempt could not have launched, so leave its staging available.
+                    record.cooperativeStopRequested = wasStopped
                     try restoreRetry(&record, message: error.localizedDescription, in: lock)
                     throw error
                 }
@@ -253,11 +257,20 @@ actor ExportJobStore {
                     }
                 }
                 let marker = openat(directory, "stop", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-                if marker >= 0 { close(marker); return }
-                guard errno == EEXIST else { throw Self.posixError() }
-                var state = stat()
-                guard fstatat(directory, "stop", &state, AT_SYMLINK_NOFOLLOW) == 0,
-                      state.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.ESTALE) }
+                if marker >= 0 {
+                    close(marker)
+                } else {
+                    guard errno == EEXIST else { throw Self.posixError() }
+                    var state = stat()
+                    guard fstatat(directory, "stop", &state, AT_SYMLINK_NOFOLLOW) == 0,
+                          state.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.ESTALE) }
+                }
+                if !interruptingForQuit, !record.runnerReturned, record.cooperativeStopRequested != true {
+                    try Self.synchronize(directory)
+                    record.cooperativeStopRequested = true
+                    record.revision += 1
+                    try save(record, in: lock)
+                }
             }
             return record
         }

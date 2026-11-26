@@ -216,7 +216,7 @@ final class ExportWorkflow {
         }
     }
 
-    func showResults() {
+    func showResults(onReconciled: @escaping @MainActor (ExportJobRecord) -> Void) {
         showsResults = true
         listIssue = Issue()
         let requestID = listIssue.requestID
@@ -232,7 +232,7 @@ final class ExportWorkflow {
             guard listIssue.requestID == requestID, showsResults else { return }
             if selectedRecordID == nil { selectedRecordID = records.first?.id }
             if !isWorking, let record = selectedRecord, record.accepted < record.manifest.captures.count {
-                checkResult(record.id)
+                checkResult(record.id, onSuccess: onReconciled)
             }
         }
     }
@@ -260,7 +260,7 @@ final class ExportWorkflow {
         _ draft: ExportDraft, runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
         admitRegistration: @escaping @MainActor () throws -> (@MainActor () -> Void) = { {} },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
-        onOutcome: @escaping @MainActor (ExportJobRecord, Bool) -> Void = { _, _ in },
+        onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onSettled: @escaping @MainActor () -> Void
     ) {
         guard !isWorking, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
@@ -357,7 +357,7 @@ final class ExportWorkflow {
         }
     }
 
-    func retrySelected(onOutcome: @escaping @MainActor (ExportJobRecord, Bool) -> Void = { _, _ in },
+    func retrySelected(onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
                        onSettled: @escaping @MainActor () -> Void) {
         guard !isWorking, let record = selectedRecord, record.canRetry, let retry = record.retry else { return }
         let id = record.id
@@ -405,12 +405,9 @@ final class ExportWorkflow {
         }
     }
 
-    private func publishOutcome(id: UUID, handler: (ExportJobRecord, Bool) -> Void) {
+    private func publishOutcome(id: UUID, handler: (ExportJobRecord) -> Void) {
         guard let record = records.first(where: { $0.id == id }) else { return }
-        let stopRequested: Bool
-        if case let .sending(activeID, requested) = activity, activeID == id { stopRequested = requested }
-        else { stopRequested = false }
-        handler(record, stopRequested)
+        handler(record)
     }
 
     private func launch(
@@ -475,7 +472,12 @@ final class ExportWorkflow {
         activity = .sending(id, stopRequested: true)
         do {
             let record = try await store.requestStop(id, interruptingForQuit: forQuit)
-            if forQuit { upsert(record) }
+            upsert(record)
+            if forQuit ? record.interruptedOnQuit == true : record.cooperativeStopRequested == true {
+                let message = forQuit ? "Requested a stop while quitting." : "Requested a cooperative stop."
+                jobLog.record(.init(jobID: id, workflow: .export, step: "Stop requested",
+                                    message: message, affectedPath: record.manifest.destination))
+            }
         } catch {
             let message = logFailure(error, step: forQuit ? "Stop Export for Quit" : "Stop Export", jobID: id)
             guard jobIssues[id]?.requestID == issueID else { return }
@@ -529,7 +531,7 @@ extension Workspace {
     }
 
     func showExportResults() {
-        exports.showResults()
+        exports.showResults { [weak self] record in self?.updateCheckedExport(record) }
         presentExportWindow?()
     }
 
@@ -558,8 +560,8 @@ extension Workspace {
             } else {
                 dismissExportWindow?()
             }
-        }, onOutcome: { [weak self] record, stopRequested in
-            self?.finishExportJob(record, stopRequested: stopRequested)
+        }, onOutcome: { [weak self] record in
+            self?.finishExportJob(record)
         }, onSettled: { [weak self] in
             self?.startQueuedAutoIngest()
         })
@@ -568,19 +570,22 @@ extension Workspace {
     func checkExportResult(_ id: UUID? = nil) {
         guard let id = id ?? exports.selectedRecordID, !exports.isWorking else { return }
         exports.checkResult(id) { [weak self] record in
-            guard let self else { return }
-            let status = JobStatus.exportOutcome(record, stopRequested: false)
-            recordJobLog(jobID: id, workflow: .export,
-                         severity: status.phase == .needsAttention ? .error : .info,
-                         step: "Check Result", message: status.message ?? status.headline,
-                         affectedPath: record.manifest.destination)
-            if let retained = jobOutcomes.first(where: { $0.id == id }), retained != status {
-                showJobOutcome(status)
-            }
+            self?.updateCheckedExport(record)
         }
     }
 
-    private func finishExportJob(_ record: ExportJobRecord, stopRequested: Bool) {
+    private func updateCheckedExport(_ record: ExportJobRecord) {
+        let status = JobStatus.exportOutcome(record)
+        recordJobLog(jobID: record.id, workflow: .export,
+                     severity: status.phase == .needsAttention ? .error : .info,
+                     step: "Check Result", message: status.message ?? status.headline,
+                     affectedPath: record.manifest.destination)
+        if jobOutcomes.first(where: { $0.id == record.id }) != status {
+            showJobOutcome(status)
+        }
+    }
+
+    private func finishExportJob(_ record: ExportJobRecord) {
         let failures = Dictionary(uniqueKeysWithValues: record.outcomes.filter { $0.status == .failed }.map { ($0.id, $0) })
         for capture in record.manifest.captures {
             guard let failed = failures[capture.id] else { continue }
@@ -589,7 +594,7 @@ extension Workspace {
                          message: failed.message ?? "The exporter reported a failure for \(name ?? "a photo").",
                          affectedPath: record.manifest.destination)
         }
-        showJobOutcome(.exportOutcome(record, stopRequested: stopRequested))
+        showJobOutcome(.exportOutcome(record))
     }
 
     var canRetryExport: Bool {
@@ -598,8 +603,8 @@ extension Workspace {
 
     func retryExport() {
         guard canRetryExport else { return }
-        exports.retrySelected(onOutcome: { [weak self] record, stopRequested in
-            self?.finishExportJob(record, stopRequested: stopRequested)
+        exports.retrySelected(onOutcome: { [weak self] record in
+            self?.finishExportJob(record)
         }) { [weak self] in self?.startQueuedAutoIngest() }
     }
 }

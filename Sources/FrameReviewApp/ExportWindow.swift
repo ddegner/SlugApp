@@ -214,6 +214,8 @@ struct ExportWindowView: View {
                         if record.interruptedOnQuit == true {
                             Text("Export interrupted. Start a new export.")
                                 .foregroundStyle(.orange).font(.callout)
+                        } else if record.cooperativeStopRequested == true, JobStatus.exportOutcome(record).phase == .stopped {
+                            Text(JobStatus.Phase.stopped.title).foregroundStyle(.secondary).font(.callout)
                         } else if record.hasUnconfirmedExporterExit(activeJobID: sendingJobID) {
                             Text("Export may be incomplete. Start a new export.")
                                 .foregroundStyle(.orange).font(.callout)
@@ -252,7 +254,7 @@ struct ExportWindowView: View {
             if workflow.showsResults, workflow.draft != nil, !workflow.isWorking {
                 Button("Back to Export") { workflow.showsResults = false }
             } else if !workflow.showsResults, !workflow.isWorking {
-                Button("Recent Exports", systemImage: "clock.arrow.circlepath", action: workflow.showResults)
+                Button("Recent Exports", systemImage: "clock.arrow.circlepath", action: workspace.showExportResults)
                     .labelStyle(.iconOnly).help("Recent Exports")
             }
             Spacer()
@@ -270,9 +272,12 @@ struct ExportWindowView: View {
                 Button("Stop") { Task { await workflow.stop(jobID: id) } }.disabled(stopRequested)
             case nil:
                 if workflow.showsResults {
-                    Button("Check Result") { workspace.checkExportResult() }
-                        .disabled(workflow.selectedRecord == nil || workflow.selectedRecord?.stoppedBeforeLaunch == true)
-                    if workflow.selectedRecord?.canRetry == true {
+                    let record = workflow.selectedRecord
+                    Button("Check Result") {
+                        if let record { workspace.checkExportResult(record.id) }
+                    }
+                    .disabled(record == nil || record?.stoppedBeforeLaunch == true)
+                    if record?.canRetry == true {
                         Button("Retry Unfinished", action: workspace.retryExport)
                             .buttonStyle(.borderedProminent)
                             .disabled(!workspace.canRetryExport)
