@@ -4,10 +4,17 @@ import XCTest
 
 final class PhotoMechanicTemplateTests: XCTestCase {
     func testNativeTemplateKeepsEmptiesSeparateFromEmptyAppend() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let file = root.appending(path: "Build/Benchmarks/iptc-native-roundtrip-2026-11-25/photo-mechanic-synthetic-template.xmp")
-        let patch = try PhotoMechanicTemplate.read(from: file)
+        let packet = makePacket(
+            included: ["0x00", "0x219", "0x26e", "0x278", "0x8031"], merged: ["0x00", "0x219"], style: "2",
+            attributes: #"photoshop:Credit="" p:ApplyDateType="2""#,
+            body: """
+            <d:subject><r:Bag><r:li/></r:Bag></d:subject>
+            <d:description><r:Alt><r:li xml:lang="x-default"/></r:Alt></d:description>
+            <lr:hierarchicalSubject><r:Bag><r:li/></r:Bag></lr:hierarchicalSubject>
+            <c:AltTextAccessibility><r:Alt><r:li xml:lang="x-default"/></r:Alt></c:AltTextAccessibility>
+            """
+        )
+        let patch = try PhotoMechanicTemplate.decode(packet)
         XCTAssertEqual(patch, XMPPatch(credit: .clear, iptc: [.altText: .clear]))
     }
 
@@ -245,10 +252,15 @@ final class PhotoMechanicTemplateTests: XCTestCase {
     }
 
     func testReadsNativeReviewMarksAndRoundTripsExplicitZeroes() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let file = root.appending(path: "Build/Benchmarks/iptc-native-roundtrip-2026-11-25/photo-mechanic-native-mark-export.xmp")
-        let native = try PhotoMechanicTemplate.read(from: file)
+        let packet = makePacket(
+            included: ["0x00", "0x27a"], merged: ["0x00"],
+            attributes: #"""
+            photoshop:CaptionWriter="Synthetic Writer" p:ApplyDateType="2"
+            p:ColorClassApply="True" p:ColorClassEval="3"
+            p:RatingApply="True" p:RatingEval="4" p:TagApply="True" p:TagEval="1"
+            """#
+        )
+        let native = try PhotoMechanicTemplate.decode(packet)
         XCTAssertEqual(native, XMPPatch(rating: .set(4), iptc: [.photoMechanicColorClass: .set(.text("3")),
                                                                .photoMechanicTag: .set(.text("True")),
                                                                .captionWriter: .set(.text("Synthetic Writer"))]))
