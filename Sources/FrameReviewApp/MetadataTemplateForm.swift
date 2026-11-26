@@ -41,15 +41,9 @@ struct MetadataTemplateSelector<Commands: View>: View {
 
     var body: some View {
         Menu(content: commands) {
-            HStack(spacing: 5) {
-                Text(verbatim: name).lineLimit(1)
-                if edited {
-                    Image(systemName: "circle.fill")
-                        .font(.system(size: 5))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: 150, alignment: .leading)
+            Text(verbatim: name)
+                .lineLimit(1)
+                .frame(maxWidth: 150, alignment: .leading)
         }
         .accessibilityLabel("Template")
         .accessibilityValue(edited ? "\(name), edited" : name)
