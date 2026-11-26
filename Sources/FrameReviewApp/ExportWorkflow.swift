@@ -30,7 +30,7 @@ struct ExportRetryDestination: Codable, Sendable {
 private extension ExportRetryRegistration {
     init?(staged: StagedExportJob, plugin: InstalledExportPlugin,
           folder: FolderLease?, snapshot: IngestDirectorySnapshot?) {
-        guard plugin.descriptor.supportsRetry == true else { return nil }
+        guard plugin.descriptor.supportsRetry == true, plugin.identity.hasRetryProof else { return nil }
         if plugin.descriptor.effectiveDestinationKind == .folder {
             guard let folder, let snapshot, let bookmark = try? folder.bookmarkData(readOnly: true) else { return nil }
             destination = ExportRetryDestination(snapshot: snapshot, bookmark: bookmark, volumeUUID: folder.currentVolumeUUID)

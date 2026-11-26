@@ -23,7 +23,7 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
     var failed: Int { outcomes.count { $0.status == .failed } }
     var pending: Int { manifest.captures.count - accepted - failed }
     var canRetry: Bool {
-        retry != nil && runnerReturned && !stoppedBeforeLaunch &&
+        retry?.plugin.hasRetryProof == true && runnerReturned && !stoppedBeforeLaunch &&
             accepted < manifest.captures.count && retryReceiptValid == true
     }
 
@@ -103,9 +103,13 @@ actor ExportJobStore {
                 let receipt = try withJob(id, matching: record.stagingIdentity) { directory, _ in
                     try Self.readReceipt(in: directory, for: record.manifest)
                 }
-                if record.retry != nil { record.retryReceiptValid = record.receiptPreservesAccepted(receipt.result) }
-                record.merge(receipt.result)
-                record.message = record.pending == 0 ? nil : record.runnerIssue
+                if record.retry != nil, !record.receiptPreservesAccepted(receipt.result) {
+                    record.message = "The receipt changed or omitted previously accepted entries. Restore them, then choose Check Result."
+                } else {
+                    if record.retry != nil { record.retryReceiptValid = true }
+                    record.merge(receipt.result)
+                    record.message = record.pending == 0 ? nil : record.runnerIssue
+                }
             } catch let error as POSIXError where error.code == .ENOENT {
                 record.message = record.runnerIssue ?? record.message
             } catch {
@@ -113,7 +117,8 @@ actor ExportJobStore {
             }
             record.revision += 1
             try save(record, in: lock)
-            if record.runnerReturned, record.accepted == record.manifest.captures.count {
+            if record.runnerReturned, record.accepted == record.manifest.captures.count,
+               record.retry == nil || record.retryReceiptValid == true {
                 try? withJob(id, matching: record.stagingIdentity) { directory, _ in
                     Self.removePreparedFiles(record.manifest.captures, from: directory)
                 }
