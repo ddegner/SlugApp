@@ -52,11 +52,9 @@ struct ReviewGrid: NSViewControllerRepresentable {
 }
 
 struct ContactSheetThumbnailPinch {
-    private let startingWidth: Double
     private var width: Double
 
     init(width: Double) {
-        startingWidth = width
         self.width = width
     }
 
@@ -64,8 +62,8 @@ struct ContactSheetThumbnailPinch {
         guard magnification.isFinite, magnification != 0 else { return nil }
         let range = ReviewPreferences.thumbnailSizeRange
         let step = ReviewPreferences.thumbnailSizeStep
-        // AppKit reports additive changes in scale, so each delta uses the gesture's starting width.
-        width = min(max(width + magnification * startingWidth, range.lowerBound), range.upperBound)
+        // Retain fractional changes between the slider's size detents.
+        width = min(max(width * (1 + magnification), range.lowerBound), range.upperBound)
         if width == range.lowerBound || width == range.upperBound {
             return width == displayedWidth ? nil : width
         }
