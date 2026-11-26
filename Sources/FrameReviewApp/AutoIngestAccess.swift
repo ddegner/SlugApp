@@ -49,7 +49,7 @@ struct AutoIngestFolderGrant: Codable, Equatable {
         }
     }
 
-    func open() throws -> FolderLease {
+    @MainActor func open() throws -> FolderLease {
         do {
             return try FolderAccess.openAutoIngestBookmark(bookmark)
         } catch {
