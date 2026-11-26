@@ -726,7 +726,7 @@ public actor XMPStore {
         try Self.readEmbeddedForReview(image)
     }
 
-    private static func readEmbeddedForReview(_ image: URL) throws -> XMPMetadata {
+    private static func readEmbeddedForReview(_ image: URL, requiresReadableMetadata: Bool = false) throws -> XMPMetadata {
         try Task.checkCancellation()
         var storedNikonPacket: XMPPacket?
         var storedTIFFDate: TIFFCaptureMetadata.EditorialDate?
@@ -740,7 +740,8 @@ public actor XMPStore {
             }
         }
         var result = try Self.readEmbeddedIfAvailable(image, requiresStoredJPEGDate: true,
-                                                       storedNikonPacket: storedNikonPacket)
+                                                       storedNikonPacket: storedNikonPacket,
+                                                       requiresReadableMetadata: requiresReadableMetadata)
         if let storedTIFFDate { result.iptc[.dateCreated] = storedTIFFDate.value }
         try Task.checkCancellation()
         return result
@@ -748,14 +749,16 @@ public actor XMPStore {
 
     private static func readEmbeddedIfAvailable(
         _ image: URL, metadataReaderVersion: ImageMetadataReaderVersion = .current,
-        requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil
+        requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil,
+        requiresReadableMetadata: Bool = false
     ) throws -> XMPMetadata {
         do {
             return try Self.readEmbeddedValues(image, metadataReaderVersion: metadataReaderVersion,
                                                requiresStoredJPEGDate: requiresStoredJPEGDate,
-                                               storedNikonPacket: storedNikonPacket)
+                                               storedNikonPacket: storedNikonPacket,
+                                               requiresReadableMetadata: requiresReadableMetadata)
         } catch XMPStoreError.invalidLocation {
-            if metadataReaderVersion.usesStoredContainerEditorial, BMFFCaptureMetadata(image: image) != nil {
+            if requiresReadableMetadata || (metadataReaderVersion.usesStoredContainerEditorial && BMFFCaptureMetadata(image: image) != nil) {
                 throw XMPStoreError.invalidLocation
             }
             try Self.requireReadableImage(image)
@@ -782,26 +785,31 @@ public actor XMPStore {
 
     private static func readEmbeddedValues(
         _ image: URL, metadataReaderVersion: ImageMetadataReaderVersion,
-        requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil
+        requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil,
+        requiresReadableMetadata: Bool = false
     ) throws -> XMPMetadata {
         try Task.checkCancellation()
         if metadataReaderVersion.usesStoredContainerEditorial, let container = BMFFCaptureMetadata(image: image) {
             let stored = try storedContainerEditorial(container, image: image, includesAttribution: true)
             return XMPPacket.containerMetadata(stored.packet, attribution: stored.attribution)
         }
+        // A readable Nikon XMP packet survives missing or damaged image data.
+        let storedNikonMetadata = try? storedNikonPacket?.metadata(normalizesEmptyLabel: false)
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(image as CFURL, options) else {
+            if let storedNikonMetadata { return storedNikonMetadata }
             throw XMPStoreError.invalidLocation
         }
         let index = CGImageSourceGetPrimaryImageIndex(source)
         try Task.checkCancellation()
         var result = XMPMetadata()
         var hasXMPKeywords = false
+        var hasDecodedMetadata = false
         let jpegHeader = try? JPEGXMPLayout.readHeaderMetadata(image, version: metadataReaderVersion.jpegHeaders)
         // Prefer stored Nikon XMP because ImageIO can substitute the camera's EXIF Artist.
         let rawPacket = storedNikonPacket ?? (try? Self.standardJPEGPacket(jpegHeader?.packet))
         var rawEditorial: [IPTCField: IPTCValue] = [:]
-        if let rawPacket, let values = try? rawPacket.metadata(normalizesEmptyLabel: false) {
+        if let rawPacket, let values = storedNikonMetadata ?? (try? rawPacket.metadata(normalizesEmptyLabel: false)) {
             result = values
             rawEditorial = values.iptc
             hasXMPKeywords = try rawPacket.hasExplicitKeywords()
@@ -811,6 +819,7 @@ public actor XMPStore {
                let values = try? packet.metadata(normalizesEmptyLabel: false) {
                 result = values
                 hasXMPKeywords = try packet.hasExplicitKeywords()
+                hasDecodedMetadata = true
             } else {
                 result.label = Self.embeddedMarks(in: metadata, needsRating: false, needsLabel: true).label
             }
@@ -836,7 +845,8 @@ public actor XMPStore {
         }
         try Task.checkCancellation()
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, options) as? [String: Any]
-        if properties == nil, jpegHeader == nil, CGImageSourceGetCount(source) == 0 {
+        if properties == nil, jpegHeader == nil, storedNikonMetadata == nil,
+           requiresReadableMetadata ? !hasDecodedMetadata : CGImageSourceGetCount(source) == 0 {
             throw XMPStoreError.invalidLocation
         }
         guard let iptc = properties?[kCGImagePropertyIPTCDictionary as String] as? [String: Any] else {
@@ -1037,7 +1047,7 @@ public actor XMPStore {
                 output.caption = .unchanged
             } else {
                 let inheritedCaption = if inheritsNikonReviewCaption, let sourceImage {
-                    try readEmbeddedForReview(sourceImage).caption
+                    try readEmbeddedForReview(sourceImage, requiresReadableMetadata: true).caption
                 } else {
                     embedded?.caption
                 }

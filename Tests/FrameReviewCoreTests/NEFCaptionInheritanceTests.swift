@@ -11,13 +11,84 @@ struct NEFCaptionInheritanceTests {
     private static let physicalCaption = "Physical XMP caption"
     private static let pairedCaption = "Paired JPEG caption"
 
+    @Test(arguments: [XMPCaptionPlacement.append, .prefix])
+    func batchCaptionReadsThePhysicalPacketWhenImageIOHasNoImage(_ placement: XMPCaptionPlacement) async throws {
+        let packet = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <rdf:Description rdf:about="">
+                <dc:description><rdf:Alt><rdf:li xml:lang="x-default">\(Self.physicalCaption)</rdf:li></rdf:Alt></dc:description>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+        let rawBytes = metadataOnlyNikon(packet: packet)
+        let folder = try makeFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let capture = try await writeUndecodableCapture(rawBytes, in: folder)
+        let image = capture.primary
+        #expect(TIFFCaptureMetadata.readEditorialPacket(from: image.url) == packet)
+
+        let store = XMPStore()
+        #expect(try await store.readEmbedded(image.url).caption == Self.physicalCaption)
+        let addition = " + batch edit + "
+        let expected = placement == .append ? Self.physicalCaption + addition : addition + Self.physicalCaption
+        let patch = XMPPatch(caption: .set(addition), captionPlacement: placement)
+        let sampled = try await store.planSidecarWrite(
+            patch, to: capture.sidecar, sourceFiles: capture.files, inheritingKeywordsFrom: image,
+            validatingCapture: capture, includePreview: true
+        )
+        #expect(sampled.preview?.before.caption == Self.physicalCaption)
+        #expect(sampled.preview?.after.caption == expected)
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+
+        #expect(throws: XMPStoreError.invalidLocation) {
+            _ = try XMPStore.renderCopySidecar(patch, sourceSidecar: capture.sidecar, sourceImage: image.url)
+        }
+        let unsampled = try await store.planSidecarWrite(
+            patch, to: capture.sidecar, sourceFiles: capture.files, inheritingKeywordsFrom: image,
+            validatingCapture: capture
+        )
+        #expect(try await store.apply(unsampled).metadata.caption == expected)
+        #expect(try await store.read(capture.sidecar).metadata.caption == expected)
+        #expect(try Data(contentsOf: image.url) == rawBytes)
+    }
+
+    @Test(arguments: [false, true])
+    func batchCaptionRequiresReadableMetadataBeforeInheriting(_ malformedPacket: Bool) async throws {
+        let rawBytes = metadataOnlyNikon(packet: malformedPacket ? Data("<broken packet".utf8) : nil)
+        let folder = try makeFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let capture = try await writeUndecodableCapture(rawBytes, in: folder)
+        let image = capture.primary
+        let store = XMPStore()
+        #expect(try await store.readEmbedded(image.url).caption == nil)
+
+        let append = XMPPatch(caption: .set(" + batch edit"), captionPlacement: .append)
+        await #expect(throws: XMPStoreError.invalidLocation) {
+            _ = try await store.planSidecarWrite(
+                append, to: capture.sidecar, sourceFiles: capture.files, inheritingKeywordsFrom: image,
+                validatingCapture: capture, includePreview: true
+            )
+        }
+        let unsampled = try await store.planSidecarWrite(
+            append, to: capture.sidecar, sourceFiles: capture.files, inheritingKeywordsFrom: image,
+            validatingCapture: capture
+        )
+        do {
+            _ = try await store.apply(unsampled)
+            Issue.record("Appended a caption without a readable source")
+        } catch let failure as XMPSidecarWriteFailure {
+            #expect(failure.publication == .notPublished)
+            #expect(failure.underlyingError as? XMPStoreError == .invalidLocation)
+        }
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        #expect(try Data(contentsOf: image.url) == rawBytes)
+    }
+
     @Test(.enabled(if: fixtureDirectory != nil), arguments: [true, false])
     func plannedCaptionMatchesFrameDetailsOnPairedD750(withPhysicalCaption: Bool) async throws {
         let samples = URL(filePath: try #require(Self.fixtureDirectory), directoryHint: .isDirectory)
         let original = try Data(contentsOf: samples.appending(path: "Nikon-898.NEF"))
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "frame-review-nef-caption-" + UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let folder = try makeFixtureFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let nef = folder.appending(path: "Frame.NEF")
         let jpeg = folder.appending(path: "Frame.JPG")
@@ -112,6 +183,46 @@ struct NEFCaptionInheritanceTests {
             <?xpacket end="w"?>
             """.utf8)
         return try NikonRAWXMPLayout(changed).replacingPacket(packet, in: changed)
+    }
+
+    private func makeFixtureFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-review-nef-caption-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        return folder
+    }
+
+    private func writeUndecodableCapture(_ data: Data, in folder: URL) async throws -> PhotoCapture {
+        let image = folder.appending(path: "Frame.NEF")
+        try data.write(to: image)
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        let imageSource = CGImageSourceCreateWithURL(image as CFURL, options)
+        if let imageSource {
+            #expect(CGImageSourceGetCount(imageSource) == 0)
+            #expect(CGImageSourceCopyPropertiesAtIndex(imageSource, 0, options) == nil)
+        }
+        var captures: [PhotoCapture] = []
+        for try await scan in PhotoLibrary.scan(folder) where scan.isComplete { captures = scan.captures }
+        return try #require(captures.first)
+    }
+
+    // The TIFF directory and editorial packet are complete. There is intentionally no image IFD or pixel data.
+    private func metadataOnlyNikon(packet: Data?) -> Data {
+        var fields: [(UInt16, UInt16, Data)] = [
+            (271, 2, Data("NIKON CORPORATION\0".utf8)), (272, 2, Data("NIKON D750\0".utf8)),
+        ]
+        if let packet { fields.append((700, 1, packet)) }
+        let order = TIFFByteOrder.little
+        let start = 8 + 2 + fields.count * 12 + 4
+        var bytes = Data([0x49, 0x49, 42, 0, 8, 0, 0, 0]) + Data(order.bytes(UInt16(fields.count)))
+        var values = Data()
+        for (tag, type, value) in fields {
+            bytes += Data(order.bytes(tag) + order.bytes(type) + order.bytes(UInt32(value.count)))
+            bytes += Data(order.bytes(UInt32(start + values.count)))
+            values += value
+            if values.count % 2 != 0 { values.append(0) }
+        }
+        return bytes + Data(count: 4) + values
     }
 
     private func writePairedJPEG(to url: URL) throws {
