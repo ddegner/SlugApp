@@ -237,7 +237,7 @@ struct IngestOptionsView: View {
                     TextField("Filenames", text: $options.filenamePattern, prompt: Text(""))
                         .textFieldStyle(.roundedBorder)
                         .help("Leave empty to keep the original names.")
-                    variableMenu(["job", "ingestdate", "todaysort", "capturedate", "datesort", "original", "sequence"],
+                    variableMenu(["folderslug", "job", "ingestdate", "todaysort", "capturedate", "datesort", "original", "sequence"],
                                  pattern: $options.filenamePattern, offersNumbering: !options.usesFilenameSequence)
                         .accessibilityLabel("Append Filename Variable")
                 }
@@ -427,6 +427,7 @@ struct IngestOptionsView: View {
 
     private func variableTitle(_ name: String) -> String {
         switch name {
+        case "folderslug": "Folder Slug"
         case "job": "Job Name"
         case "ingestdate": "Ingest Date (YYYY-MM-DD)"
         case "todaysort": "Ingest Date (YYYYMMDD)"

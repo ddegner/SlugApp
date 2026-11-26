@@ -498,7 +498,8 @@ extension Workspace {
                 }
                 guard !capture.hasAmbiguousCompanions else { throw IngestInputError.ambiguous(capture.filename) }
                 let captureDay = needsCaptureDate ? ingestCaptureDay(capture, ingestDate: date, timeZone: timeZone) : nil
-                var destination = try jobDirectory ?? options.jobFolderComponents(on: date, timeZone: timeZone, captureDay: captureDay)
+                let jobFolder = try jobDirectory ?? options.jobFolderComponents(on: date, timeZone: timeZone, captureDay: captureDay)
+                var destination = jobFolder
                 if let sourceFolder { destination.append(sourceFolder) }
                 if options.layout == .preserveHierarchy {
                     let capturePath = capture.directory.resolvingSymlinksInPath().pathComponents
@@ -513,7 +514,7 @@ extension Workspace {
                 groups.append(IngestGroup(
                     files: files, relativeDirectory: destination,
                     outputStem: try options.outputStem(original: capture.storageStem, on: date, offset: groups.count,
-                                                       timeZone: timeZone, captureDay: captureDay),
+                                                       timeZone: timeZone, captureDay: captureDay, jobFolder: jobFolder),
                     metadata: patch.map { PhotoCopyMetadata(image: reference.url, sidecar: capture.sidecar, patch: $0) },
                     expectedNoSidecar: patch == nil && !files.contains(capture.sidecar) ? capture.sidecar : nil,
                     sourceRoot: root

@@ -99,13 +99,15 @@ struct IngestOptions: Codable, Equatable {
     }
 
     func outputStem(
-        original: String, on date: Date, offset: Int, timeZone: TimeZone = .current, captureDay: String? = nil
+        original: String, on date: Date, offset: Int, timeZone: TimeZone = .current, captureDay: String? = nil,
+        jobFolder: [String]? = nil
     ) throws -> String? {
         try CopyPhotoOptions(
             filenamePattern: filenamePattern, jobName: jobName,
             sequenceStart: sequenceStart, sequenceDigits: sequenceDigits
         ).outputStem(original: original, on: date, offset: offset, timeZone: timeZone) {
-            try additionalVariable($0, date: date, timeZone: timeZone, captureDay: captureDay, original: original, offset: offset)
+            try additionalVariable($0, date: date, timeZone: timeZone, captureDay: captureDay,
+                                   original: original, offset: offset, jobFolder: jobFolder)
         }
     }
 
@@ -118,13 +120,23 @@ struct IngestOptions: Codable, Equatable {
     }
 
     private func additionalVariable(
-        _ name: String, date: Date, timeZone: TimeZone, captureDay: String?, original: String?, offset: Int?
+        _ name: String, date: Date, timeZone: TimeZone, captureDay: String?, original: String?, offset: Int?,
+        jobFolder: [String]? = nil
     ) throws -> String? {
         switch name {
         case "ingestdate":
             return Self.day(date, in: timeZone)
         case "todaysort", "tdys":
             return Self.day(date, in: timeZone).replacingOccurrences(of: "-", with: "")
+        case "folderslug":
+            guard offset != nil else { throw IngestPatternError.filenameVariableInJobFolder(name) }
+            let components = try jobFolder ?? jobFolderComponents(on: date, timeZone: timeZone, captureDay: captureDay)
+            guard let folder = components.last else { throw IngestPatternError.missingFolderSlug }
+            // The YYYY placeholders occur in the setup example before the capture date is read.
+            let prefix = folder.prefixMatch(of: /(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}|YYYYMMDD|YYYY-MM-DD)(?:_|$)|_/)
+            let slug = folder[(prefix?.range.upperBound ?? folder.startIndex)...]
+            guard !slug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw IngestPatternError.missingFolderSlug }
+            return String(slug)
         case "filenamebase", "fbas":
             guard let original else { throw IngestPatternError.filenameVariableInJobFolder(name) }
             return original
@@ -162,6 +174,7 @@ private enum IngestPatternError: LocalizedError {
     case filenameVariableInJobFolder(String)
     case jobVariableInFilename(String)
     case missingCaptureDate
+    case missingFolderSlug
 
     var errorDescription: String? {
         switch self {
@@ -169,6 +182,7 @@ private enum IngestPatternError: LocalizedError {
         case .filenameVariableInJobFolder(let name): "Use “{\(name)}” in filenames."
         case .jobVariableInFilename(let name): "Use “{\(name)}” in the job folder path."
         case .missingCaptureDate: "A capture date is needed to resolve this name."
+        case .missingFolderSlug: "Add a slug to Job Folder to use “{folderslug}”."
         }
     }
 }

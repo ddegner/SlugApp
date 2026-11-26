@@ -216,14 +216,16 @@ struct TransferSheet: View {
         let captureDay = options.usesCaptureDate ? "YYYY-MM-DD" : nil
         do {
             var folder = primary
-            for component in try options.jobFolderComponents(on: date, captureDay: captureDay) {
+            let jobFolder = try options.jobFolderComponents(on: date, captureDay: captureDay)
+            for component in jobFolder {
                 folder.append(component: component, directoryHint: .isDirectory)
             }
             if options.separateSources || options.layout == .sourceFolder {
                 let name = source.lease.url.lastPathComponent
                 folder.append(component: name.isEmpty || name == "/" ? "Source" : name, directoryHint: .isDirectory)
             }
-            let stem = try options.outputStem(original: capture.storageStem, on: date, offset: 0, captureDay: captureDay)
+            let stem = try options.outputStem(original: capture.storageStem, on: date, offset: 0,
+                                              captureDay: captureDay, jobFolder: jobFolder)
             return outputExample(folder: folder, image: image.url, stem: stem)
         } catch { return nil }
     }

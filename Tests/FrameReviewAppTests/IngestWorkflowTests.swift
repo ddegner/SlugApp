@@ -43,6 +43,97 @@ struct IngestWorkflowTests {
         #expect(throws: (any Error).self) { _ = try options.outputStem(original: "IMG", on: day, offset: 0, timeZone: utc) }
     }
 
+    @Test func folderSlugUsesTheResolvedJobFolderLeaf() throws {
+        let day = try Date.ISO8601FormatStyle().parse("2026-11-04T12:00:00Z")
+        let utc = try #require(TimeZone(secondsFromGMT: 0))
+        var options = IngestOptions(jobFolderPattern: "20261104_Slug",
+                                    filenamePattern: "{todaysort}_{folderslug}_{sequence}", sequenceDigits: 3)
+        #expect(try options.jobFolderComponents(on: day, timeZone: utc) == ["20261104_Slug"])
+        #expect(try options.outputStem(original: "IMG", on: day, offset: 0, timeZone: utc) == "20261104_Slug_001")
+
+        options.jobFolderPattern = "Archive/{year4}/{capturedate}_Café & News_Desk - East"
+        options.filenamePattern = "{datesort}_{folderslug}_{sequence}"
+        #expect(options.usesCaptureDate)
+        #expect(try options.jobFolderComponents(on: day, timeZone: utc, captureDay: "2024-02-29")
+                == ["Archive", "2024", "2024-02-29_Café & News_Desk - East"])
+        #expect(try options.outputStem(original: "IMG", on: day, offset: 1, timeZone: utc, captureDay: "2024-02-29")
+                == "20240229_Café & News_Desk - East_002")
+
+        options.jobFolderPattern = "Archive/{datesort}_Café & News_Desk - East"
+        #expect(try options.outputStem(original: "IMG", on: day, offset: 0, timeZone: utc, captureDay: "YYYY-MM-DD")
+                == "YYYYMMDD_Café & News_Desk - East_001")
+
+        options.filenamePattern = "{folderslug}_{sequence}"
+        for folder in ["Archive/News_Desk", "Archive/_News_Desk"] {
+            options.jobFolderPattern = folder
+            #expect(try options.outputStem(original: "IMG", on: day, offset: 0, timeZone: utc) == "News_Desk_001")
+        }
+    }
+
+    @Test func folderSlugRejectsMissingAndRecursiveJobFolderNames() throws {
+        let day = try Date.ISO8601FormatStyle().parse("2026-11-04T12:00:00Z")
+        let utc = try #require(TimeZone(secondsFromGMT: 0))
+        var options = IngestOptions(filenamePattern: "{folderslug}_{sequence}")
+        for folder in ["", "_", "20261104", "20261104_", "2026-11-04_", "Archive/20261104_  ", "Archive/{folderslug}"] {
+            options.jobFolderPattern = folder
+            #expect(throws: (any Error).self, "Expected a missing or invalid slug in \(folder)") {
+                _ = try options.outputStem(original: "IMG", on: day, offset: 0, timeZone: utc)
+            }
+        }
+        #expect(throws: (any Error).self) { _ = try options.jobFolderComponents(on: day, timeZone: utc) }
+    }
+
+    @Test func folderSlugReplansEditedIngestNamesAndKeepsCompanionsTogether() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        _ = try fixture.write("A.NEF", under: card, contents: "raw")
+        _ = try fixture.write("A.xmp", under: card, contents: "sidecar")
+        try writeDatedJPEG(to: card.appending(path: "A.jpg"), capturedAt: "2026:11:04 23:55:00")
+        try writeDatedJPEG(to: card.appending(path: "B.jpg"), capturedAt: "2026:11:04 23:55:01")
+
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        var options = IngestOptions(jobFolderPattern: "{datesort}_First Edit",
+                                    filenamePattern: "{datesort}_{folderslug}_{sequence}", sequenceDigits: 3,
+                                    completion: .closed)
+        workspace.setIngestOptions(options, in: draft)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+
+        await (try #require(workspace.previewTransfer(draft))).value
+        let first = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest preview unavailable"))
+        #expect(first.items.first(where: { $0.source.lastPathComponent == "A.jpg" })?.destination.pathComponents.suffix(2)
+                == ["20261104_First Edit", "20261104_First Edit_001.jpg"])
+
+        options.jobFolderPattern = "{datesort}_Slug"
+        workspace.setIngestOptions(options, in: draft)
+        #expect(draft.ingestPreview == nil)
+        await (try #require(workspace.previewTransfer(draft))).value
+        let updated = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest preview unavailable"))
+        let expected = [
+            "A.jpg": "20261104_Slug_001.jpg", "A.NEF": "20261104_Slug_001.NEF", "A.xmp": "20261104_Slug_001.xmp",
+            "B.jpg": "20261104_Slug_002.jpg"
+        ]
+        #expect(Dictionary(uniqueKeysWithValues: updated.items.map { ($0.source.lastPathComponent, $0.destination.lastPathComponent) })
+                == expected)
+        #expect(updated.items.allSatisfy { $0.destination.deletingLastPathComponent().lastPathComponent == "20261104_Slug" })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
+
+        await (try #require(workspace.commitTransfer(draft))).value
+        await workspace.transferTask?.value
+        let finished = try #require(workspace.currentJob)
+        #expect(finished.isComplete)
+        #expect(finished.items.map(\.destination) == updated.items.map(\.destination))
+        for item in finished.items {
+            #expect(try Data(contentsOf: item.destination) == Data(contentsOf: item.source))
+        }
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
     @Test func nestedIngestNamesUseThePairedCaptureClockOrFileBirthDateAndCommitThePreview() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -107,13 +198,13 @@ struct IngestWorkflowTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
 
-    private func writeDatedJPEG(to url: URL) throws {
+    private func writeDatedJPEG(to url: URL, capturedAt: String = "2024:02:29 23:55:00") throws {
         let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let image = try #require(context.makeImage())
         let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
         let exif = [
-            kCGImagePropertyExifDateTimeOriginal: "2024:02:29 23:55:00",
+            kCGImagePropertyExifDateTimeOriginal: capturedAt,
             kCGImagePropertyExifOffsetTimeOriginal: "+05:45",
         ]
         CGImageDestinationAddImage(destination, image, [kCGImagePropertyExifDictionary: exif] as CFDictionary)
