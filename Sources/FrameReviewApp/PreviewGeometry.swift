@@ -20,6 +20,13 @@ enum PreviewMagnification: Equatable {
     }
 
     var inspectsPixels: Bool { self != .fit }
+
+    func pinched(by amount: CGFloat, fitLongSide: CGFloat, actualLongSide: CGFloat) -> Self {
+        let distance = actualLongSide - fitLongSide
+        guard amount.isFinite, amount != 0, fitLongSide > 0, abs(distance) >= 0.5 else { return self }
+        let width = fitLongSide + CGFloat(progress) * distance
+        return Self(progress: (width * max(0, 1 + amount) - fitLongSide) / distance)
+    }
 }
 
 struct PreviewDrag {

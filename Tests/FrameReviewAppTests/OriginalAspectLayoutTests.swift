@@ -3,6 +3,30 @@ import Testing
 @testable import FrameReviewApp
 
 struct OriginalAspectLayoutTests {
+    @Test func thumbnailPinchAccumulatesInputUntilTheSliderChanges() {
+        var pinch = ContactSheetThumbnailPinch(width: 176)
+        #expect(pinch.resize(by: 0.02, displayedWidth: 176) == nil)
+        #expect(pinch.resize(by: 0.02, displayedWidth: 176) == 190)
+        #expect(pinch.resize(by: 0.02, displayedWidth: 190) == nil)
+        #expect(pinch.resize(by: 0.06, displayedWidth: 190) == 204)
+        #expect(pinch.resize(by: 0, displayedWidth: 204) == nil)
+    }
+
+    @Test func thumbnailPinchClampsAndCanReverseAtBothSliderLimits() {
+        let range = ReviewPreferences.thumbnailSizeRange
+        var pinch = ContactSheetThumbnailPinch(width: 176)
+        #expect(pinch.resize(by: 5, displayedWidth: 176) == range.upperBound)
+        #expect(pinch.resize(by: 0.1, displayedWidth: range.upperBound) == nil)
+        #expect(pinch.resize(by: -0.1, displayedWidth: range.upperBound) == 274)
+        #expect(pinch.resize(by: -5, displayedWidth: 274) == range.lowerBound)
+        #expect(pinch.resize(by: -0.1, displayedWidth: range.lowerBound) == nil)
+        #expect(pinch.resize(by: 0.08, displayedWidth: range.lowerBound) == 120)
+        #expect(pinch.resize(by: .infinity, displayedWidth: 120) == nil)
+
+        var existingDefault = ContactSheetThumbnailPinch(width: 174)
+        #expect(existingDefault.resize(by: 0.001, displayedWidth: 174) == nil)
+    }
+
     @Test func completeRowsAreJustifiedAndTheLastRowKeepsItsNaturalSize() {
         let geometry = OriginalAspectGeometry(itemCount: 3, viewportExtent: 300, preferredWidth: 174, filmstrip: false) { _ in nil }
         let frames = geometry.frames

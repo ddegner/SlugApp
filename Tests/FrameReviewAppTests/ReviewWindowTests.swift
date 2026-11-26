@@ -412,6 +412,40 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func contactSheetRoutesPinchThroughTheGridAndScrollView() async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.preferences.thumbnailSize = 176
+            let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
+            let scroll = try #require(controller.view as? NSScrollView)
+            let grid = try #require(scroll.documentView as? GridSurface)
+            let layout = try #require(grid.collectionViewLayout as? OriginalAspectLayout)
+            let data = try #require(grid.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
+            let window = UnorderedTestWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 880, height: 580),
+                styleMask: [.titled], backing: .buffered, defer: true
+            )
+            window.contentView = scroll
+            defer {
+                controller.cancelPrefetch()
+                window.contentView = nil
+            }
+            window.reportVisible(true)
+            try #require(data.snapshot().itemIdentifiers == captures.map(\.id))
+            let location = grid.convert(CGPoint(x: 100, y: 80), to: nil)
+
+            grid.magnify(with: TestPinchEvent(phase: .began, amount: 0.02, location: location))
+            #expect(workspace.preferences.thumbnailSize == 176)
+            scroll.magnify(with: TestPinchEvent(phase: .changed, amount: 0.02, location: location))
+            #expect(workspace.preferences.thumbnailSize == 190)
+            grid.magnify(with: TestPinchEvent(phase: .cancelled, amount: 1, location: location))
+            #expect(workspace.preferences.thumbnailSize == 190)
+
+            controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+            #expect(layout.preferredWidth == 190)
+            #expect(data.snapshot().itemIdentifiers == captures.map(\.id))
+        }
+    }
+
     private final class UnorderedTestWindow: NSWindow {
         private var simulatesVisible = false
         override var isVisible: Bool { simulatesVisible }

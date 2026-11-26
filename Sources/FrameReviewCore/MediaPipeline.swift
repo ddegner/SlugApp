@@ -119,6 +119,8 @@ public struct ReviewImageRequest: Hashable, Sendable {
         }
     }
 
+    public var inspectedLongSide: Int? { inspectedDimensions?.longSide }
+
     fileprivate var reservation: Int {
         // Reserve for 16-bit RGBA and alignment before the decoder tells us the row stride.
         if let inspectedDimensions { return inspectedDimensions.reservation }

@@ -21,6 +21,25 @@ struct PreviewGeometryTests {
         #expect(PreviewMagnification(progress: 1.01) == .pixels)
     }
 
+    @Test func pinchUsesIncrementalScaleAndClampsAtBothEndpoints() {
+        let preview = PreviewMagnification.fit.pinched(by: 0.25, fitLongSide: 400, actualLongSide: 800)
+        let enlarged = preview.pinched(by: 0.2, fitLongSide: 400, actualLongSide: 800)
+
+        #expect(preview == .towardPixels(0.25))
+        #expect(enlarged == .towardPixels(0.5))
+        #expect(enlarged.pinched(by: 1, fitLongSide: 400, actualLongSide: 800) == .pixels)
+        #expect(enlarged.pinched(by: -0.8, fitLongSide: 400, actualLongSide: 800) == .fit)
+        #expect(enlarged.pinched(by: .nan, fitLongSide: 400, actualLongSide: 800) == enlarged)
+        #expect(PreviewMagnification.fit.pinched(by: 0.2, fitLongSide: 400, actualLongSide: 400) == .fit)
+    }
+
+    @Test func pinchingInCanReachActualPixelsOfATinyPhoto() {
+        let zoom = PreviewMagnification.fit.pinched(by: -0.25, fitLongSide: 400, actualLongSide: 200)
+        #expect(zoom == .towardPixels(0.5))
+        #expect(zoom.pinched(by: -0.5, fitLongSide: 400, actualLongSide: 200) == .pixels)
+        #expect(zoom.pinched(by: 0.5, fitLongSide: 400, actualLongSide: 200) == .fit)
+    }
+
     @Test func dragContinuesFromTheUpdatedOriginWhenGeometryChanges() {
         let initialPointer = CGPoint(x: 500, y: 300)
         let initialOrigin = CGPoint(x: 200, y: 150)

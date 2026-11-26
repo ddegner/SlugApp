@@ -392,7 +392,8 @@ struct WorkspaceStatusBar: View {
             Image(systemName: "photo")
                 .font(.system(size: 9))
                 .accessibilityHidden(true)
-            Slider(value: $workspace.preferences.thumbnailSize, in: 106...300, step: 14) {
+            Slider(value: $workspace.preferences.thumbnailSize, in: ReviewPreferences.thumbnailSizeRange,
+                   step: ReviewPreferences.thumbnailSizeStep) {
                 Text("Thumbnail Size")
             }
             .labelsHidden()
