@@ -1,0 +1,785 @@
+import FrameReviewCore
+import Foundation
+
+struct FocusedMetadataRequest: Equatable {
+    let captureID: String
+    let revision: String
+    let token = UUID()
+}
+
+extension Workspace {
+    func loadFocusedMetadata(force: Bool = false) {
+        guard let capture = focusedCapture, let lease = activeTab?.lease,
+              !metadataPending.contains(capture.id) else {
+            cancelFocusedMetadata()
+            return
+        }
+        let version = metadataSignature(capture)
+        if let draft = drafts[capture.id], draft.isDirty {
+            if draft.source != capture.primary {
+                metadataErrors[capture.id] = XMPStoreError.sourceChanged.localizedDescription
+                cancelFocusedMetadata()
+                return
+            }
+            if !recoveredDraftIDs.contains(capture.id) {
+                cancelFocusedMetadata()
+                return
+            }
+        } else if !force, drafts[capture.id] != nil, draftVersions[capture.id] == version,
+                  metadataErrors[capture.id] == nil {
+            cancelFocusedMetadata()
+            return
+        }
+        if !force, focusedMetadataRequest?.captureID == capture.id,
+           focusedMetadataRequest?.revision == version { return }
+
+        cancelFocusedMetadata()
+        let request = FocusedMetadataRequest(captureID: capture.id, revision: version)
+        focusedMetadataRequest = request
+        let writeGeneration = metadataWriteGeneration[capture.id, default: 0]
+        focusedMetadataTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                withExtendedLifetime(lease) {}
+                if focusedMetadataRequest == request {
+                    focusedMetadataRequest = nil
+                    focusedMetadataTask = nil
+                }
+            }
+            @MainActor func currentCapture() -> PhotoCapture? {
+                guard !Task.isCancelled, focusedMetadataRequest == request, activeTab?.lease === lease,
+                      let current = focusedCapture, current.id == capture.id,
+                      metadataSignature(current) == version, !metadataPending.contains(capture.id),
+                      metadataWriteGeneration[capture.id, default: 0] == writeGeneration else { return nil }
+                return current
+            }
+            do {
+                let snapshot = try await metadata.readReviewSidecar(for: capture)
+                let embedded = try await embeddedMetadata(for: capture, snapshot: snapshot)
+                guard let current = currentCapture() else { return }
+                let values = overlay(snapshot, on: embedded)
+                let id = capture.id
+                if let draft = drafts[id], draft.isDirty {
+                    guard recoveredDraftIDs.remove(id) != nil, draft.source == current.primary else { return }
+                    if draft.snapshot.version != snapshot.version {
+                        let recovered = MetadataDraft(source: draft.source, snapshot: snapshot, baseline: values,
+                                                      value: overlayEdits(from: draft, onto: values))
+                        if recovered.isDirty {
+                            metadataErrors[id] = XMPStoreError.conflict.localizedDescription
+                        } else {
+                            // The verified sidecar can already contain the edits when Quit interrupted checkpoint cleanup.
+                            setMetadataDraft(recovered, for: id)
+                            draftVersions[id] = version
+                            metadataErrors.removeValue(forKey: id)
+                        }
+                    } else {
+                        draftVersions[id] = version
+                        metadataErrors.removeValue(forKey: id)
+                    }
+                } else {
+                    drafts[id] = MetadataDraft(source: capture.primary, snapshot: snapshot, baseline: values, value: values)
+                    draftVersions[id] = version
+                    metadataErrors.removeValue(forKey: id)
+                }
+                let rating = values.rating ?? 0
+                if ratings[id] != rating { ratings[id] = rating }
+                let label = portableLabel(in: snapshot, embedded: embedded)
+                let changedLabel = portableLabels[id] != label
+                if changedLabel { portableLabels[id] = label }
+                ratingVersions[id] = version
+                if changedLabel, let tab = activeTab, tab.label != nil {
+                    updateAfterMark(in: tab, refresh: true, advance: nil)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard currentCapture() != nil else { return }
+                metadataErrors[capture.id] = error.localizedDescription
+            }
+        }
+    }
+
+    private func cancelFocusedMetadata() {
+        focusedMetadataTask?.cancel()
+        focusedMetadataTask = nil
+        focusedMetadataRequest = nil
+    }
+
+    func resetMetadataReadsAfterReauthorization(in tab: ReviewTab) {
+        tab.allRatingsTask?.cancel()
+        tab.allRatingsTask = nil
+        tab.metadataLoading = false
+        if tab.id == activeID { cancelFocusedMetadata() }
+    }
+
+    func loadAllReviewMarks(_ tab: ReviewTab) {
+        let captures = tab.captures.filter { ratingVersions[$0.id] != metadataSignature($0) }
+        guard !captures.isEmpty else { return }
+        tab.allRatingsTask?.cancel()
+        tab.metadataLoading = true
+        let lease = tab.lease
+        tab.allRatingsTask = Task(priority: .utility) { [weak self, weak tab] in
+            guard let self, let tab, !Task.isCancelled, tab.lease === lease else { return }
+            await readReviewMarks(captures, in: tab, viewportOnly: false)
+            guard !Task.isCancelled, tab.lease === lease else { return }
+            tab.metadataLoading = false
+            tab.allRatingsTask = nil
+            let previousFocus = tab.focus
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
+            resolveReviewPosition(in: tab)
+            if tab.id == activeID, tab.focus != previousFocus { loadFocusedMetadata() }
+        }
+    }
+
+    func loadViewportReviewMarks(_ captures: [PhotoCapture], in tab: ReviewTab) async {
+        await readReviewMarks(captures, in: tab, viewportOnly: true)
+    }
+
+    private func readReviewMarks(_ captures: [PhotoCapture], in tab: ReviewTab, viewportOnly: Bool) async {
+        let lease = tab.lease
+        defer { withExtendedLifetime(lease) {} }
+
+        var loaded: [(id: String, rating: Int, label: String?, signature: String, generation: Int)] = []
+        let batchSize = 16
+        for start in stride(from: 0, to: captures.count, by: batchSize) {
+            guard !Task.isCancelled, tab.lease === lease,
+                  !viewportOnly || (tab.id == activeID && !tab.metadataLoading) else { return }
+            let batch = captures[start..<min(start + batchSize, captures.count)].compactMap { capture
+                -> (capture: PhotoCapture, signature: String, generation: Int)? in
+                let signature = metadataSignature(capture)
+                guard ratingVersions[capture.id] != signature, !metadataPending.contains(capture.id),
+                      tab.byID[capture.id].map({ metadataSignature($0) }) == signature else { return nil }
+                return (capture, signature, metadataWriteGeneration[capture.id, default: 0])
+            }
+            guard !batch.isEmpty else { continue }
+            guard let marks = try? await ratingReader.readReviewMarks(for: batch.map(\.capture)) else { return }
+            for (request, mark) in zip(batch, marks) {
+                guard let mark else { continue }
+                loaded.append((request.capture.id, mark.rating ?? 0, mark.label, request.signature, request.generation))
+            }
+        }
+
+        guard !Task.isCancelled, tab.lease === lease,
+              !viewportOnly || (tab.id == activeID && !tab.metadataLoading) else { return }
+        var changes: [String: Int] = [:]
+        var changedLabels: [String: String?] = [:]
+        for (id, rating, label, signature, generation) in loaded {
+            guard !metadataPending.contains(id), metadataWriteGeneration[id, default: 0] == generation,
+                  ratingVersions[id] != signature,
+                  tab.byID[id].map({ metadataSignature($0) }) == signature else { continue }
+            ratingVersions[id] = signature
+            if ratings[id] != rating { changes[id] = rating }
+            if portableLabels[id] != label { changedLabels.updateValue(label, forKey: id) }
+        }
+        if !changes.isEmpty {
+            ratings.merge(changes) { _, current in current }
+        }
+        if !changedLabels.isEmpty {
+            var labels = portableLabels
+            for (id, label) in changedLabels { labels[id] = label }
+            portableLabels = labels
+            if viewportOnly, tab.label != nil { updateAfterMark(in: tab, refresh: true, advance: nil) }
+        }
+    }
+
+    @discardableResult
+    func setLabel(_ label: LocalLabel, surfaceMode: ReviewMode? = nil) -> Task<Void, Never>? {
+        guard let tab = activeTab, let capture = tab.focused else { return nil }
+        guard tab.canWrite, !capture.hasAmbiguousCompanions else {
+            notice = "Color labels need an unambiguous capture on a writable APFS volume."
+            return nil
+        }
+        if let block = transferBlock(for: capture) {
+            notice = block
+            return nil
+        }
+        return writeLabel(label, for: capture, in: tab, surfaceMode: surfaceMode ?? tab.mode)
+    }
+
+    func migrateLocalLabels(in tab: ReviewTab) {
+        guard tab.canWrite, tab.labelMigration == nil else { return }
+        let candidates = saved.marks.compactMap { id, mark in
+            mark.label != .none && tab.byID[id] != nil ? id : nil
+        }
+        guard !candidates.isEmpty else { return }
+        tab.labelMigration = Task(priority: .utility) { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            defer { tab.labelMigration = nil }
+            do { try await Task.sleep(for: .milliseconds(300)) }
+            catch { return }
+            await historyTask?.value
+            for id in candidates {
+                guard !Task.isCancelled else { return }
+                guard let capture = tab.byID[id], let label = saved.marks[id]?.label, label != .none,
+                      drafts[id]?.isDirty != true, !hasReviewModal,
+                      canWriteMetadata(for: capture, in: tab) else { continue }
+                let lease = tab.lease
+                do {
+                    let snapshot = try await ratingReader.read(capture.sidecar)
+                    var existing = snapshot.hasExplicitLabel ? (snapshot.metadata.label ?? "") : nil
+                    if existing == nil {
+                        existing = try await ratingReader.readEmbeddedLabel(capture.primary.url)
+                        if existing == nil, capture.isPair, let raster = capture.raster {
+                            existing = try await ratingReader.readEmbeddedLabel(raster.url)
+                        }
+                    }
+                    if existing != nil, try await ratingReader.read(capture.sidecar).version != snapshot.version { continue }
+                    guard !Task.isCancelled, !hasReviewModal, tab.lease === lease,
+                          tabs.contains(where: { $0 === tab }), let current = tab.byID[id],
+                          current.sidecar == capture.sidecar, metadataSignature(current) == metadataSignature(capture),
+                          saved.marks[id]?.label == label, drafts[id]?.isDirty != true,
+                          !metadataPending.contains(id), canWriteMetadata(for: current, in: tab) else { continue }
+                    if let existing {
+                        guard capture.files.filter({ $0.kind.isImage }).allSatisfy({ $0.isCurrent() }) else { continue }
+                        displaySavedLabel(existing, snapshot: snapshot, for: current, in: tab, surfaceMode: tab.mode)
+                    } else {
+                        await writeLabel(label, for: current, in: tab, surfaceMode: tab.mode, migration: snapshot)?.value
+                    }
+                } catch {
+                    // Keep the old local label when the portable state cannot be read.
+                }
+            }
+        }
+    }
+
+    private func writeLabel(
+        _ label: LocalLabel, for capture: PhotoCapture, in tab: ReviewTab,
+        surfaceMode: ReviewMode, migration: XMPSnapshot? = nil
+    ) -> Task<Void, Never>? {
+        let id = capture.id
+        let migrating = migration != nil
+        guard canWriteMetadata(for: capture, in: tab), !metadataPending.contains(id) else { return nil }
+        if let draft = drafts[id], draft.isDirty, draft.source != capture.primary {
+            if !migrating { metadataErrors[id] = XMPStoreError.sourceChanged.localizedDescription }
+            return nil
+        }
+        let lease = tab.lease
+        let imageFiles = capture.files.filter { $0.kind.isImage }
+        let draft = drafts[id]
+        let known = migration ?? (draft?.source == capture.primary ? draft?.snapshot : nil)
+        metadataPending.insert(id)
+        metadataWriteGeneration[id, default: 0] += 1
+        if !migrating { metadataErrors.removeValue(forKey: id) }
+        let task = Task {
+            defer {
+                withExtendedLifetime(lease) {}
+                metadataPending.remove(id)
+                focusedMetadataWrites.removeValue(forKey: id)
+            }
+            do {
+                let prior: XMPSnapshot
+                if let known { prior = known }
+                else { prior = try await metadata.read(capture.sidecar) }
+                guard tab.lease === lease, tabs.contains(where: { $0 === tab }),
+                      let current = tab.byID[id], current.sidecar == capture.sidecar,
+                      metadataSignature(current) == metadataSignature(capture),
+                      canWriteMetadata(for: current, in: tab) else { return }
+                guard !migrating || (!hasReviewModal && saved.marks[id]?.label == label && drafts[id]?.isDirty != true) else { return }
+                let value = label == .none ? "" : label.title
+                let result = try await metadata.apply(
+                    XMPPatch(label: value.isEmpty ? .clear : .set(value)),
+                    to: capture.sidecar, expected: prior.version, sourceFiles: imageFiles
+                )
+                guard result.hasExplicitLabel, (result.metadata.label ?? "") == value else {
+                    throw XMPStoreError.invalidPacket
+                }
+                displaySavedLabel(value, snapshot: result, for: capture, in: tab, surfaceMode: surfaceMode)
+            } catch {
+                if !migrating {
+                    metadataErrors[id] = error.localizedDescription
+                    notice = "Color label could not be saved. \(error.localizedDescription)"
+                }
+            }
+        }
+        focusedMetadataWrites[id] = task
+        return task
+    }
+
+    private func displaySavedLabel(
+        _ value: String, snapshot: XMPSnapshot, for capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode
+    ) {
+        let id = capture.id
+        if portableLabels[id] != value { portableLabels[id] = value }
+        if retireLocalLabel(for: id) { saveWorkspace() }
+        if var draft = drafts[id], draft.source == capture.primary {
+            draft.snapshot = snapshot
+            draft.baseline.label = value.isEmpty ? nil : value
+            draft.value.label = draft.baseline.label
+            recoveredDraftIDs.remove(id)
+            setMetadataDraft(draft, for: id)
+        }
+        if tab.label != nil {
+            updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
+        }
+    }
+
+    private func retireLocalLabel(for id: String) -> Bool {
+        guard var mark = saved.marks[id], mark.label != .none else { return false }
+        mark.label = .none
+        saved.marks[id] = mark
+        return true
+    }
+
+    func updateMetadata(_ capture: PhotoCapture, edit: (inout XMPMetadata) -> Void) {
+        guard !capture.hasAmbiguousCompanions, var draft = drafts[capture.id] else { return }
+        edit(&draft.value)
+        if draft.value.label == "" { draft.value.label = nil }
+        draft.value.iptc = draft.value.iptc.filter { !$0.value.isEmptyForEditing }
+        setMetadataDraft(draft, for: capture.id)
+    }
+
+    func reloadMetadata(_ capture: PhotoCapture) {
+        guard !metadataPending.contains(capture.id) else { return }
+        metadataWriteGeneration[capture.id, default: 0] += 1
+        setMetadataDraft(nil, for: capture.id)
+        draftVersions.removeValue(forKey: capture.id)
+        metadataErrors.removeValue(forKey: capture.id)
+        loadFocusedMetadata(force: true)
+    }
+
+    @discardableResult
+    func recheckMetadataVersion(_ capture: PhotoCapture) -> Task<Void, Never>? {
+        let id = capture.id
+        guard let tab = activeTab, tab.focused?.id == id, !capture.hasAmbiguousCompanions,
+              let draft = drafts[id], draft.isDirty,
+              !metadataPending.contains(id) else { return nil }
+        let lease = tab.lease
+        let source = draft.source
+        guard source == capture.primary else {
+            metadataErrors[id] = XMPStoreError.sourceChanged.localizedDescription
+            return nil
+        }
+        let generation = metadataWriteGeneration[id, default: 0] + 1
+        metadataWriteGeneration[id] = generation
+        return Task {
+            defer { withExtendedLifetime(lease) {} }
+            @MainActor func isCurrentRecheck() -> Bool {
+                metadataWriteGeneration[id] == generation && !metadataPending.contains(id)
+                    && tab.lease === lease && tabs.contains { $0 === tab }
+            }
+            do {
+                let latest = try await metadata.read(capture.sidecar)
+                let embedded = try await embeddedMetadata(for: capture, snapshot: latest)
+                guard isCurrentRecheck(), let draft = drafts[id] else { return }
+                guard let current = tab.byID[id], current.primary == source,
+                      current.sidecar == capture.sidecar, source.isCurrent() else {
+                    metadataErrors[id] = XMPStoreError.sourceChanged.localizedDescription
+                    return
+                }
+                let newBaseline = overlay(latest, on: embedded)
+                let rebased = overlayEdits(from: draft, onto: newBaseline)
+                recoveredDraftIDs.remove(id)
+                setMetadataDraft(
+                    MetadataDraft(source: source, snapshot: latest, baseline: newBaseline, value: rebased), for: id
+                )
+                let version = metadataSignature(current)
+                draftVersions[id] = version
+                ratingVersions[id] = version
+                metadataErrors.removeValue(forKey: id)
+                let rating = newBaseline.rating ?? 0
+                let label = portableLabel(in: latest, embedded: embedded)
+                let ratingChanged = ratings[id] != rating
+                let labelChanged = portableLabels[id] != label
+                if ratingChanged { ratings[id] = rating }
+                if labelChanged { portableLabels[id] = label }
+                if (ratingChanged && (tab.minimumRating > 0 || tab.sort == .rating)) || (labelChanged && tab.label != nil) {
+                    updateAfterMark(in: tab, refresh: true, advance: nil)
+                }
+            } catch {
+                if isCurrentRecheck() { metadataErrors[id] = error.localizedDescription }
+            }
+        }
+    }
+
+    func saveMetadata(
+        _ capture: PhotoCapture, advance: Bool = false, surfaceMode: ReviewMode? = nil,
+        onAdvance: (@MainActor (String) -> Void)? = nil
+    ) {
+        guard let tab = activeTab, canWriteMetadata(for: capture, in: tab),
+              let draft = drafts[capture.id], draft.isDirty else { return }
+        guard draft.source == capture.primary else {
+            metadataErrors[capture.id] = XMPStoreError.sourceChanged.localizedDescription
+            return
+        }
+        guard metadataPending.insert(capture.id).inserted else { return }
+        let id = capture.id
+        let lease = tab.lease
+        let sourceMode = surfaceMode ?? tab.mode
+        let patch = changedFields(draft)
+        metadataWriteGeneration[id, default: 0] += 1
+        metadataErrors.removeValue(forKey: id)
+        focusedMetadataWrites[id] = Task {
+            defer {
+                metadataPending.remove(id)
+                focusedMetadataWrites.removeValue(forKey: id)
+            }
+            do {
+                let result = try await metadata.apply(patch, to: capture.sidecar, expected: draft.snapshot.version, sourceFiles: capture.files.filter { $0.kind.isImage })
+                withExtendedLifetime(lease) {}
+                let latest = drafts[id]?.value ?? draft.value
+                let updated = MetadataDraft(source: draft.source, snapshot: result, baseline: draft.value, value: latest)
+                recoveredDraftIDs.remove(id)
+                setMetadataDraft(updated, for: id)
+                ratings[id] = draft.value.rating ?? 0
+                var labelChanged = false
+                if patch.label != .unchanged, result.hasExplicitLabel {
+                    let verifiedLabel = result.metadata.label ?? ""
+                    labelChanged = portableLabels[id] != verifiedLabel
+                    if labelChanged { portableLabels[id] = verifiedLabel }
+                    if retireLocalLabel(for: id) { saveWorkspace() }
+                }
+                let previousFocus = tab.focus
+                let refilterLabel = labelChanged && tab.label != nil
+                let shouldAdvance = advance && !updated.isDirty && previousFocus == id && tab.id == activeID
+                let willHideCurrent = refilterLabel && tab.label.map { !$0.matches(portableLabels[id] ?? "") } == true
+                @MainActor func advanceCaption() -> String? {
+                    tab.advanceAfterCaption(from: id, surfaceMode: sourceMode) { candidate in
+                        !metadataPending.contains(candidate.id) && canWriteMetadata(for: candidate, in: tab)
+                    }
+                }
+                // Follow the approved shortlist before a label edit removes its starting frame.
+                var next: String?
+                if shouldAdvance, willHideCurrent {
+                    next = advanceCaption()
+                }
+                if tab.minimumRating > 0 || tab.sort == .rating || refilterLabel {
+                    tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels,
+                                      afterMark: refilterLabel ? .removedSelection : nil, surfaceMode: sourceMode)
+                }
+                if tab.id == activeID {
+                    if next == nil, shouldAdvance, tab.focus == id {
+                        next = advanceCaption()
+                    }
+                    if let next {
+                        loadFocusedMetadata()
+                        onAdvance?(next)
+                    } else if tab.focus != previousFocus {
+                        loadFocusedMetadata()
+                    }
+                }
+            } catch {
+                metadataErrors[id] = error.localizedDescription
+            }
+        }
+    }
+
+    func toggleRating(_ number: Int, surfaceMode: ReviewMode? = nil) {
+        guard let id = activeTab?.focused?.id else { return }
+        let current = requestedRatings[id]?.number ?? ratings[id] ?? 0
+        rate(current == number ? 0 : number, surfaceMode: surfaceMode)
+    }
+
+    func rate(_ number: Int, surfaceMode: ReviewMode? = nil) {
+        guard let tab = activeTab, let capture = tab.focused else { return }
+        guard tab.canWrite, !capture.hasAmbiguousCompanions else {
+            notice = "Ratings need an unambiguous capture on a writable APFS volume."
+            return
+        }
+        if let block = transferBlock(for: capture) {
+            notice = block
+            return
+        }
+        let id = capture.id
+        let draft = drafts[id]
+        if let draft, draft.isDirty, draft.source != capture.primary {
+            metadataErrors[id] = XMPStoreError.sourceChanged.localizedDescription
+            return
+        }
+        let request = RatingRequest(number: number, surfaceMode: surfaceMode ?? tab.mode)
+        if isRatingWritePending(id) {
+            requestedRatings[id] = request
+            return
+        }
+        guard metadataPending.insert(id).inserted else { return }
+        requestedRatings[id] = request
+        let known = draft?.source == capture.primary ? draft?.snapshot : nil
+        metadataWriteGeneration[id, default: 0] += 1
+        metadataErrors.removeValue(forKey: id)
+        focusedMetadataWrites[id] = Task {
+            defer { focusedMetadataWrites.removeValue(forKey: id) }
+            await saveRequestedRatings(for: capture, in: tab, known: known)
+        }
+    }
+
+    func isRatingWritePending(_ captureID: String) -> Bool { requestedRatings[captureID] != nil }
+
+    private func saveRequestedRatings(for capture: PhotoCapture, in tab: ReviewTab, known: XMPSnapshot?) async {
+        let id = capture.id
+        let lease = tab.lease
+        defer {
+            withExtendedLifetime(lease) {}
+            requestedRatings.removeValue(forKey: id)
+            metadataPending.remove(id)
+        }
+        let sourceFiles = capture.files.filter { $0.kind.isImage }
+        var lastSaved: (snapshot: XMPSnapshot, mode: ReviewMode)?
+        do {
+            var previous: XMPSnapshot
+            if let known { previous = known }
+            else { previous = try await metadata.read(capture.sidecar) }
+
+            while let request = requestedRatings[id] {
+                guard canWriteMetadata(for: capture, in: tab) else {
+                    if let lastSaved { displaySavedRating(lastSaved.snapshot, for: capture, in: tab, surfaceMode: lastSaved.mode) }
+                    return
+                }
+                let result = try await metadata.apply(
+                    XMPPatch(rating: .set(request.number)), to: capture.sidecar, expected: previous.version,
+                    sourceFiles: sourceFiles
+                )
+                lastSaved = (result, request.surfaceMode)
+                // A correction must build on this verified write. Reading a fresh version here
+                // could silently override a competing editor's change.
+                previous = result
+                guard let latest = requestedRatings[id], latest.number == request.number else { continue }
+                displaySavedRating(result, for: capture, in: tab, surfaceMode: latest.surfaceMode, advance: true)
+                return
+            }
+        } catch {
+            if let lastSaved { displaySavedRating(lastSaved.snapshot, for: capture, in: tab, surfaceMode: lastSaved.mode) }
+            metadataErrors[id] = error.localizedDescription
+            notice = "Rating could not be saved. \(error.localizedDescription)"
+        }
+    }
+
+    private func displaySavedRating(
+        _ snapshot: XMPSnapshot, for capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode, advance: Bool = false
+    ) {
+        let id = capture.id
+        ratings[id] = snapshot.metadata.rating ?? 0
+        if var draft = drafts[id], draft.source == capture.primary {
+            draft.snapshot = snapshot
+            draft.baseline.rating = snapshot.metadata.rating
+            draft.value.rating = snapshot.metadata.rating
+            recoveredDraftIDs.remove(id)
+            setMetadataDraft(draft, for: id)
+        }
+        updateAfterMark(
+            in: tab, refresh: tab.minimumRating > 0 || tab.sort == .rating,
+            advance: advance && tab.focus == id ? .focusedFrame : nil, surfaceMode: surfaceMode
+        )
+    }
+
+    @discardableResult
+    func saveNamedCaptionTemplate(_ template: CaptionTemplate, named name: String) throws -> CaptionTemplatePreset {
+        let name = try checkedCaptionTemplateName(name)
+        if let invalid = template.validationError { throw invalid }
+        guard template.hasContent else { throw CaptionTemplateLibraryError.emptyTemplate }
+
+        var templates = saved.namedCaptionTemplates
+        let existing = templates.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        let id = existing.map { templates[$0].id } ?? UUID()
+        let preset = CaptionTemplatePreset(id: id, name: name, template: template)
+        if let existing { templates[existing] = preset }
+        else { templates.append(preset) }
+        storeNamedCaptionTemplates(templates)
+        return preset
+    }
+
+    @discardableResult
+    func renameNamedCaptionTemplate(_ id: UUID, to name: String) throws -> CaptionTemplatePreset {
+        let name = try checkedCaptionTemplateName(name)
+        var templates = saved.namedCaptionTemplates
+        guard let index = templates.firstIndex(where: { $0.id == id }) else {
+            throw CaptionTemplateLibraryError.missing
+        }
+        guard !templates.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+            throw CaptionTemplateLibraryError.duplicateName
+        }
+        templates[index].name = name
+        let preset = templates[index]
+        storeNamedCaptionTemplates(templates)
+        return preset
+    }
+
+    func deleteNamedCaptionTemplate(_ id: UUID) throws {
+        var templates = saved.namedCaptionTemplates
+        guard let index = templates.firstIndex(where: { $0.id == id }) else {
+            throw CaptionTemplateLibraryError.missing
+        }
+        templates.remove(at: index)
+        storeNamedCaptionTemplates(templates)
+    }
+
+    private func checkedCaptionTemplateName(_ name: String) throws -> String {
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, label.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else {
+            throw CaptionTemplateLibraryError.invalidName
+        }
+        return label
+    }
+
+    private func storeNamedCaptionTemplates(_ templates: [CaptionTemplatePreset]) {
+        saved.captionTemplates = templates.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        saveWorkspace()
+    }
+
+    @discardableResult
+    func applyTemplate(
+        expectedTabID: UUID? = nil, expectedCaptureIDs: Set<String>? = nil, stagedTemplate: CaptionTemplate? = nil,
+        updateCurrentTemplate: Bool = true
+    ) -> Bool {
+        guard let tab = activeTab else { return false }
+        let template = stagedTemplate ?? saved.template
+        let captures = currentSelection
+        if (expectedTabID.map { $0 != tab.id } ?? false)
+            || (expectedCaptureIDs.map { $0 != Set(captures.map(\.id)) } ?? false) {
+            notice = "The selected frames in view changed. Review the selection and apply the template again."
+            return false
+        }
+        guard tab.canWrite else { return false }
+        if let invalid = template.validationError {
+            notice = invalid.localizedDescription
+            return false
+        }
+        if let block = captures.lazy.compactMap({ self.transferBlock(for: $0) }).first {
+            notice = block
+            return false
+        }
+        guard !captures.isEmpty, template.hasContent, captures.allSatisfy({
+            !metadataPending.contains($0.id) && drafts[$0.id]?.isDirty != true && !$0.hasAmbiguousCompanions
+        }) else {
+            notice = "Save unfinished captions and select unambiguous frames before applying the template."
+            return false
+        }
+        let fixedDateTimeZone = TimeZone.current
+        let patch = template.xmpPatch.resolvingToday(in: fixedDateTimeZone)
+        let lease = tab.lease
+        guard let taskID = captures.first?.id else { return false }
+        let captureIDs = Set(captures.map(\.id))
+        metadataPending.formUnion(captureIDs)
+        for capture in captures { metadataWriteGeneration[capture.id, default: 0] += 1 }
+        if updateCurrentTemplate, let stagedTemplate { saved.template = stagedTemplate }
+        saveWorkspace()
+        focusedMetadataWrites[taskID] = Task {
+            defer { focusedMetadataWrites.removeValue(forKey: taskID) }
+            var written = 0
+            var failures: [String] = []
+            var verifiedRatings: [String: Int] = [:]
+            var verifiedLabels: [String: String] = [:]
+            for capture in captures {
+                do {
+                    let previous = try await metadata.read(capture.sidecar)
+                    let result = try await metadata.apply(
+                        patch, to: capture.sidecar, expected: previous.version, sourceFiles: capture.files.filter { $0.kind.isImage },
+                        inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: fixedDateTimeZone
+                    )
+                    if result.version != previous.version { written += 1 }
+                    if let rating = result.metadata.rating, ratings[capture.id] != rating {
+                        verifiedRatings[capture.id] = rating
+                    }
+                    if result.hasExplicitLabel { verifiedLabels[capture.id] = result.metadata.label ?? "" }
+                    setMetadataDraft(nil, for: capture.id)
+                    draftVersions.removeValue(forKey: capture.id)
+                    metadataErrors.removeValue(forKey: capture.id)
+                } catch {
+                    let errorMessage = error.localizedDescription
+                    metadataErrors[capture.id] = errorMessage
+                    failures.append("\(capture.filename) — \(errorMessage)")
+                }
+            }
+            withExtendedLifetime(lease) {}
+            if !verifiedRatings.isEmpty { ratings.merge(verifiedRatings) { _, verified in verified } }
+            let changedLabels = verifiedLabels.filter { portableLabels[$0.key] != $0.value }
+            if !changedLabels.isEmpty { portableLabels.merge(changedLabels) { _, verified in verified } }
+            var retiredLabels = false
+            for id in verifiedLabels.keys {
+                if retireLocalLabel(for: id) { retiredLabels = true }
+            }
+            if retiredLabels { saveWorkspace() }
+            let refilterRating = !verifiedRatings.isEmpty && (tab.minimumRating > 0 || tab.sort == .rating)
+            let refilterLabel = !changedLabels.isEmpty && tab.label != nil
+            if refilterRating || refilterLabel {
+                tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, afterMark: .removedSelection)
+            }
+            metadataPending.subtract(captureIDs)
+            loadFocusedMetadata()
+            let unchanged = captures.count - written - failures.count
+            let unchangedSummary = unchanged > 0 ? " \(unchanged) unchanged." : ""
+            if failures.isEmpty {
+                notice = "Template saved to \(written) \(written == 1 ? "sidecar" : "sidecars")." + unchangedSummary
+            } else {
+                notice = "\(written) saved, \(failures.count) failed." + unchangedSummary + "\n\n" + failures.prefix(8).joined(separator: "\n")
+            }
+        }
+        return true
+    }
+
+    private func metadataSignature(_ capture: PhotoCapture) -> String {
+        let paired = capture.isPair ? capture.raster?.revision ?? "" : ""
+        return capture.primary.revision + ":" + paired + ":" + (capture.files.first { $0.kind == .xmp }?.revision ?? "")
+    }
+
+    private func embeddedMetadata(for capture: PhotoCapture, snapshot: XMPSnapshot) async throws -> XMPMetadata {
+        var result = try await metadata.readEmbedded(capture.primary.url)
+        if !snapshot.hasExplicitLabel, result.label == nil, capture.isPair, let raster = capture.raster {
+            result.label = try await metadata.readEmbeddedLabel(raster.url)
+        }
+        return result
+    }
+
+    private func portableLabel(in snapshot: XMPSnapshot, embedded: XMPMetadata) -> String? {
+        snapshot.hasExplicitLabel ? snapshot.metadata.label ?? "" : embedded.label
+    }
+
+    private func overlay(_ snapshot: XMPSnapshot, on embedded: XMPMetadata) -> XMPMetadata {
+        let sidecar = snapshot.metadata
+        let iptc = embedded.iptc.merging(sidecar.iptc) { _, saved in saved }
+        return XMPMetadata(
+            rating: sidecar.hasExplicitRating ? sidecar.rating : embedded.rating,
+            label: portableLabel(in: snapshot, embedded: embedded).flatMap { $0.isEmpty ? nil : $0 },
+            caption: sidecar.caption ?? embedded.caption,
+            headline: sidecar.headline ?? embedded.headline,
+            keywords: snapshot.hasExplicitKeywords ? sidecar.keywords : embedded.keywords,
+            creator: sidecar.creator ?? embedded.creator,
+            credit: sidecar.credit ?? embedded.credit,
+            copyright: sidecar.copyright ?? embedded.copyright,
+            iptc: iptc.filter { !$0.value.isEmptyForEditing }
+        )
+    }
+
+    private func overlayEdits(from draft: MetadataDraft, onto current: XMPMetadata) -> XMPMetadata {
+        var result = current
+        if draft.value.label != draft.baseline.label { result.label = draft.value.label }
+        if draft.value.caption != draft.baseline.caption { result.caption = draft.value.caption }
+        if draft.value.headline != draft.baseline.headline { result.headline = draft.value.headline }
+        if let keywords = draft.changedKeywords { result.keywords = keywords }
+        if draft.value.creator != draft.baseline.creator { result.creator = draft.value.creator }
+        if draft.value.credit != draft.baseline.credit { result.credit = draft.value.credit }
+        if draft.value.copyright != draft.baseline.copyright { result.copyright = draft.value.copyright }
+        let changes = XMPPatch.iptcChanges(from: draft.baseline, to: draft.value)
+        if !changes.isEmpty {
+            var editorial = current.iptc
+            let edited = draft.value.iptc
+            for field in changes.keys { editorial[field] = edited[field] }
+            result.iptc = editorial
+        }
+        return result
+    }
+
+    private func changedFields(_ draft: MetadataDraft) -> XMPPatch {
+        func text(_ new: String?, _ old: String?) -> XMPChange<String> {
+            new == old ? .unchanged : .set(new ?? "")
+        }
+        return XMPPatch(
+            label: draft.value.label == draft.baseline.label ? .unchanged : draft.value.label.map(XMPChange.set) ?? .clear,
+            caption: text(draft.value.caption, draft.baseline.caption),
+            headline: text(draft.value.headline, draft.baseline.headline),
+            keywords: draft.changedKeywords.map(XMPKeywordsChange.replace) ?? .unchanged,
+            creator: text(draft.value.creator, draft.baseline.creator),
+            credit: text(draft.value.credit, draft.baseline.credit),
+            copyright: text(draft.value.copyright, draft.baseline.copyright),
+            iptc: XMPPatch.iptcChanges(from: draft.baseline, to: draft.value)
+        )
+    }
+}
+
+private extension IPTCValue {
+    var isEmptyForEditing: Bool {
+        switch self {
+        case .text(let text): text.isEmpty
+        case .list(let items): items.isEmpty
+        case .records(let records): records.isEmpty
+        }
+    }
+}

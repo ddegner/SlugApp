@@ -1,0 +1,345 @@
+import Dispatch
+import Foundation
+import FrameReviewCore
+import os
+import Testing
+@testable import FrameReviewApp
+
+@MainActor
+struct AutoIngestWorkflowTests {
+    @Test func aDifferentVolumeAtTheSameMountPathCreatesNoJobOrOutput() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        _ = try fixture.write("Frame.JPG", contents: "not the registered card")
+        let rule = try fixture.rule()
+        let probe = Probe()
+        let workspace = try fixture.workspace(observedUUID: UUID().uuidString, probe: probe)
+        workspace.saveAutoIngestRule(rule)
+        await workspace.writeTask?.value
+        await readyHistory(in: workspace)
+
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+
+        let operations = try #require(workspace.operations)
+        #expect(probe.openedRules.isEmpty)
+        #expect(probe.revalidatedRules.isEmpty)
+        #expect(try await operations.jobs().isEmpty)
+        try fixture.expectNoOutput()
+    }
+
+    @Test func theCardWaitsForManualIngestAndOnlyChecksOnceUntilItRemounts() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let firstSource = try fixture.write("Frame.JPG", contents: "first capture")
+        let rule = try fixture.rule()
+        let probe = Probe()
+        let workspace = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: probe)
+        workspace.saveAutoIngestRule(rule)
+        await workspace.writeTask?.value
+        await readyHistory(in: workspace)
+
+        let manual = TransferDraft(purpose: .ingest, prefix: "")
+        workspace.dialog = manual
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        let operations = try #require(workspace.operations)
+        #expect(workspace.autoIngestTask == nil)
+        #expect(workspace.dialog === manual)
+        #expect(probe.openedRules.isEmpty)
+        #expect(try await operations.jobs().isEmpty)
+        try fixture.expectNoOutput()
+
+        workspace.dialog = nil
+        await settle(workspace)
+        let firstJob = try #require(try await operations.jobs().first)
+        #expect(firstJob.isComplete)
+        #expect(firstJob.autoIngestRuleID == rule.id)
+        #expect(firstJob.items.count == 1)
+        #expect(probe.openedRules == [rule.id])
+        let firstOutput = fixture.output("Frame.JPG")
+        #expect(try Data(contentsOf: firstOutput) == Data(contentsOf: firstSource))
+
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+        #expect(probe.openedRules == [rule.id])
+        #expect(try await operations.jobs().map(\.id) == [firstJob.id])
+
+        workspace.removeAutoIngestMount(at: fixture.mount)
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+        #expect(probe.openedRules == [rule.id, rule.id])
+        #expect(workspace.autoIngestStatus?.contains("already have verified copies") == true)
+        #expect(try await operations.jobs().map(\.id) == [firstJob.id])
+
+        let nextSource = try fixture.write("Next.JPG", contents: "new capture")
+        workspace.removeAutoIngestMount(at: fixture.mount)
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+        let jobs = try await operations.jobs()
+        let nextJob = try #require(jobs.first { $0.id != firstJob.id })
+        #expect(jobs.count == 2)
+        #expect(nextJob.isComplete)
+        #expect(nextJob.items.map(\.destination.lastPathComponent) == ["Next.JPG"])
+        #expect(try Data(contentsOf: fixture.output("Next.JPG")) == Data(contentsOf: nextSource))
+        #expect(try Data(contentsOf: firstOutput) == Data(contentsOf: firstSource))
+    }
+
+    @Test func quitLeavesLateDiscoveryAndNewMountsQueuedWithoutStartingAutoIngest() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        _ = try fixture.write("Frame.JPG", contents: "registered card")
+        let secondMountFolder = fixture.root.appending(path: "Second Mount", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: secondMountFolder, withIntermediateDirectories: false)
+        let secondMount = secondMountFolder.standardizedFileURL
+        let rule = try fixture.rule()
+        let probe = Probe()
+        let calls = OSAllocatedUnfairLock(initialState: [URL]())
+        let didReturnFromRead = OSAllocatedUnfairLock(initialState: false)
+        let releaseRead = DispatchSemaphore(value: 0)
+        let workspace = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: probe, readMount: { url in
+            calls.withLock { $0.append(url) }
+            defer { didReturnFromRead.withLock { $0 = true } }
+            guard releaseRead.wait(timeout: .now() + .seconds(15)) == .success else { return nil }
+            return AutoIngestMount(url: url, volumeUUID: rule.sourceVolumeUUID)
+        })
+        defer { releaseRead.signal() }
+        workspace.saveAutoIngestRule(rule)
+        await workspace.writeTask?.value
+        await readyHistory(in: workspace)
+
+        let firstMount = fixture.mount.standardizedFileURL
+        workspace.queueAutoIngestMount(at: firstMount)
+        let discovery = try #require(workspace.autoIngestTask)
+        let discoveryDeadline = ContinuousClock.now + .seconds(5)
+        while calls.withLock({ $0.isEmpty }), ContinuousClock.now < discoveryDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(calls.withLock { $0 == [firstMount] })
+
+        let quit = workspace.prepareToQuit {
+            Issue.record("Mount discovery alone should not require a transfer stop confirmation.")
+            return false
+        }
+        workspace.queueAutoIngestMount(at: secondMount)
+        #expect(await quit.value)
+        #expect(!didReturnFromRead.withLock { $0 })
+        #expect(workspace.queuedAutoIngestMounts == [secondMount])
+
+        releaseRead.signal()
+        await discovery.value
+
+        let operations = try #require(workspace.operations)
+        #expect(workspace.isQuitting)
+        #expect(workspace.autoIngestTask == nil)
+        #expect(workspace.transferCommitTask == nil)
+        #expect(workspace.transferTask == nil)
+        #expect(workspace.queuedAutoIngestMounts == [firstMount, secondMount])
+        #expect(calls.withLock { $0 == [firstMount] })
+        #expect(probe.openedRules.isEmpty)
+        #expect(try await operations.jobs().isEmpty)
+        try fixture.expectNoOutput()
+    }
+
+    @Test func remountAfterRelaunchResumesTheExactIncompleteAutoIngestJob() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let firstSource = try fixture.write("First.JPG", contents: "already copied")
+        let secondSource = try fixture.write("Second.JPG", contents: "waiting to copy")
+        let rule = try fixture.rule()
+        let initial = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: Probe(), transferFault: { item, point in
+            guard item.source.lastPathComponent == "Second.JPG", case .beforePublish = point else { return }
+            throw FileOperationError.journal("Simulated card removal before publication.")
+        })
+        initial.saveAutoIngestRule(rule)
+        await initial.writeTask?.value
+        await readyHistory(in: initial)
+        initial.queueAutoIngestMount(at: fixture.mount)
+        await settle(initial)
+
+        let operations = try #require(initial.operations)
+        let interrupted = try #require(try await operations.jobs().first)
+        #expect(!interrupted.isComplete)
+        #expect(interrupted.autoIngestRuleID == rule.id)
+        #expect(interrupted.completedCount == 1)
+        #expect(try Data(contentsOf: fixture.output("First.JPG")) == Data(contentsOf: firstSource))
+        #expect(!FileManager.default.fileExists(atPath: fixture.output("Second.JPG").path))
+
+        let probe = Probe()
+        let reopened = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: probe)
+        #expect(reopened.saved.autoIngestRules == [rule])
+        await readyHistory(in: reopened)
+        reopened.queueAutoIngestMount(at: fixture.mount)
+        await settle(reopened)
+
+        let reopenedOperations = try #require(reopened.operations)
+        let jobs = try await reopenedOperations.jobs()
+        let resumed = try #require(jobs.first)
+        #expect(jobs.map(\.id) == [interrupted.id])
+        #expect(resumed.isComplete)
+        #expect(resumed.autoIngestRuleID == rule.id)
+        #expect(probe.openedRules == [rule.id])
+        #expect(probe.revalidatedRules == [rule.id])
+        #expect(try Data(contentsOf: fixture.output("First.JPG")) == Data(contentsOf: firstSource))
+        #expect(try Data(contentsOf: fixture.output("Second.JPG")) == Data(contentsOf: secondSource))
+    }
+
+    @Test func anAutomaticRuleRestoresAndAppliesItsFrozenEditorialTemplate() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let source = try fixture.write("Frame.JPG", contents: "card photo")
+        let template = CaptionTemplate(iptc: [.jobIdentifier: .set(.text("Night desk"))])
+        let prototype = try fixture.rule()
+        let first = try fixture.workspace(observedUUID: prototype.sourceVolumeUUID, probe: Probe())
+        first.saved.template = CaptionTemplate(caption: "Current template")
+        let named = try first.saveNamedCaptionTemplate(template, named: "Night")
+        var options = prototype.options
+        options.metadata = .saved
+        options.captionTemplateID = named.id
+        options.incremental = false
+        let preset = IngestPreset(name: "Deliver", options: options)
+        let frozen = try first.freezeAutoIngestPreset(preset)
+        #expect(frozen.options.incremental)
+        #expect(frozen.options.metadata == .job)
+        #expect(frozen.options.captionTemplateID == nil)
+        #expect(frozen.options.jobTemplate == template)
+        let rule = try fixture.rule(options: frozen.options)
+        first.saveAutoIngestRule(rule)
+        try first.deleteNamedCaptionTemplate(named.id)
+        #expect(throws: CaptionTemplateLibraryError.missing) { try first.freezeAutoIngestPreset(preset) }
+        await first.writeTask?.value
+
+        let restored = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: Probe())
+        #expect(restored.saved.autoIngestRules?.first?.options.jobTemplate == template)
+        await readyHistory(in: restored)
+        restored.queueAutoIngestMount(at: fixture.mount)
+        await settle(restored)
+
+        let sidecar = try await XMPStore().read(fixture.output("Frame.xmp"))
+        #expect(sidecar.metadata.iptc[.jobIdentifier] == .text("Night desk"))
+        #expect(try Data(contentsOf: fixture.output("Frame.JPG")) == Data(contentsOf: source))
+        #expect(!FileManager.default.fileExists(atPath: source.deletingPathExtension().appendingPathExtension("xmp").path))
+    }
+
+    @Test func anIncompleteJobOutsideTheApprovedDestinationIsLeftForManualRecovery() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let source = try fixture.write("Frame.JPG", contents: "source")
+        let otherDestination = fixture.root.appending(path: "Other Output", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: otherDestination, withIntermediateDirectories: true)
+        let rule = try fixture.rule()
+        let workspace = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: Probe())
+        workspace.saveAutoIngestRule(rule)
+        await workspace.writeTask?.value
+
+        let operations = try #require(workspace.operations)
+        let preview = try await operations.previewIngest(
+            groups: [IngestGroup(files: [source], sourceRoot: fixture.source)],
+            primary: otherDestination
+        )
+        let pending = try await operations.confirmIngest(preview, autoIngestRuleID: rule.id)
+        await readyHistory(in: workspace)
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+
+        let jobs = try await operations.jobs()
+        #expect(jobs.map(\.id) == [pending.id])
+        #expect(jobs.first?.completedCount == 0)
+        #expect(workspace.autoIngestStatus?.contains("different paths") == true)
+        #expect(!FileManager.default.fileExists(atPath: otherDestination.appending(path: "Frame.JPG").path))
+        try fixture.expectNoOutput()
+    }
+
+    private func readyHistory(in workspace: Workspace) async {
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+    }
+
+    private func settle(_ workspace: Workspace) async {
+        await workspace.autoIngestTask?.value
+        await workspace.transferTask?.value
+        await workspace.historyTask?.value
+    }
+
+    @MainActor
+    private final class Probe {
+        var openedRules: [UUID] = []
+        var revalidatedRules: [UUID] = []
+    }
+
+    private struct Fixture {
+        let root: URL
+        let mount: URL
+        let source: URL
+        let destination: URL
+        let support: URL
+        let preferences: String
+
+        init() throws {
+            let id = UUID().uuidString
+            root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+                .appending(path: "frame-review-auto-workflow-" + id, directoryHint: .isDirectory)
+            mount = root.appending(path: "Registered Card", directoryHint: .isDirectory)
+            source = mount.appending(path: "DCIM", directoryHint: .isDirectory)
+            destination = root.appending(path: "Output", directoryHint: .isDirectory)
+            support = root.appending(path: "Support", directoryHint: .isDirectory)
+            preferences = "FrameReviewAutoIngestWorkflowTests." + id
+            for directory in [source, destination] {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+        }
+
+        func write(_ name: String, contents: String) throws -> URL {
+            let file = source.appending(path: name)
+            try Data(contents.utf8).write(to: file)
+            return file
+        }
+
+        func output(_ name: String) -> URL {
+            destination.appending(path: "Delivery", directoryHint: .isDirectory).appending(path: name)
+        }
+
+        func expectNoOutput() throws {
+            #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+        }
+
+        @MainActor
+        func rule(options: IngestOptions? = nil) throws -> AutoIngestRule {
+            let sourceGrant = try AutoIngestFolderGrant(lease: FolderLease(source), bookmark: Data([1]))
+            let destinationGrant = try AutoIngestFolderGrant(lease: FolderLease(destination), bookmark: Data([2]))
+            return AutoIngestRule(
+                cardName: "Test Card", presetName: "Deliver",
+                options: options ?? IngestOptions(
+                    primaryPath: destination.path, jobFolderPattern: "Delivery", incremental: true,
+                    completion: .closed
+                ),
+                source: sourceGrant, primary: destinationGrant, backup: nil, sourceRelativePath: ["DCIM"]
+            )
+        }
+
+        @MainActor
+        func workspace(
+            observedUUID: String, probe: Probe, readMount: (@Sendable (URL) -> AutoIngestMount?)? = nil,
+            transferFault: @escaping FileOperations.FaultInjection = { _, _ in }
+        ) throws -> Workspace {
+            let defaults = try #require(UserDefaults(suiteName: preferences))
+            let dependencies = AutoIngestDependencies(
+                readMount: readMount ?? { url in AutoIngestMount(url: url, volumeUUID: observedUUID) },
+                openRule: { rule, _ in
+                    probe.openedRules.append(rule.id)
+                    return AutoIngestLeases(source: FolderLease(source), primary: FolderLease(destination), backup: nil)
+                },
+                revalidateRule: { _, rule, _ in probe.revalidatedRules.append(rule.id) }
+            )
+            return Workspace(
+                supportDirectory: support, transferFault: transferFault, folderAccess: FolderAccess(defaults: defaults),
+                autoIngestDependencies: dependencies
+            )
+        }
+
+        func remove() {
+            UserDefaults(suiteName: preferences)?.removePersistentDomain(forName: preferences)
+            try? FileManager.default.removeItem(at: root)
+        }
+    }
+}

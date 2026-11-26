@@ -1,0 +1,2847 @@
+import CryptoKit
+import Darwin
+import Dispatch
+import Foundation
+import ImageIO
+
+public struct XMPMetadata: Codable, Equatable, Sendable {
+    public var rating: Int?
+    public var label: String?
+    public var caption: String?
+    public var headline: String?
+    public var keywords: [String]
+    public var creator: String?
+    public var credit: String?
+    public var copyright: String?
+    // Keep the wire text for verification without rounding it into an integer review mark.
+    fileprivate var fractionalRating: String?
+    private var storedIPTC: [IPTCField: IPTCValue]?
+
+    public var hasExplicitRating: Bool { rating != nil || fractionalRating != nil }
+
+    public var iptc: [IPTCField: IPTCValue] {
+        get { storedIPTC ?? [:] }
+        set { storedIPTC = newValue.isEmpty ? nil : newValue }
+    }
+
+    public init(
+        rating: Int? = nil,
+        label: String? = nil,
+        caption: String? = nil,
+        headline: String? = nil,
+        keywords: [String] = [],
+        creator: String? = nil,
+        credit: String? = nil,
+        copyright: String? = nil,
+        iptc: [IPTCField: IPTCValue] = [:]
+    ) {
+        self.rating = rating
+        self.label = label
+        self.caption = caption
+        self.headline = headline
+        self.keywords = keywords
+        self.creator = creator
+        self.credit = credit
+        self.copyright = copyright
+        self.iptc = iptc
+    }
+}
+
+public enum XMPChange<Value: Equatable & Sendable>: Equatable, Sendable {
+    case unchanged
+    case set(Value)
+    case clear
+
+    fileprivate static func difference(from before: Value?, to after: Value?) -> Self {
+        guard before != after else { return .unchanged }
+        return after.map(Self.set) ?? .clear
+    }
+
+    fileprivate func apply(to value: Value?) -> Value? {
+        switch self {
+        case .unchanged: value
+        case .set(let replacement): replacement
+        case .clear: nil
+        }
+    }
+}
+
+extension XMPChange: Codable where Value: Codable {}
+
+public enum XMPKeywordsChange: Codable, Equatable, Sendable {
+    case unchanged
+    case replace([String])
+    case append([String])
+    case clear
+}
+
+public enum XMPCaptionPlacement: String, Codable, Sendable {
+    case prefix
+    case append
+}
+
+public enum XMPTemplateVariableStyle: String, Codable, Sendable {
+    case photoMechanic
+}
+
+public enum XMPDateCreatedSource: Codable, Equatable, Sendable {
+    case captureTime
+    case fixedDay(String)
+    case today
+
+    private enum CodingKeys: String, CodingKey { case fixedDay }
+
+    public init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        switch try? value.decode(String.self) {
+        case "captureTime": self = .captureTime
+        case "today": self = .today
+        default:
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            self = .fixedDay(try fields.decode(String.self, forKey: .fixedDay))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        switch self {
+        case .captureTime:
+            var value = encoder.singleValueContainer()
+            try value.encode("captureTime")
+        case .fixedDay(let day):
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(day, forKey: .fixedDay)
+        case .today:
+            var value = encoder.singleValueContainer()
+            try value.encode("today")
+        }
+    }
+
+    public static func isValidFixedDay(_ day: String) -> Bool {
+        guard let parts = day.wholeMatch(of: /([0-9]{4})-([0-9]{2})-([0-9]{2})/) else { return false }
+        return IPTCLegacyDate.validDate(year: parts.1, month: parts.2, day: parts.3)
+    }
+
+    static func localDay(_ instant: Date, in timeZone: TimeZone) -> String {
+        Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day().dateSeparator(.dash).format(instant)
+    }
+
+    static func birthDay(seconds: Int, nanoseconds: Int, in timeZone: TimeZone) -> String? {
+        guard seconds != 0 || nanoseconds != 0 else { return nil }
+        return localDay(Date(timeIntervalSince1970: TimeInterval(seconds)), in: timeZone)
+    }
+
+    static func birthClock(seconds: Int, nanoseconds: Int, in timeZone: TimeZone) -> String? {
+        // Some filesystems report an unavailable creation time as (0, 0).
+        guard seconds != 0 || nanoseconds != 0 else { return nil }
+        let instant = Date(timeIntervalSince1970: TimeInterval(seconds))
+        let text = Date.ISO8601FormatStyle(timeZone: timeZone).timeZoneSeparator(.colon).format(instant)
+        guard let clock = clock(in: text) else { return nil }
+        return clock.hasSuffix("Z") ? String(clock.dropLast()) + "+00:00" : clock
+    }
+
+    static func shortCaptureDay(_ day: String?) -> String? {
+        guard let day, isValidFixedDay(day),
+              let date = try? Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day().dateSeparator(.dash).parse(day)
+        else { return nil }
+        let formatter = DateFormatter()
+        formatter.timeZone = .gmt
+        formatter.dateStyle = .short
+        return formatter.string(from: date)
+    }
+
+    fileprivate static func clock(in value: String?) -> String? {
+        guard let value, case .set = IPTCLegacyDate.project(value).date, let separator = value.firstIndex(of: "T") else {
+            return nil
+        }
+        return String(value[value.index(after: separator)...])
+    }
+}
+
+private extension PhotoMechanicTemplateVariables.Variable {
+    var iptcField: IPTCField? {
+        switch self {
+        case .city: .city
+        case .country: .country
+        case .event: .event
+        case .sublocation: .sublocation
+        case .state: .stateOrProvince
+        case .captureDay, .captureMonth, .captureYear, .captureShortDate, .editorialDate, .filenameBase: nil
+        }
+    }
+
+    var usesCalendarDay: Bool {
+        switch self {
+        case .captureDay, .captureMonth, .captureYear, .captureShortDate, .editorialDate: true
+        default: false
+        }
+    }
+
+    var usesEditorialDate: Bool {
+        if case .editorialDate = self { return true }
+        return false
+    }
+}
+
+public struct XMPPatch: Codable, Equatable, Sendable {
+    public var rating: XMPChange<Int>
+    public var label: XMPChange<String>
+    public var caption: XMPChange<String>
+    /// Applies to caption text supplied with `.set`, using the existing caption as the other part.
+    public var captionPlacement: XMPCaptionPlacement?
+    public var headline: XMPChange<String>
+    public var keywords: XMPKeywordsChange
+    public var creator: XMPChange<String>
+    public var credit: XMPChange<String>
+    public var copyright: XMPChange<String>
+    /// Derive Date Created for each photo. A template cannot also set or clear the same field.
+    public var dateCreatedSource: XMPDateCreatedSource?
+    /// Interpret the active caption, headline, and copyright as imported template text.
+    public var templateVariableStyle: XMPTemplateVariableStyle?
+    private var storedIPTC: [IPTCField: XMPChange<IPTCValue>]?
+    private var storedIPTCAppends: [IPTCField: IPTCValue]?
+
+    public var iptc: [IPTCField: XMPChange<IPTCValue>] {
+        get { storedIPTC ?? [:] }
+        set {
+            let changes = newValue.filter { $0.value != .unchanged }
+            storedIPTC = changes.isEmpty ? nil : changes
+        }
+    }
+
+    /// Add to fields without replacing the existing values. A field cannot also appear in `iptc`.
+    public var iptcAppends: [IPTCField: IPTCValue] {
+        get { storedIPTCAppends ?? [:] }
+        set { storedIPTCAppends = newValue.isEmpty ? nil : newValue }
+    }
+
+    public init(
+        rating: XMPChange<Int> = .unchanged,
+        label: XMPChange<String> = .unchanged,
+        caption: XMPChange<String> = .unchanged,
+        captionPlacement: XMPCaptionPlacement? = nil,
+        headline: XMPChange<String> = .unchanged,
+        keywords: XMPKeywordsChange = .unchanged,
+        creator: XMPChange<String> = .unchanged,
+        credit: XMPChange<String> = .unchanged,
+        copyright: XMPChange<String> = .unchanged,
+        iptc: [IPTCField: XMPChange<IPTCValue>] = [:],
+        iptcAppends: [IPTCField: IPTCValue] = [:],
+        dateCreatedSource: XMPDateCreatedSource? = nil, templateVariableStyle: XMPTemplateVariableStyle? = nil
+    ) {
+        self.rating = rating
+        self.label = label
+        self.caption = caption
+        self.captionPlacement = captionPlacement
+        self.headline = headline
+        self.keywords = keywords
+        self.creator = creator
+        self.credit = credit
+        self.copyright = copyright
+        self.dateCreatedSource = dateCreatedSource
+        self.templateVariableStyle = templateVariableStyle
+        self.iptc = iptc
+        self.iptcAppends = iptcAppends
+    }
+
+    /// Freeze the local calendar day for an operation while leaving the saved template dynamic.
+    public func resolvingToday(on date: Date = Date(), in timeZone: TimeZone = .current) -> Self {
+        guard dateCreatedSource == .today else { return self }
+        var resolved = self
+        resolved.dateCreatedSource = .fixedDay(XMPDateCreatedSource.localDay(date, in: timeZone))
+        return resolved
+    }
+
+    public var hasTemplateVariables: Bool {
+        (try? templateVariableReferences().isEmpty) == false
+    }
+
+    public func validateTemplateVariables() throws {
+        _ = try templateVariableReferences()
+    }
+
+    var templateVariableDateNeeds: (fallbackDay: Bool, shortDate: Bool) {
+        let references = (try? templateVariableReferences()) ?? []
+        return (references.contains(where: \.usesCalendarDay), references.contains(.captureShortDate))
+    }
+
+    private static var templateTextFields: [(String, WritableKeyPath<Self, XMPChange<String>>)] {
+        [("Caption", \.caption), ("Headline", \.headline), ("Copyright", \.copyright)]
+    }
+
+    fileprivate func templateVariableReferences(
+        version: ImageMetadataReaderVersion = .current
+    ) throws -> Set<PhotoMechanicTemplateVariables.Variable> {
+        guard templateVariableStyle == .photoMechanic else { return [] }
+        var references = Set<PhotoMechanicTemplateVariables.Variable>()
+        for (field, key) in Self.templateTextFields {
+            guard case .set(let text) = self[keyPath: key] else { continue }
+            references.formUnion(try PhotoMechanicTemplateVariables.references(in: text, field: field))
+        }
+        if version.expandsInstructionsVariables, case .set(.text(let text)) = iptc[.instructions] {
+            references.formUnion(try PhotoMechanicTemplateVariables.references(in: text, field: IPTCField.instructions.title))
+        }
+        return references
+    }
+
+    fileprivate mutating func expandTemplateVariables(
+        _ values: [PhotoMechanicTemplateVariables.Variable: String], version: ImageMetadataReaderVersion
+    ) throws {
+        guard templateVariableStyle == .photoMechanic else { return }
+        for (field, key) in Self.templateTextFields {
+            guard case .set(let text) = self[keyPath: key] else { continue }
+            let resolved = try PhotoMechanicTemplateVariables.expand(text, values: values, field: field)
+            self[keyPath: key] = .set(resolved)
+        }
+        if version.expandsInstructionsVariables, case .set(.text(let text)) = iptc[.instructions] {
+            let resolved = try PhotoMechanicTemplateVariables.expand(text, values: values, field: IPTCField.instructions.title)
+            iptc[.instructions] = .set(.text(resolved))
+        }
+        templateVariableStyle = nil
+    }
+
+    public static func iptcChanges(from before: XMPMetadata, to after: XMPMetadata) -> [IPTCField: XMPChange<IPTCValue>] {
+        let original = before.iptc
+        let edited = after.iptc
+        var changes: [IPTCField: XMPChange<IPTCValue>] = [:]
+        for field in Set(original.keys).union(edited.keys) {
+            let change = XMPChange<IPTCValue>.difference(from: original[field], to: edited[field])
+            if change != .unchanged { changes[field] = change }
+        }
+        return changes
+    }
+
+    fileprivate init(from before: XMPMetadata, to after: XMPMetadata) {
+        self.init(
+            rating: .difference(from: before.rating, to: after.rating),
+            label: .difference(from: before.label, to: after.label),
+            caption: .difference(from: before.caption, to: after.caption),
+            headline: .difference(from: before.headline, to: after.headline),
+            keywords: before.keywords == after.keywords ? .unchanged : .replace(after.keywords),
+            creator: .difference(from: before.creator, to: after.creator),
+            credit: .difference(from: before.credit, to: after.credit),
+            copyright: .difference(from: before.copyright, to: after.copyright),
+            iptc: Self.iptcChanges(from: before, to: after)
+        )
+    }
+}
+
+public struct XMPVersion: Codable, Equatable, Sendable {
+    fileprivate let digest: Data?
+    fileprivate let device: dev_t
+    fileprivate let inode: ino_t
+
+    public var exists: Bool { digest != nil }
+
+    fileprivate static let missing = XMPVersion(digest: nil, device: 0, inode: 0)
+}
+
+public struct XMPSnapshot: Codable, Equatable, Sendable {
+    public let metadata: XMPMetadata
+    public let version: XMPVersion
+    public let hasExplicitKeywords: Bool
+    public let hasExplicitLabel: Bool
+
+    fileprivate init(metadata: XMPMetadata, version: XMPVersion, hasExplicitKeywords: Bool, hasExplicitLabel: Bool = false) {
+        self.metadata = metadata
+        self.version = version
+        self.hasExplicitKeywords = hasExplicitKeywords
+        self.hasExplicitLabel = hasExplicitLabel
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        metadata = try values.decode(XMPMetadata.self, forKey: .metadata)
+        version = try values.decode(XMPVersion.self, forKey: .version)
+        hasExplicitKeywords = try values.decode(Bool.self, forKey: .hasExplicitKeywords)
+        hasExplicitLabel = try values.decodeIfPresent(Bool.self, forKey: .hasExplicitLabel) ?? (metadata.label != nil)
+    }
+
+    fileprivate var embeddingPatch: XMPPatch {
+        XMPPatch(
+            rating: metadata.rating.map(XMPChange.set) ?? .unchanged,
+            label: hasExplicitLabel ? metadata.label.map(XMPChange.set) ?? .clear : .unchanged,
+            caption: metadata.caption.map(XMPChange.set) ?? .unchanged,
+            headline: metadata.headline.map(XMPChange.set) ?? .unchanged,
+            keywords: hasExplicitKeywords ? .replace(metadata.keywords) : .unchanged,
+            creator: metadata.creator.map(XMPChange.set) ?? .unchanged,
+            credit: metadata.credit.map(XMPChange.set) ?? .unchanged,
+            copyright: metadata.copyright.map(XMPChange.set) ?? .unchanged,
+            iptc: metadata.iptc.mapValues(XMPChange.set)
+        )
+    }
+}
+
+public enum XMPStoreError: LocalizedError, Equatable, Sendable {
+    case invalidLocation
+    case readOnlyVolume
+    case tooLarge
+    case unsupportedJPEG
+    case unsupportedLegacyIPTC(String)
+    case jpegTooLarge
+    case unsupportedDNG
+    case dngTooLarge
+    case unsupportedARW
+    case arwTooLarge
+    case unsupportedCR3
+    case cr3TooLarge
+    case unsupportedNEF
+    case nefTooLarge
+    case embeddedPacketTooLarge
+    case invalidPacket
+    case unsupportedProperty(String)
+    case invalidRating
+    case invalidText
+    case conflict
+    case sourceChanged
+    case recoveryCopy(URL)
+    case io(String, Int32)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidLocation:
+            "Choose a regular metadata file in an accessible folder."
+        case .readOnlyVolume:
+            "Frame Review saves metadata on writable local APFS volumes."
+        case .tooLarge:
+            "This XMP packet exceeds the 16 MiB limit."
+        case .unsupportedJPEG:
+            "This JPEG layout cannot be edited safely. Save its metadata in an XMP sidecar."
+        case .unsupportedLegacyIPTC(let field):
+            "Legacy IPTC for \(field) cannot store the new value safely. Keep the saved XMP sidecar."
+        case .jpegTooLarge:
+            "This JPEG exceeds the 128 MiB limit for embedding metadata."
+        case .unsupportedDNG:
+            "This DNG layout cannot be edited safely. Save its metadata in an XMP sidecar."
+        case .dngTooLarge:
+            "This DNG exceeds the 128 MiB limit for embedding metadata."
+        case .unsupportedARW:
+            "Frame Review cannot safely embed metadata in this Sony RAW layout. Keep its XMP sidecar."
+        case .arwTooLarge:
+            "This ARW exceeds the 128 MiB limit for embedding metadata."
+        case .unsupportedCR3:
+            "This CR3 is outside the supported Canon EOS R and EOS R6 Mark III layouts. Keep its XMP sidecar."
+        case .cr3TooLarge:
+            "The CR3 exceeds the 128 MiB file limit or the new XMP exceeds the camera’s 64 KiB packet capacity."
+        case .unsupportedNEF:
+            "Frame Review couldn’t verify a writable XMP slot in this Nikon NEF. Keep its XMP sidecar."
+        case .nefTooLarge:
+            "The Nikon NEF exceeds the 128 MiB file limit or the new XMP exceeds the camera’s packet capacity."
+        case .embeddedPacketTooLarge:
+            "This XMP packet exceeds the capacity of a standard JPEG metadata segment."
+        case .invalidPacket:
+            "The file does not contain a supported XMP packet."
+        case .unsupportedProperty(let field):
+            "The XMP representation for \(field) could not be edited safely."
+        case .invalidRating:
+            "An XMP rating must be between −1 and 5."
+        case .invalidText:
+            "The metadata contains text that cannot be saved in XML."
+        case .conflict:
+            "The metadata file changed. Reload it before saving your draft."
+        case .sourceChanged:
+            "The source image changed. Review the new frame before saving metadata."
+        case .recoveryCopy(let url):
+            "The file changed while saving. A displaced version was retained at \(url.path)."
+        case .io(let operation, let code):
+            "\(operation) failed (\(POSIXErrorCode(rawValue: code).map { String(describing: $0) } ?? String(code)))."
+        }
+    }
+}
+
+public actor XMPStore {
+    private let queue: DispatchSerialQueue
+    private let beforePublish: (@Sendable () throws -> Void)?
+    private let afterExchange: (@Sendable () -> Void)?
+
+    nonisolated public var unownedExecutor: UnownedSerialExecutor {
+        queue.asUnownedSerialExecutor()
+    }
+
+    public init(qos: DispatchQoS = .userInitiated) {
+        queue = DispatchSerialQueue(label: "FrameReviewCore.XMP", qos: qos)
+        beforePublish = nil
+        afterExchange = nil
+    }
+
+    init(beforePublish: @escaping @Sendable () throws -> Void) {
+        queue = DispatchSerialQueue(label: "FrameReviewCore.XMP", qos: .userInitiated)
+        self.beforePublish = beforePublish
+        afterExchange = nil
+    }
+
+    init(beforePublish: @escaping @Sendable () throws -> Void, afterExchange: @escaping @Sendable () -> Void) {
+        queue = DispatchSerialQueue(label: "FrameReviewCore.XMP", qos: .userInitiated)
+        self.beforePublish = beforePublish
+        self.afterExchange = afterExchange
+    }
+
+    public func read(_ sidecar: URL) throws -> XMPSnapshot {
+        try Task.checkCancellation()
+        let directory = try MetadataFileDirectory(sidecar)
+        let contents = try directory.read()
+        try Task.checkCancellation()
+        return try contents.snapshot()
+    }
+
+    public func readReviewSidecar(for capture: PhotoCapture) throws -> XMPSnapshot {
+        try Task.checkCancellation()
+        guard let sidecar = capture.reviewSidecar else {
+            return XMPSnapshot(metadata: XMPMetadata(), version: .missing, hasExplicitKeywords: false)
+        }
+        let snapshot = try read(sidecar)
+        if !snapshot.version.exists, capture.files.contains(where: { $0.kind == .xmp }) {
+            throw XMPStoreError.sourceChanged
+        }
+        return snapshot
+    }
+
+    /// Looks up one rating without decoding image pixels.
+    public func readRating(sidecar: URL, embedded image: URL) throws -> Int? {
+        try readReviewMarks(sidecar: sidecar, embedded: image, pairedJPEG: nil, readsLabel: false).rating
+    }
+
+    /// An empty label is explicit. A nil label was absent from all supplied sources.
+    public func readReviewMarks(
+        sidecar: URL, embedded image: URL, pairedJPEG: URL? = nil
+    ) throws -> (rating: Int?, label: String?) {
+        try readReviewMarks(sidecar: sidecar, embedded: image, pairedJPEG: pairedJPEG, readsLabel: true)
+    }
+
+    /// An unavailable capture returns nil, so callers can retry without discarding any known marks.
+    public func readReviewMarks(for captures: [PhotoCapture]) throws -> [(rating: Int?, label: String?)?] {
+        let results = try captures.map { capture -> (rating: Int?, label: String?)? in
+            try Task.checkCancellation()
+            do {
+                return try readReviewMarks(sidecar: capture.reviewSidecar, embedded: capture.primary.url,
+                                           pairedJPEG: capture.isPair ? capture.raster?.url : nil, readsLabel: true,
+                                           expectsSidecar: capture.files.contains { $0.kind == .xmp })
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return nil
+            }
+        }
+        try Task.checkCancellation()
+        return results
+    }
+
+    private func readReviewMarks(
+        sidecar: URL?, embedded image: URL, pairedJPEG: URL?, readsLabel: Bool, expectsSidecar: Bool = false
+    ) throws -> (rating: Int?, label: String?) {
+        try Task.checkCancellation()
+        var rating: XMPPacket.ImageRating?
+        var label: String?
+        let data: Data?
+        do {
+            data = try sidecar.flatMap { try MetadataFileDirectory.readSelectedXMP($0).data }
+        } catch XMPStoreError.invalidLocation where !expectsSidecar {
+            data = nil
+        }
+        try Task.checkCancellation()
+        if let data, let packet = try? XMPPacket(data) {
+            rating = try? packet.imageRating()
+            if readsLabel { label = try? packet.labelText() }
+        } else if data == nil, expectsSidecar {
+            throw XMPStoreError.sourceChanged
+        }
+        guard rating == nil || (readsLabel && label == nil) else { return (rating?.integer, label) }
+
+        let container = BMFFCaptureMetadata(image: image)
+        let packet: XMPPacket?
+        if let container {
+            packet = try Self.storedContainerEditorial(container, image: image, includesAttribution: false).packet
+        } else {
+            packet = try? Self.standardJPEGPacket(JPEGXMPLayout.readHeaderPacket(image))
+        }
+        try Task.checkCancellation()
+        if let packet {
+            if rating == nil { rating = try? packet.imageRating() }
+            if readsLabel, label == nil { label = try? packet.labelText() }
+            if rating != nil, !readsLabel || label != nil { return (rating?.integer, label) }
+        }
+        if container == nil {
+            try Self.fillImageIOReviewMarks(in: image, rating: &rating, label: &label, readsLabel: readsLabel)
+        }
+        if readsLabel, label == nil, let pairedJPEG, pairedJPEG != image {
+            label = try readEmbeddedLabel(pairedJPEG)
+        }
+        try Task.checkCancellation()
+        return (rating?.integer, label)
+    }
+
+    public func readEmbeddedLabel(_ image: URL) throws -> String? {
+        try Task.checkCancellation()
+        if let container = BMFFCaptureMetadata(image: image) {
+            let packet = try Self.storedContainerEditorial(container, image: image, includesAttribution: false).packet
+            return try? packet?.labelText()
+        }
+        let packet = try? Self.standardJPEGPacket(JPEGXMPLayout.readHeaderPacket(image))
+        try Task.checkCancellation()
+        if let packet, let label = try? packet.labelText() { return label }
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(image as CFURL, options) else {
+            try Self.requireReadableImage(image)
+            return nil
+        }
+        let index = CGImageSourceGetPrimaryImageIndex(source)
+        try Task.checkCancellation()
+        let metadata = CGImageSourceCopyMetadataAtIndex(source, index, options)
+        if metadata == nil, CGImageSourceGetCount(source) == 0 { try Self.requireReadableImage(image) }
+        let label = metadata.flatMap { Self.embeddedMarks(in: $0, needsRating: false, needsLabel: true).label }
+        try Task.checkCancellation()
+        return label
+    }
+
+    private static func fillImageIOReviewMarks(
+        in image: URL, rating: inout XMPPacket.ImageRating?, label: inout String?, readsLabel: Bool
+    ) throws {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(image as CFURL, options) else {
+            try requireReadableImage(image)
+            return
+        }
+        let index = CGImageSourceGetPrimaryImageIndex(source)
+        try Task.checkCancellation()
+        let metadata = CGImageSourceCopyMetadataAtIndex(source, index, options)
+        if let metadata {
+            let embedded = embeddedMarks(in: metadata, needsRating: rating == nil, needsLabel: readsLabel && label == nil)
+            rating = rating ?? embedded.rating
+            label = label ?? embedded.label
+        }
+        try Task.checkCancellation()
+        let properties = rating == nil
+            ? CGImageSourceCopyPropertiesAtIndex(source, index, options) as? [String: Any] : nil
+        if let iptc = properties?[kCGImagePropertyIPTCDictionary as String] as? [String: Any] {
+            rating = decodedRating(iptc[kCGImagePropertyIPTCStarRating as String])?.integer.map(XMPPacket.ImageRating.whole)
+        }
+        if metadata == nil, properties == nil, CGImageSourceGetCount(source) == 0 {
+            try requireReadableImage(image)
+        }
+    }
+
+    private static func storedContainerEditorial(
+        _ container: BMFFCaptureMetadata, image: URL, includesAttribution: Bool
+    ) throws -> (packet: XMPPacket?, attribution: TIFFCaptureMetadata.Attribution) {
+        let stored = container.storedEditorial(from: image, includesAttribution: includesAttribution)
+        try Task.checkCancellation()
+        guard let stored else { throw XMPStoreError.invalidLocation }
+        let packet = stored.packet.flatMap { try? XMPPacket($0) }
+        try Task.checkCancellation()
+        return (packet, stored.attribution)
+    }
+
+    private static func standardJPEGPacket(_ data: Data?) throws -> XMPPacket? {
+        guard let data else { return nil }
+        let packet = try XMPPacket(data)
+        guard try !packet.referencesExtendedJPEGPacket() else { return nil }
+        return packet
+    }
+
+    private static func embeddedMarks(
+        in metadata: CGImageMetadata, needsRating: Bool, needsLabel: Bool
+    ) -> (rating: XMPPacket.ImageRating?, label: String?) {
+        var rating = needsRating
+            ? decodedRating(CGImageMetadataCopyStringValueWithPath(metadata, nil, "xmp:Rating" as CFString))
+            : nil
+        var label = needsLabel
+            ? CGImageMetadataCopyStringValueWithPath(metadata, nil, "xmp:Label" as CFString) as String?
+            : nil
+        guard (needsRating && rating == nil) || (needsLabel && label == nil),
+              let tags = CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag] else { return (rating, label) }
+        for tag in tags where CGImageMetadataTagCopyNamespace(tag) as String? == XMPProperty.xmp {
+            let name = CGImageMetadataTagCopyName(tag) as String?
+            if needsRating, rating == nil, name == XMPProperty.rating.name {
+                rating = decodedRating(CGImageMetadataTagCopyValue(tag))
+            }
+            if needsLabel, label == nil, name == XMPProperty.label.name {
+                label = CGImageMetadataTagCopyValue(tag) as? String
+            }
+            if (!needsRating || rating != nil) && (!needsLabel || label != nil) { break }
+        }
+        return (rating, label)
+    }
+
+    private static func decodedRating(_ value: Any?) -> XMPPacket.ImageRating? {
+        if let number = value as? NSNumber { return XMPPacket.parseRating(number.stringValue) }
+        return (value as? String).flatMap(XMPPacket.parseRating)
+    }
+
+    public func readEmbedded(_ image: URL) throws -> XMPMetadata {
+        try Task.checkCancellation()
+        var storedNikonPacket: XMPPacket?
+        var storedTIFFDate: TIFFCaptureMetadata.EditorialDate?
+        if BMFFCaptureMetadata(image: image) == nil,
+           TIFFCaptureMetadata.mayContainClassicTIFF(image) {
+            let isNikon = image.pathExtension.caseInsensitiveCompare("nef") == .orderedSame
+            storedTIFFDate = TIFFCaptureMetadata.readEditorialDate(from: image) { data in
+                let packet = try? XMPPacket(data)
+                if isNikon { storedNikonPacket = packet }
+                return try? packet?.editorialValue(.dateCreated)
+            }
+        }
+        var result = try Self.readEmbeddedIfAvailable(image, requiresStoredJPEGDate: true,
+                                                       storedNikonPacket: storedNikonPacket)
+        if let storedTIFFDate { result.iptc[.dateCreated] = storedTIFFDate.value }
+        try Task.checkCancellation()
+        return result
+    }
+
+    private static func readEmbeddedIfAvailable(
+        _ image: URL, metadataReaderVersion: ImageMetadataReaderVersion = .current,
+        requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil
+    ) throws -> XMPMetadata {
+        do {
+            return try Self.readEmbeddedValues(image, metadataReaderVersion: metadataReaderVersion,
+                                               requiresStoredJPEGDate: requiresStoredJPEGDate,
+                                               storedNikonPacket: storedNikonPacket)
+        } catch XMPStoreError.invalidLocation {
+            if metadataReaderVersion.usesStoredContainerEditorial, BMFFCaptureMetadata(image: image) != nil {
+                throw XMPStoreError.invalidLocation
+            }
+            try Self.requireReadableImage(image)
+            return XMPMetadata()
+        }
+    }
+
+    // A readable capture can still have useful sidecar metadata without an ImageIO decoder.
+    private static func requireReadableImage(_ image: URL) throws {
+        try Task.checkCancellation()
+        guard image.isFileURL, PhotoFile.Kind.from(extension: image.pathExtension)?.isImage == true else {
+            throw XMPStoreError.invalidLocation
+        }
+        let descriptor = image.withUnsafeFileSystemRepresentation { path in
+            path.map { Darwin.open($0, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) } ?? -1
+        }
+        guard descriptor >= 0 else { throw XMPStoreError.invalidLocation }
+        defer { close(descriptor) }
+        var state = stat()
+        guard fstat(descriptor, &state) == 0, state.st_mode & S_IFMT == S_IFREG else {
+            throw XMPStoreError.invalidLocation
+        }
+    }
+
+    private static func readEmbeddedValues(
+        _ image: URL, metadataReaderVersion: ImageMetadataReaderVersion,
+        requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil
+    ) throws -> XMPMetadata {
+        try Task.checkCancellation()
+        if metadataReaderVersion.usesStoredContainerEditorial, let container = BMFFCaptureMetadata(image: image) {
+            let stored = try storedContainerEditorial(container, image: image, includesAttribution: true)
+            return XMPPacket.containerMetadata(stored.packet, attribution: stored.attribution)
+        }
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(image as CFURL, options) else {
+            throw XMPStoreError.invalidLocation
+        }
+        let index = CGImageSourceGetPrimaryImageIndex(source)
+        try Task.checkCancellation()
+        var result = XMPMetadata()
+        var hasXMPKeywords = false
+        let jpegHeader = try? JPEGXMPLayout.readHeaderMetadata(image, version: metadataReaderVersion.jpegHeaders)
+        // Prefer stored Nikon XMP because ImageIO can substitute the camera's EXIF Artist.
+        let rawPacket = storedNikonPacket ?? (try? Self.standardJPEGPacket(jpegHeader?.packet))
+        var rawEditorial: [IPTCField: IPTCValue] = [:]
+        if let rawPacket, let values = try? rawPacket.metadata(normalizesEmptyLabel: false) {
+            result = values
+            rawEditorial = values.iptc
+            hasXMPKeywords = try rawPacket.hasExplicitKeywords()
+        } else if let metadata = CGImageSourceCopyMetadataAtIndex(source, index, options) {
+            if let xmp = CGImageMetadataCreateXMPData(metadata, nil),
+               let packet = try? XMPPacket(xmp as Data),
+               let values = try? packet.metadata(normalizesEmptyLabel: false) {
+                result = values
+                hasXMPKeywords = try packet.hasExplicitKeywords()
+            } else {
+                result.label = Self.embeddedMarks(in: metadata, needsRating: false, needsLabel: true).label
+            }
+        }
+        if result.label == nil { result.label = try? rawPacket?.labelText() }
+        let usesStoredJPEGDate = requiresStoredJPEGDate && JPEGXMPLayout.hasJPEGExtension(image)
+        if usesStoredJPEGDate {
+            // ImageIO merges EXIF capture time into the editorial field even when the image has no editorial date.
+            result.iptc[.dateCreated] = (try? rawPacket?.editorialValue(.dateCreated)) ?? jpegHeader?.legacyEditorial[.dateCreated]
+        }
+        if let jpegHeader {
+            if !usesStoredJPEGDate, let date = rawEditorial[.dateCreated] ?? jpegHeader.legacyEditorial[.dateCreated] {
+                result.iptc[.dateCreated] = date
+            }
+            // Read repeated Writer/Editor records directly, including extended IIM length headers.
+            if let writers = rawEditorial[.captionWriter] ?? jpegHeader.legacyEditorial[.captionWriter] {
+                result.iptc[.captionWriter] = writers
+            }
+            let taxonomyFields: [IPTCField] = [.subjectCodes, .intellectualGenre]
+            for field in taxonomyFields {
+                result.iptc[field] = rawEditorial[field] ?? jpegHeader.legacyEditorial[field]
+            }
+        }
+        try Task.checkCancellation()
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, options) as? [String: Any]
+        if properties == nil, jpegHeader == nil, CGImageSourceGetCount(source) == 0 {
+            throw XMPStoreError.invalidLocation
+        }
+        guard let iptc = properties?[kCGImagePropertyIPTCDictionary as String] as? [String: Any] else {
+            return result
+        }
+        let text = iptc.compactMapValues { value in
+            return (value as? String) ?? (value as? [String])?.first
+        }
+        if !result.hasExplicitRating {
+            let legacy = (iptc[kCGImagePropertyIPTCStarRating as String] as? Int)
+                ?? text[kCGImagePropertyIPTCStarRating as String].flatMap(Int.init)
+            result.rating = legacy.flatMap { (-1...5).contains($0) ? $0 : nil }
+        }
+        if !hasXMPKeywords {
+            result.keywords = (iptc[kCGImagePropertyIPTCKeywords as String] as? [String])
+                ?? text[kCGImagePropertyIPTCKeywords as String].map { [$0] }
+                ?? []
+        }
+        result.caption = result.caption ?? text[kCGImagePropertyIPTCCaptionAbstract as String]
+        result.headline = result.headline ?? text[kCGImagePropertyIPTCHeadline as String]
+        result.creator = result.creator ?? text[kCGImagePropertyIPTCByline as String]
+        result.credit = result.credit ?? text[kCGImagePropertyIPTCCredit as String]
+        result.copyright = result.copyright ?? text[kCGImagePropertyIPTCCopyrightNotice as String]
+        var editorial = result.iptc
+        for (field, key, parentKey, kind) in IPTCField.imageIOFields where editorial[field] == nil {
+            if usesStoredJPEGDate, field == .dateCreated { continue }
+            if jpegHeader != nil, field == .subjectCodes || field == .intellectualGenre { continue }
+            let source = parentKey.map { iptc[$0] as? [String: Any] ?? [:] } ?? iptc
+            let strings = (source[key] as? [String]) ?? (source[key] as? String).map { [$0] } ?? []
+            if field == .subjectCodes {
+                var seen = Set<String>()
+                let codes = strings.compactMap(JPEGIPTC.subjectCode(from:)).filter { seen.insert($0).inserted }
+                if !codes.isEmpty { editorial[field] = .list(codes) }
+                continue
+            }
+            if field == .intellectualGenre {
+                let genres = Set(strings.compactMap(JPEGIPTC.intellectualGenre(from:)))
+                if genres.count == 1, let genre = genres.first { editorial[field] = .text(genre) }
+                continue
+            }
+            if field == .captionWriter {
+                if !strings.isEmpty { editorial[field] = .text(strings.joined(separator: "; ")) }
+                continue
+            }
+            switch kind {
+            case .orderedList, .unorderedList:
+                if !strings.isEmpty { editorial[field] = .list(strings) }
+            case .dateTime:
+                let time = iptc[kCGImagePropertyIPTCTimeCreated as String] as? String
+                if let value = strings.first, let date = IPTCLegacyDate.xmpValue(date: value, time: time) {
+                    editorial[field] = .text(date)
+                }
+            default:
+                if let value = strings.first ?? (source[key] as? NSNumber)?.stringValue {
+                    editorial[field] = .text(value)
+                }
+            }
+        }
+        result.iptc = editorial
+        return result
+    }
+
+    static func renderCopySidecar(
+        _ patch: XMPPatch, sourceSidecar: URL, sourceImage: URL, fixedDateBirthClock: String? = nil,
+        variableCaptureDayFallback: String? = nil, variableCaptureShortDate: String? = nil,
+        metadataReaderVersion: ImageMetadataReaderVersion = .current,
+        includingUnchangedEmptyPacket: Bool = false
+    ) throws -> Data? {
+        let current = try MetadataFileDirectory(sourceSidecar).read()
+        let packet = try XMPPacket(current.data)
+        let before = try packet.snapshot(version: current.version)
+        let output = try resolvingTemplateActions(
+            in: patch, packet: packet, before: before.metadata, sourceImage: sourceImage,
+            fixedDateBirthClock: { fixedDateBirthClock },
+            variableCaptureDayFallback: { variableCaptureDayFallback }, variableCaptureShortDate: variableCaptureShortDate,
+            metadataReaderVersion: metadataReaderVersion
+        )
+        return try replacementPacket(output, packet: packet, before: before)
+            ?? current.data ?? (includingUnchangedEmptyPacket ? packet.document.xmlData(options: [.nodePreserveAll]) : nil)
+    }
+
+    private static func resolvingTemplateActions(
+        in patch: XMPPatch, packet: XMPPacket, before: XMPMetadata, sourceImage: URL?,
+        fixedDateBirthClock: () -> String?, variableCaptureDayFallback: () -> String?,
+        variableCaptureShortDate: String? = nil,
+        metadataReaderVersion: ImageMetadataReaderVersion = .current
+    ) throws -> XMPPatch {
+        var output = patch
+        output.captionPlacement = nil
+        let replacements = patch.iptc
+        let variables = try patch.templateVariableReferences(version: metadataReaderVersion)
+        // A template can ask for both date modes and capture variables. Read the clock at most once.
+        var cachedCaptureTime: String??
+        func captureTime() -> String? {
+            if let cachedCaptureTime { return cachedCaptureTime }
+            let value = sourceImage.flatMap { PhotoLibrary.captureDateCreatedText(for: $0, version: metadataReaderVersion) }
+            cachedCaptureTime = .some(value)
+            return value
+        }
+        func photoDay() -> String? {
+            captureTime().map { String($0.prefix(10)) } ?? variableCaptureDayFallback()
+        }
+        if let dateSource = patch.dateCreatedSource {
+            let field = IPTCField.dateCreated
+            guard replacements[field] == nil, patch.iptcAppends[field] == nil else {
+                throw XMPProperty(field.descriptor.property).unsupported
+            }
+            output.dateCreatedSource = nil
+            switch dateSource {
+            case .captureTime:
+                if let clock = captureTime() {
+                    output.iptc[field] = .set(.text(clock))
+                }
+            case .fixedDay(let day):
+                guard XMPDateCreatedSource.isValidFixedDay(day) else { throw XMPProperty(field.descriptor.property).unsupported }
+                let editorial = before.iptc[field] ?? sourceImage.flatMap {
+                    Self.embeddedEditorialDate(in: $0, metadataReaderVersion: metadataReaderVersion)
+                }
+                let editorialText: String? = if case .text(let text)? = editorial { text } else { nil }
+                let clock = XMPDateCreatedSource.clock(in: editorialText)
+                    ?? XMPDateCreatedSource.clock(in: captureTime())
+                    ?? fixedDateBirthClock()
+                output.iptc[field] = .set(.text(clock.map { day + "T" + $0 } ?? day))
+            case .today:
+                // An accepted transfer must carry a calendar day, so replay never depends on the current clock.
+                throw XMPProperty(field.descriptor.property).unsupported
+            }
+        }
+        for (field, value) in patch.iptcAppends {
+            let key = XMPProperty(field.descriptor.property)
+            guard replacements[field] == nil else { throw key.unsupported }
+            let previous = try before.iptc[field] ?? packet.editorialValue(field)
+            let next = try XMPPacket.mergedEditorialAppend(value, field: field, after: previous)
+            output.iptcAppends[field] = next == previous ? nil : value
+        }
+        let addsCaption: Bool = if case .set(let text) = patch.caption { patch.captionPlacement != nil && !text.isEmpty }
+                               else { false }
+        let appendedKeywords: [String]?
+        if case .append(let keywords) = patch.keywords, sourceImage != nil, try !packet.hasExplicitKeywords() {
+            appendedKeywords = keywords
+        } else {
+            appendedKeywords = nil
+        }
+        let embedded: XMPMetadata?
+        let needsEmbeddedIPTC = output.iptcAppends.keys.contains { before.iptc[$0] == nil }
+        let needsEmbeddedVariableIPTC = variables.compactMap(\.iptcField).contains {
+            replacements[$0] == nil && before.iptc[$0] == nil
+        }
+        if let sourceImage, (addsCaption && before.caption == nil) || appendedKeywords != nil || needsEmbeddedIPTC {
+            embedded = try readEmbeddedValues(sourceImage, metadataReaderVersion: metadataReaderVersion)
+        } else if let sourceImage, needsEmbeddedVariableIPTC {
+            embedded = try readEmbeddedIfAvailable(sourceImage, metadataReaderVersion: metadataReaderVersion)
+        } else {
+            embedded = nil
+        }
+        if output.templateVariableStyle == .photoMechanic {
+            let needsCaptureDay = variables.contains {
+                switch $0 {
+                case .captureDay, .captureMonth, .captureYear: true
+                case .captureShortDate: variableCaptureShortDate == nil
+                default: false
+                }
+            }
+            let day = needsCaptureDay ? photoDay() : nil
+            let shortDate = variableCaptureShortDate
+                ?? (variables.contains(.captureShortDate) ? XMPDateCreatedSource.shortCaptureDay(day) : nil)
+            let editorialDate: String?
+            if variables.contains(where: \.usesEditorialDate) {
+                let field = IPTCField.dateCreated
+                let change = output.iptc[field] ?? .unchanged
+                switch change {
+                case .set(.text(let date)): editorialDate = date
+                case .unchanged:
+                    let stored = before.iptc[field] ?? sourceImage.flatMap {
+                        embeddedEditorialDate(in: $0, metadataReaderVersion: metadataReaderVersion)
+                    }
+                    if case .text(let date)? = stored { editorialDate = date }
+                    else { editorialDate = day ?? photoDay() }
+                default: editorialDate = nil
+                }
+            } else {
+                editorialDate = nil
+            }
+            let values = templateVariableValues(
+                variables, replacements: replacements, sidecar: before, embedded: embedded,
+                captureDay: day, shortCaptureDate: shortDate, editorialDate: editorialDate,
+                filenameBase: sourceImage?.deletingPathExtension().lastPathComponent
+            )
+            try output.expandTemplateVariables(values, version: metadataReaderVersion)
+        }
+        if let placement = patch.captionPlacement, case .set(let text) = output.caption {
+            if text.isEmpty {
+                output.caption = .unchanged
+            } else {
+                let oldCaption = before.caption ?? embedded?.caption ?? ""
+                output.caption = .set(placement == .prefix ? text + oldCaption : oldCaption + text)
+            }
+        }
+        if let appendedKeywords, let embedded {
+            output.keywords = .replace(embedded.keywords + appendedKeywords)
+        }
+        if let embedded, needsEmbeddedIPTC {
+            for (field, addition) in output.iptcAppends where before.iptc[field] == nil {
+                guard let inherited = embedded.iptc[field] else { continue }
+                let joined = try XMPPacket.mergedEditorialAppend(addition, field: field, after: inherited)
+                if joined != inherited { output.iptcAppends[field] = joined }
+                else { output.iptcAppends[field] = nil }
+            }
+        }
+        return output
+    }
+
+    private static func templateVariableValues(
+        _ variables: Set<PhotoMechanicTemplateVariables.Variable>, replacements: [IPTCField: XMPChange<IPTCValue>],
+        sidecar: XMPMetadata, embedded: XMPMetadata?, captureDay: String?, shortCaptureDate: String?,
+        editorialDate: String?, filenameBase: String?
+    ) -> [PhotoMechanicTemplateVariables.Variable: String] {
+        let dayParts: [Substring] = if let day = captureDay, XMPDateCreatedSource.isValidFixedDay(day) {
+            day.split(separator: "-")
+        } else {
+            []
+        }
+        return variables.reduce(into: [:]) { values, variable in
+            if let field = variable.iptcField {
+                let persisted = sidecar.iptc[field] ?? embedded?.iptc[field]
+                let value = (replacements[field] ?? .unchanged).apply(to: persisted)
+                if case .text(let text)? = value { values[variable] = text }
+                return
+            }
+            switch variable {
+            case .captureYear where dayParts.count == 3: values[variable] = String(dayParts[0])
+            case .captureMonth where dayParts.count == 3: values[variable] = String(dayParts[1])
+            case .captureDay where dayParts.count == 3: values[variable] = String(dayParts[2])
+            case .captureShortDate: values[variable] = shortCaptureDate
+            case .editorialDate(let part): values[variable] = editorialComponent(part, in: editorialDate)
+            case .filenameBase: values[variable] = filenameBase
+            default: break
+            }
+        }
+    }
+
+    private static func editorialComponent(
+        _ part: PhotoMechanicTemplateVariables.EditorialDatePart, in date: String?
+    ) -> String? {
+        guard case .set(let compact) = IPTCLegacyDate.project(date).date else { return nil }
+        let year = compact.prefix(4)
+        let month = compact.dropFirst(4).prefix(2)
+        let day = compact.suffix(2)
+        switch part {
+        case .date: return month == "00" || day == "00" ? nil : compact
+        case .day: return day == "00" ? nil : Int(day).map(String.init)
+        case .dayPadded: return day == "00" ? nil : String(day)
+        case .month: return month == "00" ? nil : Int(month).map(String.init)
+        case .monthPadded: return month == "00" ? nil : String(month)
+        case .monthName, .monthNameShort:
+            guard let index = Int(month), (1...12).contains(index) else { return nil }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.locale = Locale(identifier: "en_US_POSIX")
+            return (part == .monthName ? calendar.monthSymbols : calendar.shortMonthSymbols)[index - 1]
+        case .yearShort: return String(year.suffix(2))
+        case .year: return String(year)
+        }
+    }
+
+    private static func embeddedEditorialDate(in image: URL, metadataReaderVersion: ImageMetadataReaderVersion) -> IPTCValue? {
+        if JPEGXMPLayout.hasJPEGExtension(image) {
+            guard let header = try? JPEGXMPLayout.readHeaderMetadata(image, version: metadataReaderVersion.jpegHeaders)
+            else { return nil }
+            let packet = try? standardJPEGPacket(header.packet)
+            return (try? packet?.editorialValue(.dateCreated)) ?? header.legacyEditorial[.dateCreated]
+        }
+        if metadataReaderVersion != .original, let container = BMFFCaptureMetadata(image: image, version: metadataReaderVersion) {
+            return packetEditorialDate(container.editorialPacket(from: image, version: metadataReaderVersion))
+        }
+        if TIFFCaptureMetadata.mayContainClassicTIFF(image) {
+            // ImageIO synthesizes Photoshop DateCreated from EXIF for some RAWs and drops their original offset.
+            if metadataReaderVersion.readsTIFFEditorialDate {
+                return TIFFCaptureMetadata.readEditorialDate(from: image, xmpDate: packetEditorialDate)?.value
+            }
+            return packetEditorialDate(TIFFCaptureMetadata.readEditorialPacket(from: image))
+        }
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(image as CFURL, options),
+              let metadata = CGImageSourceCopyMetadataAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options),
+              let data = CGImageMetadataCreateXMPData(metadata, nil) else { return nil }
+        return packetEditorialDate(data as Data)
+    }
+
+    private static func packetEditorialDate(_ data: Data?) -> IPTCValue? {
+        guard let data, let packet = try? XMPPacket(data) else { return nil }
+        return try? packet.editorialValue(.dateCreated)
+    }
+
+    private static func birthTime(in image: URL) -> timespec? {
+        var state = stat()
+        let result = image.withUnsafeFileSystemRepresentation { path in
+            path.map { lstat($0, &state) } ?? -1
+        }
+        guard result == 0, state.st_mode & S_IFMT == S_IFREG else { return nil }
+        return state.st_birthtimespec
+    }
+
+    private static func birthClock(in image: URL, timeZone: TimeZone) -> String? {
+        birthTime(in: image).flatMap {
+            XMPDateCreatedSource.birthClock(seconds: $0.tv_sec, nanoseconds: $0.tv_nsec, in: timeZone)
+        }
+    }
+
+    private static func birthDay(in image: URL, timeZone: TimeZone) -> String? {
+        birthTime(in: image).flatMap {
+            XMPDateCreatedSource.birthDay(seconds: $0.tv_sec, nanoseconds: $0.tv_nsec, in: timeZone)
+        }
+    }
+
+    public func save(_ metadata: XMPMetadata, to sidecar: URL, expected: XMPVersion) throws -> XMPSnapshot {
+        let directory = try MetadataFileDirectory(sidecar)
+        let current = try directory.checked(expected)
+        let packet = try XMPPacket(current.data)
+        let original = try packet.metadata()
+        return try write(
+            XMPPatch(from: original, to: metadata),
+            packet: packet,
+            before: original,
+            directory: directory,
+            current: current
+        )
+    }
+
+    public func apply(
+        _ patch: XMPPatch, to sidecar: URL, expected: XMPVersion, sourceFiles: [PhotoFile] = [],
+        inheritingKeywordsFrom image: PhotoFile? = nil, fixedDateTimeZone: TimeZone = .current
+    ) throws -> XMPSnapshot {
+        let directory = try MetadataFileDirectory(sidecar)
+        let current = try directory.checked(expected)
+        let packet = try XMPPacket(current.data)
+        var sources = sourceFiles
+        if let image, !sources.contains(image) { sources.append(image) }
+        guard sources.allSatisfy({ $0.isCurrent() }) else { throw XMPStoreError.sourceChanged }
+        let before = try packet.metadata()
+        let effectivePatch = try Self.resolvingTemplateActions(
+            in: patch.resolvingToday(in: fixedDateTimeZone), packet: packet, before: before, sourceImage: image?.url,
+            fixedDateBirthClock: { image.flatMap { Self.birthClock(in: $0.url, timeZone: fixedDateTimeZone) } },
+            variableCaptureDayFallback: { image.flatMap { Self.birthDay(in: $0.url, timeZone: fixedDateTimeZone) } }
+        )
+        return try write(
+            effectivePatch, packet: packet, before: before, directory: directory, current: current,
+            sourceFiles: sources
+        )
+    }
+
+    /// Reads the writable standard XMP packet and captures the entire JPEG revision.
+    public func readJPEG(_ image: PhotoFile) throws -> XMPSnapshot {
+        try readImageXMP(image, kind: .jpeg)
+    }
+
+    /// Embeds standard XMP and synchronizes the same authored fields in supported legacy JPEG IPTC.
+    public func embedJPEG(
+        _ patch: XMPPatch, in image: PhotoFile, expected: XMPVersion, sourceFiles: [PhotoFile] = [],
+        expectedSidecar: (url: URL, version: XMPVersion)? = nil
+    ) throws -> (snapshot: XMPSnapshot, image: PhotoFile) {
+        try embedImageXMP(patch, in: image, kind: .jpeg, expected: expected,
+                          sourceFiles: sourceFiles, expectedSidecar: expectedSidecar)
+    }
+
+    /// Reads the conventional top-level XMP packet from a supported classic DNG.
+    public func readDNG(_ image: PhotoFile) throws -> XMPSnapshot {
+        try readImageXMP(image, kind: .dng)
+    }
+
+    /// Appends a new XMP packet and IFD0, keeping the existing DNG payload at its original offsets.
+    public func embedDNG(
+        _ patch: XMPPatch, in image: PhotoFile, expected: XMPVersion, sourceFiles: [PhotoFile] = [],
+        expectedSidecar: (url: URL, version: XMPVersion)? = nil
+    ) throws -> (snapshot: XMPSnapshot, image: PhotoFile) {
+        try embedImageXMP(patch, in: image, kind: .dng, expected: expected,
+                          sourceFiles: sourceFiles, expectedSidecar: expectedSidecar)
+    }
+
+    /// Reads the writable top-level packet and captures the entire revision of a supported Sony ARW.
+    public func readARW(_ image: PhotoFile) throws -> XMPSnapshot {
+        try readImageXMP(image, kind: .arw)
+    }
+
+    /// Embeds XMP in a supported Sony ARW while retaining the sensor and camera data at their original offsets.
+    public func embedARW(
+        _ patch: XMPPatch, in image: PhotoFile, expected: XMPVersion, sourceFiles: [PhotoFile] = [],
+        expectedSidecar: (url: URL, version: XMPVersion)? = nil
+    ) throws -> (snapshot: XMPSnapshot, image: PhotoFile) {
+        try embedImageXMP(patch, in: image, kind: .arw, expected: expected,
+                          sourceFiles: sourceFiles, expectedSidecar: expectedSidecar)
+    }
+
+    /// Embeds a saved sidecar into a supported image while checking the selected revision.
+    /// Returns the original image revision when no metadata changes.
+    public func embedSavedMetadata(
+        from sidecar: URL, in image: PhotoFile, sourceFiles: [PhotoFile] = [],
+        willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)? = nil
+    ) throws -> PhotoFile {
+        let kind: MetadataFileDirectory.Kind
+        switch (image.kind, image.url.pathExtension.lowercased()) {
+        case (.raster, _) where JPEGXMPLayout.hasJPEGExtension(image.url): kind = .jpeg
+        case (.raw, "dng"): kind = .dng
+        case (.raw, "arw"): kind = .arw
+        case (.raw, "cr3"): kind = .cr3
+        case (.raw, "nef"): kind = .nef
+        default: throw XMPStoreError.invalidLocation
+        }
+        try Task.checkCancellation()
+        let sidecarContents = try MetadataFileDirectory(sidecar).read()
+        try Task.checkCancellation()
+        let sourcePacket = try XMPPacket(sidecarContents.data)
+        let saved = try sourcePacket.snapshot(version: sidecarContents.version)
+        let patch = saved.embeddingPatch
+        let fields = try SavedEmbeddingFields(fractionalRating: saved.metadata.fractionalRating,
+                                              creatorSequence: sourcePacket.creatorSequenceForEmbedding())
+        guard patch != XMPPatch() || fields.fractionalRating != nil else { return image }
+        return try embedImageXMP(patch, in: image, kind: kind, expected: nil, sourceFiles: sourceFiles,
+                                 expectedSidecar: (sidecar, saved.version), savedFields: fields,
+                                 willExchange: willExchange).image
+    }
+
+    private struct SavedEmbeddingFields {
+        let fractionalRating: String?
+        let creatorSequence: [String]?
+    }
+
+    private func readImageXMP(_ image: PhotoFile, kind: MetadataFileDirectory.Kind) throws -> XMPSnapshot {
+        let directory = try MetadataFileDirectory(image.url, kind: kind)
+        if kind.writesRAWPacket { try directory.checkForManifestSidecars() }
+        let current = try directory.read()
+        let (_, packet, _) = try readImageXMPContents(current, image: image, kind: kind)
+        return try packet.snapshot(version: current.version)
+    }
+
+    private func embedImageXMP(
+        _ patch: XMPPatch, in image: PhotoFile, kind: MetadataFileDirectory.Kind, expected: XMPVersion?,
+        sourceFiles: [PhotoFile], expectedSidecar: (url: URL, version: XMPVersion)?, savedFields: SavedEmbeddingFields? = nil,
+        willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)? = nil
+    ) throws -> (snapshot: XMPSnapshot, image: PhotoFile) {
+        let directory = try MetadataFileDirectory(image.url, kind: kind)
+        if expected == nil {
+            guard image.isCurrent() else { throw XMPStoreError.sourceChanged }
+            if kind.writesRAWPacket { try directory.checkForManifestSidecars() }
+        }
+        let current = try directory.read()
+        let (data, packet, layout) = try readImageXMPContents(current, image: image, kind: kind)
+        if let expected, current.version != expected { throw XMPStoreError.conflict }
+        guard let state = current.state, state.st_nlink == 1 else { throw kind.formatError }
+        let sidecar = try expectedSidecar.map { try MetadataFileDirectory($0.url) }
+        let validateSources: @Sendable () throws -> Void = {
+            guard image.isCurrent(), sourceFiles.allSatisfy({ $0.isCurrent() }) else { throw XMPStoreError.sourceChanged }
+            if kind.writesRAWPacket {
+                try directory.checkForManifestSidecars()
+                try MetadataFileDirectory(image.url, kind: kind).checkForManifestSidecars()
+            }
+            if let sidecar, let expectedSidecar {
+                _ = try sidecar.checked(expectedSidecar.version, keepingData: false)
+                // A parent replacement must not allow a stale descriptor to validate the current path.
+                _ = try MetadataFileDirectory(expectedSidecar.url).checked(expectedSidecar.version, keepingData: false)
+            }
+        }
+        try validateSources()
+        let before = try packet.snapshot(version: current.version)
+        let fixedDateTimeZone = TimeZone.current
+        let effectivePatch = try Self.resolvingTemplateActions(
+            in: patch.resolvingToday(in: fixedDateTimeZone), packet: packet, before: before.metadata, sourceImage: image.url,
+            fixedDateBirthClock: { Self.birthClock(in: image.url, timeZone: fixedDateTimeZone) },
+            variableCaptureDayFallback: { Self.birthDay(in: image.url, timeZone: fixedDateTimeZone) }
+        )
+        let replacement = try Self.replacementPacket(
+            effectivePatch, packet: packet, before: before, forTIFF: kind.writesRAWPacket, savedFields: savedFields
+        )
+        let output: Data?
+        switch layout {
+        case .jpeg(let jpeg):
+            let legacyFields = try packet.legacyJPEGFields(authoredBy: effectivePatch, creatorSequence: savedFields?.creatorSequence)
+            output = try jpeg.replacingMetadata(replacement, legacyFields: legacyFields, in: data)
+        case .dng(let dng):
+            output = try replacement.map { try dng.replacingPacket($0, in: data) }
+        case .arw(let arw):
+            output = try replacement.map { try arw.replacingPacket($0, in: data) }
+        case .cr3(let cr3):
+            output = try replacement.map { try cr3.replacingPacket($0, in: data) }
+        case .nef(let nef):
+            output = try replacement.map { try nef.replacingPacket($0, in: data) }
+        }
+        guard let output else { return (before, image) }
+        let verified = try replacement.map { try XMPPacket($0) } ?? packet
+        let observeStagedFile: (@Sendable (stat) -> Void)?
+        if let willExchange {
+            observeStagedFile = { willExchange(StagedMetadataEmbedding(original: image, staged: $0)) }
+        } else {
+            observeStagedFile = nil
+        }
+        let saved = try directory.publish(
+            output, replacing: current, keepingData: false, willExchange: observeStagedFile, afterExchange: afterExchange
+        ) { [beforePublish] in
+            try beforePublish?()
+            try validateSources()
+        }
+        guard let savedState = saved.state else { throw XMPStoreError.conflict }
+        return (try verified.snapshot(version: saved.version), PhotoFile(url: image.url, kind: image.kind, fileState: savedState))
+    }
+
+    private enum ImageXMPLayout {
+        case jpeg(JPEGXMPLayout)
+        case dng(DNGXMPLayout)
+        case arw(SonyARWXMPLayout)
+        case cr3(CanonRAWXMPLayout)
+        case nef(NikonRAWXMPLayout)
+    }
+
+    private func readImageXMPContents(
+        _ contents: MetadataFileContents, image: PhotoFile, kind: MetadataFileDirectory.Kind
+    ) throws -> (Data, XMPPacket, ImageXMPLayout) {
+        guard image.kind == kind.imageKind, let data = contents.data, let state = contents.state,
+              PhotoFile(url: image.url, kind: image.kind, fileState: state).revision == image.revision,
+              image.isCurrent() else { throw XMPStoreError.sourceChanged }
+        let layout: ImageXMPLayout
+        let embeddedPacket: Data?
+        switch kind {
+        case .jpeg:
+            let jpeg = try JPEGXMPLayout(data)
+            layout = .jpeg(jpeg)
+            embeddedPacket = jpeg.packet(in: data)
+        case .dng:
+            let dng = try DNGXMPLayout(data)
+            layout = .dng(dng)
+            embeddedPacket = dng.packet(in: data)
+        case .arw:
+            let arw = try SonyARWXMPLayout(data)
+            layout = .arw(arw)
+            embeddedPacket = arw.packet(in: data)
+        case .cr3:
+            let cr3 = try CanonRAWXMPLayout(data)
+            layout = .cr3(cr3)
+            embeddedPacket = cr3.packet(in: data)
+        case .nef:
+            let nef = try NikonRAWXMPLayout(data)
+            layout = .nef(nef)
+            embeddedPacket = nef.packet(in: data)
+        case .sidecar:
+            throw XMPStoreError.invalidLocation
+        }
+        let packet = try XMPPacket(embeddedPacket)
+        guard try !packet.referencesExtendedJPEGPacket() else { throw kind.formatError }
+        if kind.writesRAWPacket, try packet.referencesC2PAManifest() { throw kind.formatError }
+        return (data, packet, layout)
+    }
+
+    private func write(
+        _ patch: XMPPatch,
+        packet: XMPPacket,
+        before: XMPMetadata,
+        directory: MetadataFileDirectory,
+        current: MetadataFileContents,
+        sourceFiles: [PhotoFile] = []
+    ) throws -> XMPSnapshot {
+        let previous = try XMPSnapshot(
+            metadata: before, version: current.version,
+            hasExplicitKeywords: packet.hasExplicitKeywords(), hasExplicitLabel: packet.hasExplicitLabel()
+        )
+        guard let data = try Self.replacementPacket(patch, packet: packet, before: previous) else { return previous }
+
+        let saved = try directory.publish(data, replacing: current) { [beforePublish] in
+            try beforePublish?()
+            guard sourceFiles.allSatisfy({ $0.isCurrent() }) else { throw XMPStoreError.sourceChanged }
+        }
+        return try saved.snapshot()
+    }
+
+    private static func replacementPacket(
+        _ patch: XMPPatch, packet: XMPPacket, before: XMPSnapshot, forTIFF: Bool = false,
+        savedFields: SavedEmbeddingFields? = nil
+    ) throws -> Data? {
+        let creatorSequence = savedFields?.creatorSequence
+        var edits = patch
+        if creatorSequence != nil { edits.creator = .unchanged }
+        var after = try packet.apply(edits, to: before.metadata, fractionalRating: savedFields?.fractionalRating)
+        let changedByline: Bool
+        if let creatorSequence {
+            changedByline = try packet.replaceCreatorSequence(creatorSequence)
+            after.creator = creatorSequence.first
+        } else {
+            changedByline = false
+        }
+        let intended = try XMPSnapshot(
+            metadata: after, version: before.version,
+            hasExplicitKeywords: packet.hasExplicitKeywords(), hasExplicitLabel: packet.hasExplicitLabel()
+        )
+        guard before != intended || changedByline else { return nil }
+        let data = forTIFF ? packet.tiffData() : packet.document.xmlData(options: [.nodePreserveAll])
+        let verified = try XMPPacket(data)
+        guard try verified.snapshot(version: before.version) == intended else {
+            throw XMPStoreError.invalidPacket
+        }
+        if let creatorSequence, try verified.creatorNames() != creatorSequence { throw XMPStoreError.invalidPacket }
+        return data
+    }
+}
+
+struct XMPProperty {
+    let prefix: String
+    let namespace: String
+    let name: String
+
+    private static let dc = "http://purl.org/dc/elements/1.1/"
+    private static let photoshop = "http://ns.adobe.com/photoshop/1.0/"
+
+    static let xmp = "http://ns.adobe.com/xap/1.0/"
+    static let rating = Self(prefix: "xmp", namespace: xmp, name: "Rating")
+    static let label = Self(prefix: "xmp", namespace: xmp, name: "Label")
+    static let caption = Self(prefix: "dc", namespace: dc, name: "description")
+    static let headline = Self(prefix: "photoshop", namespace: photoshop, name: "Headline")
+    static let keywords = Self(prefix: "dc", namespace: dc, name: "subject")
+    static let creator = Self(prefix: "dc", namespace: dc, name: "creator")
+    static let credit = Self(prefix: "photoshop", namespace: photoshop, name: "Credit")
+    static let copyright = Self(prefix: "dc", namespace: dc, name: "rights")
+
+    var qualifiedName: String { "\(prefix):\(name)" }
+    var unsupported: XMPStoreError { .unsupportedProperty(qualifiedName) }
+}
+
+extension XMPProperty {
+    init(_ name: IPTCXMPName) {
+        self.init(prefix: name.prefix, namespace: name.namespace, name: name.name)
+    }
+}
+
+struct XMPPacket {
+    private static let rdfNamespace = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    private static let xmlNamespace = "http://www.w3.org/XML/1998/namespace"
+    private static let maxSize = 16 * 1024 * 1024
+    private static let editorialFieldsByRoot: [String: [String: [IPTCField]]] = {
+        var fields: [String: [String: [IPTCField]]] = [:]
+        for field in IPTCField.allCases {
+            let descriptor = field.descriptor
+            let root = descriptor.parent ?? descriptor.property
+            fields[root.namespace, default: [:]][root.name, default: []].append(field)
+        }
+        return fields
+    }()
+    private static let packetStart = "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
+    private static let packetEnd = "<?xpacket end=\"w\"?>"
+
+    private static let empty = Data("""
+        \(packetStart)
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about=""/>
+          </rdf:RDF>
+        </x:xmpmeta>
+        \(packetEnd)
+        """.utf8)
+
+    let document: XMLDocument
+    private let rdf: XMLElement
+
+    static func readFile(_ url: URL) throws -> Data? {
+        try MetadataFileDirectory.readSelectedXMP(url).data
+    }
+
+    init(_ bytes: Data?) throws {
+        let bytes = bytes ?? Self.empty
+        guard bytes.count <= Self.maxSize else { throw XMPStoreError.tooLarge }
+        // Reject any declared document type before handing the packet to the XML parser.
+        // The NUL-insensitive check also detects the marker in UTF-16 and UTF-32 packets.
+        let doctype = Array("<!DOCTYPE".utf8)
+        var matched = 0
+        for byte in bytes where byte != 0 {
+            matched = byte == doctype[matched] ? matched + 1 : (byte == doctype[0] ? 1 : 0)
+            if matched == doctype.count { throw XMPStoreError.invalidPacket }
+        }
+        do {
+            document = try XMLDocument(data: bytes, options: [.nodePreserveAll, .nodeLoadExternalEntitiesNever])
+        } catch {
+            throw XMPStoreError.invalidPacket
+        }
+        guard document.dtd == nil, let root = document.rootElement() else {
+            throw XMPStoreError.invalidPacket
+        }
+        if Self.matches(root, name: "RDF", uri: Self.rdfNamespace) {
+            rdf = root
+        } else if root.uri == "adobe:ns:meta/", ["xmpmeta", "xapmeta"].contains(root.localName) {
+            let packets = Self.elements(root).filter { Self.matches($0, name: "RDF", uri: Self.rdfNamespace) }
+            guard packets.count == 1, let packet = packets.first else { throw XMPStoreError.invalidPacket }
+            rdf = packet
+        } else {
+            throw XMPStoreError.invalidPacket
+        }
+        guard Self.elements(rdf).isEmpty || !subjects.isEmpty else {
+            throw XMPStoreError.invalidPacket
+        }
+        document.characterEncoding = "UTF-8"
+    }
+
+    enum ImageRating {
+        case whole(Int)
+        case fractional(String)
+
+        var integer: Int? {
+            guard case .whole(let value) = self else { return nil }
+            return value
+        }
+    }
+
+    func imageRating() throws -> ImageRating? {
+        guard let text = try literal(.rating) else { return nil }
+        guard let rating = Self.parseRating(text) else { throw XMPProperty.rating.unsupported }
+        return rating
+    }
+
+    static func parseRating(_ text: String) -> ImageRating? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let integer = Int(value) { return (-1...5).contains(integer) ? .whole(integer) : nil }
+        guard let parts = value.wholeMatch(of: /([+-]?)([0-9]*)\.([0-9]+)/),
+              let whole = parts.2.isEmpty ? 0 : Int(parts.2) else { return nil }
+        let isNegative = parts.1 == "-"
+        if parts.3.allSatisfy({ $0 == "0" }) {
+            let integer = isNegative ? -whole : whole
+            return (-1...5).contains(integer) ? .whole(integer) : nil
+        }
+        guard !isNegative, whole < 5 else { return nil }
+        return .fractional(text)
+    }
+
+    func labelText() throws -> String? { try literal(.label) }
+
+    func metadata(normalizesEmptyLabel: Bool = true) throws -> XMPMetadata {
+        let label = try labelText()
+        let rating = try imageRating()
+        var metadata = try XMPMetadata(
+            rating: rating?.integer,
+            label: normalizesEmptyLabel && label == "" ? nil : label,
+            caption: languageDefault(.caption),
+            headline: literal(.headline),
+            keywords: values(.keywords, as: "Bag").filter { !$0.isEmpty },
+            creator: creatorNames().first,
+            credit: literal(.credit),
+            copyright: languageDefault(.copyright),
+            iptc: editorialMetadata()
+        )
+        if case .fractional(let text) = rating { metadata.fractionalRating = text }
+        return metadata
+    }
+
+    fileprivate static func containerMetadata(
+        _ packet: Self?, attribution: TIFFCaptureMetadata.Attribution
+    ) -> XMPMetadata {
+        var metadata: XMPMetadata
+        if let parsed = try? packet?.metadata(normalizesEmptyLabel: false) {
+            metadata = parsed
+        } else {
+            metadata = XMPMetadata(label: try? packet?.labelText())
+            if let rating = try? packet?.imageRating() {
+                metadata.rating = rating.integer
+                if case .fractional(let text) = rating { metadata.fractionalRating = text }
+            }
+            metadata.iptc[.dateCreated] = try? packet?.editorialValue(.dateCreated)
+        }
+        func lacksXMP(_ key: XMPProperty) -> Bool {
+            guard let packet else { return true }
+            return (try? packet.property(key) == nil) == true
+        }
+        if metadata.caption == nil, lacksXMP(.caption) { metadata.caption = attribution.caption }
+        if metadata.creator == nil, lacksXMP(.creator) { metadata.creator = attribution.creator }
+        if metadata.copyright == nil, lacksXMP(.copyright) { metadata.copyright = attribution.copyright }
+        return metadata
+    }
+
+    func hasExplicitKeywords() throws -> Bool { try property(.keywords) != nil }
+    func hasExplicitLabel() throws -> Bool { try property(.label) != nil }
+
+    func templateValues(_ key: XMPProperty, array kind: String? = nil, requiresArray: Bool = false,
+                        in owner: XMLElement? = nil) throws -> [String]? {
+        guard let node = try property(key, in: owner) else { return nil }
+        func validate(_ node: XMLNode, language: Bool = false) throws {
+            guard let element = node as? XMLElement else { return }
+            let attributes = element.attributes ?? []
+            if language {
+                guard attributes.count == 1, let lang = attributes.first,
+                      Self.matches(lang, name: "lang", uri: Self.xmlNamespace),
+                      lang.stringValue?.caseInsensitiveCompare("x-default") == .orderedSame else {
+                    throw key.unsupported
+                }
+            } else if !attributes.isEmpty {
+                throw key.unsupported
+            }
+        }
+        try validate(node)
+        guard let kind, let list = try propertyArray(node, key: key, kind: kind) else {
+            if requiresArray { throw key.unsupported }
+            return [try value(node, key: key)]
+        }
+        try validate(list)
+        let entries = Self.elements(list)
+        if kind == "Alt", entries.count > 1 { throw key.unsupported }
+        return try entries.map {
+            try validate($0, language: kind == "Alt")
+            return try value($0, key: key)
+        }
+    }
+
+    func setTemplateValues(_ key: XMPProperty, values: [String], array kind: String? = nil) {
+        if let kind {
+            let list = newArray(key, kind: kind)
+            for value in values { list.addChild(kind == "Alt" ? languageItem(value) : item(value)) }
+        } else {
+            newProperty(key).stringValue = values.first ?? ""
+        }
+    }
+
+    func templateFieldValues(_ field: IPTCField, array: String?) throws -> [String]? {
+        let descriptor = field.descriptor
+        var owner: XMLElement?
+        if let parent = descriptor.parent {
+            let key = XMPProperty(parent)
+            guard let container = try property(key) else { return nil }
+            owner = try recordOwner(container, key: key)
+        }
+        let key = XMPProperty(descriptor.property)
+        if field.kind == .resource {
+            guard let node = try property(key, in: owner) else { return nil }
+            if let attributes = (node as? XMLElement)?.attributes, !attributes.isEmpty {
+                guard attributes.count == 1, let attribute = attributes.first,
+                      Self.matches(attribute, name: "resource", uri: Self.rdfNamespace) else {
+                    throw key.unsupported
+                }
+                try validateTemplateContainer(node, key: key)
+            }
+            return [try resourceValue(node, key: key)]
+        }
+        return try templateValues(key, array: array, in: owner)
+    }
+
+    func setTemplateContactValue(_ value: String, field: IPTCField) throws {
+        _ = try setEditorialValue(.set(.text(value)), field: field)
+    }
+
+    func templateRecords(_ field: IPTCField) throws -> [IPTCRecord]? {
+        let key = XMPProperty(field.descriptor.property)
+        guard field.kind == .orderedRecords || field.kind == .unorderedRecords else { throw key.unsupported }
+        guard let node = try property(key) else { return nil }
+        let items = try recordItems(node, key: key)
+        guard let array = Self.elements(node).first,
+              ((node as? XMLElement)?.attributes ?? []).isEmpty, (array.attributes ?? []).isEmpty else {
+            throw key.unsupported
+        }
+        try validateTemplateContainer(node, key: key)
+        try validateTemplateContainer(array, key: key)
+        var records: [IPTCRecord] = []
+        for item in items {
+            let owner = try recordOwner(item, key: key)
+            try validateRemovedRecord(item, key: key, field: field)
+            try validateTemplateContainer(item, key: key)
+            if owner !== item {
+                guard owner.attribute(forLocalName: "parseType", uri: Self.rdfNamespace) == nil else { throw key.unsupported }
+                try validateTemplateContainer(owner, key: key)
+            }
+            for member in Self.elements(owner) {
+                if let collection = Self.elements(member).first {
+                    try validateTemplateContainer(member, key: key)
+                    try validateTemplateContainer(collection, key: key)
+                }
+            }
+            let record = Self.populatedTemplateRecord(try readRecord(item, key: key, field: field))
+            if !record.fields.isEmpty { records.append(record) }
+        }
+        guard records.count <= (field.maximumRecordCount ?? .max) else { throw key.unsupported }
+        return records
+    }
+
+    func setTemplateRecords(_ field: IPTCField, records: [IPTCRecord]) throws {
+        let key = XMPProperty(field.descriptor.property)
+        _ = try templateRecords(field)
+        guard records.allSatisfy({ Set($0.fields.keys).isSubset(of: field.recordFields) }) else { throw key.unsupported }
+        let populated = records.map(Self.populatedTemplateRecord).filter { !$0.fields.isEmpty }
+        try setRecords(populated, for: field, key: key)
+        if populated.isEmpty {
+            guard let node = try property(key), let array = Self.elements(node).first else { throw key.unsupported }
+            let placeholder = rdfElement("li")
+            markResource(placeholder)
+            array.addChild(placeholder)
+        }
+    }
+
+    private func validateTemplateContainer(_ node: XMLNode, key: XMPProperty) throws {
+        guard (node.children ?? []).allSatisfy({
+            $0 is XMLElement || ($0.kind == .text && ($0.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }) else { throw key.unsupported }
+    }
+
+    private static func populatedTemplateRecord(_ record: IPTCRecord) -> IPTCRecord {
+        IPTCRecord(fields: record.fields.compactMapValues { value in
+            switch value {
+            case .text(let text): text.isEmpty ? nil : value
+            case .list(let entries):
+                entries.contains(where: { !$0.isEmpty }) ? .list(entries.filter { !$0.isEmpty }) : nil
+            case .records: value
+            }
+        })
+    }
+
+    func legacyJPEGFields(authoredBy patch: XMPPatch, creatorSequence: [String]?) throws -> [UInt8: JPEGIPTC.FieldEdit] {
+        func text(_ value: String?) -> JPEGIPTC.FieldEdit {
+            .values(value.flatMap { $0.isEmpty ? nil : [$0] } ?? [])
+        }
+        func datePart(_ projection: IPTCLegacyDate.Projection) -> JPEGIPTC.FieldEdit {
+            switch projection {
+            case .clear: .values([])
+            case .set(let value): .values([value])
+            case .unrepresentable: .unrepresentable
+            }
+        }
+        var fields: [UInt8: JPEGIPTC.FieldEdit] = [:]
+        if patch.keywords != .unchanged { fields[25] = .values(try values(.keywords, as: "Bag").filter { !$0.isEmpty }) }
+        if let creatorSequence {
+            fields[80] = .creatorSequence(creatorSequence)
+        } else if patch.creator != .unchanged {
+            fields[80] = try text(creatorNames().first)
+        }
+        if patch.headline != .unchanged { fields[105] = try text(literal(.headline)) }
+        if patch.credit != .unchanged { fields[110] = try text(literal(.credit)) }
+        if patch.copyright != .unchanged { fields[116] = try text(languageDefault(.copyright)) }
+        if patch.caption != .unchanged { fields[120] = try text(languageDefault(.caption)) }
+        for field in Set(patch.iptc.keys).union(patch.iptcAppends.keys) {
+            let descriptor = field.descriptor
+            guard let legacy = descriptor.legacyDataset else { continue }
+            if legacy.format == .date, let time = descriptor.secondaryLegacyDataset {
+                let value = try editorialValue(field)
+                let authored: String?
+                switch value {
+                case .text(let value): authored = value
+                case nil: authored = nil
+                default: throw XMPProperty(descriptor.property).unsupported
+                }
+                let projection = IPTCLegacyDate.project(authored)
+                fields[legacy.dataset] = datePart(projection.date)
+                fields[time.dataset] = datePart(projection.time)
+                continue
+            }
+            switch try editorialValue(field) {
+            case .text(let value):
+                fields[legacy.dataset] = field == .captionWriter ? .captionWriters(value) : text(value)
+            case .list(let values): fields[legacy.dataset] = .values(values)
+            case nil: fields[legacy.dataset] = .values([])
+            case .records: throw XMPProperty(descriptor.property).unsupported
+            }
+        }
+        return fields
+    }
+
+    func snapshot(version: XMPVersion) throws -> XMPSnapshot {
+        try XMPSnapshot(
+            metadata: metadata(), version: version,
+            hasExplicitKeywords: hasExplicitKeywords(), hasExplicitLabel: hasExplicitLabel()
+        )
+    }
+
+    func referencesExtendedJPEGPacket() throws -> Bool {
+        try referencesProperty("HasExtendedXMP", namespace: "http://ns.adobe.com/xmp/note/")
+    }
+
+    func referencesC2PAManifest() throws -> Bool {
+        try referencesProperty("provenance", namespace: "http://purl.org/dc/terms/")
+    }
+
+    private func referencesProperty(_ name: String, namespace: String) throws -> Bool {
+        let property = "*[local-name()='\(name)']"
+        return try document.nodes(forXPath: "//\(property) | //@\(property)").contains {
+            $0.uri == namespace
+        }
+    }
+
+    func tiffData() -> Data {
+        // TIFF readers look for the packet wrapper at byte zero. Serialize the XML nodes
+        // separately so Foundation cannot prepend an XML declaration before the wrapper.
+        let nodes = (document.children ?? []).filter { $0.kind != .processingInstruction || $0.name != "xpacket" }
+        let content = nodes.map { $0.xmlString(options: [.nodePreserveAll]) }.joined(separator: "\n")
+        return Data("\(Self.packetStart)\n\(content)\n\(Self.packetEnd)".utf8)
+    }
+
+    func apply(_ patch: XMPPatch, to before: XMPMetadata, fractionalRating: String?) throws -> XMPMetadata {
+        var after = before
+        if let fractionalRating {
+            after.rating = nil
+            after.fractionalRating = fractionalRating
+        } else if patch.rating != .unchanged {
+            after.rating = patch.rating.apply(to: before.rating)
+            after.fractionalRating = nil
+        }
+        after.label = patch.label.apply(to: before.label).flatMap { $0.isEmpty ? nil : $0 }
+        after.caption = patch.caption.apply(to: before.caption)
+        after.headline = patch.headline.apply(to: before.headline)
+        after.creator = patch.creator.apply(to: before.creator)
+        after.credit = patch.credit.apply(to: before.credit)
+        after.copyright = patch.copyright.apply(to: before.copyright)
+        switch patch.keywords {
+        case .unchanged: break
+        case .clear: after.keywords = []
+        case .replace(let list):
+            var seen: Set<String> = []
+            after.keywords = list.filter { !$0.isEmpty && seen.insert($0).inserted }
+        case .append(let list):
+            var seen = Set(before.keywords)
+            after.keywords += list.filter { !$0.isEmpty && seen.insert($0).inserted }
+        }
+
+        if let rating = after.rating, !(-1...5).contains(rating) { throw XMPStoreError.invalidRating }
+        for value in [after.label, after.caption, after.headline, after.creator, after.credit, after.copyright].compactMap({ $0 })
+            + after.keywords {
+            guard value.unicodeScalars.allSatisfy(Self.isXMLCharacter) else { throw XMPStoreError.invalidText }
+        }
+
+        if before.rating != after.rating || before.fractionalRating != after.fractionalRating {
+            try setLiteral(.rating, after.fractionalRating ?? after.rating.map(String.init))
+        }
+        if patch.label != .unchanged, try before.label != after.label || !hasExplicitLabel() {
+            // A present empty label suppresses any label in the original image.
+            try setLiteral(.label, after.label ?? "")
+        }
+        if before.caption != after.caption { try setLanguageDefault(.caption, after.caption) }
+        if before.headline != after.headline { try setLiteral(.headline, after.headline) }
+        if before.credit != after.credit { try setLiteral(.credit, after.credit) }
+        if before.copyright != after.copyright { try setLanguageDefault(.copyright, after.copyright) }
+        if before.creator != after.creator { try setCreator(after.creator) }
+        switch patch.keywords {
+        case .unchanged: break
+        case .clear:
+            try removeKeywords()
+        case .replace:
+            if try before.keywords != after.keywords || !hasExplicitKeywords() {
+                try replaceKeywords(after.keywords)
+            }
+        case .append:
+            if before.keywords != after.keywords {
+                try appendKeywords(Array(after.keywords.dropFirst(before.keywords.count)))
+            }
+        }
+        let iptcChanges = patch.iptc
+        let iptcAppends = patch.iptcAppends
+        if !iptcChanges.isEmpty || !iptcAppends.isEmpty {
+            var editorial = before.iptc
+            for field in IPTCField.allCases {
+                if let addition = iptcAppends[field] {
+                    editorial[field] = try appendEditorialValue(addition, field: field)
+                } else if let change = iptcChanges[field] {
+                    editorial[field] = try setEditorialValue(change, field: field)
+                }
+            }
+            after.iptc = editorial
+        }
+        return after
+    }
+
+    private var subjects: [XMLElement] {
+        Self.elements(rdf).filter {
+            Self.matches($0, name: "Description", uri: Self.rdfNamespace)
+                && ($0.attribute(forLocalName: "about", uri: Self.rdfNamespace)?.stringValue ?? "").isEmpty
+                && $0.attribute(forLocalName: "nodeID", uri: Self.rdfNamespace) == nil
+                && $0.attribute(forLocalName: "ID", uri: Self.rdfNamespace) == nil
+        }
+    }
+
+    private static func elements(_ node: XMLNode) -> [XMLElement] {
+        (node.children ?? []).compactMap { $0 as? XMLElement }
+    }
+
+    private static func matches(_ node: XMLNode, name: String, uri: String) -> Bool {
+        node.localName == name && node.uri == uri
+    }
+
+    static func isXMLCharacter(_ scalar: Unicode.Scalar) -> Bool {
+        let code = scalar.value
+        return code == 9 || code == 10 || code == 13
+            || (0x20...0xD7FF).contains(code)
+            || (0xE000...0xFFFD).contains(code)
+            || (0x10000...0x10FFFF).contains(code)
+    }
+
+    private func editorialMetadata() -> [IPTCField: IPTCValue] {
+        var candidates: Set<IPTCField> = []
+        for subject in subjects {
+            for node in (subject.attributes ?? []) + Self.elements(subject) {
+                if let uri = node.uri, let name = node.localName, let fields = Self.editorialFieldsByRoot[uri]?[name] {
+                    candidates.formUnion(fields)
+                }
+            }
+        }
+        var result: [IPTCField: IPTCValue] = [:]
+        for field in candidates {
+            result[field] = try? editorialValue(field)
+        }
+        return result
+    }
+
+    fileprivate func editorialValue(_ field: IPTCField) throws -> IPTCValue? {
+        let descriptor = field.descriptor
+        let key = XMPProperty(descriptor.property)
+        var owner: XMLElement?
+        if let parent = descriptor.parent {
+            let parentKey = XMPProperty(parent)
+            guard let container = try property(parentKey) else { return nil }
+            owner = try recordOwner(container, key: parentKey)
+        }
+        guard let node = try property(key, in: owner) else { return nil }
+        switch field.kind {
+        case .orderedRecords, .unorderedRecords:
+            let items = try recordItems(node, key: key)
+            return .records(try items.map { try readRecord($0, key: key, field: field) })
+        default:
+            return try scalarValue(node, key: key, kind: field.kind)
+        }
+    }
+
+    private func scalarValue(_ node: XMLNode, key: XMPProperty, kind: IPTCFieldKind, listUsesResources: Bool = false) throws -> IPTCValue? {
+        switch kind {
+        case .localizedText:
+            return try languageDefault(node, key: key).map(IPTCValue.text)
+        case .resource:
+            return .text(try resourceValue(node, key: key))
+        case .orderedList, .unorderedList:
+            let tag = kind == .orderedList ? "Seq" : "Bag"
+            let items: [XMLNode]
+            if let list = try propertyArray(node, key: key, kind: tag) { items = Self.elements(list) }
+            else { items = [node] }
+            return .list(try items.map {
+                if listUsesResources { return try resourceValue($0, key: key) }
+                return try value($0, key: key)
+            })
+        case .text, .multilineText, .dateTime, .integer:
+            return .text(try value(node, key: key))
+        case .orderedRecords, .unorderedRecords:
+            throw key.unsupported
+        }
+    }
+
+    private func resourceValue(_ node: XMLNode, key: XMPProperty) throws -> String {
+        if let uri = (node as? XMLElement)?.attribute(forLocalName: "resource", uri: Self.rdfNamespace) {
+            guard Self.elements(node).isEmpty, (node.stringValue ?? "").isEmpty else { throw key.unsupported }
+            return uri.stringValue ?? ""
+        }
+        return try value(node, key: key)
+    }
+
+    fileprivate static func mergedEditorialAppend(_ addition: IPTCValue, field: IPTCField, after existing: IPTCValue?) throws -> IPTCValue? {
+        let key = XMPProperty(field.descriptor.property)
+        switch (field.kind, addition) {
+        case (.text, .text(let text)) where field == .captionWriter:
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return existing }
+            if let existing {
+                guard case .text(let prior) = existing else { throw key.unsupported }
+                if !prior.isEmpty { return .text(prior + "; " + text) }
+            }
+            return .text(text)
+        case (.orderedList, .list(let entries)), (.unorderedList, .list(let entries)):
+            let existingValues: [String]
+            if let existing {
+                guard case .list(let values) = existing else { throw key.unsupported }
+                existingValues = values
+            } else {
+                existingValues = []
+            }
+            let populated = entries.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            var seen = Set(existingValues)
+            let added = field.kind == .unorderedList ? populated.filter { seen.insert($0).inserted } : populated
+            return added.isEmpty ? existing : .list(existingValues + added)
+        case (.orderedRecords, .records(let rows)), (.unorderedRecords, .records(let rows)):
+            let added = rows.filter { !$0.fields.isEmpty }
+            guard !added.isEmpty else { return existing }
+            if let existing {
+                guard case .records(let prior) = existing else { throw key.unsupported }
+                return .records(prior + added)
+            }
+            return .records(added)
+        default:
+            throw key.unsupported
+        }
+    }
+
+    private func appendEditorialValue(_ addition: IPTCValue, field: IPTCField) throws -> IPTCValue? {
+        let current = try editorialValue(field)
+        guard let merged = try Self.mergedEditorialAppend(addition, field: field, after: current), merged != current else {
+            return current
+        }
+        let descriptor = field.descriptor
+        let key = XMPProperty(descriptor.property)
+        // Append to a real array in place to preserve qualifiers and attributes on every original item.
+        if descriptor.parent == nil, case .list(let values) = merged, case .list(let original)? = current,
+           let node = try property(key), let list = try propertyArray(node, key: key, kind: field.kind == .orderedList ? "Seq" : "Bag") {
+            for entry in values.dropFirst(original.count) {
+                try validateEditorialText(entry)
+                list.addChild(item(entry))
+            }
+            guard try editorialValue(field) == merged else { throw key.unsupported }
+            return merged
+        }
+        return try setEditorialValue(.set(merged), field: field)
+    }
+
+    private func setEditorialValue(_ change: XMPChange<IPTCValue>, field: IPTCField) throws -> IPTCValue? {
+        let descriptor = field.descriptor
+        let key = XMPProperty(descriptor.property)
+        let current = try editorialValue(field)
+        var replacement: IPTCValue
+        switch change {
+        case .unchanged: return current
+        case .set(let value): replacement = value
+        case .clear:
+            switch field.kind {
+            case .orderedList, .unorderedList: replacement = .list([])
+            case .orderedRecords, .unorderedRecords: replacement = .records([])
+            default: replacement = .text("")
+            }
+        }
+        if case .list(let entries) = replacement {
+            replacement = .list(entries.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        }
+        if case .records(let rows) = replacement {
+            replacement = .records(rows.filter { !$0.fields.isEmpty })
+        }
+        if case .text(let text) = replacement, !text.isEmpty {
+            if field == .photoMechanicColorClass, Int(text).map({ (0...8).contains($0) }) != true { throw key.unsupported }
+            if field == .photoMechanicTag, !["true", "false"].contains(text.lowercased()) { throw key.unsupported }
+        }
+        guard current != replacement else { return current }
+        var owner: XMLElement?
+        if let parent = descriptor.parent {
+            let parentKey = XMPProperty(parent)
+            if let container = try property(parentKey) {
+                owner = try recordOwner(container, key: parentKey, forWriting: true)
+            } else {
+                let container = newProperty(parentKey)
+                markResource(container)
+                owner = container
+            }
+        }
+        switch field.kind {
+        case .orderedRecords, .unorderedRecords:
+            guard case .records(let records) = replacement else { throw key.unsupported }
+            try setRecords(records, for: field, key: key)
+        default:
+            try setScalar(replacement, key: key, kind: field.kind, owner: owner)
+        }
+        guard let saved = try editorialValue(field), saved == replacement else { throw key.unsupported }
+        return saved
+    }
+
+    private func setScalar(_ replacement: IPTCValue, key: XMPProperty, kind: IPTCFieldKind, owner: XMLElement?, listUsesResources: Bool = false) throws {
+        let existing = try property(key, in: owner)
+        switch (kind, replacement) {
+        case (.orderedList, .list(let entries)), (.unorderedList, .list(let entries)):
+            for entry in entries { try validateEditorialText(entry) }
+            if let existing { try validateReplaceableArray(existing, key: key, kind: kind, listUsesResources: listUsesResources) }
+            existing?.detach()
+            let list = newArray(key, kind: kind == .orderedList ? "Seq" : "Bag", in: owner)
+            for entry in entries {
+                if listUsesResources {
+                    let member = rdfElement("li")
+                    addResource(entry, to: member)
+                    list.addChild(member)
+                } else {
+                    list.addChild(item(entry))
+                }
+            }
+        case (.localizedText, .text(let text)):
+            try validateEditorialText(text)
+            try setLanguageDefault(key, text, in: owner)
+        case (.resource, .text(let text)):
+            try validateEditorialText(text)
+            if let existing = existing as? XMLElement,
+               let uri = existing.attribute(forLocalName: "resource", uri: Self.rdfNamespace) {
+                uri.stringValue = text
+            } else if let existing {
+                existing.stringValue = text
+            } else {
+                addResource(text, to: newProperty(key, in: owner))
+            }
+        case (.text, .text(let text)), (.multilineText, .text(let text)), (.dateTime, .text(let text)), (.integer, .text(let text)):
+            try validateEditorialText(text)
+            if kind == .integer, !text.isEmpty, Int(text) == nil { throw key.unsupported }
+            (existing ?? newProperty(key, in: owner)).stringValue = text
+        default:
+            throw key.unsupported
+        }
+    }
+
+    private func validateEditorialText(_ text: String) throws {
+        guard text.unicodeScalars.allSatisfy(Self.isXMLCharacter) else { throw XMPStoreError.invalidText }
+    }
+
+    private func validateReplaceableArray(_ node: XMLNode, key: XMPProperty, kind: IPTCFieldKind, listUsesResources: Bool) throws {
+        let tag = kind == .orderedList ? "Seq" : "Bag"
+        let members: [XMLNode]
+        if let list = try propertyArray(node, key: key, kind: tag) {
+            try validateDetachableContainer(node, key: key)
+            try validateDetachableContainer(list, key: key)
+            members = Self.elements(list)
+        } else {
+            members = [node]
+        }
+        for member in members {
+            try validateDetachableLiteral(member, key: key) {
+                listUsesResources && Self.matches($0, name: "resource", uri: Self.rdfNamespace)
+            }
+        }
+    }
+
+    private func validateDetachableContainer(_ node: XMLNode, key: XMPProperty) throws {
+        guard ((node as? XMLElement)?.attributes ?? []).isEmpty else { throw key.unsupported }
+        try validateTemplateContainer(node, key: key)
+    }
+
+    private func validateDetachableLiteral(
+        _ node: XMLNode, key: XMPProperty, allowingAttribute: (XMLNode) -> Bool = { _ in false }
+    ) throws {
+        guard ((node as? XMLElement)?.attributes ?? []).allSatisfy(allowingAttribute),
+              (node.children ?? []).allSatisfy({ $0.kind == .text }) else { throw key.unsupported }
+    }
+
+    private func recordOwner(_ node: XMLNode, key: XMPProperty, forWriting: Bool = false) throws -> XMLElement {
+        guard let element = node as? XMLElement else { throw key.unsupported }
+        let children = Self.elements(element)
+        if let resource = element.attribute(forLocalName: "parseType", uri: Self.rdfNamespace) {
+            guard resource.stringValue == "Resource" else { throw key.unsupported }
+            return element
+        }
+        if children.count == 1, let description = children.first,
+           Self.matches(description, name: "Description", uri: Self.rdfNamespace) { return description }
+        guard children.allSatisfy({ $0.uri != Self.rdfNamespace }) else { throw key.unsupported }
+        guard forWriting else { return element }
+
+        // Property attributes on an empty element describe an implicit resource. Adding
+        // children requires an explicit resource so the original properties remain valid RDF.
+        let attributes = element.attributes ?? []
+        guard children.isEmpty, (element.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              attributes.allSatisfy({ attribute in
+                  if attribute.uri == Self.rdfNamespace { return attribute.localName == "ID" }
+                  return attribute.uri != nil
+              }) else { throw key.unsupported }
+        let description = rdfElement("Description")
+        for attribute in attributes where attribute.uri != Self.xmlNamespace && attribute.uri != Self.rdfNamespace {
+            attribute.detach()
+            description.addAttribute(attribute)
+        }
+        element.addChild(description)
+        return description
+    }
+
+    private func recordItems(_ node: XMLNode, key: XMPProperty) throws -> [XMLElement] {
+        let children = Self.elements(node)
+        guard let tag = children.first?.localName, ["Seq", "Bag"].contains(tag),
+              let list = try propertyArray(node, key: key, kind: tag) else { throw key.unsupported }
+        return Self.elements(list)
+    }
+
+    private func readRecord(_ node: XMLElement, key: XMPProperty, field: IPTCField) throws -> IPTCRecord {
+        let owner = try recordOwner(node, key: key)
+        var result = IPTCRecord()
+        for member in field.recordFields {
+            let memberKey = XMPProperty(member.property)
+            if let value = try property(memberKey, in: owner) {
+                result.fields[member] = try scalarValue(value, key: memberKey, kind: member.kind, listUsesResources: member.listContainsResources)
+            }
+        }
+        return result
+    }
+
+    private func setRecords(_ records: [IPTCRecord], for field: IPTCField, key: XMPProperty) throws {
+        guard records.count <= (field.maximumRecordCount ?? .max),
+              records.allSatisfy({ Set($0.fields.keys).isSubset(of: field.recordFields) }) else { throw key.unsupported }
+        if field == .registryEntries {
+            let requiredFields: [IPTCRecordField] = [.registryOrganizationID, .registryItemID]
+            guard records.allSatisfy({ record in
+                requiredFields.allSatisfy {
+                    if case .text(let text) = record.fields[$0] { return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    return false
+                }
+            }) else { throw key.unsupported }
+        }
+        let existing = try property(key)
+        let oldList = existing.flatMap { Self.elements($0).first }
+        guard ((existing as? XMLElement)?.attributes ?? []).isEmpty, (oldList?.attributes ?? []).isEmpty else {
+            throw key.unsupported
+        }
+        let originals = try existing.map { try recordItems($0, key: key) } ?? []
+        let values = try originals.map { try readRecord($0, key: key, field: field) }
+        let matches = matchRecords(records, to: values)
+        let retained = Set(matches.compactMap(\.self))
+        for index in values.indices where !retained.contains(index) {
+            try validateRemovedRecord(originals[index], key: key, field: field)
+            // A removal cannot identify which indistinguishable row the editor selected.
+            for duplicate in retained where values[duplicate] == values[index] {
+                try validateRemovedRecord(originals[duplicate], key: key, field: field)
+            }
+        }
+        let list = oldList ?? newArray(key, kind: field.kind == .orderedRecords ? "Seq" : "Bag")
+        for original in originals { original.detach() }
+        for (record, match) in zip(records, matches) {
+            let node = match.map { originals[$0] } ?? rdfElement("li")
+            if match == nil { markResource(node) }
+            list.addChild(node)
+            if let match, record == values[match] { continue }
+            let owner = try recordOwner(node, key: key, forWriting: true)
+            for member in field.recordFields {
+                let previous = match.flatMap { values[$0].fields[member] }
+                let replacement = record.fields[member]
+                guard previous != replacement else { continue }
+                let memberKey = XMPProperty(member.property)
+                if let replacement {
+                    try setScalar(replacement, key: memberKey, kind: member.kind, owner: owner, listUsesResources: member.listContainsResources)
+                } else if let current = try property(memberKey, in: owner) {
+                    try validateRemovedMember(current, key: memberKey, field: member)
+                    current.detach()
+                }
+            }
+        }
+    }
+
+    private func matchRecords(_ records: [IPTCRecord], to originals: [IPTCRecord]) -> [Int?] {
+        var matches = records.indices.map { index -> Int? in
+            originals.indices.contains(index) && originals[index] == records[index] ? index : nil
+        }
+        let sameIndex = Set(matches.compactMap(\.self))
+        let otherOriginals = originals.indices.filter { !sameIndex.contains($0) }
+        let otherRecords = records.indices.filter { matches[$0] == nil }
+        for index in otherRecords {
+            let candidates = otherOriginals.filter { originals[$0] == records[index] }
+            if candidates.count == 1, otherRecords.count(where: { records[$0] == records[index] }) == 1 {
+                matches[index] = candidates.first
+            }
+        }
+
+        // A changed row may keep opaque RDF only when its position and a retained modeled
+        // value still identify it. Avoid transferring qualifiers to a removed or new row.
+        guard records.count == originals.count else { return matches }
+        let moved = Set(matches.compactMap(\.self))
+        let remainingOriginals = otherOriginals.filter { !moved.contains($0) }
+        let remainingRecords = otherRecords.filter { matches[$0] == nil }
+        for index in remainingRecords where remainingOriginals.contains(index) {
+            let anchor = originals[index].fields.contains { member, value in
+                guard records[index].fields[member] == value else { return false }
+                switch value {
+                case .text(let text): guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+                case .list(let list): guard !list.isEmpty else { return false }
+                case .records: return false
+                }
+                return remainingOriginals.count(where: { originals[$0].fields[member] == value }) == 1
+                    && remainingRecords.count(where: { records[$0].fields[member] == value }) == 1
+            }
+            if anchor { matches[index] = index }
+        }
+        return matches
+    }
+
+    private func validateRemovedRecord(_ node: XMLElement, key: XMPProperty, field: IPTCField) throws {
+        let owner = try recordOwner(node, key: key)
+        if owner !== node, !(node.attributes ?? []).isEmpty { throw key.unsupported }
+        for element in (owner.attributes ?? []) + Self.elements(owner) {
+            if Self.matches(element, name: "parseType", uri: Self.rdfNamespace) { continue }
+            guard let member = field.recordFields.first(where: { Self.matches(element, name: $0.property.name, uri: $0.property.namespace) })
+            else { throw key.unsupported }
+            try validateRemovedMember(element, key: XMPProperty(member.property), field: member)
+        }
+    }
+
+    private func validateRemovedMember(_ node: XMLNode, key: XMPProperty, field: IPTCRecordField) throws {
+        let attributes = (node as? XMLElement)?.attributes ?? []
+        guard attributes.allSatisfy({ field.kind == .resource && Self.matches($0, name: "resource", uri: Self.rdfNamespace) })
+        else { throw key.unsupported }
+        if field.kind == .localizedText, let alt = try propertyArray(node, key: key, kind: "Alt") {
+            let original = try defaultEntry(in: alt, key: key)
+            guard (alt.attributes ?? []).isEmpty,
+                  Self.elements(alt).allSatisfy({ member in
+                      original === member && (member.attributes ?? []).allSatisfy {
+                          Self.matches($0, name: "lang", uri: Self.xmlNamespace)
+                      }
+                  }) else { throw key.unsupported }
+        }
+        if field.kind == .orderedList || field.kind == .unorderedList {
+            try validateReplaceableArray(node, key: key, kind: field.kind, listUsesResources: field.listContainsResources)
+        }
+    }
+
+    private func markResource(_ element: XMLElement) {
+        element.addAttribute(XMLNode.attribute(withName: "rdf:parseType", stringValue: "Resource") as! XMLNode)
+    }
+
+    private func addResource(_ uri: String, to element: XMLElement) {
+        element.addAttribute(XMLNode.attribute(withName: "rdf:resource", stringValue: uri) as! XMLNode)
+    }
+
+    private func property(_ key: XMPProperty, in owner: XMLElement? = nil) throws -> XMLNode? {
+        let nodes = (owner.map { [$0] } ?? subjects).flatMap { description in
+            (description.attributes ?? []).filter { Self.matches($0, name: key.name, uri: key.namespace) }
+                + Self.elements(description).filter { Self.matches($0, name: key.name, uri: key.namespace) }
+        }
+        guard nodes.count <= 1 else { throw key.unsupported }
+        return nodes.first
+    }
+
+    private func value(_ node: XMLNode, key: XMPProperty) throws -> String {
+        guard Self.elements(node).isEmpty,
+              (node as? XMLElement)?.attribute(forLocalName: "resource", uri: Self.rdfNamespace) == nil,
+              (node as? XMLElement)?.attribute(forLocalName: "parseType", uri: Self.rdfNamespace) == nil else {
+            throw key.unsupported
+        }
+        return node.stringValue ?? ""
+    }
+
+    private func literal(_ key: XMPProperty) throws -> String? {
+        guard let node = try property(key) else { return nil }
+        return try value(node, key: key)
+    }
+
+    private func setLiteral(_ key: XMPProperty, _ replacement: String?) throws {
+        let current = try property(key)
+        if let replacement {
+            if let current {
+                _ = try value(current, key: key)
+                current.stringValue = replacement
+            } else {
+                newProperty(key).stringValue = replacement
+            }
+        } else if let current {
+            try validateDetachableLiteral(current, key: key)
+            current.detach()
+        }
+    }
+
+    private func propertyArray(_ node: XMLNode, key: XMPProperty, kind: String) throws -> XMLElement? {
+        let children = Self.elements(node)
+        guard !children.isEmpty else { return nil }
+        guard children.count == 1, let list = children.first,
+              Self.matches(list, name: kind, uri: Self.rdfNamespace),
+              Self.elements(list).allSatisfy({ Self.matches($0, name: "li", uri: Self.rdfNamespace) }) else {
+            throw key.unsupported
+        }
+        return list
+    }
+
+    private func languageDefault(_ key: XMPProperty) throws -> String? {
+        guard let node = try property(key) else { return nil }
+        return try languageDefault(node, key: key)
+    }
+
+    private func languageDefault(_ node: XMLNode, key: XMPProperty) throws -> String? {
+        guard let list = try propertyArray(node, key: key, kind: "Alt") else {
+            return try value(node, key: key)
+        }
+        guard let entry = try defaultEntry(in: list, key: key) else { return nil }
+        return try value(entry, key: key)
+    }
+
+    private func defaultEntry(in list: XMLElement, key: XMPProperty) throws -> XMLElement? {
+        let entries = Self.elements(list).filter {
+            let lang = $0.attribute(forLocalName: "lang", uri: Self.xmlNamespace) ?? $0.attribute(forName: "xml:lang")
+            return lang?.stringValue?.caseInsensitiveCompare("x-default") == .orderedSame
+        }
+        guard entries.count <= 1 else { throw key.unsupported }
+        return entries.first
+    }
+
+    private func setLanguageDefault(_ key: XMPProperty, _ replacement: String?, in owner: XMLElement? = nil) throws {
+        let existing = try property(key, in: owner)
+        if let existing, let list = try propertyArray(existing, key: key, kind: "Alt") {
+            let entry = try defaultEntry(in: list, key: key)
+            if let replacement {
+                if let entry {
+                    _ = try value(entry, key: key)
+                    entry.stringValue = replacement
+                } else {
+                    list.insertChild(languageItem(replacement), at: 0)
+                }
+            } else if let entry {
+                try validateDetachableLiteral(entry, key: key) {
+                    Self.matches($0, name: "lang", uri: Self.xmlNamespace) || $0.name == "xml:lang"
+                }
+                if Self.elements(list).count == 1 {
+                    try validateDetachableContainer(existing, key: key)
+                    try validateDetachableContainer(list, key: key)
+                    existing.detach()
+                } else {
+                    entry.detach()
+                }
+            }
+            return
+        }
+        if let existing {
+            try validateDetachableLiteral(existing, key: key)
+            existing.detach()
+        }
+        guard let replacement else { return }
+        newArray(key, kind: "Alt", in: owner).addChild(languageItem(replacement))
+    }
+
+    private func values(_ key: XMPProperty, as kind: String) throws -> [String] {
+        guard let node = try property(key) else { return [] }
+        guard let list = try propertyArray(node, key: key, kind: kind) else {
+            return [try value(node, key: key)]
+        }
+        return try Self.elements(list).map { try value($0, key: key) }
+    }
+
+    fileprivate func creatorNames() throws -> [String] {
+        try values(.creator, as: "Seq")
+    }
+
+    fileprivate func creatorSequenceForEmbedding() throws -> [String]? {
+        let names = try creatorNames()
+        guard names.count > 1, let node = try property(.creator) else { return nil }
+        guard names.allSatisfy({ !$0.isEmpty }) else { throw XMPProperty.creator.unsupported }
+        try validateReplaceableArray(node, key: .creator, kind: .orderedList, listUsesResources: false)
+        return names
+    }
+
+    fileprivate func replaceCreatorSequence(_ names: [String]) throws -> Bool {
+        guard try creatorNames() != names else { return false }
+        if let node = try property(.creator) {
+            try validateReplaceableArray(node, key: .creator, kind: .orderedList, listUsesResources: false)
+            node.detach()
+        }
+        setTemplateValues(.creator, values: names, array: "Seq")
+        return true
+    }
+
+    private func setCreator(_ replacement: String?) throws {
+        let existing = try property(.creator)
+        let list = try existing.flatMap { try propertyArray($0, key: .creator, kind: "Seq") }
+        let entries = list.map(Self.elements) ?? []
+        if entries.count > 1, replacement?.isEmpty ?? true {
+            throw XMPProperty.creator.unsupported
+        }
+        guard let replacement else {
+            if let existing {
+                try validateReplaceableArray(existing, key: .creator, kind: .orderedList, listUsesResources: false)
+                existing.detach()
+            }
+            return
+        }
+        if let list {
+            if let first = entries.first {
+                first.stringValue = replacement
+            } else {
+                list.addChild(item(replacement))
+            }
+        } else {
+            if let existing {
+                try validateDetachableLiteral(existing, key: .creator)
+                existing.detach()
+            }
+            newArray(.creator, kind: "Seq").addChild(item(replacement))
+        }
+    }
+
+    private func removeKeywords() throws {
+        guard let existing = try property(.keywords) else { return }
+        try validateReplaceableArray(existing, key: .keywords, kind: .unorderedList, listUsesResources: false)
+        existing.detach()
+    }
+
+    private func replaceKeywords(_ entries: [String]) throws {
+        try removeKeywords()
+        let list = newArray(.keywords, kind: "Bag")
+        entries.forEach { list.addChild(item($0)) }
+    }
+
+    private func appendKeywords(_ entries: [String]) throws {
+        if let existing = try property(.keywords),
+           let list = try propertyArray(existing, key: .keywords, kind: "Bag") {
+            entries.forEach { list.addChild(item($0)) }
+        } else {
+            try replaceKeywords(values(.keywords, as: "Bag").filter { !$0.isEmpty } + entries)
+        }
+    }
+
+    private func newProperty(_ key: XMPProperty, in owner: XMLElement? = nil) -> XMLElement {
+        let description: XMLElement
+        if let owner {
+            description = owner
+        } else if let subject = subjects.first {
+            description = subject
+        } else {
+            description = rdfElement("Description")
+            description.addAttribute(XMLNode.attribute(withName: "rdf:about", stringValue: "") as! XMLNode)
+            rdf.addChild(description)
+        }
+        let element = XMLElement(name: key.qualifiedName, uri: key.namespace)
+        element.addNamespace(XMLNode.namespace(withName: key.prefix, stringValue: key.namespace) as! XMLNode)
+        description.addChild(element)
+        return element
+    }
+
+    private func newArray(_ key: XMPProperty, kind: String, in owner: XMLElement? = nil) -> XMLElement {
+        let list = rdfElement(kind)
+        newProperty(key, in: owner).addChild(list)
+        return list
+    }
+
+    private func rdfElement(_ name: String) -> XMLElement {
+        let element = XMLElement(name: "rdf:\(name)", uri: Self.rdfNamespace)
+        element.addNamespace(XMLNode.namespace(withName: "rdf", stringValue: Self.rdfNamespace) as! XMLNode)
+        return element
+    }
+
+    private func item(_ content: String) -> XMLElement {
+        let element = rdfElement("li")
+        element.stringValue = content
+        return element
+    }
+
+    private func languageItem(_ content: String) -> XMLElement {
+        let element = item(content)
+        element.addAttribute(XMLNode.attribute(withName: "xml:lang", stringValue: "x-default") as! XMLNode)
+        return element
+    }
+}
+
+private struct MetadataFileContents {
+    let data: Data?
+    let version: XMPVersion
+    let state: stat?
+
+    static let missing = MetadataFileContents(data: nil, version: .missing, state: nil)
+
+    func snapshot() throws -> XMPSnapshot {
+        try XMPPacket(data).snapshot(version: version)
+    }
+}
+
+private final class MetadataFileDirectory: Sendable {
+    enum Kind: Sendable {
+        case sidecar
+        case jpeg
+        case dng
+        case arw
+        case cr3
+        case nef
+
+        var writesRAWPacket: Bool { imageKind == .raw }
+
+        var imageKind: PhotoFile.Kind? {
+            switch self {
+            case .sidecar: nil
+            case .jpeg: .raster
+            case .dng, .arw, .cr3, .nef: .raw
+            }
+        }
+
+        var formatError: XMPStoreError {
+            switch self {
+            case .sidecar: .invalidLocation
+            case .jpeg: .unsupportedJPEG
+            case .dng: .unsupportedDNG
+            case .arw: .unsupportedARW
+            case .cr3: .unsupportedCR3
+            case .nef: .unsupportedNEF
+            }
+        }
+
+        var limit: Int {
+            switch self {
+            case .sidecar: 16 * 1024 * 1024
+            case .jpeg: JPEGXMPLayout.fileLimit
+            case .dng: DNGXMPLayout.fileLimit
+            case .arw: SonyARWXMPLayout.fileLimit
+            case .cr3: TIFFXMPDirectory.fileLimit
+            case .nef: NikonRAWXMPLayout.fileLimit
+            }
+        }
+
+        var sizeError: XMPStoreError {
+            switch self {
+            case .sidecar: .tooLarge
+            case .jpeg: .jpegTooLarge
+            case .dng: .dngTooLarge
+            case .arw: .arwTooLarge
+            case .cr3: .cr3TooLarge
+            case .nef: .nefTooLarge
+            }
+        }
+    }
+
+    private let descriptor: Int32
+    private let parent: URL
+    private let name: String
+    private let kind: Kind
+
+    init(_ url: URL, kind: Kind = .sidecar) throws {
+        let supported = switch kind {
+        case .sidecar: url.pathExtension.caseInsensitiveCompare("xmp") == .orderedSame
+        case .jpeg: JPEGXMPLayout.hasJPEGExtension(url)
+        case .dng: url.pathExtension.caseInsensitiveCompare("dng") == .orderedSame
+        case .arw: url.pathExtension.caseInsensitiveCompare("arw") == .orderedSame
+        case .cr3: url.pathExtension.caseInsensitiveCompare("cr3") == .orderedSame
+        case .nef: url.pathExtension.caseInsensitiveCompare("nef") == .orderedSame
+        }
+        guard url.isFileURL, supported else { throw kind.formatError }
+        self.kind = kind
+        parent = url.deletingLastPathComponent()
+        name = url.lastPathComponent
+        guard !name.isEmpty, !name.contains("/"), !name.utf8.contains(0) else {
+            throw XMPStoreError.invalidLocation
+        }
+        descriptor = parent.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return -1 }
+            return Darwin.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        }
+        guard descriptor >= 0 else { throw XMPStoreError.io("Open metadata folder", errno) }
+    }
+
+    deinit { close(descriptor) }
+
+    func read(keepingData: Bool = true) throws -> MetadataFileContents {
+        try read(name, keepingData: keepingData)
+    }
+
+    func checked(_ expected: XMPVersion, keepingData: Bool = true) throws -> MetadataFileContents {
+        let current = try read(keepingData: keepingData)
+        guard current.version == expected else { throw XMPStoreError.conflict }
+        return current
+    }
+
+    func checkForManifestSidecars() throws {
+        // The validator may locate an external manifest beside either the full name or the stem.
+        let stem = (name as NSString).deletingPathExtension
+        for basename in [name, stem] {
+            for suffix in [".c2pa", ".C2PA"] {
+                var state = stat()
+                if fstatat(descriptor, basename + suffix, &state, AT_SYMLINK_NOFOLLOW) == 0 {
+                    throw kind.formatError
+                }
+                let code = errno
+                // An overlong leaf cannot exist. The alternate filename may still fit.
+                if code != ENOENT, code != ENAMETOOLONG { throw XMPStoreError.io("Check content credentials", code) }
+            }
+        }
+    }
+
+    func publish(
+        _ data: Data,
+        replacing current: MetadataFileContents,
+        keepingData: Bool = true,
+        willExchange: (@Sendable (stat) -> Void)? = nil,
+        afterExchange: (@Sendable () -> Void)? = nil,
+        beforePublish: (@Sendable () throws -> Void)?
+    ) throws -> MetadataFileContents {
+        try requireWritableAPFS()
+        let temporary = ".frame-review-xmp-\(UUID().uuidString).tmp"
+        let stage = openat(descriptor, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard stage >= 0 else { throw XMPStoreError.io("Create XMP staging file", errno) }
+        var cleanup = true
+        defer {
+            close(stage)
+            if cleanup { unlinkat(descriptor, temporary, 0) }
+        }
+        if current.version.exists, kind == .sidecar { try copyPermissionsAndAttributes(to: stage, expected: current.version) }
+        try write(data, to: stage)
+        if kind.imageKind != nil { try copyPermissionsAndAttributes(to: stage, expected: current.version) }
+        guard fsync(stage) == 0 else { throw XMPStoreError.io("Sync XMP staging file", errno) }
+        let staged = try read(temporary, keepingData: false)
+        let newVersion = staged.version
+        guard let stagedState = staged.state, newVersion.digest == Data(SHA256.hash(data: data)) else {
+            throw XMPStoreError.conflict
+        }
+        let checked = try checked(current.version, keepingData: false)
+        if kind.imageKind != nil, checked.state?.st_nlink != 1 { throw kind.formatError }
+        try beforePublish?()
+        try Task.checkCancellation()
+
+        let flags = current.version.exists ? UInt32(RENAME_SWAP) : UInt32(RENAME_EXCL)
+        willExchange?(stagedState)
+        guard renameatx_np(descriptor, temporary, descriptor, name, flags) == 0 else {
+            let code = errno
+            if code == EEXIST || code == ENOENT { throw XMPStoreError.conflict }
+            throw XMPStoreError.io("Publish metadata file", code)
+        }
+        // The staging name now contains the previous revision after an exchange.
+        // Keep it if validation fails so another writer's data stays recoverable.
+        cleanup = !current.version.exists
+        afterExchange?()
+        if current.version.exists {
+            let displaced = try recoveryRead(temporary)
+            guard displaced.version == current.version else {
+                if (try? read(keepingData: false).version) == newVersion,
+                   renameatx_np(descriptor, temporary, descriptor, name, UInt32(RENAME_SWAP)) == 0,
+                   (try? read(temporary, keepingData: false).version) == newVersion {
+                    cleanup = true
+                    _ = fsync(descriptor)
+                    throw XMPStoreError.conflict
+                }
+                throw recoveryError(temporary)
+            }
+        }
+        let saved: MetadataFileContents
+        do {
+            saved = try read(keepingData: keepingData)
+            guard saved.version == newVersion else { throw XMPStoreError.conflict }
+            if let imageKind = kind.imageKind, let state = saved.state {
+                let url = parent.appendingPathComponent(name)
+                guard PhotoFile(url: url, kind: imageKind, fileState: state).isCurrent() else {
+                    throw XMPStoreError.conflict
+                }
+            }
+            guard fsync(descriptor) == 0 else { throw XMPStoreError.io("Sync XMP folder", errno) }
+        } catch {
+            if current.version.exists { throw recoveryError(temporary) }
+            throw error
+        }
+        cleanup = true
+        return saved
+    }
+
+    private func requireWritableAPFS() throws {
+        var information = statfs()
+        guard fstatfs(descriptor, &information) == 0 else {
+            throw XMPStoreError.io("Inspect metadata volume", errno)
+        }
+        let fileSystem = withUnsafeBytes(of: &information.f_fstypename) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        guard fileSystem == "apfs", information.f_flags & UInt32(MNT_LOCAL) != 0,
+              information.f_flags & UInt32(MNT_RDONLY) == 0 else {
+            throw XMPStoreError.readOnlyVolume
+        }
+    }
+
+    private func recoveryRead(_ name: String) throws -> MetadataFileContents {
+        do { return try read(name, keepingData: false) }
+        catch { throw recoveryError(name) }
+    }
+
+    private func recoveryError(_ name: String) -> XMPStoreError {
+        .recoveryCopy(parent.appendingPathComponent(name))
+    }
+
+    private func read(_ name: String, keepingData: Bool) throws -> MetadataFileContents {
+        let file = openat(descriptor, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        return try Self.readContents(from: file, kind: kind, keepingData: keepingData)
+    }
+
+    static func readSelectedXMP(_ url: URL) throws -> MetadataFileContents {
+        // Read-only callers need no directory descriptor for sibling lookup or publication.
+        guard url.isFileURL, url.pathExtension.caseInsensitiveCompare("xmp") == .orderedSame else {
+            throw XMPStoreError.invalidLocation
+        }
+        return try url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw XMPStoreError.invalidLocation }
+            let file = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            return try readContents(from: file, kind: .sidecar, keepingData: true)
+        }
+    }
+
+    private static func readContents(from file: Int32, kind: Kind, keepingData: Bool) throws -> MetadataFileContents {
+        guard file >= 0 else {
+            let code = errno
+            if code == ENOENT { return .missing }
+            if code == ELOOP { throw XMPStoreError.invalidLocation }
+            throw XMPStoreError.io("Open metadata file", code)
+        }
+        defer { close(file) }
+
+        let before = try fileState(file)
+        let limit = kind.limit
+        guard before.st_size <= limit else { throw kind.sizeError }
+        var data = Data()
+        if keepingData { data.reserveCapacity(Int(before.st_size)) }
+        var hash = SHA256()
+        var bytesRead = 0
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, $0.count) }
+            if count == 0 { break }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw XMPStoreError.io("Read metadata file", errno)
+            }
+            bytesRead += count
+            guard bytesRead <= limit else { throw kind.sizeError }
+            buffer.withUnsafeBytes {
+                hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[..<count]))
+            }
+            if keepingData { data.append(contentsOf: buffer.prefix(count)) }
+        }
+        let after = try fileState(file)
+        guard before.st_size == after.st_size, bytesRead == after.st_size,
+              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec else {
+            throw XMPStoreError.conflict
+        }
+        return MetadataFileContents(data: keepingData ? data : nil, version: XMPVersion(
+            digest: Data(hash.finalize()),
+            device: after.st_dev,
+            inode: after.st_ino
+        ), state: after)
+    }
+
+    private static func fileState(_ file: Int32) throws -> stat {
+        var information = stat()
+        guard fstat(file, &information) == 0 else { throw XMPStoreError.io("Inspect metadata file", errno) }
+        guard information.st_mode & UInt16(S_IFMT) == UInt16(S_IFREG) else {
+            throw XMPStoreError.invalidLocation
+        }
+        return information
+    }
+
+    private func copyPermissionsAndAttributes(to stage: Int32, expected: XMPVersion) throws {
+        if kind.imageKind != nil, faccessat(descriptor, name, W_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) != 0 {
+            throw XMPStoreError.io("Check permission to edit image metadata", errno)
+        }
+        // A write-open can update the original's quarantine attributes in the app sandbox.
+        let accessMode = kind.imageKind == nil ? O_RDWR : O_RDONLY
+        let file = openat(descriptor, name, accessMode | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard file >= 0 else {
+            let code = errno
+            if code == ENOENT || code == ELOOP { throw XMPStoreError.conflict }
+            throw XMPStoreError.io("Open existing metadata file", code)
+        }
+        defer { close(file) }
+        let information = try Self.fileState(file)
+        guard information.st_dev == expected.device, information.st_ino == expected.inode else {
+            throw XMPStoreError.conflict
+        }
+        if kind.imageKind != nil {
+            guard fcopyfile(file, stage, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else {
+                throw XMPStoreError.io("Preserve image file attributes", errno)
+            }
+            // COPYFILE_STAT preserves the modification time but leaves creation time at staging.
+            var attributes = attrlist()
+            attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+            attributes.commonattr = attrgroup_t(ATTR_CMN_CRTIME)
+            var creationTime = information.st_birthtimespec
+            guard fsetattrlist(stage, &attributes, &creationTime, MemoryLayout<timespec>.size, 0) == 0 else {
+                throw XMPStoreError.io("Preserve image creation time", errno)
+            }
+            let copy = try Self.fileState(stage)
+            guard copy.st_mode == information.st_mode, copy.st_uid == information.st_uid,
+                  copy.st_gid == information.st_gid, copy.st_flags == information.st_flags,
+                  copy.st_mtimespec.tv_sec == information.st_mtimespec.tv_sec,
+                  copy.st_mtimespec.tv_nsec == information.st_mtimespec.tv_nsec,
+                  copy.st_birthtimespec.tv_sec == information.st_birthtimespec.tv_sec,
+                  copy.st_birthtimespec.tv_nsec == information.st_birthtimespec.tv_nsec else {
+                throw XMPStoreError.io("Verify preserved image file attributes", EPERM)
+            }
+            return
+        }
+        guard fchmod(stage, information.st_mode & UInt16(0o777)) == 0,
+              fcopyfile(file, stage, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR)) == 0 else {
+            throw XMPStoreError.io("Preserve XMP file attributes", errno)
+        }
+    }
+
+    private func write(_ bytes: Data, to file: Int32) throws {
+        try bytes.withUnsafeBytes { buffer in
+            guard let start = buffer.baseAddress else { return }
+            var remaining = buffer.count
+            while remaining > 0 {
+                let position = start.advanced(by: buffer.count - remaining)
+                let count = Darwin.write(file, position, remaining)
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { throw XMPStoreError.io("Write XMP staging file", count == 0 ? EIO : errno) }
+                remaining -= count
+            }
+        }
+    }
+}

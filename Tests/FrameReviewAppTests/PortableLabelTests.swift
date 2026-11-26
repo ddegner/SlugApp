@@ -1,0 +1,231 @@
+import CoreGraphics
+import Foundation
+import FrameReviewCore
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import FrameReviewApp
+
+@MainActor
+struct PortableLabelTests {
+    @Test func verifiedSettingAndClearingKeepThePickAndUnsavedCaption() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let image = try fixture.makeJPEG("Frame", embeddedLabel: "Blue")
+        let imageBytes = try Data(contentsOf: image)
+        let initial = try await fixture.writeSidecar(XMPPatch(caption: .set("Original caption")), for: image)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let capture = try #require(tab.captures.first)
+        tab.choose(capture.id, extending: false, toggling: false)
+        workspace.togglePick()
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        #expect(workspace.portableLabels[capture.id] == "Blue")
+        #expect(workspace.drafts[capture.id]?.snapshot == initial)
+
+        workspace.updateMetadata(capture) { $0.caption = "Unsaved editorial caption" }
+        let setting = try #require(workspace.setLabel(.orange))
+        await setting.value
+        let set = try await workspace.metadata.read(capture.sidecar)
+        #expect(set.hasExplicitLabel)
+        #expect(set.metadata.label == "Orange")
+        #expect(set.metadata.caption == "Original caption")
+        #expect(workspace.drafts[capture.id]?.value.caption == "Unsaved editorial caption")
+        #expect(workspace.drafts[capture.id]?.snapshot.version == set.version)
+        #expect(workspace.drafts[capture.id]?.isDirty == true)
+
+        let clearing = try #require(workspace.setLabel(.none))
+        await clearing.value
+        let cleared = try await workspace.metadata.read(capture.sidecar)
+        #expect(cleared.hasExplicitLabel)
+        #expect(cleared.metadata.label == nil)
+        #expect(workspace.portableLabels[capture.id] == "")
+        #expect(workspace.saved.marks[capture.id]?.picked == true)
+        #expect(workspace.drafts[capture.id]?.snapshot.version == cleared.version)
+        #expect(workspace.drafts[capture.id]?.value.caption == "Unsaved editorial caption")
+        #expect(workspace.drafts[capture.id]?.isDirty == true)
+
+        workspace.saveMetadata(capture)
+        let save = try #require(workspace.focusedMetadataWrites[capture.id])
+        await save.value
+        let saved = try await workspace.metadata.read(capture.sidecar)
+        #expect(saved.hasExplicitLabel)
+        #expect(saved.metadata.label == nil)
+        #expect(saved.metadata.caption == "Unsaved editorial caption")
+        #expect(workspace.drafts[capture.id]?.isDirty == false)
+        #expect(workspace.metadataErrors[capture.id] == nil)
+        #expect(workspace.saved.marks[capture.id]?.picked == true)
+        #expect(try Data(contentsOf: image) == imageBytes)
+        if let flush = workspace.flushPendingSaves() {
+            #expect(await flush.value)
+        }
+    }
+
+    @Test func migrationWritesMissingLabelAndKeepsExistingCustomTextAndClear() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        _ = try fixture.makeJPEG("A")
+        let custom = try fixture.makeJPEG("B")
+        let cleared = try fixture.makeJPEG("C", embeddedLabel: "Blue")
+        _ = try fixture.makeJPEG("D", embeddedLabel: "Desk")
+        let customText = "  Desk & café  "
+        let customSnapshot = try await fixture.writeSidecar(
+            XMPPatch(label: .set(customText), caption: .set("Original caption")), for: custom
+        )
+        let clearSnapshot = try await fixture.writeSidecar(XMPPatch(label: .clear), for: cleared)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let captures = tab.captures
+        try #require(captures.map(\.filename) == ["A.jpg", "B.jpg", "C.jpg", "D.jpg"])
+        for capture in captures {
+            workspace.saved.marks[capture.id] = LocalMark(picked: true, label: .violet, usesStemID: true)
+        }
+
+        workspace.migrateLocalLabels(in: tab)
+        let migration = try #require(tab.labelMigration)
+        await migration.value
+        let new = try await workspace.metadata.read(captures[0].sidecar)
+        #expect(new.hasExplicitLabel)
+        #expect(new.metadata.label == "Purple")
+        #expect(workspace.portableLabels[captures[0].id] == "Purple")
+        #expect(try await workspace.metadata.read(captures[1].sidecar) == customSnapshot)
+        #expect(workspace.portableLabels[captures[1].id] == customText)
+        #expect(try await workspace.metadata.read(captures[2].sidecar) == clearSnapshot)
+        #expect(workspace.portableLabels[captures[2].id] == "")
+        #expect(!FileManager.default.fileExists(atPath: captures[3].sidecar.path))
+        #expect(workspace.portableLabels[captures[3].id] == "Desk")
+        for capture in captures {
+            #expect(workspace.saved.marks[capture.id] == LocalMark(picked: true, usesStemID: true))
+        }
+        await workspace.writeTask?.value
+    }
+
+    @Test func viewportAndFullLabelFilterDistinguishCustomTextAndClear() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let custom = try fixture.makeJPEG("A")
+        let cleared = try fixture.makeJPEG("B", embeddedLabel: "Red")
+        let red = try fixture.makeJPEG("C")
+        _ = try fixture.makeJPEG("D")
+        _ = try await fixture.writeSidecar(XMPPatch(label: .set("Outside workflow")), for: custom)
+        _ = try await fixture.writeSidecar(XMPPatch(label: .clear), for: cleared)
+        _ = try await fixture.writeSidecar(XMPPatch(label: .set("Red")), for: red)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let captures = tab.captures
+        try #require(captures.map(\.filename) == ["A.jpg", "B.jpg", "C.jpg", "D.jpg"])
+        for capture in captures.prefix(2) {
+            workspace.saved.marks[capture.id] = LocalMark(picked: true, label: .red, usesStemID: true)
+        }
+
+        await workspace.loadViewportReviewMarks(Array(captures.prefix(2)), in: tab)
+        #expect(workspace.portableLabels[captures[0].id] == "Outside workflow")
+        #expect(workspace.portableLabels[captures[1].id] == "")
+        #expect(workspace.portableLabels[captures[2].id] == nil)
+        #expect(tab.visible == captures)
+
+        tab.label = .red
+        workspace.changeFilters()
+        let readAll = try #require(tab.allRatingsTask)
+        await readAll.value
+        #expect(tab.visible == [captures[2]])
+        #expect(workspace.portableLabels[captures[2].id] == "Red")
+        #expect(!tab.metadataLoading)
+
+        tab.label = LocalLabel.none
+        workspace.changeFilters()
+        #expect(tab.visible == [captures[1], captures[3]])
+        #expect(workspace.saved.marks[captures[0].id]?.picked == true)
+        #expect(workspace.saved.marks[captures[1].id]?.picked == true)
+        await workspace.focusedMetadataTask?.value
+    }
+
+    @Test(arguments: [ReviewMode.grid, .preview])
+    func clearingTheMiddleLabelKeepsTheNextEligibleFrame(mode: ReviewMode) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        for name in ["A", "B", "C"] {
+            let image = try fixture.makeJPEG(name)
+            _ = try await fixture.writeSidecar(XMPPatch(label: .set("Red")), for: image)
+        }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.autoAdvance = false
+        tab.label = .red
+        workspace.changeFilters()
+        await tab.allRatingsTask?.value
+        try #require(tab.visible.count == 3)
+        let next = tab.visible[2].id
+        tab.choose(tab.visible[1].id, extending: false, toggling: false)
+
+        let clear = try #require(workspace.setLabel(.none, surfaceMode: mode))
+        await clear.value
+        #expect(tab.focus == next)
+        #expect(tab.visible.count == 2)
+        await workspace.focusedMetadataTask?.value
+    }
+
+    private struct Fixture {
+        let root: URL
+        let photos: URL
+
+        init() throws {
+            root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+                .appending(path: "frame-review-portable-label-" + UUID().uuidString, directoryHint: .isDirectory)
+            photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        }
+
+        func remove() { try? FileManager.default.removeItem(at: root) }
+
+        func makeJPEG(_ name: String, embeddedLabel: String? = nil) throws -> URL {
+            let context = try #require(CGContext(
+                data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            context.setFillColor(red: 0.2, green: 0.5, blue: 0.7, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+            let image = try #require(context.makeImage())
+            let url = photos.appending(path: name + ".jpg")
+            let encoder = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            if let embeddedLabel {
+                let packet = Data("""
+                    <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                      <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                        <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Label="\(embeddedLabel)"/>
+                      </rdf:RDF>
+                    </x:xmpmeta>
+                    """.utf8)
+                let tags = try #require(CGImageMetadataCreateFromXMPData(packet as CFData))
+                CGImageDestinationAddImageAndMetadata(encoder, image, tags, nil)
+            } else {
+                CGImageDestinationAddImage(encoder, image, nil)
+            }
+            try #require(CGImageDestinationFinalize(encoder))
+            return url
+        }
+
+        func writeSidecar(_ patch: XMPPatch, for image: URL) async throws -> XMPSnapshot {
+            let store = XMPStore()
+            let url = image.deletingPathExtension().appendingPathExtension("xmp")
+            let prior = try await store.read(url)
+            return try await store.apply(patch, to: url, expected: prior.version)
+        }
+
+        @MainActor
+        func open() async throws -> (Workspace, ReviewTab) {
+            let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+            workspace.transferReservations = [:]
+            let tab = ReviewTab(lease: FolderLease(photos))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.isLoading = false
+            for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete {
+                tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
+            }
+            try #require(tab.canWrite)
+            return (workspace, tab)
+        }
+    }
+}

@@ -1,0 +1,562 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct WorkspaceView: View {
+    @Bindable var workspace: Workspace
+    @FocusState private var filenameField: UUID?
+    @AppStorage("reviewContactSheetShowsSources") private var showsSources = true
+    @State private var isFolderDropTarget = false
+    @State private var reordersInspector = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if showsSources {
+                    sidebar
+                    Divider()
+                }
+                if let tab = workspace.activeTab {
+                    reviewArea(tab).id(tab.id)
+                    if workspace.preferences.showInspector {
+                        Divider()
+                        MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
+                                          onReordering: { reordersInspector = $0 })
+                            .frame(width: 294)
+                            .background(.regularMaterial)
+                    }
+                } else {
+                    landing
+                }
+            }
+            if workspace.activeTab != nil || workspace.metadataEmbeddingProgress != nil
+                || workspace.runningTransfer || workspace.operationMessage != nil {
+                Divider()
+                WorkspaceStatusBar(workspace: workspace)
+            }
+        }
+        .background(.background)
+        .onDrop(of: reordersInspector ? [] : [.fileURL], isTargeted: $isFolderDropTarget, perform: workspace.receiveFolderDrop)
+        .overlay {
+            if isFolderDropTarget, !workspace.hasReviewModal, !reordersInspector {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .padding(4)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .onChange(of: workspace.filenameFindRequest) { _, _ in
+            filenameField = workspace.activeID
+        }
+        .toolbar(id: "frame-review.contact-sheet.v1") {
+            sourceActions
+            ToolbarSpacer(.fixed, placement: .secondaryAction)
+            browsingActions
+            ToolbarSpacer(.fixed, placement: .secondaryAction)
+            reviewActions
+            ToolbarSpacer(.fixed, placement: .secondaryAction)
+            fileActions
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var sourceActions: some CustomizableToolbarContent {
+        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
+        ToolbarItem(id: "contact-sheet.folders", placement: .secondaryAction) {
+            Toggle(isOn: $showsSources) {
+                ReviewToolbarLabel("Folders", systemImage: "sidebar.leading")
+            }
+            .toggleStyle(.button)
+            .help(showsSources ? "Hide Folders" : "Show Folders")
+            .disabled(commandsBlocked)
+        }
+        ToolbarItem(id: "contact-sheet.open-folder", placement: .secondaryAction) {
+            ReviewToolbarButton("Open Folder", systemImage: "folder", help: "Open Folder (⌘O)", action: workspace.openFolder)
+                .disabled(commandsBlocked)
+        }
+        ToolbarItem(id: "contact-sheet.ingest", placement: .secondaryAction) {
+            ReviewToolbarButton("Ingest", systemImage: "sdcard", help: "Ingest (⌘G)", action: workspace.beginIngest)
+                .disabled(commandsBlocked || workspace.runningTransfer)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var browsingActions: some CustomizableToolbarContent {
+        let tab = workspace.activeTab
+        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting || tab == nil
+        ToolbarItem(id: "contact-sheet.filter", placement: .secondaryAction) {
+            filters(tab).disabled(commandsBlocked)
+        }
+        .visibilityPriority(.high)
+        ToolbarItem(id: "contact-sheet.sort", placement: .secondaryAction) {
+            sortMenu(tab).disabled(commandsBlocked)
+        }
+        .visibilityPriority(.high)
+        ToolbarItem(id: "contact-sheet.thumbnail-size", placement: .secondaryAction) {
+            Slider(value: $workspace.preferences.thumbnailSize, in: 106...300, step: 14) {
+                Text("Thumbnail Size")
+            }
+            .labelsHidden()
+            .frame(width: 76)
+            .accessibilityLabel("Thumbnail Size")
+            .help("Thumbnail Size")
+            .disabled(commandsBlocked)
+        }
+        .visibilityPriority(.high)
+        ToolbarItem(id: "contact-sheet.find-filename", placement: .secondaryAction) {
+            ReviewToolbarButton("Find", systemImage: "magnifyingglass", help: "Find Filename (⌘F)", action: workspace.findFilename)
+                .disabled(commandsBlocked)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var reviewActions: some CustomizableToolbarContent {
+        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
+        ToolbarItem(id: "contact-sheet.preview", placement: .secondaryAction) {
+            ReviewToolbarButton("Preview", systemImage: "photo", help: "Open Preview (Space or ⌘2)", action: workspace.openPreview)
+                .disabled(commandsBlocked || workspace.focusedCapture == nil)
+        }
+        ToolbarItem(id: "contact-sheet.compare", placement: .secondaryAction) {
+            ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Compare Frames (⌘3)", action: workspace.openComparison)
+                .disabled(commandsBlocked || workspace.focusedCapture == nil)
+        }
+        .defaultCustomization(.hidden)
+        ToolbarItem(id: "contact-sheet.tag", placement: .secondaryAction) {
+            let tagged = workspace.focusedCapture.flatMap { workspace.saved.marks[$0.id]?.picked } == true
+            ReviewToolbarButton(tagged ? "Untag" : "Tag", systemImage: tagged ? "tag.fill" : "tag",
+                                help: tagged ? "Untag Frame (T)" : "Tag Frame (T)") {
+                workspace.togglePick(surfaceMode: .grid)
+            }
+            .disabled(commandsBlocked || workspace.focusedCapture == nil)
+        }
+        .defaultCustomization(.hidden)
+        ToolbarItem(id: "contact-sheet.details", placement: .secondaryAction) {
+            Toggle(isOn: Binding(
+                get: { workspace.preferences.showInspector },
+                set: { visible in
+                    workspace.preferences.showInspector = visible
+                    workspace.savePreferences()
+                }
+            )) {
+                ReviewToolbarLabel("Details", systemImage: "sidebar.trailing")
+            }
+            .toggleStyle(.button)
+            .help(workspace.preferences.showInspector ? "Hide Frame Details" : "Show Frame Details")
+            .disabled(commandsBlocked || workspace.activeTab == nil)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var fileActions: some CustomizableToolbarContent {
+        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
+        ToolbarItem(id: "contact-sheet.rename", placement: .secondaryAction) {
+            ReviewToolbarButton("Rename", systemImage: "pencil.and.outline", help: "Rename Selection (⇧⌘M)", action: workspace.beginRename)
+                .disabled(commandsBlocked || !workspace.canRename)
+        }
+        ToolbarItem(id: "contact-sheet.copy-photos", placement: .secondaryAction) {
+            ReviewToolbarButton("Copy Photos", systemImage: "document.on.document", help: "Copy the selected photos in view", action: workspace.beginCopyPhotos)
+                .disabled(commandsBlocked || !workspace.canHandoff)
+        }
+        ToolbarItem(id: "contact-sheet.external-editor", placement: .secondaryAction) {
+            ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square", help: "Open in Editor (⌘E)", action: workspace.openInEditor)
+                .disabled(!workspace.canOpenInEditor)
+        }
+        .defaultCustomization(.hidden)
+        ToolbarItem(id: "contact-sheet.transfer-history", placement: .secondaryAction) {
+            ReviewToolbarButton("History", systemImage: "clock.arrow.circlepath", help: "Transfer History (⌘J)", action: workspace.showHistory)
+                .disabled(commandsBlocked)
+        }
+        .defaultCustomization(.hidden)
+    }
+
+    private var sidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 15) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Button("Open Folder…", systemImage: "folder.badge.plus", action: workspace.openFolder)
+                        .help("Open Folder (⌘O)")
+                    folderMenu
+                }
+                .controlSize(.small)
+                .padding(.horizontal, 8)
+
+                if !workspace.tabs.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        sidebarTitle("Open Folders")
+                        ForEach(workspace.tabs) { tab in
+                            openFolderRow(tab)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Button("Transfer History", systemImage: "tray.full", action: workspace.showHistory)
+                        .buttonStyle(.borderless)
+                        .padding(.horizontal, 9)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 206)
+        .background(.regularMaterial)
+    }
+
+    private var folderMenu: some View {
+        let listedPaths = Set(workspace.tabs.map { $0.lease.url.path } + workspace.favorites.map(\.path))
+        let recentFolders = workspace.recents.filter { !listedPaths.contains($0.path) }.prefix(8)
+        return Menu("Switch Folder", systemImage: "folder") {
+            if !workspace.tabs.isEmpty {
+                Section("Open Folders") {
+                    ForEach(workspace.tabs) { tab in
+                        Button {
+                            workspace.activate(tab)
+                        } label: {
+                            if workspace.activeID == tab.id {
+                                Label(tab.title, systemImage: "checkmark")
+                            } else {
+                                Text(tab.title)
+                            }
+                        }
+                    }
+                }
+            }
+            if !workspace.favorites.isEmpty {
+                Section("Favorites") {
+                    ForEach(workspace.favorites) { folder in
+                        Button(folder.name) { workspace.open(folder) }
+                    }
+                }
+            }
+            if !recentFolders.isEmpty {
+                Section("Recent") {
+                    ForEach(recentFolders) { folder in
+                        Button(folder.name) { workspace.open(folder) }
+                    }
+                }
+            }
+        }
+        .disabled(workspace.tabs.isEmpty && workspace.favorites.isEmpty && workspace.recents.isEmpty)
+    }
+
+    private func openFolderRow(_ tab: ReviewTab) -> some View {
+        HStack(spacing: 5) {
+            Button {
+                workspace.activate(tab)
+            } label: {
+                Label(tab.title, systemImage: tab.canWrite ? "folder" : "folder.badge.questionmark")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .help(tab.lease.url.path)
+            if workspace.activeID == tab.id {
+                let isFavorite = workspace.activeFolderIsFavorite
+                let action = isFavorite ? "Remove from Favorites" : "Add to Favorites"
+                Button(action, systemImage: isFavorite ? "star.fill" : "star", action: workspace.toggleFavorite)
+                    .labelStyle(.iconOnly)
+                    .help(action)
+            }
+            Button {
+                workspace.close(tab)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .padding(4)
+            }
+            .accessibilityLabel("Close \(tab.title)")
+        }
+        .buttonStyle(.borderless)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 8)
+        .background {
+            if workspace.activeID == tab.id {
+                RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.17))
+            }
+        }
+    }
+
+    private func sidebarTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9)
+            .padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var landing: some View {
+        ContentUnavailableView {
+            Label("Drop a photo folder here", systemImage: "folder")
+        } actions: {
+            if !showsSources {
+                Button("Open Folder…", action: workspace.openFolder)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func reviewArea(_ tab: ReviewTab) -> some View {
+        VStack(spacing: 0) {
+            if tab.showsFilenameFind {
+                filenameFind(tab)
+                    .frame(maxWidth: 250)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+                Divider()
+            }
+            if tab.visible.isEmpty {
+                if tab.isLoading || tab.metadataLoading {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text(tab.isLoading ? "Reading folder…" : "Reading ratings and labels…")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let error = tab.scanError {
+                    ContentUnavailableView {
+                        Label("Folder unavailable", systemImage: "externaldrive.badge.exclamationmark")
+                    } description: { Text(error) } actions: {
+                        Button("Recheck Folder", action: workspace.refresh)
+                    }
+                } else {
+                    ContentUnavailableView(
+                        tab.captures.isEmpty ? "No supported photos" : "No frames match",
+                        systemImage: "photo.on.rectangle.angled",
+                        description: Text(tab.captures.isEmpty ? "Choose a folder containing images." : "Change or clear the filters to see more frames.")
+                    )
+                }
+            } else {
+                ReviewGrid(
+                    workspace: workspace, tab: tab, lease: tab.lease, filmstrip: false, surfaceMode: .grid, layout: tab.layoutGeneration,
+                    selected: tab.selection, focus: tab.focus, marks: workspace.saved.marks, ratings: workspace.ratings,
+                    labels: workspace.portableLabels,
+                    thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: workspace.preferences.thumbnailSize) { _, _ in workspace.savePreferences() }
+        .onChange(of: tab.sort) { _, _ in workspace.changeFilters() }
+        .onChange(of: tab.scope) { _, _ in workspace.changeFilters() }
+        .onChange(of: tab.minimumRating) { _, _ in workspace.changeFilters() }
+        .onChange(of: tab.label) { _, _ in workspace.changeFilters() }
+        .onChange(of: tab.reverse) { _, _ in workspace.changeFilters() }
+        .onChange(of: tab.showsFilenameFind) { _, showing in
+            guard showing else { return }
+            DispatchQueue.main.async {
+                guard workspace.activeID == tab.id, tab.showsFilenameFind else { return }
+                filenameField = tab.id
+            }
+        }
+    }
+
+    private func filters(_ tab: ReviewTab?) -> some View {
+        let filtersActive = tab.map { $0.scope != .all || $0.minimumRating > 0 || $0.label != nil } ?? false
+        return Menu {
+            if let tab { filterChoices(tab) }
+        } label: {
+            ReviewToolbarLabel("Filter", systemImage: filtersActive
+                               ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .help(filtersActive ? "Filters active" : "Filter photos")
+    }
+
+    @ViewBuilder
+    private func filterChoices(_ tab: ReviewTab) -> some View {
+        @Bindable var tab = tab
+        Picker("Show", selection: $tab.scope) {
+            ForEach(ReviewScope.allCases) { scope in
+                Text(scope == .picks ? "Tagged" : scope.rawValue).tag(scope)
+            }
+        }
+        Picker("Rating", selection: $tab.minimumRating) {
+            Text("Any rating").tag(0)
+            ForEach(1...5, id: \.self) { Text("\($0)★ and up").tag($0) }
+        }
+        Picker("Label", selection: $tab.label) {
+            Text("All labels").tag(Optional<LocalLabel>.none)
+            ForEach(LocalLabel.allCases) { Text($0.title).tag(Optional($0)) }
+        }
+    }
+
+    private func sortMenu(_ tab: ReviewTab?) -> some View {
+        Menu {
+            if let tab { sortChoices(tab) }
+        } label: {
+            ReviewToolbarLabel("Sort", systemImage: "arrow.up.arrow.down")
+        }
+        .help(tab.map { $0.reverse ? "\($0.sort.rawValue), reversed" : $0.sort.rawValue } ?? "Sort photos")
+    }
+
+    @ViewBuilder
+    private func sortChoices(_ tab: ReviewTab) -> some View {
+        @Bindable var tab = tab
+        Picker("Sort By", selection: $tab.sort) {
+            ForEach(ReviewSort.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.inline)
+        Divider()
+        Toggle("Reverse Order", isOn: $tab.reverse)
+    }
+
+    private func filenameFind(_ tab: ReviewTab) -> some View {
+        HStack(spacing: 8) {
+            TextField("Filter by filename", text: Binding(
+                get: { tab.filenameQuery },
+                set: { workspace.setFilenameQuery($0, in: tab) }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .accessibilityIdentifier("filenameFilter")
+            .focused($filenameField, equals: tab.id)
+            .onExitCommand { closeFilenameFind(tab) }
+
+            Button("Clear Filename Filter", systemImage: "xmark.circle.fill") {
+                workspace.setFilenameQuery("", in: tab)
+                filenameField = tab.id
+            }
+            .disabled(tab.filenameQuery.isEmpty)
+
+            Button("Close Filename Find", systemImage: "xmark") { closeFilenameFind(tab) }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+    }
+
+    private func closeFilenameFind(_ tab: ReviewTab) {
+        filenameField = nil
+        tab.showsFilenameFind = false
+        workspace.setFilenameQuery("", in: tab)
+        DispatchQueue.main.async {
+            guard workspace.activeID == tab.id, !tab.showsFilenameFind,
+                  let window = NSApp.keyWindow, !(window.firstResponder is NSTextView),
+                  let grid = GridSurface.find(in: window.contentView, for: tab) else { return }
+            window.makeFirstResponder(grid)
+        }
+    }
+}
+
+struct WorkspaceStatusBar: View {
+    let workspace: Workspace
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let tab = workspace.activeTab {
+                let shown = tab.visible.count
+                let selected = tab.selection.count { tab.position[$0] != nil }
+                let hidden = tab.selection.count - selected
+                let summary = "\(shown) shown · \(tab.captures.count) in folder · \(selected) selected in view"
+                Text(hidden > 0 ? "\(summary) · \(hidden) selected outside view" : summary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                if !tab.canWrite {
+                    Label("Browse only", systemImage: "lock")
+                        .fixedSize()
+                }
+                if let problem = tab.scanError, !tab.visible.isEmpty {
+                    Label(problem, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .help(problem)
+                }
+            }
+            Spacer(minLength: 0)
+            WorkspaceOperationStatus(workspace: workspace)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 13)
+        .frame(height: 29)
+        .background(.bar)
+    }
+}
+
+struct WorkspaceOperationStatus: View {
+    let workspace: Workspace
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let embedding = workspace.metadataEmbeddingProgress {
+                ProgressView(value: Double(embedding.processed), total: Double(embedding.total))
+                    .frame(width: 58)
+                Text("Embedding \(embedding.format.rawValue) metadata \(embedding.processed)/\(embedding.total)")
+                    .monospacedDigit()
+                    .lineLimit(1)
+            } else if workspace.runningTransfer {
+                Button { workspace.showHistory() } label: {
+                    HStack(spacing: 6) {
+                        if let progress = workspace.liveTransferProgress {
+                            ProgressView(value: Double(progress.completedCount), total: Double(max(1, progress.totalCount)))
+                                .frame(width: 58)
+                            if progress.backup.total > 0 {
+                                Text("Primary \(progress.primary.completed)/\(progress.primary.total) · Backup \(progress.backup.completed)/\(progress.backup.total)")
+                            } else {
+                                Text("\(progress.completedCount)/\(progress.totalCount) verified")
+                            }
+                            if progress.failedCount > 0 {
+                                Text("\(progress.failedCount) failed").foregroundStyle(.orange)
+                            }
+                        } else {
+                            Text("Preparing transfer…")
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            } else if let message = workspace.operationMessage {
+                Button(message, action: workspace.showHistory)
+                    .buttonStyle(.plain)
+                    .lineLimit(1)
+                    .help(message)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
+struct SettingsView: View {
+    @Bindable var workspace: Workspace
+
+    var body: some View {
+        TabView {
+            Tab("Review", systemImage: "photo.on.rectangle") {
+                reviewSettings
+            }
+            Tab("Auto Ingest", systemImage: "externaldrive.badge.plus") {
+                Form {
+                    AutoIngestSettings(
+                        rules: workspace.saved.autoIngestRules ?? [], presets: workspace.saved.ingestPresets ?? [],
+                        chooseSource: { workspace.prepareAutoIngestRule(from: $0, completion: $1) },
+                        save: workspace.saveAutoIngestRule,
+                        setEnabled: { workspace.setAutoIngestRuleEnabled($0, enabled: $1) },
+                        remove: workspace.removeAutoIngestRule
+                    )
+                    if let status = workspace.autoIngestStatus {
+                        Text(status).foregroundStyle(.secondary)
+                    }
+                }
+                .formStyle(.grouped)
+            }
+        }
+        .frame(width: 535, height: 350)
+    }
+
+    private var reviewSettings: some View {
+        Form {
+            Section("Review") {
+                Toggle("Advance after rating or tagging in Preview", isOn: $workspace.preferences.autoAdvance)
+                Toggle("Use paired JPEG for fit previews and thumbnails", isOn: $workspace.preferences.preferPairedJPEG)
+                Toggle("Show the metadata inspector", isOn: $workspace.preferences.showInspector)
+            }
+            Section("Preview Zoom") {
+                Text("Double-click a detail to view it at 100%. Double-click again to fit the image. Drag to pan while zoomed in.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: workspace.preferences) { _, _ in workspace.savePreferences() }
+    }
+}

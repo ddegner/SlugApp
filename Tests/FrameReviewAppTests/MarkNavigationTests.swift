@@ -1,0 +1,260 @@
+import AppKit
+import Foundation
+import FrameReviewCore
+import Testing
+@testable import FrameReviewApp
+
+@MainActor
+struct MarkNavigationTests {
+    @Test func externalEditorOpensOnlyTheFocusedSourceWithoutStartingATransfer() async throws {
+        try await withReview(files: ["A.ARW", "A.JPG", "A.XMP", "B.JPG", "C.JPG", "D.JPG"]) { workspace, tab, captures in
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            tab.choose(captures[1].id, extending: true, toggling: false)
+            tab.focus = captures[0].id
+            let editor = tab.lease.url.deletingLastPathComponent().appending(path: "Test Editor.app", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: editor, withIntermediateDirectories: false)
+            workspace.saved.externalEditorPath = editor.path
+
+            var opened: [URL] = []
+            workspace.openInEditor { file, application, lease in
+                #expect(application == editor)
+                #expect(lease === tab.lease)
+                opened.append(file)
+            }
+            #expect(opened.map(\.lastPathComponent) == ["A.ARW"])
+            #expect(workspace.dialog == nil)
+            #expect(workspace.currentJob == nil)
+            #expect(tab.selection.count == 2)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: tab.lease.url.path).sorted()
+                == ["A.ARW", "A.JPG", "A.XMP", "B.JPG", "C.JPG", "D.JPG"])
+        }
+    }
+
+    @Test func externalEditorChecksTheOriginalRevisionBeforeLaunching() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(captures[1].id, extending: false, toggling: false)
+            let editor = tab.lease.url.deletingLastPathComponent().appending(path: "Test Editor.app", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: editor, withIntermediateDirectories: false)
+            workspace.saved.externalEditorPath = editor.path
+            try Data([4, 5]).write(to: captures[1].primary.url, options: .atomic)
+
+            workspace.openInEditor { _, _, _ in Issue.record("The replaced source reached the editor.") }
+            #expect(workspace.notice?.contains("The source photo changed") == true)
+        }
+    }
+
+    @Test func reviewSurfacesPassThroughCommandOptionAndControlNavigation() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            let focused = captures[1]
+            tab.choose(focused.id, extending: false, toggling: false)
+            var dismissals = 0
+            workspace.dismissPreviewWindow = { dismissals += 1 }
+            let keys: [(UInt16, String)] = [
+                (123, "\u{F702}"), (124, "\u{F703}"), (125, "\u{F701}"), (126, "\u{F700}"), (53, "\u{1B}")
+            ]
+            let reserved: [NSEvent.ModifierFlags] = [.command, .option, .control, [.shift, .option]]
+
+            for mode in [ReviewMode.grid, .preview, .compare] {
+                tab.mode = mode
+                for (code, characters) in keys {
+                    for modifiers in reserved {
+                        let event = try keyEvent(code, characters: characters, modifiers: modifiers)
+                        #expect(!workspace.handleReviewShortcut(event, verticalGridStep: 2, surfaceMode: mode))
+                    }
+                }
+                #expect(tab.focused == focused)
+                #expect(tab.selection == [focused.id])
+                #expect(tab.mode == mode)
+            }
+            #expect(dismissals == 0)
+        }
+    }
+
+    @Test func plainAndShiftArrowsNavigateContactSheetAndEscapeClosesPreview() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(captures[1].id, extending: false, toggling: false)
+            var dismissals = 0
+            workspace.dismissPreviewWindow = { dismissals += 1 }
+
+            let shiftRight = try keyEvent(124, characters: "\u{F703}", modifiers: [.shift, .numericPad, .function])
+            #expect(workspace.handleReviewShortcut(shiftRight, surfaceMode: .grid))
+            #expect(tab.focused == captures[2])
+            #expect(tab.selection == [captures[1].id, captures[2].id])
+
+            let left = try keyEvent(123, characters: "\u{F702}", modifiers: .numericPad)
+            #expect(workspace.handleReviewShortcut(left, surfaceMode: .grid))
+            #expect(tab.focused == captures[1])
+            #expect(tab.selection == [captures[1].id])
+
+            let selectAll = try keyEvent(0, characters: "a", modifiers: .command)
+            #expect(workspace.handleReviewShortcut(selectAll, surfaceMode: .preview))
+            #expect(tab.selection == Set(captures.map(\.id)))
+
+            let escape = try keyEvent(53, characters: "\u{1B}")
+            #expect(workspace.handleReviewShortcut(escape, surfaceMode: .preview))
+            #expect(tab.mode == .grid)
+            #expect(dismissals == 1)
+        }
+    }
+
+    @Test func plainTTagsTheFocusedFrameAndOtherKeysPassThrough() async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.preferences.autoAdvance = false
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            let focused = captures[1]
+            let other = captures[2]
+            tab.choose(other.id, extending: false, toggling: false)
+            tab.choose(focused.id, extending: false, toggling: true)
+            let tag = try keyEvent(17, characters: "t")
+            let priorShortcut = try keyEvent(35, characters: "p")
+            let modifiedTagKeys = try ([.command, .option, .control, .shift] as [NSEvent.ModifierFlags])
+                .map { try keyEvent(17, characters: "t", modifiers: $0) }
+
+            for mode in [ReviewMode.grid, .preview, .compare] {
+                #expect(!workspace.handleReviewShortcut(priorShortcut, surfaceMode: mode))
+                for modifiedTag in modifiedTagKeys {
+                    #expect(!workspace.handleReviewShortcut(modifiedTag, surfaceMode: mode))
+                }
+                #expect(workspace.saved.marks[focused.id]?.picked != true)
+                #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
+                #expect(workspace.saved.marks[focused.id]?.picked == true)
+                #expect(workspace.saved.marks[other.id] == nil)
+                #expect(tab.selection == [focused.id, other.id])
+                #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
+                #expect(workspace.saved.marks[focused.id]?.picked == false)
+            }
+        }
+    }
+
+    @Test func batchUnpickMovesToTheNextVisibleKeeperAndPreservesSelection() async throws {
+        try await withReview { workspace, tab, captures in
+            let first = captures[0]
+            let focused = captures[1]
+            let alsoSelected = captures[2]
+            let next = captures[3]
+            showPicks(in: workspace, tab: tab, captures: captures)
+            tab.choose(focused.id, extending: false, toggling: false)
+            tab.choose(alsoSelected.id, extending: true, toggling: false)
+            tab.focus = focused.id
+
+            workspace.setPickedForSelection(false)
+
+            #expect(tab.visible == [first, next])
+            #expect(tab.focused == next)
+            #expect(tab.selection == [focused.id, alsoSelected.id])
+            #expect(workspace.currentSelection.isEmpty)
+        }
+    }
+
+    @Test func filteredUnpickInCompareSkipsThePinnedFrameAndFindsThePredecessor() async throws {
+        try await withReview { workspace, tab, captures in
+            let preceding = captures[1]
+            let focused = captures[2]
+            let reference = captures[3]
+            tab.mode = .compare
+            showPicks(in: workspace, tab: tab, captures: captures)
+            tab.reference = reference.id
+            tab.choose(focused.id, extending: false, toggling: false)
+
+            let untag = try keyEvent(17, characters: "t")
+            #expect(workspace.handleReviewShortcut(untag, surfaceMode: .compare))
+
+            #expect(tab.visible == [captures[0], preceding, reference])
+            #expect(tab.focused == preceding)
+            #expect(tab.pinned == reference)
+            #expect(tab.selection == [focused.id])
+        }
+    }
+
+    enum RatingCase: CaseIterable {
+        case middleDowngrade, lastDowngrade, latestCorrection
+    }
+
+    @Test(arguments: RatingCase.allCases)
+    func verifiedRatingFollowsTheVisibleReviewOrder(_ scenario: RatingCase) async throws {
+        try await withReview { workspace, tab, captures in
+            for capture in captures {
+                let before = try await workspace.metadata.read(capture.sidecar)
+                _ = try await workspace.metadata.apply(
+                    XMPPatch(rating: .set(5)), to: capture.sidecar, expected: before.version,
+                    sourceFiles: capture.files.filter { $0.kind.isImage }
+                )
+                workspace.ratings[capture.id] = 5
+            }
+            tab.minimumRating = 4
+            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+            let focused = captures[scenario == .lastDowngrade ? 3 : 1]
+            let expected = captures[2]
+            tab.choose(focused.id, extending: false, toggling: false)
+
+            workspace.rate(2)
+            if scenario == .latestCorrection { workspace.rate(5) }
+            try #require(workspace.isRatingWritePending(focused.id))
+            #expect(tab.focused == focused)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while workspace.isRatingWritePending(focused.id), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(!workspace.isRatingWritePending(focused.id))
+
+            let saved = try await workspace.metadata.read(focused.sidecar)
+            let expectedRating = scenario == .latestCorrection ? 5 : 2
+            #expect(saved.metadata.rating == expectedRating)
+            #expect(workspace.ratings[focused.id] == expectedRating)
+            #expect(tab.visible == (scenario == .latestCorrection ? captures : captures.filter { $0.id != focused.id }))
+            #expect(tab.focused == expected)
+            #expect(tab.selection == [scenario == .lastDowngrade ? focused.id : expected.id])
+        }
+    }
+
+    private func showPicks(in workspace: Workspace, tab: ReviewTab, captures: [PhotoCapture]) {
+        workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) })
+        tab.scope = .picks
+        tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+    }
+
+    private func keyEvent(
+        _ code: UInt16, characters: String, modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: code
+        ))
+    }
+
+    private func withReview(
+        files: [String] = ["A.JPG", "B.JPG", "C.JPG", "D.JPG"],
+        _ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
+    ) async throws {
+        let manager = FileManager.default
+        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "frame-review-mark-navigation-" + UUID().uuidString, directoryHint: .isDirectory)
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try manager.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        for name in files {
+            try Data([1]).write(to: photos.appending(path: name))
+        }
+        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.preferences.autoAdvance = true
+        workspace.transferReservations = [:]
+        let tab = ReviewTab(lease: FolderLease(photos))
+        workspace.tabs = [tab]
+        workspace.activeID = tab.id
+        tab.isLoading = false
+        tab.mode = .preview
+        defer { workspace.close(tab) }
+        var captures: [PhotoCapture] = []
+        for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete { captures = batch.captures }
+        try #require(captures.count == 4)
+
+        try await body(workspace, tab, captures)
+        await workspace.writeTask?.value
+        await workspace.focusedMetadataTask?.value
+    }
+}

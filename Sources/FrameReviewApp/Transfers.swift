@@ -1,0 +1,589 @@
+import AppKit
+import Darwin
+import Foundation
+import FrameReviewCore
+import Observation
+import os
+
+enum TransferPurpose: String {
+    case ingest = "Ingest"
+    case rename = "Rename"
+    case copyPhotos = "Copy Photos"
+}
+
+struct TransferReservation: Sendable {
+    var captureIDs: Set<String>
+    let kind: FileJobKind
+
+    init?(job: FileJob, copyDestinations: CopyDestinations? = nil) {
+        let ids = switch job.kind {
+        case .copy: (copyDestinations ?? job.copyDestinations).waitingCaptureIDs
+        case .rename: job.renameReservations
+        }
+        self.init(captureIDs: ids, kind: job.kind)
+    }
+
+    init?(captureIDs: Set<String>, kind: FileJobKind) {
+        guard !captureIDs.isEmpty else { return nil }
+        self.captureIDs = captureIDs
+        self.kind = kind
+    }
+
+    var message: String {
+        switch kind {
+        case .copy: "Waiting for companion files to finish transferring."
+        case .rename: "Finish renaming the companion files from Transfer History."
+        }
+    }
+}
+
+struct LiveTransferProgress: Sendable {
+    let jobID: UUID
+    let primary: TransferFileProgress
+    let backup: TransferFileProgress
+    let completedCount: Int
+    let failedCount: Int
+    let totalCount: Int
+
+    init(_ update: TransferProgressUpdate) {
+        jobID = update.jobID
+        primary = update.primary
+        backup = update.backup
+        completedCount = update.completedCount
+        failedCount = update.failedCount
+        totalCount = update.totalCount
+    }
+}
+
+final class TransferProgressMailbox: Sendable {
+    struct Batch: Sendable {
+        var progress: LiveTransferProgress?
+        var initialWaitingCaptureIDs: Set<String>?
+        var releasedCaptureIDs: Set<String> = []
+        var itemsByID: [UUID: FileJobItem] = [:]
+        var firstVerifiedPrimaryDirectory: URL?
+    }
+
+    private let pending = OSAllocatedUnfairLock(initialState: Batch())
+
+    func append(_ update: TransferProgressUpdate) {
+        pending.withLock { batch in
+            batch.progress = LiveTransferProgress(update)
+            if let initial = update.initialWaitingCaptureIDs { batch.initialWaitingCaptureIDs = initial }
+            batch.releasedCaptureIDs.formUnion(update.releasedCaptureIDs)
+            for item in update.updatedItems { batch.itemsByID[item.id] = item }
+            if batch.firstVerifiedPrimaryDirectory == nil {
+                batch.firstVerifiedPrimaryDirectory = update.verifiedPrimaryDirectory
+            }
+        }
+    }
+
+    func take() -> Batch {
+        pending.withLock { batch in
+            let result = batch
+            batch = Batch()
+            return result
+        }
+    }
+}
+
+@MainActor @Observable
+final class TransferDraft: Identifiable {
+    let id = UUID()
+    let purpose: TransferPurpose
+    var source: FolderLease?
+    var primary: FolderLease?
+    var backup: FolderLease?
+    var groups: [[URL]] = []
+    var rename = false
+    var prefix: String
+    var start = 1
+    var padding = 4
+    var preparing = false
+    var plan: FileJob?
+    var error: String?
+    var copyOptions = CopyPhotoOptions()
+    var copyCaptures: [PhotoCapture] = []
+    var copyPreview: PhotoCopyPreview?
+    var previewCaptionTemplateName: String?
+    var committing = false
+    var ingestOptions = IngestOptions()
+    var ingestSources: [IngestSourceEntry] = []
+    var ingestMountedVolumes: [IngestMountedVolume] = []
+    var ingestPreview: IngestPreview?
+    @ObservationIgnored var ingestScans: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var previewTask: Task<Void, Never>?
+
+    var copyDestinationRoot: FolderLease? {
+        copyOptions.destination.usesFolderPicker ? primary : source
+    }
+
+    var copyNeedsDestinationReconnect: Bool {
+        copyOptions.destination == .chosenFolder && copyOptions.chosenFolderPath != nil && primary == nil
+    }
+
+    var qualifies: Bool {
+        if purpose == .copyPhotos {
+            return !preparing && !committing && !copyCaptures.isEmpty && copyDestinationRoot != nil
+        }
+        if purpose == .ingest, !ingestSources.isEmpty {
+            return !preparing && !committing && primary != nil
+                && (ingestOptions.backupPath == nil || backup != nil)
+                && (ingestOptions.metadata != .job || ingestOptions.jobTemplate.validationError == nil)
+                && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
+                && ingestSources.contains { !$0.captures.isEmpty }
+        }
+        guard !preparing, !groups.isEmpty else { return false }
+        return purpose == .rename || primary != nil
+    }
+
+    init(purpose: TransferPurpose, prefix: String) {
+        self.purpose = purpose
+        self.prefix = prefix
+        rename = purpose == .rename
+    }
+
+    func invalidatePlan() {
+        previewTask?.cancel()
+        previewTask = nil
+        plan = nil
+        copyPreview = nil
+        ingestPreview = nil
+        previewCaptionTemplateName = nil
+        error = nil
+    }
+
+    func cancelIngestScans() {
+        for task in ingestScans.values { task.cancel() }
+        ingestScans.removeAll()
+    }
+}
+
+extension Workspace {
+    func beginIngest() {
+        guard !runningTransfer, !hasReviewModal else { return }
+        let draft = TransferDraft(purpose: .ingest, prefix: saved.renamePrefix)
+        draft.ingestOptions = saved.ingestOptions ?? IngestOptions()
+        restoreIngestDestinations(in: draft)
+        if contactSheetWindow?.isVisible != true { showGrid() }
+        dialog = draft
+        refreshIngestMountedVolumes(draft)
+    }
+
+    func beginRename() {
+        guard canRename, let tab = activeTab else { return }
+        let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix)
+        draft.source = tab.lease
+        draft.groups = currentSelection.map { capture in
+            var urls = capture.files.map(\.url)
+            if !urls.contains(capture.sidecar), FileManager.default.fileExists(atPath: capture.sidecar.path) {
+                urls.append(capture.sidecar)
+            }
+            return urls
+        }
+        dialog = draft
+    }
+
+    func chooseDestination(_ draft: TransferDraft, backup: Bool = false) {
+        let title = backup ? "Choose a backup folder on a second APFS volume" : "Choose an APFS destination folder"
+        pickFolder(title) { [weak self, weak draft] url in
+            guard let self, let draft, dialog === draft else { return }
+            let lease = access.authorize(url)
+            draft.invalidatePlan()
+            if backup { draft.backup = lease } else { draft.primary = lease }
+            if draft.purpose == .ingest {
+                if backup { draft.ingestOptions.backupPath = lease.url.path }
+                else { draft.ingestOptions.primaryPath = lease.url.path }
+            }
+        }
+    }
+
+    @discardableResult
+    func previewTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
+        guard let operations else {
+            draft.error = operationsError ?? "The transfer journal is unavailable."
+            return nil
+        }
+        guard draft.qualifies else { return nil }
+        if draft.purpose == .copyPhotos {
+            draft.previewTask = previewCopyPhotos(draft, operations: operations)
+            return draft.previewTask
+        }
+        if draft.purpose == .ingest, !draft.ingestSources.isEmpty {
+            draft.previewTask = previewIngest(draft, operations: operations)
+            return draft.previewTask
+        }
+        draft.preparing = true
+        draft.error = nil
+        let groups = draft.groups
+        let recipe = draft.rename ? RenameRecipe(prefix: draft.prefix, start: draft.start, padding: draft.padding) : nil
+        let source = draft.source
+        let primary = draft.primary
+        let backup = draft.backup
+        draft.previewTask = Task {
+            defer { draft.preparing = false }
+            defer { withExtendedLifetime([source, primary, backup]) {} }
+            do {
+                if draft.purpose == .rename, let recipe {
+                    draft.plan = try await operations.previewRename(groups: groups, recipe: recipe)
+                } else if let primary {
+                    draft.plan = try await operations.previewCopy(groups: groups, primary: primary.url, backup: backup?.url, rename: recipe)
+                }
+            } catch {
+                if !Task.isCancelled { draft.error = error.localizedDescription }
+            }
+        }
+        return draft.previewTask
+    }
+
+    @discardableResult
+    func commitTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
+        guard let operations, !isQuitting, !runningTransfer, !draft.committing, transferCommitTask == nil else { return nil }
+        guard metadataPending.isEmpty else {
+            draft.error = "Wait for the current metadata saves to finish, then start the transfer."
+            return nil
+        }
+        if draft.purpose == .copyPhotos { return commitCopyPhotos(draft, operations: operations) }
+        if draft.purpose == .ingest, draft.ingestPreview != nil { return commitIngest(draft, operations: operations) }
+        guard let job = draft.plan else { return nil }
+        return startConfirmedTransfer(draft, job: job)
+    }
+
+    @discardableResult
+    func startConfirmedTransfer(
+        _ draft: TransferDraft, job: FileJob, copyDestination: FolderLease? = nil, alreadyPersisted: Bool = false
+    ) -> Task<Void, Never>? {
+        if let block = transferPlanBlock(for: job) {
+            draft.error = block
+            return nil
+        }
+        let sourceLeases = draft.ingestSources.map(\.lease)
+        let roots = [draft.primary, draft.backup].compactMap { $0 }
+        let leases = [draft.source].compactMap { $0 } + sourceLeases + roots
+        jobLeases[job.id] = leases
+        if draft.rename {
+            saved.renamePrefix = draft.prefix
+            saveWorkspace()
+        }
+        let purpose = draft.purpose
+        let primary = draft.primary
+        let configuredIngest = purpose == .ingest && alreadyPersisted
+        let sourcesToEject: Set<IngestEjectVolume>
+        if configuredIngest, draft.ingestOptions.ejectWhenComplete {
+            let ids = roots.compactMap { try? $0.url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString }
+            sourcesToEject = ids.count == roots.count
+                ? Set(sourceLeases.compactMap { IngestEjectVolume.mounted(containing: $0.url) }.filter { !ids.contains($0.uuid) })
+                : []
+        } else {
+            sourcesToEject = []
+        }
+        if dialog === draft { dialog = nil }
+        let legacyIngestPrimary = purpose == .ingest && !configuredIngest ? primary : nil
+        transferTask = start(job: job, leases: leases, firstRun: !alreadyPersisted && copyDestination == nil) { [weak self] folder in
+            guard let self else { return }
+            if let legacyIngestPrimary, !tabs.contains(where: { $0.lease.url == legacyIngestPrimary.url }) {
+                addTab(legacyIngestPrimary)
+            }
+            openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: primary)
+        } onCompletion: { [weak self] latest, destinations in
+            guard let self else { return }
+            if latest.isComplete, let folder = destinations.verifiedPrimaryDirectory {
+                openVerifiedIngestFolder(latest.ingestFinishAction, folder: folder, atCompletion: true, root: primary)
+            }
+            if latest.isComplete, let copyDestination, let action = latest.copyFinishAction {
+                finishCopyPhotos(at: copyDestination, action: action)
+            }
+            reportAutomaticIngestCompletion(latest)
+            if latest.isComplete {
+                jobLeases.removeValue(forKey: latest.id)
+                ejectCompletedIngestVolumes(sourcesToEject)
+            }
+        }
+        return transferTask
+    }
+
+    private func updateMarksAfterRename(_ job: FileJob, directory: URL, tab: ReviewTab?) {
+        let groups = Dictionary(grouping: job.items, by: \.group).values
+        let caseSensitive = PhotoLibrary.caseSensitiveNames(at: directory)
+        let restoreSelection = tab?.selection.isEmpty == true
+        for entries in groups {
+            guard let item = entries.first, entries.allSatisfy({ $0.status == .complete }) else { continue }
+            let source = PhotoLibrary.captureID(
+                for: directory.appendingPathComponent(item.source.lastPathComponent), caseSensitive: caseSensitive
+            )
+            let id = PhotoLibrary.captureID(
+                for: directory.appendingPathComponent(item.destination.lastPathComponent), caseSensitive: caseSensitive
+            )
+            guard id != source else { continue }
+            if var mark = saved.marks.removeValue(forKey: source) {
+                mark.usesStemID = true
+                saved.marks[id] = mark
+            }
+            if let tab {
+                if tab.selection.remove(source) != nil || restoreSelection { tab.selection.insert(id) }
+                tab.remapPendingReviewPosition(from: source, to: id)
+                if tab.focus == source { tab.focus = id }
+                if tab.anchor == source { tab.anchor = id }
+                if tab.reference == source { tab.reference = id }
+            }
+            setMetadataDraft(nil, for: source)
+            if let rating = ratings.removeValue(forKey: source) { ratings[id] = rating }
+            if let label = portableLabels.removeValue(forKey: source) { portableLabels[id] = label }
+        }
+        saveWorkspace()
+    }
+
+    private func reviewDirectory(for directory: URL) -> URL {
+        // Folder enumeration uses the on-disk path, including aliases such as /private/tmp.
+        let fd = directory.withUnsafeFileSystemRepresentation { path in
+            path.map { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC) } ?? -1
+        }
+        guard fd >= 0 else { return directory }
+        defer { Darwin.close(fd) }
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard fcntl(fd, F_GETPATH, &path) == 0 else { return directory }
+        return path.withUnsafeBufferPointer { buffer in
+            buffer.baseAddress.map {
+                URL(fileURLWithFileSystemRepresentation: $0, isDirectory: true, relativeTo: nil)
+            } ?? directory
+        }
+    }
+
+    func refreshHistory() {
+        guard !runningTransfer else { return }
+        guard let operations else {
+            operationMessage = operationsError
+            return
+        }
+        historyTask?.cancel()
+        historyTask = Task {
+            defer { if !Task.isCancelled { historyTask = nil } }
+            do {
+                let jobs = try await operations.jobs()
+                let reservations = await Task.detached(priority: .utility) {
+                    var reservations: [UUID: TransferReservation] = [:]
+                    for job in jobs where !job.isComplete {
+                        reservations[job.id] = TransferReservation(job: job)
+                    }
+                    return reservations
+                }.value
+                guard !Task.isCancelled else { return }
+                let wasCheckingHistory = transferReservations == nil
+                history = jobs
+                transferReservations = reservations
+                if let currentJob, let persisted = history.first(where: { $0.id == currentJob.id }) {
+                    self.currentJob = persisted
+                }
+                if wasCheckingHistory { startQueuedAutoIngest() }
+            }
+            catch {
+                guard !Task.isCancelled else { return }
+                transferReservations = nil
+                operationMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private var transferHistoryBlock: String {
+        operationsError == nil ? "Checking transfer history." : "The transfer journal is unavailable."
+    }
+
+    func transferBlock(for capture: PhotoCapture) -> String? {
+        guard let transferReservations else { return transferHistoryBlock }
+        guard !transferReservations.isEmpty else { return nil }
+        let file = capture.directory.resolvingSymlinksInPath().appendingPathComponent(capture.filename)
+        return transferBlock(for: file, in: transferReservations)
+    }
+
+    private func transferBlock(for file: URL, in reservations: [UUID: TransferReservation]) -> String? {
+        let id = CopyDestinations.captureID(for: file)
+        return reservations.values.first { $0.captureIDs.contains(id) }?.message
+    }
+
+    private func transferPlanBlock(for job: FileJob) -> String? {
+        guard let transferReservations else {
+            if historyTask == nil { refreshHistory() }
+            return transferHistoryBlock
+        }
+        let otherReservations = transferReservations.filter { $0.key != job.id }
+        guard !otherReservations.isEmpty else { return nil }
+        // An unfinished copy can read a verified sibling's destination when its source changes.
+        let incompleteGroups = Set(job.items.lazy.filter { $0.status != .complete }.map(\.group))
+        for item in job.items where incompleteGroups.contains(item.group) {
+            for path in [item.source, item.destination] {
+                if let message = transferBlock(for: path, in: otherReservations) {
+                    return "\(path.lastPathComponent): \(message)"
+                }
+            }
+        }
+        return nil
+    }
+
+    func copyPlanBlock(for preview: PhotoCopyPreview) -> String? {
+        newTransferPlanBlock(for: preview.items.lazy.flatMap { [$0.source, $0.destination] })
+    }
+
+    func newTransferPlanBlock(for paths: some Sequence<URL>) -> String? {
+        guard let transferReservations else {
+            if historyTask == nil { refreshHistory() }
+            return transferHistoryBlock
+        }
+        guard !transferReservations.isEmpty else { return nil }
+        for path in paths {
+            if let message = transferBlock(for: path, in: transferReservations) {
+                return "\(path.lastPathComponent). \(message)"
+            }
+        }
+        return nil
+    }
+
+    func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab) -> Bool {
+        tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock(for: capture) == nil
+    }
+
+    func showHistory() {
+        refreshHistory()
+        showTransferHistory = true
+    }
+
+    func retry(_ job: FileJob) {
+        guard !isQuitting, !runningTransfer, transferCommitTask == nil else { return }
+        guard metadataPending.isEmpty else {
+            operationMessage = "Wait for the current metadata saves to finish, then resume the transfer."
+            return
+        }
+        if let block = transferPlanBlock(for: job) {
+            operationMessage = block
+            return
+        }
+        var leases = jobLeases[job.id] ?? []
+        let urls = Set(job.items.flatMap { [$0.source.deletingLastPathComponent(), $0.destination.deletingLastPathComponent()] })
+        for folder in urls {
+            if let lease = try? access.authorization(for: folder) { leases.append(lease) }
+        }
+        transferTask = start(job: job, leases: leases, firstRun: false) { [weak self] folder in
+            self?.openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: nil)
+        } onCompletion: { [weak self] latest, destinations in
+            guard let self else { return }
+            reportAutomaticIngestCompletion(latest)
+            if latest.isComplete {
+                if let folder = destinations.verifiedPrimaryDirectory {
+                    openVerifiedIngestFolder(latest.ingestFinishAction, folder: folder, atCompletion: true, root: nil)
+                }
+                if let action = latest.copyFinishAction, let folder = latest.items.first?.destination.deletingLastPathComponent() {
+                    let path = folder.resolvingSymlinksInPath().path
+                    let exact = leases.first { $0.url.resolvingSymlinksInPath().path == path }
+                    let authorized = exact ?? (try? access.authorization(for: folder))
+                    finishCopyPhotos(at: FolderLease.reusing(authorized, for: folder), action: action)
+                }
+                jobLeases.removeValue(forKey: latest.id)
+            }
+            recheckAfterActivation()
+        }
+    }
+
+    private func start(
+        job: FileJob, leases: [FolderLease], firstRun: Bool,
+        onFirstPrimary: @escaping @MainActor (URL) -> Void,
+        onCompletion: @escaping @MainActor (FileJob, CopyDestinations) -> Void
+    ) -> Task<Void, Never>? {
+        guard let operations else { return nil }
+        let renameRoot = job.kind == .rename ? job.items.first?.source.deletingLastPathComponent() : nil
+        let renameDirectory = renameRoot.map(reviewDirectory)
+        let renameTab = renameRoot.flatMap { root in
+            tabs.first { $0.lease.url.path == root.path }
+                ?? tabs.first { reviewDirectory(for: $0.lease.url).path == renameDirectory?.path }
+        }
+        if let renameTab {
+            // Keep the last complete snapshot until all companions have settled.
+            renameTab.isRenaming = true
+            renameTab.scanRequested = false
+            renameTab.scanTask?.cancel()
+            renameTab.debounce?.cancel()
+            renameTab.debounce = nil
+        }
+        historyTask?.cancel()
+        historyTask = nil
+        transferReservations?[job.id] = TransferReservation(job: job)
+        currentJob = job
+        liveTransferProgress = nil
+        runningTransferItems.removeAll()
+        operationMessage = nil
+        runningTransfer = true
+        let task = Task {
+            defer { withExtendedLifetime(leases) {} }
+            defer {
+                liveTransferProgress = nil
+                runningTransferItems.removeAll()
+                runningTransfer = false
+                if let renameTab {
+                    renameTab.isRenaming = false
+                    scan(renameTab)
+                }
+                transferTask = nil
+                refreshHistory()
+            }
+            let mailbox = TransferProgressMailbox()
+            // The stream coalesces wakeups. The mailbox retains every release and latest durable item status.
+            let (updates, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+            let listener = Task {
+                var deliveredFirstPrimary = false
+                for await _ in updates {
+                    let batch = mailbox.take()
+                    guard let progress = batch.progress else { continue }
+                    if let initial = batch.initialWaitingCaptureIDs {
+                        self.transferReservations?[job.id] = TransferReservation(captureIDs: initial, kind: .copy)
+                    }
+                    if !batch.releasedCaptureIDs.isEmpty {
+                        self.transferReservations?[job.id]?.captureIDs.subtract(batch.releasedCaptureIDs)
+                        if self.transferReservations?[job.id]?.captureIDs.isEmpty == true {
+                            self.transferReservations?[job.id] = nil
+                        }
+                    }
+                    if !batch.itemsByID.isEmpty {
+                        self.runningTransferItems.merge(batch.itemsByID) { _, latest in latest }
+                    }
+                    self.liveTransferProgress = progress
+                    if !deliveredFirstPrimary, let folder = batch.firstVerifiedPrimaryDirectory {
+                        deliveredFirstPrimary = true
+                        onFirstPrimary(folder)
+                    }
+                }
+            }
+            do {
+                if firstRun { try await operations.persist(job) }
+                let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id) { update in
+                    mailbox.append(update)
+                    continuation.yield(())
+                }
+                continuation.finish()
+                await listener.value
+                currentJob = latest
+                transferReservations?[latest.id] = TransferReservation(job: latest, copyDestinations: destinations)
+                if let renameDirectory {
+                    updateMarksAfterRename(latest, directory: renameDirectory, tab: renameTab)
+                }
+                onCompletion(latest, destinations)
+                operationMessage = latest.isComplete ? "Operation verified." : "Some files need attention. Review the results in Transfer History."
+            } catch {
+                continuation.finish()
+                await listener.value
+                if let latest = try? await operations.job(id: job.id) {
+                    currentJob = latest
+                    transferReservations?[latest.id] = TransferReservation(job: latest)
+                    if let renameDirectory {
+                        updateMarksAfterRename(latest, directory: renameDirectory, tab: renameTab)
+                    }
+                }
+                operationMessage = error is CancellationError
+                    ? "Stopped. Verified files have been kept. Continue from Transfer History."
+                    : error.localizedDescription
+                if job.autoIngestRuleID != nil { autoIngestStatus = operationMessage }
+            }
+        }
+        if isStoppingTransferForQuit { task.cancel() }
+        return task
+    }
+
+    func stopTransfer() { transferTask?.cancel() }
+}

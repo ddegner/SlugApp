@@ -1,0 +1,203 @@
+import AppKit
+import Foundation
+import FrameReviewCore
+
+extension Workspace {
+    func beginCopyPhotos() {
+        guard canHandoff, !hasReviewModal, let tab = activeTab else { return }
+        let draft = TransferDraft(purpose: .copyPhotos, prefix: "")
+        draft.source = tab.lease
+        draft.copyCaptures = currentSelection
+        setCopyPhotoOptions(saved.copyPhotoOptions ?? CopyPhotoOptions(), for: draft)
+        if contactSheetWindow?.isVisible != true { showGrid() }
+        dialog = draft
+    }
+
+    func setCopyPhotoOptions(_ options: CopyPhotoOptions, for draft: TransferDraft) {
+        let previous = draft.copyOptions.destination
+        draft.copyOptions = options
+        if options.destination == .chosenFolder {
+            if draft.primary?.url.path != options.chosenFolderPath {
+                draft.primary = options.chosenFolderPath.flatMap { try? access.restoredDestination(at: $0) }
+            }
+        } else if previous != options.destination {
+            draft.primary = nil
+        }
+        draft.invalidatePlan()
+    }
+
+    func chooseCopyPhotoFolder(_ draft: TransferDraft) {
+        let mode = draft.copyOptions.destination
+        guard mode.usesFolderPicker else { return }
+        let reconnect = draft.copyNeedsDestinationReconnect
+        let startingFolder = draft.primary?.url ?? (reconnect ? draft.copyOptions.chosenFolderPath.map {
+            URL(filePath: $0, directoryHint: .isDirectory)
+        } : nil)
+        pickFolders(reconnect ? "Reconnect the Copy Photos destination" : "Choose the Copy Photos destination",
+                    prompt: reconnect ? "Reconnect" : "Choose Folder", startingAt: startingFolder) { [weak self, weak draft] urls in
+            guard let self, let draft, dialog === draft, draft.copyOptions.destination == mode,
+                  let url = urls.first else { return }
+            let lease = access.authorize(url)
+            draft.primary = lease
+            if mode == .chosenFolder { draft.copyOptions.chosenFolderPath = lease.url.path }
+            draft.invalidatePlan()
+        }
+    }
+
+    func saveCopyPhotoPreset(_ name: String, from draft: TransferDraft) {
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return }
+        var presets = saved.copyPhotoPresets ?? []
+        if let index = presets.firstIndex(where: { $0.name.caseInsensitiveCompare(label) == .orderedSame }) {
+            presets[index].name = label
+            presets[index].options = draft.copyOptions
+        } else {
+            presets.append(CopyPhotoPreset(name: label, options: draft.copyOptions))
+        }
+        saved.copyPhotoPresets = presets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        saveWorkspace()
+    }
+
+    func loadCopyPhotoPreset(_ preset: CopyPhotoPreset, in draft: TransferDraft) {
+        if preset.options.destination == .chooseEachTime { draft.primary = nil }
+        setCopyPhotoOptions(preset.options, for: draft)
+    }
+
+    func deleteCopyPhotoPreset(_ preset: CopyPhotoPreset) {
+        saved.copyPhotoPresets?.removeAll { $0.id == preset.id }
+        saveWorkspace()
+    }
+
+    func previewCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
+        guard let root = draft.copyDestinationRoot, let source = draft.source else { return nil }
+        let options = draft.copyOptions
+        let captures = draft.copyCaptures
+        let date = Date()
+        let patch: XMPPatch?
+        do {
+            if options.applyTemplate {
+                let template = try saved.resolveCaptionTemplate(id: options.captionTemplateID)
+                if let invalid = template.validationError { throw invalid }
+                let candidate = template.xmpPatch
+                patch = candidate == XMPPatch() ? nil : candidate
+            } else {
+                patch = nil
+            }
+        } catch {
+            draft.error = error.localizedDescription
+            return nil
+        }
+        let templateName = patch.map { _ in saved.captionTemplateName(id: options.captionTemplateID) }
+        let policy: PhotoCopyCollisionPolicy = switch options.collision {
+        case .review: .fail
+        case .skip: .skip
+        case .unique: .unique
+        }
+        draft.preparing = true
+        draft.error = nil
+        return Task {
+            defer {
+                withExtendedLifetime([source, root]) {}
+                draft.preparing = false
+            }
+            do {
+                let subfolder = try options.destinationSubfolder(on: date)
+                let worker = Task.detached(priority: .utility) {
+                    try Self.copyPhotoGroups(captures, options: options, patch: patch, date: date)
+                }
+                let groups = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                try Task.checkCancellation()
+                let preview = try await operations.previewPhotoCopy(
+                    groups: groups, destination: root.url, subfolder: subfolder, conflicts: policy
+                )
+                guard !Task.isCancelled, dialog === draft, draft.copyOptions == options,
+                      draft.copyDestinationRoot === root else { return }
+                draft.copyPreview = preview
+                draft.previewCaptionTemplateName = templateName
+            } catch {
+                if !Task.isCancelled, dialog === draft { draft.error = error.localizedDescription }
+            }
+        }
+    }
+
+    func commitCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
+        guard dialog === draft, let preview = draft.copyPreview,
+              !preview.items.isEmpty, let root = draft.copyDestinationRoot else { return nil }
+        if let block = copyPlanBlock(for: preview) {
+            draft.error = block
+            return nil
+        }
+        draft.committing = true
+        draft.error = nil
+        let action: PhotoCopyFinishAction? = switch draft.copyOptions.completion {
+        case .none: nil
+        case .open: .open
+        case .reveal: .reveal
+        }
+        let task = Task {
+            defer {
+                draft.committing = false
+                transferCommitTask = nil
+            }
+            do {
+                let job = try await operations.confirmPhotoCopy(preview, after: action)
+                let destination = FolderLease.reusing(root, for: preview.destination)
+                guard startConfirmedTransfer(draft, job: job, copyDestination: destination) != nil else { return }
+                saved.copyPhotoOptions = draft.copyOptions
+                saveWorkspace()
+            } catch {
+                draft.error = error.localizedDescription
+            }
+        }
+        transferCommitTask = task
+        return task
+    }
+
+    func finishCopyPhotos(at destination: FolderLease, action: PhotoCopyFinishAction) {
+        switch action {
+        case .open:
+            access.remember(destination, asRecent: true)
+            addTab(destination)
+        case .reveal:
+            NSWorkspace.shared.activateFileViewerSelecting([destination.url])
+        }
+    }
+
+    nonisolated private static func copyPhotoGroups(
+        _ captures: [PhotoCapture], options: CopyPhotoOptions, patch: XMPPatch?, date: Date
+    ) throws -> [PhotoCopyGroup] {
+        try captures.enumerated().map { offset, capture in
+            try Task.checkCancellation()
+            let isJPEGPair = capture.isPair && ["jpg", "jpeg"].contains(capture.raster?.url.pathExtension.lowercased() ?? "")
+            let selection = isJPEGPair ? options.components : .both
+            let members = capture.files.filter { file in
+                switch file.kind {
+                case .raw, .adjustment: selection != .jpegOnly
+                case .raster: selection != .rawOnly
+                case .audio: options.includeAudio
+                case .xmp: patch == nil
+                }
+            }
+            var urls = members.map(\.url)
+            if patch == nil, !urls.contains(capture.sidecar), FileManager.default.fileExists(atPath: capture.sidecar.path) {
+                urls.append(capture.sidecar)
+            }
+            let metadata = patch.flatMap { patch in
+                let image = members.contains(capture.primary) ? capture.primary : members.first(where: { $0.kind.isImage })
+                return image.map {
+                    PhotoCopyMetadata(image: $0.url, sidecar: capture.sidecar, patch: patch)
+                }
+            }
+            return PhotoCopyGroup(
+                files: urls,
+                outputStem: try options.outputStem(original: capture.storageStem, on: date, offset: offset),
+                metadata: metadata,
+                expectedNoSidecar: patch == nil && !urls.contains(capture.sidecar) ? capture.sidecar : nil
+            )
+        }
+    }
+}

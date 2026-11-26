@@ -1,0 +1,404 @@
+# Frame Review performance checks
+
+The project includes a Release command-line benchmark for folder discovery and decode. It calls the same `PhotoLibrary` and `MediaPipeline` types as the app. The resulting times measure app-core work before display.
+
+## Run the core benchmark
+
+Run these commands from the project directory.
+
+```sh
+swift build -c release --product FrameReviewBenchmark
+benchmark="$(swift build -c release --show-bin-path)/FrameReviewBenchmark"
+fixtures="$(mktemp -d /private/tmp/frame-review-benchmark.XXXXXX)"
+"$benchmark" generate "$fixtures/working-2000" 2000
+"$benchmark" generate "$fixtures/stress-10000" 10000
+"$benchmark" measure "$fixtures/working-2000" 3
+"$benchmark" measure "$fixtures/stress-10000" 3
+```
+
+The generated folders contain distinct JPEG files using twelve repeatable 1800 × 1200 color patterns. For a camera workload, point `measure` at a disposable copy of a real fixture folder. The benchmark reads the folder and stores its disposable preview cache under the system temporary directory. The default chooses paired JPEGs when both files exist, as the app does. Append `--embedded-raw` to exercise the RAW member instead.
+
+Each trial creates a new media pipeline and empty app-owned cache. The macOS file cache may already contain the fixture bytes, especially immediately after generating the folder or repeating a trial.
+
+| JSON field | Meaning |
+| --- | --- |
+| `firstResultsMS` | Folder-open request to the first capture batch delivered. |
+| `scanCompleteMS` | Folder-open request to the completed scan delivered. |
+| `viewport` | First thumbnail and completion of up to 24 concurrent visible thumbnail requests at 384 pixels. Includes enumeration before the first batch. |
+| `uncachedSequentialFit` | Request-to-decoded-image median, p95, and maximum for up to 40 distinct fit requests at 1600 pixels. The requests simulate forward navigation without a keyboard, renderer, or prefetch. |
+| `repeatedSequentialFit` | Repeat of the same sequence in the same pipeline, including cache hits. |
+| `processPeakResidentBytes` | Whole-process peak over all trials. |
+
+The report includes the number of successful decodes. Use those counts alongside latency, especially with RAW formats. The synthetic JPEG test covers folder size and request overhead. Camera fixtures exercise decoding cost and preview availability.
+
+## Local Release results
+
+Three trials per folder on the Apple silicon Mac running macOS 27.2.1. The table reports the median of each timing across the three trials and the peak resident memory of the benchmark process for each folder. All trials returned 24 of 24 thumbnails and 40 of 40 fit previews on each pass.
+
+| Synthetic JPEG files | First capture batch | Scan complete | First decoded thumbnail | 24 thumbnails completed | Uncached fit p95 | Process peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,000 | 33.7 ms | 53.8 ms | 37.2 ms | 70.8 ms | 17.9 ms | 331 MiB |
+| 10,000 | 151.3 ms | 251.2 ms | 154.2 ms | 187.8 ms | 18.0 ms | 358 MiB |
+
+## Compare with Photo Mechanic
+
+Use the same authorized files, APFS volume, Mac, display refresh rate, viewer dimensions, filename-ascending sort, and unfiltered scope in both apps. Use the 2,000- and 10,000-JPEG fixtures for folder scale. Run a separate paired-camera workload with at least 41 distinguishable captures. Set Photo Mechanic to Combined Images and Frame Review to prefer paired JPEG. Check that both show one capture per pair and the same JPEG pixels at fit before timing. Record any sharpening or image-quality difference that cannot be matched.
+
+Alternate app order across paired runs. Record first visits and same-session repeats separately. Keep both apps on the same OS file-cache conditions as far as possible without clearing user data. For folder open, time final picker confirmation to the first correct thumbnail and to the first 24 correct thumbnails in a matched viewport. For Preview, step 40 files with Right at a 250 ms cadence and score first correct image pixels, late or skipped images, and p95 step latency. Record the settled fit separately if an app shows a smaller draft first.
+
+Use a window-scoped recording and the actual timestamps of complete frames. Put input timestamps on the same clock as those frames before reporting input-to-pixel latency. Report the observed capture cadence, which can vary even when ScreenCaptureKit is configured to allow 120 updates per second. During scrolling, measure frame gaps and blank-tile occupancy independently. Compare at the same approximate number of screenfuls per second. Use Instruments Animation Hitches to investigate delays and Activity Monitor for process memory while verified ingest is running.
+
+`FirstThumbnailLayerAssignment` marks an AppKit layer assignment. `PreviewDecodeTask` measures a preview task through state assignment, cancellation, or failure. These signposts aid diagnosis. The comparative gate uses visible image pixels and an input timestamp on the same clock.
+
+## Sidecar reads during review
+
+An optimized comparison on 2,000 and 10,000 generated captures tested complete, missing, and mixed sidecars. Opening the XMP directly reduced the median 16-capture batch p95 by 7–14% across the six cases. Total metadata read time fell by 5–18%. All 192 runs produced the same ordered rating and label values for the corresponding corpus. The first warmed batch improved in five of six cases. The production reader retains the SHA-256 and before-and-after file checks. These timings cover rating and color-label loads, including sorting and filtering. Thumbnail presentation is measured separately. [Method, timing table, and raw runs](../Build/Benchmarks/review-mark-io-2026-11-25)
+
+A follow-up compared the permission-retry reader with the previous direct reader on the same six fixture cases. Ordered result hashes matched in all 48 runs. The 16-capture p95 fell in four cases, by 1–8.5%, and rose by less than 1% in the two others. These are warm-cache actor timings. [Follow-up method and raw runs](../Build/Benchmarks/review-mark-io-2026-11-25/reauthorization-followup)
+
+## Capture-date sorting and card scanning
+
+Capture Date sorting now reuses two formatters in the folder worker. The optimized comparison measured 1,045 to 851 ms for 2,000 generated EXIF JPEGs and 5,296 to 4,278 ms for 10,000. All 24 runs produced the same dates, including explicit offsets, local times, and modification-time fallbacks. The timings cover loading the dates used by the sort.
+
+The recursive Ingest scanner now groups image and companion files while walking the tree. Across two nested layouts and one broad root, matched scan totals fell by 2.3–4.5%. All 54 runs returned the same captures and companions. Removing the root pre-list by itself had a variable effect. The tests also checked skipped folders, symlinks, and root errors. [Harness, fixture checks, and raw timings](../Build/Benchmarks/card-capture-dates-2026-11-25)
+
+## Contact Sheet thumbnail work while hidden
+
+An eight-JPEG publication in each native window state measured thumbnail submissions with Preview in front. The baseline submitted eight visible loads and eight prefetch requests while the Contact Sheet was open, minimized, or closed. The update kept the open-window counts and reduced both hidden states to zero. All eight visible loads ran after each hidden window returned. The signed release also reopened on a frame chosen 926 positions away while minimized and displayed a same-path replacement after close and reopen. [Method, request trace, and signed release checks](../Build/Benchmarks/grid-visibility-2026-11-25)
+
+In a 10,000-photo Picks pass, the hidden Contact Sheet previously applied 40 collection snapshots for 40 removals, with a median native snapshot cost of 7.6 ms. It now applies zero during culling and one on return. Preview showed all expected photos before the following press in both hidden states. The warmed open-window repeat also showed all 40 photos on each build. An initial open-window run varied, so the comparison reports both sets of timings. [Pixel traces, snapshot counts, and repeat results](../Build/Benchmarks/filtered-cull-snapshots-2026-11-25)
+
+With the Contact Sheet visible, updating the existing snapshot for a single verified deletion reduced median snapshot work from 9.10 to 6.21 ms in an optimized AppKit harness. The p95 went from 10.43 to 7.47 ms. All 240 timed removals and 24 supplemental cases preserved order. The measurement covers the controller's synchronous work. [Method, phases, and raw samples](../Build/Benchmarks/visible-grid-deletion-2026-11-25)
+
+## Short concurrent ingest soak
+
+An optimized core-only test ran for 175 seconds against 10,000 generated JPEGs while issuing fit, viewport, and canceled prefetch requests, rescanning five times, and verifying four APFS copy waves. It completed 4,085 fit requests, 45,360 visible thumbnail requests, and all 1,024 copies without an error or hang. Fit-preview p95 was 24.3 ms overall and 29.4 ms across 139 requests overlapping copy work. Thumbnail p95 was 36.9 ms. Peak RSS was 299 MiB. This exercise used single-destination copies and synthetic JPEGs to measure core latency and memory. The [GUI soak](#one-hour-gui-soak) exercised the signed app and two destinations.
+
+## Flat-folder scan after the design review
+
+An alternating before-and-after Release probe used 15 timed trials per version on each of the same warm JPEG folders. The revised scanner groups by the filename stem and normalizes its containing path once.
+
+| JPEG files | First capture batch, before / after | Scan complete, before / after |
+| --- | ---: | ---: |
+| 2,000 | 34.31 / 18.88 ms | 52.98 / 35.61 ms |
+| 10,000 | 156.67 / 84.61 ms | 253.38 / 173.95 ms |
+
+These are scanner timings, with natural order and pairing preserved. They measure the change within Frame Review.
+
+## Release check after the Neon review
+
+Five trials of the same 10,000-JPEG folder used a fresh preview cache per trial. The median first capture batch arrived at 86.8 ms. The first thumbnail decoded at 90.3 ms and all 24 viewport thumbnails at 124.0 ms. The median of the trials’ uncached fit-preview p95 timings was 19.2 ms. Peak process memory was 362 MiB. Every trial decoded all 24 viewport thumbnails and all 40 fit previews on both passes. The signed GUI separately showed the expected frames after scrolling, reversing sort, and stepping through a later viewport. See [local verification](verification.md) for the interaction checks.
+
+## Paired preview pilot
+
+On November 24, 2026, the signed Release build and Photo Mechanic 2026.6 build 9175 each stepped through 40 fit previews from the same APFS folder. The controlled 48-capture fixture used one public Sony ARW copied under distinct names and generated 1,800 × 1,200 JPEG companions with different center colors. Both apps showed one item per pair in filename order. The outer windows were both 2,056 × 1,290 points. Viewer chrome and color rendering differed.
+
+A window-scoped ScreenCaptureKit stream sampled the photo area. A passive listener recorded the target process’s Right key timestamps. The analysis aligned both clocks and tracked the first sampled frame showing each expected image. One forward pass established each app’s ordered color sequence. A separate warmed pass in reverse app order independently matched that sequence in both apps. Both apps showed all 40 requested images in order. [ScreenCaptureKit frame timestamps](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo/displaytime)
+
+| Pass | Frame Review median | Photo Mechanic median | Frame Review p95 | Photo Mechanic p95 |
+| --- | ---: | ---: | ---: | ---: |
+| First forward pass | 122 ms | 226 ms | 158 ms | 315 ms |
+| Warmed repeat | 123 ms | 215 ms | 166 ms | 268 ms |
+
+The warmed run used a target cadence of 250 ms. Measured median key spacing was 257 ms for Frame Review and 258 ms for Photo Mechanic. Frame Review’s warmed p95 was 38% lower in this fixture. The effective window-capture sampling interval was about 43 ms in both apps during the warmed repeat, despite a display mode reporting 120 Hz. The first Photo Mechanic pass had more variable input pacing, with ten images appearing after the following key event. The warmed repeat had zero such occurrences in either app.
+
+This pilot measures synthetic paired-JPEG stepping through the window server. Broader camera fixtures and physical disconnect recovery remain open. [Probe, raw captures, and analysis](../Build/Benchmarks/paired-preview-2026-11-24)
+
+## First viewport comparison
+
+On November 24, 2026, the signed Frame Review build and Photo Mechanic 2026.6 build 9175 opened the same 2,000- and 10,000-JPEG fixtures on APFS. Each trial used fresh cloned paths. Each app started with an empty workspace or contact sheet, filename ascending, and no filters. The first app alternated within each folder size. The macOS file-cache state was uncontrolled.
+
+The viewport used the common five-column grid. A new Photo Mechanic contact sheet reset its per-sheet size to the existing default of 7, so 15 fully visible candidate cells were scored in both apps. The Frame Review window was 2,056 × 1,290 points and the Photo Mechanic window was 2,034 × 1,268 points. Thumbnail width was roughly 280 points in both layouts. Each of the 15 sample positions had to match its calibrated synthetic photo color in two consecutive captured frames. The analyzer marks the first of those frames. Both apps’ starting grids had zero matches, and the destination folder and file count were verified separately.
+
+macOS draws the folder picker in a separate process. The app-scoped listener missed the final action in both pilots. The capture probe bracketed picker disappearance using the specific Quartz window ID and recorded the first matching WindowServer pixels on the same clock. The reported intervals reflect uncertainty in the picker timestamp. Window samples around the transition were roughly 41 to 51 ms apart. [AppKit picker behavior](https://developer.apple.com/documentation/appkit/nsopenpanel) · [Quartz window lookup](https://developer.apple.com/documentation/coregraphics/cgwindowlistcreatedescriptionfromarray(_:))
+
+| Fixture | Frame Review first thumbnail | Photo Mechanic first thumbnail | Frame Review first 15 | Photo Mechanic first 15 |
+| --- | ---: | ---: | ---: | ---: |
+| 2,000 JPEGs | 193–286 ms | 488–773 ms | 193–286 ms | 622–906 ms |
+| 10,000 JPEGs | 136–318 ms | 611–839 ms | 206–395 ms | 675–903 ms |
+
+The table shows medians of the two lower and upper bounds per app and folder size. Frame Review’s upper bound for the first 15 sampled thumbnails was below Photo Mechanic’s lower bound in all four paired runs. [Probe, eight captures, and analysis](../Build/Benchmarks/first-viewport-2026-11-24)
+
+### Native Open click to 24 thumbnails
+
+The signed Frame Review 0.1.0 build and Photo Mechanic 2026.6 build 9175 each opened two fresh clones of the 2,000- and 10,000-JPEG folders. App order alternated within each size. Both showed filename-ascending six-column grids with four rows of visible photos. The rendered image width was approximately 240 points in Frame Review and 257 points in Photo Mechanic, with different spacing and application chrome. The OS file-cache state was uncontrolled.
+
+The passive probe recorded the final mouse-down and mouse-up at each app’s verified AppKit picker-service process, scoped to the exact Open-button rectangle and visible picker window. The WindowServer stream sampled 24 independently calibrated image positions. Each scored color had to match in two consecutive complete samples. The interval begins at the preceding nonmatching sample and ends at the first matching sample. Native folder and count readback verified both fixtures. [Probe source, calibration, native input and screen samples](../Build/Benchmarks/open-click-viewport-2026-11-24)
+
+| Fixture | Frame Review first thumbnail | Photo Mechanic first thumbnail | Frame Review first 24 | Photo Mechanic first 24 |
+| --- | ---: | ---: | ---: | ---: |
+| 2,000 JPEGs | 687–731 ms | 1,061–1,101 ms | 731–771 ms | 1,170–1,209 ms |
+| 10,000 JPEGs | 724–768 ms | 1,483–1,522 ms | 857–901 ms | 1,592–1,632 ms |
+
+Times are from mouse-up. The table shows medians of the lower and upper bounds from two runs per app and size. Frame Review’s upper bound was below Photo Mechanic’s lower bound for both milestones in all four paired runs. The smallest observed margin was 284 ms for the first thumbnail and 355 ms for all 24. These timings include system-picker handling and app rendering. The lower bounds on how long Frame Review’s picker remained visible after mouse-up ranged from 417 to 604 ms. Separate app signposts are needed to attribute the time around picker completion. [Per-run timings and signed build identities](../Build/Benchmarks/open-click-viewport-2026-11-24/summary.json)
+
+### Frame Review folder-open stages
+
+Four runs of a separate signed diagnostic build recorded the native Open mouse-up, app timestamps, and the same 24 sampled photo positions. Each run delivered a first batch of 64 captures. Two runs opened 2,000-JPEG clones and two opened 10,000-JPEG clones. The app logs use the same Mach uptime basis as the capture probe and contain a random request ID, process identity, stage, and count.
+
+| Stage | Median | Range |
+| --- | ---: | ---: |
+| Native mouse-up to picker callback | 242 ms | 176–282 ms |
+| Folder authorization and bookmark persistence | 4.7 ms | 3.6–12.9 ms |
+| Scan request to first batch on the main actor | 439 ms | 261–690 ms |
+| First batch to first image layer assignment | 155 ms | 108–187 ms |
+| First batch to 24 image layer assignments | 249 ms | 183–278 ms |
+
+The longest measured app interval starts before the scan task is scheduled and ends when the first batch reaches the main actor. Its total includes scheduling, enumeration, companion grouping, prefix selection, and delivery. In a separate three-run control per folder size, the Release core benchmark delivered the first batch from the same fixture paths in median times of 12.9 ms at 2,000 JPEGs and 55.6 ms at 10,000 JPEGs. The control used a separate process and an uncontrolled OS file cache. The gap identifies the scan and delivery path as the next place to measure, including when the detached worker starts and when it produces its first batch. The WindowServer sample provides the presentation endpoint. [Four correlated traces, core controls, and build identities](../Build/Benchmarks/folder-open-profile-2026-11-24)
+
+### Scan scheduling and first-batch delivery
+
+An additional signed diagnostic build timed the scan consumer entering the main actor, the detached worker starting, and the worker producing its first batch. Four normal-policy runs opened fresh clones of the same fixtures. For each size, one trial deferred accessibility readback until the capture ended and one requested it immediately after clicking Open. Both modes showed a queue wait before the consumer started. The pairs show variable timing across stages, so an isolated readback effect needs more repetitions.
+
+| Normal scheduling stage | Median | Range |
+| --- | ---: | ---: |
+| Scan request to main-actor consumer | 177.2 ms | 113.5–189.2 ms |
+| Consumer entry to detached worker start | 0.04 ms | 0.03–0.08 ms |
+| Detached worker start to first 64-capture batch produced | 33.0 ms | 10.8–59.8 ms |
+| First batch produced to main-actor receipt | 41.1 ms | 8.4–270.8 ms |
+
+A second build started the worker before scheduling the consumer. In all four corresponding runs the worker started within 0.1 ms of the request and still produced 64 captures first. The bounded stream advanced past that prefix before the consumer handled its first batch. The 2,000-file trials first received 1,024 captures and the 10,000-file trials first received 4,096. Visible thumbnails arrived later in every pair. The conservative lower bound on the delay to all 24 sampled cells ranged from 327 ms to 1,425 ms. The standard release retains the original scheduling with the additional timing markers available by opt-in. [Eight native traces, app timings, and readback receipts](../Build/Benchmarks/scan-delivery-2026-11-24)
+
+## Review-tab updates
+
+An optimized Swift harness compared the previous and updated tab model on the main actor over 160 alternating repetitions per workload. It loaded the same 10,000-JPEG folder twice before timing and confirmed that the scans produced equal capture records in independently allocated arrays. The table uses 50 existing picks and labels. A control with no marks showed similar results.
+
+| Model update | Previous p50 / p95 | Updated p50 / p95 |
+| --- | ---: | ---: |
+| Apply first 64 captures | 0.043 / 0.054 ms | 0.029 / 0.039 ms |
+| Apply a full 10,000-capture folder | 6.36 / 7.67 ms | 4.02 / 4.92 ms |
+| Apply 256, 1,024, 4,096, and 10,000 captures in sequence | 9.64 / 11.70 ms | 6.73 / 7.74 ms |
+| Apply an independently scanned, unchanged 10,000-capture folder | 34.79 / 40.27 ms | 32.14 / 36.14 ms |
+
+The largest savings came from sharing the scan array with filters off, filling pre-sized indexes directly, and pruning only selected IDs. Lazy tuple sequences took longer to build the indexes in the preliminary test. The timings exclude scanning, decoding, and drawing. The first batch saved about 0.01 ms in median model time. The signed build separately displayed a 10,000-photo grid, applied Picks and reverse order, advanced in Preview, and refreshed the selected preview from an image replaced at the same path. [Harness, timings, and release checks](../Build/Benchmarks/review-projection-2026-11-24)
+
+### Unchanged folder rechecks
+
+An optimized harness ran 14 alternating pairs on 10,000 local JPEG records for each workload. The previous path published four partial batches that a completed tab discarded. It then rebuilt the capture and visible indexes. The updated scanner sends one complete batch on refresh, compares image and companion revisions off the main actor, and preserves the existing tab if the snapshot is equal. Initial opens still deliver a progressive first batch.
+
+| Unchanged recheck | Main-actor apply, previous → updated | Scan plus apply, previous → updated |
+| --- | ---: | ---: |
+| All photos | 43.71 → 0.002 ms | 240.43 → 204.87 ms |
+| Filename filter with 999 matches | 50.68 → 0.002 ms | 253.02 → 207.54 ms |
+
+These medians measure scanning and the model commit. The replacement control changed a paired JPEG while preserving the RAW and capture ID. The updated scanner detected the new revision. The native app refreshed the hidden pin while keeping the candidate in view. [Harness, raw pairs, and app checks](../Build/Benchmarks/completed-rescan-2026-11-24)
+
+### Live folder refresh
+
+Three alternating trials per version used 38,000 synthetic RAW/JPEG pairs on APFS. A writer published 45 more pairs over about 5.3 seconds. Native macOS filesystem notifications drove the production workspace, with no manual refresh. The updated workspace lets the active scan publish and combines requests received during it into one follow-up.
+
+| Median | Previous | Updated |
+| --- | ---: | ---: |
+| First progressive batch on initial open | 356 ms | 354 ms |
+| First new capture after the first arrival | 6.43 s | 1.40 s |
+| New captures published while files were still arriving | 0 of 45 | 31 of 45 |
+| Last disk arrival to the full updated count | 1.15 s | 1.47 s |
+
+Every run showed all 45 arrivals. These times measure publication to the app model. The signed app separately displayed actual JPEGs as the folder filled, preserved a pinned reference through a verified rename, and displayed the final arrival in Compare. [Harness, raw runs, and native checks](../Build/Benchmarks/live-folder-refresh-2026-11-24)
+
+## Filename Find
+
+The optimized main-actor harness loaded 10,000 JPEG capture records before timing. It measured the filename projection and its focus and position updates. The first run in each cycle built the folded filename cache. The remaining workloads reused it. The timings exclude directory scanning, image decoding, and display.
+
+| Query | Samples | p50 / p95 |
+| --- | ---: | ---: |
+| First query, 999 matches | 30 | 17.68 / 19.08 ms |
+| Warm query, one match | 120 | 4.15 / 5.00 ms |
+| Warm query, zero matches | 120 | 3.63 / 4.17 ms |
+| Warm query, all 10,000 matches | 120 | 6.10 / 6.96 ms |
+| Warm query, 999 matches | 120 | 4.26 / 5.29 ms |
+| Clear the query | 120 | 1.46 / 1.98 ms |
+
+The signed app also exercised keyboard focus and selection in Grid, companion filename matching in Preview, and separate queries in two open folders. [Harness, model timings, and native checks](../Build/Benchmarks/filename-find-2026-11-24)
+
+## Early natural-order prefix
+
+The scanner groups every directory entry before selecting the first 64 image-bearing filename stems. A bounded heap finds that exact natural-order prefix. The rest of the directory continues through the existing sort and publication thresholds. Companion grouping, invalid entries, and ambiguous names are covered by regression cases.
+
+Fifteen optimized alternating pairs compared the previous and revised algorithms on each fixture. All 30 pairs delivered the identical capture order and publication batches. Timings are medians and end inside the app core.
+
+| JPEG files | First capture batch | First decoded thumbnail | 24 thumbnails decoded | Full scan |
+| --- | ---: | ---: | ---: | ---: |
+| 2,000 | 19.93 → 10.89 ms | 22.85 → 13.96 ms | 52.14 → 42.96 ms | 39.38 → 40.67 ms |
+| 10,000 | 91.80 → 49.34 ms | 94.79 → 52.41 ms | 123.74 → 81.71 ms | 189.53 → 191.61 ms |
+
+Peak process memory changed by less than 1 MiB in separate runs. [Probe and raw results](../Build/Benchmarks/exact-prefix-2026-11-24)
+
+## Review during verified ingest
+
+Two Instruments Animation Hitches traces targeted the same signed Frame Review process during paired-JPEG stepping and RAW detail. One trace overlapped 20,008 verified copy actions in progress. The control repeated the same sequence after the copies were complete. The comparison uses non-system events for the target PID that started in the first 30 seconds of each trace.
+
+| Frame Review workload | Hitch events | Median | p95 | Maximum | At least 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| During ingest | 917 | 20.83 ms | 33.33 ms | 91.67 ms | 6 |
+| Without ingest | 918 | 20.83 ms | 29.17 ms | 87.50 ms | 6 |
+
+Long events occurred at roughly five-second intervals in both recordings. All six no-ingest outliers matched GPU driver resource-signpost collection within 15.2 ms. This timing supports a measurement effect. The ingest profile showed the same recording-relative cadence and lacked the matching driver stacks, so attribution there remains uncertain. The fresh 35-second static control produced an incomplete trace bundle. [Original traces](../Build/Benchmarks/gui-soak-2026-11-24/hitches) · [Frame-phase and CPU correlation](../Build/Benchmarks/hitch-phase-2026-11-24)
+
+### Grid page jumps during ingest
+
+Four runs used the same signed Frame Review build, 2,056 × 1,290-point window, six-column grid, and 10,000-JPEG fixture at separate cloned paths. Each run started near frame 121 and recorded 14 wheel events of 1,290 points. The actual median interval between events ranged from 304 to 324 ms. The order was idle, ingest, ingest, idle. Both ingest runs copied 10,072 files from a read-only APFS image to the local Data volume. The review folder was foregrounded and the receiving folder stayed open in a background tab.
+
+The probe timestamps native wheel events and samples 192 points in the grid. A settled viewport has two identical complete samples before the next wheel event. The match uses colored sample points that changed from the previous viewport and must hold on consecutive complete samples through the event window. The reported bounds fall between the last unmatched sample and the first persistent match. The underfilled count is the number of complete samples with image-like coverage at least 12 percentage points below the settled reference floor. Gutters and low-chroma image areas affect this coverage measure. The capture gaps describe complete ScreenCaptureKit samples. This workload exercises cold page jumps. Continuous wheel and trackpad scrolling require their own timing.
+
+| Run | Median time to settled samples | Low-coverage samples | p95 capture gap | Files visible around timed sequence |
+| --- | ---: | ---: | ---: | ---: |
+| Idle A | 125–155 ms | 28/140 | 37.1 ms | |
+| Ingest A | 128–159 ms | 32/131 | 38.3 ms | 2,162 to 2,905 |
+| Ingest B | 152–187 ms | 39/135 | 38.0 ms | 859 to 1,260 |
+| Idle B | 117–145 ms | 29/141 | 35.7 ms | |
+
+All 56 events reached their settled photo samples. Pair B had identical sampled RGB vectors before and after all 14 corresponding jumps. Idle A ended one row deeper than its ingest counterpart and had a different sampled offset, so its latency comparison is descriptive. The complete timed windows in both ingest passes fell inside observed output growth. Independent SHA-256 verification matched all 10,072 names and bytes per run. [Native traces, input receipts, analysis, and copy verification](../Build/Benchmarks/grid-scroll-2026-11-24)
+
+A separate idle Time Profiler pass sampled new rows. In the selected 3.87-second window, decode was the nearest Frame Review function in 1,862 worker samples and the scheduler itself in 43. An optimized harness then compared the released two-worker grid with a three-worker candidate across 72 matched cold JPEG pages of 36 thumbnails. Median full-page decode fell from 96.60 to 66.35 ms and p95 from 108.62 to 83.36 ms. Priority Preview p95 went from 25.00 to 25.51 ms when requested with all 36 thumbnails outstanding. First-thumbnail median was 5.43 and 5.54 ms, respectively. The candidate keeps a slot available for Preview. The signed prototype passed the 37 tests that preceded the native follow-up. [Prototype patch, build identities, tests, and core timings](../Build/Benchmarks/grid-scroll-2026-11-24/worker-prototype)
+
+### Three grid workers in the signed release
+
+The installed release now allows up to three simultaneous grid ImageIO jobs and four total ImageIO jobs. With three grid jobs active, the fourth slot is available to Preview within the existing memory reservation. Preview-only concurrency stays at three. Speculative work starts only when the grid has no active worker.
+
+The native follow-up restarted signed builds between trials and used fresh clone paths for the same 10,000-JPEG fixture. Each scored comparison matched the sampled RGB vectors before and after all 14 corresponding page jumps. Median wheel spacing in the scored ingest runs was 308–333 ms. All measured ingest intervals fell within verified-copy publication. All five completed 10,072-file copies matched the source manifest by name, byte count, and SHA-256.
+
+| Build and workload | Settled wheel events | Median wheel-to-settled bounds |
+| --- | ---: | ---: |
+| Two workers, idle | 14/14 | 118–148 ms |
+| Three-worker prototype, idle | 14/14 | 104–132 ms |
+| Two workers, confirmed ingest repeat | 14/14 | 140–177 ms |
+| Three-worker prototype, ingest | 14/14 | 104–139 ms |
+| Three-worker release rebuilt from the workspace, ingest | 14/14 | 109–145 ms |
+
+The two three-worker builds had lower median bounds during ingest. For the confirmed two-worker run and rebuilt release, the paired sampling bounds for median reduction span −7 to +67 ms. The sampled results support the worker change with the core decode benchmark. The size of the native gain remains uncertain. One two-worker trace with a 1.875-second input gap and one trace that ended after positioning are archived separately from the scored comparison. The idle candidate trace contained one 852 ms input interval. [Scroll, input, build, and copy receipts](../Build/Benchmarks/grid-workers-live-2026-11-24)
+
+In separate paired-JPEG checks during the prototype comparison, both builds displayed all 40 expected Preview frames in order while files were published. Exact sampled p95 was 128.7 ms for two workers and 124.6 ms for three. The longest sample was 145.7 and 178.5 ms, respectively. Exact and tolerant RGB analysis preserved the p95 ordering. Single passes and roughly 30 ms between complete samples leave the size of any Preview difference uncertain. First-to-last filename publication took 63–79 seconds across the five ingests. That interval covers different foreground actions across the runs. [Preview and activity verification](../Build/Benchmarks/grid-workers-live-2026-11-24/preview-overlap.json)
+
+### Fractional wheel pilot
+
+Both apps opened local APFS clones of the same 10,000-JPEG folder at their existing thumbnail sizes. Each received 24 fractional wheel actions. The process-scoped observer saw exactly 24 events per app with the same −297 point delta and no gesture phase or momentum.
+
+| App | Median native input interval | Native interval range | First reported photo after the sequence |
+| --- | ---: | ---: | --- |
+| Frame Review | 151 ms | 96–385 ms | `Frame_000209.jpg` |
+| Photo Mechanic | 210 ms | 127–376 ms | `Frame_000856.jpg` |
+
+Both began at `Frame_000001.jpg`. Frame Review exposed viewport filenames through accessibility. In Photo Mechanic, selecting the upper-left tile after the capture gave the final filename. The pilot established that equal wheel deltas can move through different numbers of photos. A continuous-motion comparison still needs matched layout, actual travel, and input cadence. The WindowServer samples describe capture cadence and sampled image coverage. [Raw traces, scorer, and synthetic checks](../Build/Benchmarks/wheel-pilot-2026-11-24)
+
+### Tile update cost and wheel cadence
+
+The diffable data source and display delegate configured the same entering tile. The app now skips identical filename, badge, accessibility, and layer updates while still checking for a changed image request or folder lease. In an optimized offscreen replay, the 48 visible tiles performed 48 decoration passes at first layout instead of 144. Thirty 30-point scroll steps performed 40 instead of 80. In a separate warm-cache timing, the median update over 48 unchanged tiles took 0.049 ms, down from 0.321 ms. A pass that moved one selected, picked, and rated tile took 0.065 ms, down from 0.332 ms. These timings measure application CPU work with decoded images already in memory.
+
+In the signed apps, 24 serial wheel actions with no deliberate pauses landed at median intervals of 170 ms in Frame Review and 174 ms in Photo Mechanic. Both received the same −77-point events. Their scrollbar fractions advanced 3.91% and 11.20%, respectively, with different tile layouts. A third trial sent events to the Frame Review process while both windows were open and observed no grid motion. These traces characterize the input tool and the successful wheel bursts. A continuous comparison requires a sustained gesture with comparable travel. [Probe, native traces, and build verification](../Build/Benchmarks/tile-presentation-2026-11-25)
+
+### Scrollbar drag feasibility
+
+A process-scoped observer measured two automated native scrollbar drags in a 2,000-photo Photo Mechanic sheet. Dragging 30 and 90 points moved the scroll position to 2.59% and then 10.36%. Each sequence delivered three drag events. Native event timestamps spanned 0.263 and 0.393 ms, while the listener saw the callbacks over 29.7 and 38.4 ms. The window stream recorded one complete sample during each callback span. The tool exposes endpoint positions, so sustained-motion timing remains open. [Raw traces and validator](../Build/Benchmarks/scrollbar-pilot-2026-11-24)
+
+### Photo Mechanic comparison during ingest
+
+Both apps copied 10,000 generated JPEGs and 72 copies of a public Sony ARW from the same mounted APFS disk image to separate empty folders on the local Data volume. Rename and backup were disabled. Both reviewed the same separate 48-pair fixture in 2,056 × 1,290-point windows. Frame Review kept its destination open in a background tab. Photo Mechanic’s automatic destination contact sheet was disabled for the run. Each output independently matched all 10,072 source names, sizes, and SHA-256 hashes, totaling 2,800,514,842 bytes.
+
+The timed runs used 40 Right events and the same sampled photo region as the idle pilot. A directory observer bracketed a span of growing output counts on the same monotonic clock. All measured key-to-visible-frame intervals were inside each app’s observed growth window. The observer ended at 10,013 entries in Photo Mechanic’s timed run. Subsequent independent checks verified all 10,072 files. This method establishes that review overlapped file publication. Copy throughput and time to verified completion were outside the measurement.
+
+| Run and analysis | Frames matched | Median | p95 | Appeared after following key |
+| --- | ---: | ---: | ---: | ---: |
+| Photo Mechanic, exact RGB | 40/40 | 216.2 ms | 342.8 ms | 11 |
+| Frame Review, exact RGB | 14/40 | 138.5 ms | 188.0 ms | 3 |
+| Frame Review, RGB tolerance check | 40/40 | 129.1 ms | 171.2 ms | 10 |
+
+Frame Review’s remaining photo matches were within 2.24 Euclidean RGB units of the calibration. The tolerance check allowed up to 3 units and changed none of the four idle controls or the Photo Mechanic result. It also left 22 samples of Frame Review’s dark viewer background unclassified. Complete window samples arrived at median intervals of 42.5 ms in Frame Review and 37.6 ms in Photo Mechanic. A 2.55-second gap and a 33 ms burst in Frame Review’s actual key stream differed from Photo Mechanic’s cadence. The controlled repeat below used a minimum inter-key interval and alternating app order. [Pilot traces, calibration, hashes, analysis, and build IDs](../Build/Benchmarks/ingest-comparison-2026-11-24)
+
+#### Controlled paired-preview repeat during ingest
+
+The installed three-worker Frame Review release and Photo Mechanic 2026.6 build 9175 used four fresh clones of the same 48-capture RAW+JPEG fixture. Both showed 1,800 × 1,200 companion JPEGs in 2,056 × 1,290-point windows. Each run started at frame 1 and stepped through 40 frames in filename order. Both apps copied the same 10,072 files from one read-only APFS image into a fresh local Data volume folder. Frame Review kept the receiving folder open in the background. Photo Mechanic’s automatic destination sheet was disabled for the tests.
+
+| Pair and order | Frame Review median / p95 | Photo Mechanic median / p95 | Reduction in sampled p95 |
+| --- | ---: | ---: | ---: |
+| A, Frame Review first | 93.6 / 123.7 ms | 129.9 / 210.9 ms | 41.3% |
+| B, Photo Mechanic first | 105.9 / 139.0 ms | 133.2 / 191.9 ms | 27.6% |
+
+All four scored trials matched all 40 images in order using exact RGB against their app-specific calibration. Median native key spacing was 312–317 ms, and all accepted intervals lasted at least 265 ms. A recorder that ended before Photo Mechanic’s key sequence and a Photo Mechanic pass with one 254 ms key interval are archived as excluded trials. Complete window samples arrived at median intervals of 30–37 ms. Allowing a radius of three RGB units retained the p95 ordering in both pairs.
+
+In each scored trial, every interval from a native key event to its displayed photo fell within the independently observed period of increasing destination filenames. Each scored destination matched all 10,072 expected names, sizes, and SHA-256 hashes, totaling 2,800,514,842 bytes. The p95 results apply to fit review of this paired-JPEG fixture. Viewer chrome, color rendering, system caches, and the sampling intervals affect the comparison. [Runs, calibration check, copy receipts, and settings restoration](../Build/Benchmarks/active-copy-ab-2026-11-24)
+
+### Cold RAW Detail with an embedded draft
+
+RAW Detail now asks for an embedded camera thumbnail when the current standalone RAW has neither a retained image nor a matching cached preview. The draft uses ImageIO and can appear while Core Image renders the full RAW. The thumbnail request has no RAW-render fallback. A decoded detail image takes precedence as soon as it arrives.
+
+In 24 optimized engine trials on public Sony ARW, Nikon NEF, Canon CR3, and Ricoh DNG fixtures, the four camera medians for the first image ranged from 261–504 ms with the full render alone and 24–47 ms with the concurrent draft. Median full-render time changed by −23 to +21 ms across cameras. In a separate signed Compare check, the first sampled image after a fresh, filtered-out Nikon reference left the screen arrived in 36 ms with the draft, down from 257 ms with the old build. The candidate's full render took 287 ms from that same milestone. Both builds settled to the same sampled full RAW pixels. [Native traces, benchmark source, and test logs](../Build/Benchmarks/cold-raw-detail-2026-11-25)
+
+### Preview prefetch during transfer
+
+Two signed Frame Review builds alternated over four runs. The baseline deferred fit prefetch while a transfer was active. The prototype prefetched the next capture when its fit representation resolved to a JPEG or another raster format. Each run used a fresh review folder path with the same 48 pairs and a fresh destination for the same 3,512-file ingest from a separate APFS image. The input driver aimed for at least 265 ms between Right presses and never compressed later input to catch up. The actual median interval was 266–269 ms across runs.
+
+Each run matched all 40 expected images exactly, with zero complete samples of the dark background at the 12 measured points. The observer showed growth throughout all timed advances. All 3,512 files per run matched the independent SHA-256 manifest. The table uses exact image matching. The archived RGB tolerance check covers all 40 steps per run as well.
+
+| Run | Preview median | Preview p95 | First file to all filenames visible |
+| --- | ---: | ---: | ---: |
+| Baseline A | 85.7 ms | 114.8 ms | 25.63 s |
+| Prefetch A | 102.0 ms | 119.4 ms | 26.75 s |
+| Baseline B | 85.3 ms | 116.3 ms | 27.13 s |
+| Prefetch B | 88.7 ms | 114.6 ms | 25.63 s |
+
+The baseline already displayed each expected preview without a sampled gap in these runs. The candidate gave no observed continuity benefit, and its median latency was higher in both pairs. The source and signed release were restored to the baseline. The larger earlier workload and its uneven input remain relevant to reproducing the original gaps. Filename publication time excludes work after the last name appeared. [Four runs, signed build IDs, and independent verification](../Build/Benchmarks/preview-continuity-2026-11-24)
+
+### Transfer readiness calculation
+
+An optimized Swift harness evaluated the original `FileJob.copyDestinations` getter and the production transfer index on 10,000 synthetic capture groups and 24,000 in-memory primary and backup receipts. The index normalizes destination identities once per run, records each group’s identities, and determines readiness from the job’s current receipt statuses. Each tested state returned exactly the same reservations and primary-ready flag, including mixed-stem groups, case and Unicode aliases across groups, and pending or failed companions.
+
+| Status snapshot | Original median | Indexed median |
+| --- | ---: | ---: |
+| All items pending | 74.0 ms | 10.4 ms |
+| Mid-copy | 38.3 ms | 5.2 ms |
+| Primary complete, backup partly offline | 19.4 ms | 2.6 ms |
+| 99 backup capture IDs pending | 1.15 ms | 0.08 ms |
+| All items complete | 0.08 ms | 0.02 ms |
+
+Building the index and computing its first snapshot took 82.1 ms at the median. Later reports use the index and read statuses directly. The benchmark measures synchronous calculation only. The signed app now consumes the indexed snapshots through one ordered stream. It discards queued intermediate snapshots when rendering falls behind and consumes the final published snapshot before ending the transfer. [Optimized harnesses and timing output](../Build/Benchmarks/copy-readiness-2026-11-24)
+
+### Destination capture-name checks
+
+Four optimized runs alternated the previous and updated core on local APFS. Each trial copied the same 2,000 generated JPEGs to a fresh destination. Each output independently matched the source by name, length, and SHA-256. The source manifest matched after the trials.
+
+| Workload | Previous median | Updated median |
+| --- | ---: | ---: |
+| Warm plan for 10,000 JPEGs | 341.0 ms | 390.4 ms |
+| Transfer start to first verified primary capture, 2,000 JPEGs | 48.1 ms | 54.1 ms |
+| Full verified transfer, 2,000 JPEGs | 11.89 s | 13.48 s |
+
+The first measurement uses 12 warm observations per variant. The remaining medians use two transfers per variant. The full transfer took about 13% longer in these trials. The first-capture clock stops at journal-backed readiness, before the window displays decoded pixels. The planner reads each destination once. Publication does bounded, descriptor-relative companion lookups around the existing exclusive rename, and recovery rechecks identity before accepting an already published file. [Harness, exact-source hashes, and receipts](../Build/Benchmarks/capture-collisions-2026-11-24)
+
+#### Recovery follow-up
+
+Four fresh runs compared the first collision-check implementation with the reviewed update. The update avoids duplicate rename preflight probes, prepares each filename prefix once, and adds size and modification-time checks for job-owned companions. All 8,000 destination hashes independently matched. Each version also completed 12 warm plan observations for the 10,000-file folder.
+
+| Workload | First collision checks | Reviewed update |
+| --- | ---: | ---: |
+| Warm 10,000-JPEG plan, median | 352.93 ms | 352.59 ms |
+| First verified primary capture, median | 58.16 ms | 54.22 ms |
+| Full verified 2,000-JPEG transfer, two runs | 12.04 s and 12.82 s | 12.52 s and 10.82 s |
+
+Each matched pair favored a different version for first-capture and total time. The timing data therefore leaves the performance gain unproven. [Exact-source receipts](../Build/Benchmarks/capture-recovery-followup-2026-11-24)
+
+## One-hour GUI soak
+
+The signed build ran for 3,600.51 seconds in the same process and window. The sampler recorded 242 heartbeats and 7,145 image samples with zero stream errors. Live checks included a two-volume ingest with 20,008 verified actions, scrolling and previews during ingest, RAW detail and the corrupt-RAW fallback, pinned comparison, and backup loss and recovery. Sixteen additional keyboard and grid checks ran from minute 20 to minute 50. The final comparison still displayed the expected reference and candidate at minute 59.
+
+Sampled resident memory peaked at 601 MiB. Sampled physical footprint started at 1,188 MiB, peaked at 1,260 MiB, and ended at 1,187 MiB in the already-used process. The passive stream sampled window content and process resources. The interaction checkpoints provide the evidence that review remained responsive. [Soak summary, binary fingerprint, and raw evidence](../Build/Benchmarks/gui-soak-2026-11-24)
+
+After the hour, the updated signed build reopened the same journal and resumed the four unfinished backup files left deliberately pending. The original primary files and receipts stayed byte-for-byte identical. That build also opened a fresh 10,000-file fixture and displayed the correct first preview and neighbor. The sustained capture’s binary fingerprint and the updated build’s fingerprint are recorded separately. [Restart and resume receipts](../Build/Benchmarks/gui-soak-2026-11-24/restart-phases.jsonl)
+
+## Expanded Ingest planning
+
+Six alternating Release observations per variant previewed 10,000 generated JPEGs. The nested case distributed the files across eight output folders. The plans created no directories or files. Keeping the existing file and companion checks, the optimized planner reused the capture order within each output folder and avoided redundant work for captures with one image.
+
+| Workload | Initial median | Optimized median |
+| --- | ---: | ---: |
+| Legacy flat plan, measured in each run | 439 ms | 370 ms |
+| Expanded flat plan | 805 ms | 594 ms |
+| Expanded nested plan | 1,046 ms | 668 ms |
+
+These timings cover preview planning. Copy throughput and photo presentation have separate measurements earlier in this document. The legacy measurements show the difference in baseline timing between the two runs. [Raw timings](../Build/Benchmarks/expanded-ingest-planner-2026-11-25)
+
+## Incremental transfer progress
+
+The signed app updates the footer and Transfer History with counts and changed file statuses. It releases a capture when every associated group at that destination verifies. A separate signal opens the first verified primary folder, and the journal supplies the final state after Stop.
+
+The isolated Release benchmark replayed 2,000 status changes with 65 progress callbacks. Across 15 passes per variant, median reporting time fell from 35.62 to 8.30 ms. Nine whole transfers varied reporting implementations and launch order. Each copied 2,000 generated JPEG and XMP files on APFS, and every independently recomputed source, output, and journal hash matched. Median first verified primary stayed near 65 ms. Whole-transfer medians were 12.28 s for the previous reporter and 10.59 s for the incremental reporter, with overlapping ranges. [Methods, raw data, and reproduction script](../Build/Benchmarks/transfer-progress-deltas-2026-11-25/README.md)

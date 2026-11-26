@@ -1,0 +1,390 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import os
+import Testing
+import UniformTypeIdentifiers
+@testable import FrameReviewCore
+
+struct MediaPipelineTests {
+    @Test
+    func imageIOAdmissionPreservesGridAndPreviewCaps() {
+        let priorities: [ReviewImagePriority] = [.preview, .visible, .prefetch]
+        let cases: [(grid: Int, preview: Int, allowed: [ReviewImagePriority])] = [
+            (0, 0, priorities),
+            (0, 2, priorities),
+            (0, 3, [.visible, .prefetch]),
+            (1, 0, [.preview, .visible]),
+            (2, 1, [.preview, .visible]),
+            (3, 0, [.preview]),
+            (3, 1, []),
+            (2, 2, []),
+            (1, 3, []),
+        ]
+
+        for state in cases {
+            let admitted = priorities.filter {
+                MediaPipeline.canStartImageIO(
+                    $0, activeWorkers: state.grid + state.preview, gridWorkers: state.grid
+                )
+            }
+            #expect(admitted == state.allowed, "Grid: \(state.grid), preview: \(state.preview)")
+        }
+    }
+
+    @Test
+    func rasterDownsamplingAppliesOrientation() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("portrait.jpg")
+        try writeJPEG(at: url, orientation: .right)
+
+        let image = try await MediaPipeline().image(
+            for: request(url, maximumPixelSize: 60), priority: .visible
+        )
+
+        #expect(image.source == .raster)
+        #expect(image.pixelWidth == 30)
+        #expect(image.pixelHeight == 60)
+    }
+
+    @Test
+    func inspectionReservesAnOrientedRasterAtNativeDimensions() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("portrait.jpg")
+        try writeJPEG(at: url, orientation: .right)
+        let bounded = ReviewImageRequest(url: url, revision: "fixture", isRAW: false,
+                                         representation: .detail, maximumPixelSize: 60)
+        let pipeline = MediaPipeline(memoryLimit: 40_000)
+        let smaller = try await pipeline.image(for: bounded, priority: .preview)
+        #expect(!smaller.isNativeResolution)
+
+        let inspection = await bounded.inspectionRequest()
+        #expect(inspection.maximumPixelSize == 96)
+        let sameLimitWithSquareReservation = ReviewImageRequest(url: url, revision: "fixture", isRAW: false,
+                                                                 representation: .detail, maximumPixelSize: 96)
+        #expect(inspection != sameLimitWithSquareReservation)
+        await #expect(throws: ReviewMediaError.imageExceedsBudget) {
+            try await pipeline.image(for: sameLimitWithSquareReservation, priority: .preview)
+        }
+        let full = try await pipeline.image(for: inspection, priority: .preview)
+        #expect(full.pixelWidth == 48)
+        #expect(full.pixelHeight == 96)
+        #expect(full.isNativeResolution)
+        #expect(pipeline.peekCachedImage(for: inspection)?.isNativeResolution == true)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW_EXPANSION_DIR"] != nil))
+    func inspectionRendersFullSizeSonyARWWithinTheDefaultBudget() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW_EXPANSION_DIR"])
+        let url = URL(filePath: path, directoryHint: .isDirectory).appending(path: "6235.ARW")
+        let bounded = ReviewImageRequest(url: url, revision: "fixture", isRAW: true,
+                                         representation: .detail, maximumPixelSize: 4_800)
+        let inspection = await bounded.inspectionRequest()
+        #expect(inspection.maximumPixelSize == 9_504)
+
+        let rendered = try await MediaPipeline().image(for: inspection, priority: .preview)
+        #expect(rendered.source == .renderedRAW)
+        #expect(rendered.pixelWidth == 9_504)
+        #expect(rendered.pixelHeight == 6_336)
+        #expect(rendered.isNativeResolution)
+    }
+
+    @Test
+    func newRevisionUsesNewSourcePixels() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("photo.jpg")
+        let pipeline = MediaPipeline()
+        try writeJPEG(at: url, orientation: .up)
+        let first = try await pipeline.image(for: request(url, revision: "a"), priority: .preview)
+
+        try writeJPEG(at: url, orientation: .right)
+        let second = try await pipeline.image(for: request(url, revision: "b"), priority: .preview)
+
+        #expect(first.pixelWidth == second.pixelHeight)
+        #expect(first.pixelHeight == second.pixelWidth)
+        #expect(first.pixelWidth != second.pixelWidth)
+    }
+
+    @Test
+    func jpegMetadataPublicationPromotesDecodedTilesAndFitToOnlyThePublishedRevision() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("metadata.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let before = try #require(PhotoFile(url: url, kind: .raster))
+        func rendition(_ file: PhotoFile, _ kind: ReviewImageRepresentation, pixels: Int = 60) -> ReviewImageRequest {
+            ReviewImageRequest(url: file.url, revision: file.revision, isRAW: false, representation: kind,
+                               maximumPixelSize: pixels)
+        }
+
+        let pipeline = MediaPipeline()
+        let awaitingPromotion = MediaPipeline()
+        let originalTile = rendition(before, .thumbnail)
+        let originalFit = rendition(before, .fit, pixels: 96)
+        let tile = try await pipeline.image(for: originalTile, priority: .visible)
+        let fit = try await pipeline.image(for: originalFit, priority: .preview)
+        _ = try await pipeline.image(for: rendition(before, .detail, pixels: 96), priority: .preview)
+        _ = try await awaitingPromotion.image(for: originalTile, priority: .visible)
+
+        let store = XMPStore()
+        let sidecar = url.deletingPathExtension().appendingPathExtension("xmp")
+        let read = try await store.read(sidecar)
+        _ = try await store.apply(XMPPatch(caption: .set("New caption")), to: sidecar, expected: read.version)
+        let stagedFile = OSAllocatedUnfairLock(initialState: Optional<StagedMetadataEmbedding>.none)
+        let after = try await store.embedSavedMetadata(from: sidecar, in: before) { staged in
+            stagedFile.withLock { $0 = staged }
+        }
+        let staged = try #require(stagedFile.withLock { $0 })
+        try #require(after.revision != before.revision)
+        let saved = try await store.readJPEG(after)
+        #expect(saved.metadata.caption == "New caption")
+
+        let publishedTile = rendition(after, .thumbnail)
+        let publishedFit = rendition(after, .fit, pixels: 96)
+        #expect(pipeline.peekCachedImage(for: publishedTile) == nil)
+        #expect(pipeline.peekCachedImage(for: publishedFit) == nil)
+        pipeline.promoteCachedRenditions(from: staged, to: after)
+
+        // Contact Sheet and Preview both use the immediate exact lookup before scheduling a decode.
+        #expect(pipeline.peekCachedImage(for: publishedTile)?.image === tile.image)
+        #expect(pipeline.peekCachedImage(for: publishedFit)?.image === fit.image)
+        #expect(pipeline.peekCachedThumbnail(for: publishedFit)?.image === tile.image)
+        #expect(pipeline.peekCachedImage(for: originalTile) == nil)
+        #expect(pipeline.peekCachedImage(for: originalFit) == nil)
+        #expect(pipeline.peekCachedImage(for: rendition(after, .detail, pixels: 96)) == nil)
+        #expect(pipeline.peekCachedImage(for: rendition(after, .fit, pixels: 120)) == nil)
+        let fromCache = try await pipeline.image(for: publishedFit, priority: .preview)
+        #expect(fromCache.image === fit.image)
+
+        try writeJPEG(at: url, orientation: .right)
+        let outside = try #require(PhotoFile(url: url, kind: .raster))
+        try #require(outside.revision != after.revision)
+        let newFit = rendition(outside, .fit, pixels: 96)
+        #expect(pipeline.peekCachedImage(for: newFit) == nil)
+        #expect(pipeline.peekCachedThumbnail(for: newFit) == nil)
+        awaitingPromotion.promoteCachedRenditions(from: staged, to: after)
+        #expect(awaitingPromotion.peekCachedImage(for: publishedTile) == nil)
+        awaitingPromotion.promoteCachedRenditions(from: staged, to: outside)
+        #expect(awaitingPromotion.peekCachedImage(for: rendition(outside, .thumbnail)) == nil)
+        let replaced = try await pipeline.image(for: newFit, priority: .preview)
+        #expect(replaced.pixelWidth == fit.pixelHeight)
+        #expect(replaced.pixelHeight == fit.pixelWidth)
+    }
+
+    @Test
+    func warmDiskCacheWorksAcrossPipelineInstances() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = folder.appendingPathComponent("cache", isDirectory: true)
+        let url = folder.appendingPathComponent("portrait.jpg")
+        try writeJPEG(at: url, orientation: .right)
+        let imageRequest = request(url)
+        let first = try await MediaPipeline(cacheDirectory: cache).image(
+            for: imageRequest, priority: .visible
+        )
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        var files: [URL] = []
+        while files.isEmpty && ContinuousClock.now < deadline {
+            files = ((try? FileManager.default.contentsOfDirectory(
+                at: cache, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+            )) ?? []).filter { file in
+                guard file.lastPathComponent.hasPrefix("frame-preview-v1-"),
+                      file.pathExtension == "png",
+                      let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return false }
+                return CGImageSourceGetStatus(source) == .statusComplete
+            }
+            if files.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        try #require(files.count == 1)
+        try FileManager.default.removeItem(at: url)
+
+        let cached = try await MediaPipeline(cacheDirectory: cache).image(
+            for: imageRequest, priority: .visible
+        )
+        #expect(cached.source == first.source)
+        #expect(cached.pixelWidth == first.pixelWidth)
+        #expect(cached.pixelHeight == first.pixelHeight)
+    }
+
+    @Test
+    func draftThumbnailMatchesTheRequestedFileRevision() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("frame.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let pipeline = MediaPipeline()
+        _ = try await pipeline.image(for: request(url, revision: "first"), priority: .visible)
+        let larger = try await pipeline.image(
+            for: request(url, revision: "first", maximumPixelSize: 80), priority: .visible
+        )
+        let firstFit = ReviewImageRequest(url: url, revision: "first", isRAW: false, representation: .fit, maximumPixelSize: 400)
+        let replacementFit = ReviewImageRequest(url: url, revision: "changed", isRAW: false, representation: .fit, maximumPixelSize: 400)
+        let matching = try #require(pipeline.peekCachedThumbnail(for: firstFit))
+        let stale = pipeline.peekCachedThumbnail(for: replacementFit)
+        #expect(matching.image === larger.image)
+        #expect(stale == nil)
+    }
+
+    @Test
+    func gridReusesTheSmallestSufficientPrimaryHEIFWithoutCreatingAnExactCacheEntry() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("portrait.HEIC")
+        try writeRaster(at: url, type: .heic, width: 960, height: 480, orientation: .right)
+        let pipeline = MediaPipeline()
+        func rendition(_ size: Int, _ representation: ReviewImageRepresentation = .thumbnail,
+                       revision: String = "first", isRAW: Bool = false) -> ReviewImageRequest {
+            ReviewImageRequest(url: url, revision: revision, isRAW: isRAW, representation: representation,
+                               maximumPixelSize: size)
+        }
+
+        let grid = rendition(384)
+        _ = try await pipeline.image(for: rendition(512, .detail), priority: .preview)
+        #expect(pipeline.peekCachedGridThumbnail(for: grid) == nil)
+
+        let fit = try await pipeline.image(for: rendition(768, .fit), priority: .preview)
+        #expect(fit.pixelHeight == 768)
+        #expect(fit.pixelWidth == 384)
+        #expect(pipeline.peekCachedGridThumbnail(for: grid)?.image === fit.image)
+        #expect(pipeline.peekCachedGridThumbnail(for: rendition(383)) == nil)
+        #expect(pipeline.peekCachedGridThumbnail(for: rendition(769)) == nil)
+        #expect(pipeline.peekCachedGridThumbnail(for: rendition(384, .fit)) == nil)
+        #expect(pipeline.peekCachedGridThumbnail(for: rendition(384, revision: "new")) == nil)
+        #expect(pipeline.peekCachedGridThumbnail(for: rendition(384, isRAW: true)) == nil)
+
+        let larger = try await pipeline.image(for: rendition(512), priority: .visible)
+        let smaller = try await pipeline.image(for: rendition(320), priority: .visible)
+        #expect(smaller.pixelHeight == 320)
+        #expect(pipeline.peekCachedGridThumbnail(for: grid)?.image === larger.image)
+        #expect(pipeline.peekCachedImage(for: grid) == nil)
+        let exact = try await pipeline.image(for: grid, priority: .visible)
+        #expect(exact.pixelHeight == 384)
+        #expect(pipeline.peekCachedGridThumbnail(for: grid)?.image === exact.image)
+
+        await pipeline.discardDecodedImages()
+        _ = try await pipeline.image(for: rendition(800, .fit), priority: .preview)
+        #expect(pipeline.peekCachedGridThumbnail(for: rendition(448)) == nil)
+        let jpeg = folder.appendingPathComponent("paired.jpg")
+        try writeJPEG(at: jpeg, orientation: .up)
+        _ = try await pipeline.image(for: request(jpeg, maximumPixelSize: 80), priority: .visible)
+        #expect(pipeline.peekCachedGridThumbnail(for: request(jpeg, maximumPixelSize: 60)) == nil)
+    }
+
+    @Test
+    func synchronousPreviewLookupSharesTheBoundedDecodedCache() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("frame.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let pipeline = MediaPipeline(memoryLimit: 74_000)
+        let thumbnail = request(url)
+        let fit = ReviewImageRequest(
+            url: url, revision: thumbnail.revision, isRAW: false,
+            representation: .fit, maximumPixelSize: 96
+        )
+        #expect(pipeline.peekCachedImage(for: fit) == nil)
+        _ = try await pipeline.image(for: thumbnail, priority: .visible)
+        #expect(pipeline.peekCachedThumbnail(for: fit) != nil)
+
+        let decoded = try await pipeline.image(for: fit, priority: .preview)
+        let cached = try #require(pipeline.peekCachedImage(for: fit))
+        let changed = ReviewImageRequest(
+            url: url, revision: "changed", isRAW: false, representation: .fit, maximumPixelSize: 96
+        )
+        #expect(cached.image === decoded.image)
+        #expect(pipeline.peekCachedImage(for: changed) == nil)
+        #expect(pipeline.peekCachedImage(for: thumbnail) == nil)
+        #expect(pipeline.peekCachedThumbnail(for: fit) == nil)
+        await pipeline.discardDecodedImages()
+        #expect(pipeline.peekCachedImage(for: fit) == nil)
+    }
+
+    @Test
+    func rawThumbnailDoesNotFallBackToFullRasterDecode() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("no-embedded-preview.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let embeddedOnly = ReviewImageRequest(
+            url: url, revision: "fixture", isRAW: true,
+            representation: .thumbnail, maximumPixelSize: 60
+        )
+
+        await #expect(throws: ReviewMediaError.embeddedPreviewUnavailable) {
+            try await MediaPipeline().image(for: embeddedOnly, priority: .visible)
+        }
+    }
+
+    @Test
+    func reservationRejectsExcessiveSize() async throws {
+        let url = URL(fileURLWithPath: "/unused.jpg")
+        let pipeline = MediaPipeline(memoryLimit: 64 * 1024)
+        await #expect(throws: ReviewMediaError.imageExceedsBudget) {
+            try await pipeline.image(
+                for: request(url, maximumPixelSize: 2_048), priority: .preview
+            )
+        }
+    }
+
+    @Test
+    func cancelledSubscriberDoesNotRequestAnImage() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("photo.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let pipeline = MediaPipeline()
+        let imageRequest = request(url)
+        let task = Task {
+            try? await Task.sleep(for: .seconds(5))
+            return try await pipeline.image(for: imageRequest, priority: .prefetch)
+        }
+        task.cancel()
+
+        await #expect(throws: CancellationError.self) { try await task.value }
+
+        let image = try await pipeline.image(for: imageRequest, priority: .preview)
+        #expect(image.pixelWidth == 60)
+    }
+
+    private func request(
+        _ url: URL, revision: String = "fixture", maximumPixelSize: Int = 60
+    ) -> ReviewImageRequest {
+        ReviewImageRequest(
+            url: url, revision: revision, isRAW: false,
+            representation: .thumbnail, maximumPixelSize: maximumPixelSize
+        )
+    }
+
+    private func temporaryFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameReviewMedia-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        return folder
+    }
+
+    private func writeJPEG(at url: URL, orientation: CGImagePropertyOrientation) throws {
+        try writeRaster(at: url, type: .jpeg, width: 96, height: 48, orientation: orientation)
+    }
+
+    private func writeRaster(at url: URL, type: UTType, width: Int, height: Int,
+                             orientation: CGImagePropertyOrientation) throws {
+        let context = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(red: 0.4, green: 0.5, blue: 0.6, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        let encoder = try #require(CGImageDestinationCreateWithURL(
+            url as CFURL, type.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(
+            encoder, image, [kCGImagePropertyOrientation: orientation.rawValue] as CFDictionary
+        )
+        try #require(CGImageDestinationFinalize(encoder))
+    }
+}

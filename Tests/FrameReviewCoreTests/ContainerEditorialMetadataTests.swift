@@ -1,0 +1,159 @@
+import Foundation
+import ImageIO
+import Testing
+@testable import FrameReviewCore
+
+struct ContainerEditorialMetadataTests {
+    @Test func metadataOnlyCR3RecoversAuthoredEditorialFields() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("MetadataOnly.CR3")
+        try canonRAW(xmp: Self.editorial).write(to: image)
+        assertNoImageIOMetadata(image)
+
+        let metadata = try await XMPStore().readEmbedded(image)
+        #expect(metadata.caption == "Camera caption")
+        #expect(metadata.headline == "Camera headline")
+        #expect(metadata.creator == "XMP creator")
+        #expect(metadata.keywords == ["Cambridge", "MA"])
+        #expect(metadata.label == "")
+        #expect(metadata.rating == 4)
+        #expect(metadata.iptc[.dateCreated] == .text("2010-08-19T12:04:02-06:00"))
+        #expect(metadata.iptc[.personsShown] == .list(["First subject"]))
+        #expect(metadata.iptc[.locationsShown] == .records([
+            IPTCRecord(fields: [.locationCity: .text("Cambridge"), .locationCountryCode: .text("US")])
+        ]))
+    }
+
+    @Test func canonArtistAndCopyrightUseCMT1WhenPrimaryXMPLeavesThemAbsent() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("CameraTags.CR3")
+        let fields = cameraDirectory(artist: "Canon artist", copyright: "Canon copyright")
+        try canonRAW(cameraFields: fields).write(to: image)
+        assertNoImageIOMetadata(image)
+
+        let store = XMPStore()
+        let cameraOnly = try await store.readEmbedded(image)
+        #expect(cameraOnly.creator == "Canon artist")
+        #expect(cameraOnly.copyright == "Canon copyright")
+
+        try canonRAW(xmp: Self.editorial, cameraFields: fields).write(to: image)
+        let withXMP = try await store.readEmbedded(image)
+        #expect(withXMP.creator == "XMP creator")
+        #expect(withXMP.copyright == "Canon copyright")
+
+        let emptyAttribution = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:creator><rdf:Seq/></dc:creator>
+                <dc:rights><rdf:Alt><rdf:li xml:lang="x-default"/></rdf:Alt></dc:rights>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+        try canonRAW(xmp: emptyAttribution, cameraFields: fields).write(to: image)
+        let clearedAttribution = try await store.readEmbedded(image)
+        #expect(clearedAttribution.creator == nil)
+        #expect(clearedAttribution.copyright == "")
+    }
+
+    @Test func freshCR3TransfersInheritPhysicalXMPWhileEarlierReadersReplayTheirOutput() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Camera.CR3")
+        let sidecar = root.appendingPathComponent("Camera.xmp")
+        let output = root.appendingPathComponent("Transfer.xmp")
+        try canonRAW(xmp: Self.editorial).write(to: image)
+        assertNoImageIOMetadata(image)
+
+        let store = XMPStore()
+        let variable = XMPPatch(headline: .set("Location: {city}"), templateVariableStyle: .photoMechanic)
+        let previous = try XMPStore.renderCopySidecar(variable, sourceSidecar: sidecar, sourceImage: image,
+                                                      metadataReaderVersion: .physicalEditorialDates)
+        let previousBytes = try #require(previous)
+        try previousBytes.write(to: output)
+        let earlier = try await store.read(output)
+        #expect(earlier.metadata.headline == "Location: ")
+
+        let append = XMPPatch(caption: .set(" / desk"), captionPlacement: .append,
+                              headline: .set("Location: {city}"), keywords: .append(["Desk"]),
+                              iptcAppends: [.personsShown: .list(["Second subject"])],
+                              templateVariableStyle: .photoMechanic)
+        let fresh = try XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: image)
+        let freshBytes = try #require(fresh)
+        try freshBytes.write(to: output)
+        let current = try await store.read(output)
+        #expect(current.metadata.caption == "Camera caption / desk")
+        #expect(current.metadata.headline == "Location: Cambridge")
+        #expect(current.metadata.keywords == ["Cambridge", "MA", "Desk"])
+        #expect(current.metadata.iptc[.personsShown] == .list(["First subject", "Second subject"]))
+        #expect(try XMPStore.renderCopySidecar(variable, sourceSidecar: sidecar, sourceImage: image,
+                                              metadataReaderVersion: .physicalEditorialDates) == previousBytes)
+    }
+
+    private func assertNoImageIOMetadata(_ image: URL) {
+        let source = CGImageSourceCreateWithURL(image as CFURL, nil)
+        let index = source.map(CGImageSourceGetPrimaryImageIndex) ?? 0
+        #expect(source.flatMap { CGImageSourceCopyMetadataAtIndex($0, index, nil) } == nil)
+        #expect(source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, index, nil) } == nil)
+    }
+
+    private func temporaryFolder() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        return root
+    }
+
+    private func canonRAW(xmp: Data? = nil, cameraFields: Data? = nil) -> Data {
+        var image = box("ftyp", Data("crx \0\0\0\u{01}crx isom".utf8))
+        if let cameraFields {
+            let canonID = Data([0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0,
+                                0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48])
+            image += box("moov", box("uuid", canonID + box("CMT1", cameraFields)))
+        }
+        if let xmp {
+            let adobeID = Data([0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8,
+                                 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac])
+            image += box("uuid", adobeID + xmp)
+        }
+        return image
+    }
+
+    private func box(_ type: String, _ payload: Data) -> Data {
+        Data(TIFFByteOrder.big.bytes(UInt32(payload.count + 8)) + Array(type.utf8)) + payload
+    }
+
+    private func cameraDirectory(artist: String, copyright: String) -> Data {
+        let order = TIFFByteOrder.little
+        var header = Data([0x49, 0x49])
+        header.append(contentsOf: order.bytes(UInt16(42)) + order.bytes(UInt32(8)) + order.bytes(UInt16(2)))
+        var values = Data()
+        let offset = 8 + 2 + 2 * 12 + 4
+        for (tag, value) in [(UInt16(315), artist), (UInt16(33432), copyright)] {
+            let text = Data(value.utf8) + Data([0])
+            header.append(contentsOf: order.bytes(tag) + order.bytes(UInt16(2)) + order.bytes(UInt32(text.count))
+                + order.bytes(UInt32(offset + values.count)))
+            values.append(text)
+            if !values.count.isMultiple(of: 2) { values.append(0) }
+        }
+        return header + Data(order.bytes(UInt32(0))) + values
+    }
+
+    private static let editorial = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+            xmlns:ext="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" photoshop:Headline="Camera headline"
+            photoshop:City="Cambridge" photoshop:DateCreated="2010-08-19T12:04:02-06:00"
+            xmp:Label="" xmp:Rating="4">
+            <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Camera caption</rdf:li></rdf:Alt></dc:description>
+            <dc:creator><rdf:Seq><rdf:li>XMP creator</rdf:li></rdf:Seq></dc:creator>
+            <dc:subject><rdf:Bag><rdf:li>Cambridge</rdf:li><rdf:li>MA</rdf:li></rdf:Bag></dc:subject>
+            <ext:PersonInImage><rdf:Bag><rdf:li>First subject</rdf:li></rdf:Bag></ext:PersonInImage>
+            <ext:LocationShown><rdf:Bag><rdf:li rdf:parseType="Resource">
+              <ext:City>Cambridge</ext:City><ext:CountryCode>US</ext:CountryCode>
+            </rdf:li></rdf:Bag></ext:LocationShown>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+}

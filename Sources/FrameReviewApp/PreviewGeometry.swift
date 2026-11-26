@@ -1,0 +1,114 @@
+import CoreGraphics
+
+enum PreviewMagnification: Equatable {
+    case fit
+    case towardPixels(CGFloat)
+    case pixels
+
+    init(progress: Double) {
+        if progress >= 1 { self = .pixels }
+        else if progress > 0 { self = .towardPixels(CGFloat(progress)) }
+        else { self = .fit }
+    }
+
+    var progress: Double {
+        switch self {
+        case .fit: 0
+        case .towardPixels(let progress): Double(progress)
+        case .pixels: 1
+        }
+    }
+
+    var inspectsPixels: Bool { self != .fit }
+}
+
+struct PreviewDrag {
+    private var pointer: CGPoint
+    private var documentOrigin: CGPoint
+
+    init(pointer: CGPoint, origin: CGPoint) {
+        self.pointer = pointer
+        documentOrigin = origin
+    }
+
+    mutating func origin(at pointer: CGPoint) -> CGPoint {
+        // Window coordinates rise upward, while the document is flipped.
+        documentOrigin.x += self.pointer.x - pointer.x
+        documentOrigin.y += pointer.y - self.pointer.y
+        self.pointer = pointer
+        return documentOrigin
+    }
+
+    mutating func rebase(to origin: CGPoint) {
+        documentOrigin = origin
+    }
+}
+
+/// Image and document coordinates both start in the upper-left corner.
+struct PreviewGeometry: Equatable {
+    let viewport: CGSize
+    let documentSize: CGSize
+    let imageRect: CGRect
+    private let pixelScale: CGFloat?
+
+    init(viewport: CGSize, pixels: CGSize, backingScale: CGFloat, magnification: PreviewMagnification) {
+        self.viewport = viewport
+
+        let backing = backingScale > 0 ? backingScale : 1
+        let fit = pixels.width > 0 && pixels.height > 0
+            ? min(viewport.width / pixels.width, viewport.height / pixels.height) : 0
+        let actual = 1 / backing
+        pixelScale = magnification == .pixels ? backing : nil
+        let scale = switch magnification {
+        case .fit: fit
+        case .towardPixels(let progress): fit + (actual - fit) * min(max(progress, 0), 1)
+        case .pixels: actual
+        }
+
+        let imageSize = CGSize(width: pixels.width * scale, height: pixels.height * scale)
+        documentSize = CGSize(
+            width: max(viewport.width, imageSize.width),
+            height: max(viewport.height, imageSize.height)
+        )
+        var imageOrigin = CGPoint(
+            x: (documentSize.width - imageSize.width) / 2,
+            y: (documentSize.height - imageSize.height) / 2
+        )
+        if let pixelScale {
+            // A half-pixel translation would resample an otherwise pixel-sized image.
+            imageOrigin.x = (imageOrigin.x * pixelScale).rounded(.down) / pixelScale
+            imageOrigin.y = (imageOrigin.y * pixelScale).rounded(.down) / pixelScale
+        }
+        imageRect = CGRect(origin: imageOrigin, size: imageSize)
+    }
+
+    func imagePoint(at documentPoint: CGPoint) -> CGPoint {
+        guard imageRect.width > 0, imageRect.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+        return CGPoint(
+            x: min(max((documentPoint.x - imageRect.minX) / imageRect.width, 0), 1),
+            y: min(max((documentPoint.y - imageRect.minY) / imageRect.height, 0), 1)
+        )
+    }
+
+    func scrollOrigin(for imagePoint: CGPoint, at viewportPoint: CGPoint) -> CGPoint {
+        constrainedOrigin(CGPoint(
+            x: imageRect.minX + imagePoint.x * imageRect.width - viewportPoint.x,
+            y: imageRect.minY + imagePoint.y * imageRect.height - viewportPoint.y
+        ))
+    }
+
+    func constrainedOrigin(_ origin: CGPoint) -> CGPoint {
+        func constrain(_ value: CGFloat, maximum: CGFloat) -> CGFloat {
+            let bounded = min(max(value, 0), maximum)
+            guard let pixelScale else { return bounded }
+            let pixel = (bounded * pixelScale).rounded()
+            let lastPixel = (maximum * pixelScale).rounded(.down)
+            return min(pixel, lastPixel) / pixelScale
+        }
+
+        return CGPoint(
+            x: constrain(origin.x, maximum: documentSize.width - viewport.width),
+            y: constrain(origin.y, maximum: documentSize.height - viewport.height)
+        )
+    }
+}

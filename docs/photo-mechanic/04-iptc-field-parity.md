@@ -1,0 +1,189 @@
+# IPTC and XMP field parity
+
+Photo Mechanic 2026.6 build 9175 exposes 73 data rows in **Customize Metadata (IPTC) Info** and 76 in **Customize Metadata (IPTC) Template**. Each dialog also lists 20 headings. Template presents **Date** in place of **Time and Date** and adds **Color Class**, **Rating**, and **Tag**. The field label can be renamed through Accessibility preferences. In the observed setup, **Job ID/Trans Ref** appeared as **Media Event ID**. The canonical field name and file property stay the same when the display label changes. The standard and Plus editions share the edit surfaces. Plus adds catalog browsing and filtering, which exposes a subset of these fields. [Native interface map](02-macos-interface-map.md) · [Camera Bits field map](https://docs.camerabits.com/support/solutions/articles/48001174616-metadata-iptc-template-map) · [Accessibility preferences](https://docs.camerabits.com/support/solutions/articles/48001146204) · [Plus Browse fields](https://docs.camerabits.com/support/solutions/articles/48001161050-controlling-the-metadata-fields-in-the-browse-panel)
+
+The starting-build column records the first field audit. The current source adds grouped fields to Frame Details, Batch Template, and the Ingest job template. The same XMP patch goes through Copy Photos, manual and automatic Ingest, and embedding in eligible JPEG, DNG, Sony ARW, and Canon CR3 files. Tests round-trip the complete field registry, including nested properties. They also cover older drafts and presets, explicit clears, and editing a label during a filtered keyboard review. Native Photo Mechanic verified the caption, accessibility descriptions, edited editorial date, review marks, and PLUS licensor on embedded-only JPEG copies. Individual cross-app verification of every field is still pending. [Verification](../verification.md) · [Field tests](../../Tests/FrameReviewCoreTests/IPTCFieldsTests.swift)
+
+Each row uses a standard wire property where documented. The two vendor namespaces are marked separately. **Text** is a single literal. **Bag** is an unordered RDF array, **Seq** an ordered RDF array, and **Lang Alt** a language-indexed RDF alternative. The editor updates `x-default` and preserves other language alternatives. IIM references give dataset numbers for compatible legacy records. [IPTC standard and field types](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [IPTC machine-readable reference](https://iptc.org/std/photometadata/specification/iptc-pmd-techreference_2025.1.json) · [Adobe Photoshop XMP namespace](https://developer.adobe.com/xmp/docs/xmp-namespaces/photoshop/)
+
+## Content and event
+
+| Photo Mechanic field | XMP property and type | Legacy IPTC IIM | Frame Review starting build |
+| --- | --- | --- | --- |
+| Description/Caption | `dc:description`, Lang Alt | `2:120` | Editable |
+| Description Writers | `photoshop:CaptionWriter`, text. Multiple names share one XMP literal. | `2:122` | Pending |
+| Headline | `photoshop:Headline`, text | `2:105` | Editable |
+| Keywords | `dc:subject`, Bag of text | Repeated `2:25` | Flat keywords editable |
+| Alt Text | `Iptc4xmpCore:AltTextAccessibility`, Lang Alt | | Pending |
+| Extended Description | `Iptc4xmpCore:ExtDescrAccessibility`, Lang Alt | | Pending |
+| Persons shown | `Iptc4xmpExt:PersonInImage`, Bag of text | | Pending |
+| Featured Org. Name | `Iptc4xmpExt:OrganisationInImageName`, Bag of text | | Pending |
+| Featured Org. Code | `Iptc4xmpExt:OrganisationInImageCode`, Bag of text | | Pending |
+| IPTC Scene | `Iptc4xmpCore:Scene`, Bag of six-digit codes | | Pending |
+| IPTC Subject Code | `Iptc4xmpCore:SubjectCode`, Bag of eight-digit codes | `2:12` has its own structured representation | Pending |
+| Intellectual Genre | `Iptc4xmpCore:IntellectualGenre`, text | `2:04` has its own structured representation | Pending |
+| Title/Object Name | `dc:title`, Lang Alt | `2:05` | Pending |
+| Event | `Iptc4xmpExt:Event`, Lang Alt in the current IPTC standard | | Pending |
+| Time and Date (Info), Date (Template) | `photoshop:DateCreated`, date or date/time with precision and timezone preserved | `2:55` date, `2:60` time | Pending |
+| City | `photoshop:City`, text | `2:90` | Pending |
+| Location | `Iptc4xmpCore:Location`, text | `2:92` | Pending |
+| State/Province | `photoshop:State`, text | `2:95` | Pending |
+| Country | `photoshop:Country`, text | `2:101` | Pending |
+| ISO Country Code | `Iptc4xmpCore:CountryCode`, text code | `2:100` | Pending |
+| Location Created | `Iptc4xmpExt:LocationCreated`, Bag of location structures. IPTC recommends a single editor row. | | Pending |
+| Location Shown | `Iptc4xmpExt:LocationShown`, Bag of location structures | | Pending |
+
+Keep legacy City, Location, State/Province, Country, and ISO Country Code independent from the two structured locations. A location structure contains `Iptc4xmpExt:Sublocation`, `City`, `ProvinceState`, `CountryName`, `CountryCode`, and `WorldRegion` as text and `LocationId` as a Bag of URI identifiers. The standard also defines `LocationName` as Lang Alt and EXIF-namespace latitude, longitude, altitude, and altitude reference within the same structure. The installed app’s nested editor determines which of those children it exposes. Preserve any existing additional children. IPTC Date Created describes the image’s editorial date and can differ from EXIF capture time. [IPTC location structures and Date Created](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [Camera Bits build 9175 date fix](https://forums.camerabits.com/index.php?topic=17231.0)
+
+## Rights, creator and contact
+
+| Photo Mechanic field | XMP property and type | Legacy IPTC IIM | Frame Review starting build |
+| --- | --- | --- | --- |
+| Creator/Photographer | `dc:creator`, Seq of names | Repeated `2:80` | First creator editable |
+| Creator's Identity | `photomechanic:CreatorIdentity`, Seq of text | | Pending |
+| Creator's Job Title | `photoshop:AuthorsPosition`, text | `2:85` | Pending |
+| Credit | `photoshop:Credit`, text | `2:110` | Editable |
+| Source | `photoshop:Source`, text | `2:115` | Pending |
+| Copyright | `dc:rights`, Lang Alt | `2:116` | Editable |
+| Copyright URL | `xmpRights:WebStatement`, URL | | Pending |
+| Rights Usage Terms | `xmpRights:UsageTerms`, Lang Alt | | Pending |
+| Contact Address | `Iptc4xmpCore:CreatorContactInfo/CiAdrExtadr`, text | | Pending |
+| Contact City | `Iptc4xmpCore:CreatorContactInfo/CiAdrCity`, text | | Pending |
+| Contact State | `Iptc4xmpCore:CreatorContactInfo/CiAdrRegion`, text | | Pending |
+| Contact Zip | `Iptc4xmpCore:CreatorContactInfo/CiAdrPcode`, text | | Pending |
+| Contact Country | `Iptc4xmpCore:CreatorContactInfo/CiAdrCtry`, text | | Pending |
+| Contact Emails | `Iptc4xmpCore:CreatorContactInfo/CiEmailWork`, text | | Pending |
+| Contact Phones | `Iptc4xmpCore:CreatorContactInfo/CiTelWork`, text | | Pending |
+| Contact Web URLs | `Iptc4xmpCore:CreatorContactInfo/CiUrlWork`, text | | Pending |
+
+The contact properties share one XMP resource. Multiple emails, telephone numbers, or web addresses use a single literal per field in XMP. Legacy `2:118` is a general Contact dataset with no field-by-field equivalent for this resource. Keep **Creator's Identity**, the ordered **Creator/Photographer** names, and the PLUS **Image Creators** records separate. [IPTC Creator and Contact Info](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [ExifTool Photo Mechanic format definitions](https://exiftool.org/TagNames/PhotoMechanic.html)
+
+## Status and review
+
+| Photo Mechanic field | XMP property and type | Legacy IPTC IIM | Frame Review starting build |
+| --- | --- | --- | --- |
+| Job ID/Trans Ref | `photoshop:TransmissionReference`, text | `2:103` | Pending |
+| Special Instructions | `photoshop:Instructions`, text | `2:40` | Pending |
+| Edit Status | `photomechanic:EditStatus`, text | `2:07` | Pending |
+| Category | `photoshop:Category`, text | `2:15` | Pending |
+| Supp Cat 1 | First displayed value in `photoshop:SupplementalCategories`, Bag of text | Repeated `2:20` | Pending |
+| Supp Cat 2 | Second displayed value in the same Bag | Repeated `2:20` | Pending |
+| Supp Cat 3 | Third displayed value in the same Bag | Repeated `2:20` | Pending |
+| Urgency | `photoshop:Urgency`, integer | `2:10` | Pending |
+| Label | `xmp:Label`, text | | Review |
+| Color Class (Template) | `photomechanic:ColorClass`, integer `0…8`. Photo Mechanic can synchronize it with XMP Label or IPTC Urgency according to preferences. | `2:10` only under Urgency synchronization | Eight classes and clear available through portable Label. Native class value pending. |
+| Rating (Template) | `xmp:Rating`, numeric. Photo Mechanic’s regular review controls use zero through five stars. | | Review |
+| Tag (Template) | `photomechanic:Tagged`, boolean | | Local Pick available. Portable Photo Mechanic Tag pending. |
+
+Category, Supplemental Categories, and Urgency remain part of Photo Mechanic’s legacy editorial workflows. Preserve these properties through edits to the portable Label. Where three supplemental category controls represent views into one Bag, preserve any later members from other editors. `photomechanic` identifies `http://ns.camerabits.com/photomechanic/1.0/`. Other Camera Bits values such as `Prefs`, `PMVersion`, and historical `CountryCode` and `TimeCreated` can occur in written files. A native write fixture is needed to identify which compatibility aliases this build updates. [Adobe Photoshop XMP namespace](https://developer.adobe.com/xmp/docs/xmp-namespaces/photoshop/) · [Camera Bits ratings and color classes](https://docs.camerabits.com/support/solutions/articles/48000223643-star-ratings-color-classes-between-software) · [ExifTool Photo Mechanic wire registry](https://exiftool.org/TagNames/PhotoMechanic.html)
+
+## Getty Images
+
+The installed Info field registry includes the Getty Images fields alongside the standard fields. Their namespace is `http://xmp.gettyimages.com/gift/1.0/`, generally serialized with `GettyImagesGIFT`. A local display label called Media Event ID on the Job ID/Trans Ref row gives no evidence that the app writes a second Getty property. [Camera Bits Getty variables](https://docs.camerabits.com/support/solutions/articles/48000358438-list-of-photo-mechanic-variables) · [ExifTool Getty XMP code](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/XMP2.pl)
+
+| Photo Mechanic field | Getty property and type | Frame Review starting build |
+| --- | --- | --- |
+| Personality | `Personality`, Bag of text | Pending |
+| Routing Destinations | `RoutingDestinations`, Bag of text | Pending |
+| Routing Exclusions | `RoutingExclusions`, Bag of text | Pending |
+| Image Rank | `ImageRank`, text | Pending |
+| Composition | `Composition`, text | Pending |
+| Call for Image | `CallForImage`, text | Pending |
+| Exclusive Coverage | `ExclusiveCoverage`, text | Pending |
+
+## Releases, licensing and media
+
+| Photo Mechanic field | XMP property and type | Frame Review starting build |
+| --- | --- | --- |
+| Model Ages | `Iptc4xmpExt:ModelAge`, Bag of integers | Pending |
+| Additional Model Info | `Iptc4xmpExt:AddlModelInfo`, text | Pending |
+| Model Age Disclosure | `plus:MinorModelAgeDisclosure`, controlled URI | Pending |
+| Model Release Status | `plus:ModelReleaseStatus`, controlled URI | Pending |
+| Model Release IDs | `plus:ModelReleaseID`, Bag of text | Pending |
+| Property Release Status | `plus:PropertyReleaseStatus`, controlled URI | Pending |
+| Property Release IDs | `plus:PropertyReleaseID`, Bag of text | Pending |
+| Artwork or Object | `Iptc4xmpExt:ArtworkOrObject`, Bag of artwork structures | Pending |
+| Image Creators | `plus:ImageCreator`, Seq of creator structures | Pending |
+| Copyright Owners | `plus:CopyrightOwner`, Seq of owner structures | Pending |
+| Image Supplier Name | `plus:ImageSupplier`, Seq of supplier structures containing `plus:ImageSupplierName` | Pending |
+| Image Supplier ID | Same supplier structure containing `plus:ImageSupplierID` | Pending |
+| Supplier's Image ID | `plus:ImageSupplierImageID`, text | Pending |
+| Image Registry Entries | `Iptc4xmpExt:RegistryId`, Bag of paired registry structures | Pending |
+| Licensors | `plus:Licensor`, ordered structures | Editable in Frame Details and native templates. Literal Replace, Append, and Clear exchange with Photo Mechanic as field `0x801b`. |
+| Max. Image Dimensions | `Iptc4xmpExt:MaxAvailWidth` and `MaxAvailHeight`, integers | Pending |
+| Digital Source Type | `Iptc4xmpExt:DigitalSourceType`, IPTC controlled URI | Pending |
+| Data Mining | `plus:DataMining`, PLUS controlled URI | Pending |
+| Other Constraints | `plus:OtherConstraints`, Lang Alt | Pending |
+
+The PLUS entities have separate names and identifiers. Image Creators use `ImageCreatorName` and `ImageCreatorID`. Copyright Owners use `CopyrightOwnerName` and `CopyrightOwnerID`. The IPTC schema caps each at three rows and the supplier at one. Registry rows pair the nonempty `Iptc4xmpExt:RegOrgId` and `RegItemId`. The standard allows an additional `RegEntryRole`. [IPTC field and registry definitions](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [PLUS XMP field definitions](https://ns.useplus.org/LDF/ldf-XMPSpecification)
+
+The PLUS specification serializes `plus:Licensor` as a Seq while the IPTC summary describes a Bag. Confirm what Photo Mechanic emits and accept both forms when reading existing media. The PLUS child fields are `LicensorID`, `LicensorName`, `LicensorStreetAddress`, `LicensorExtendedAddress`, `LicensorCity`, `LicensorRegion`, `LicensorPostalCode`, `LicensorCountry`, `LicensorTelephoneType1`, `LicensorTelephone1`, `LicensorTelephoneType2`, `LicensorTelephone2`, `LicensorEmail`, and `LicensorURL`. Store phone types as controlled URIs and phone numbers as text. IPTC specifies up to three licensors. [PLUS Licensor structure](https://ns.useplus.org/LDF/ldf-XMPSpecification) · [IPTC Licensor property](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html#licensor)
+
+### Artwork or Object child properties
+
+The table contains the IPTC wire schema for each artwork row. The production editor still needs a fixture confirming the installed Photo Mechanic child controls and date behavior. The separate Photo Mechanic Plus catalog docs corroborate the presence of the artwork descriptions, current copyright and licensing identities, inventory URL, and date/creator fields in that edition’s metadata index. [IPTC Artwork or Object structure](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [Camera Bits catalog field reference](https://docs.camerabits.com/support/solutions/articles/48001252543--legacy-searchable-fields)
+
+| Meaning | `Iptc4xmpExt` child | Type |
+| --- | --- | --- |
+| Title | `AOTitle` | Lang Alt |
+| Date Created | `AODateCreated` | Date with permitted reduced precision |
+| Circa Date Created | `AOCircaDateCreated` | Text |
+| Creator | `AOCreator` | Seq of names |
+| Creator ID | `AOCreatorId` | Seq of URIs |
+| Content Description | `AOContentDescription` | Lang Alt |
+| Contribution Description | `AOContributionDescription` | Lang Alt |
+| Physical Description | `AOPhysicalDescription` | Lang Alt |
+| Copyright Notice | `AOCopyrightNotice` | Text |
+| Current Copyright Owner Name | `AOCurrentCopyrightOwnerName` | Text |
+| Current Copyright Owner ID | `AOCurrentCopyrightOwnerId` | URI |
+| Current Licensor Name | `AOCurrentLicensorName` | Text |
+| Current Licensor ID | `AOCurrentLicensorId` | URI |
+| Source | `AOSource` | Text |
+| Source Inventory Number | `AOSourceInvNo` | Text |
+| Source Inventory URL | `AOSourceInvURL` | URL |
+| Style Period | `AOStylePeriod` | Bag of text |
+
+## Metadata storage and template workflows
+
+| Workflow | Photo Mechanic defaults and options | Frame Review write policy and next coverage |
+| --- | --- | --- |
+| JPEG, TIFF and PSD | Embeds XMP and legacy IPTC IIM by default. The preference controls whether to add IIM. Photo Mechanic also updates existing writable IIM when configured to add XMP alone. A synthetic JPEG edit wrote the caption to both embedded records and preserved the compressed scan. [IPTC/XMP preferences](https://docs.camerabits.com/support/solutions/articles/48001146198-iptc-xmp-preferences) · [Native JPEG byte comparison](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/README.md#two-way-native-check) | Frame Details and Batch Template save to a per-capture XMP sidecar. Explicit JPEG embed adds or updates standard APP1 XMP and reconciles supported fields in existing Photoshop IIM resources. The writer verifies the compressed scans and all bytes outside edited segments. TIFF and PSD embedding need their own verified container writers. [JPEG writer](../../Sources/FrameReviewCore/JPEGXMP.swift) |
+| DNG and proprietary RAW | The format table lists DNG for embedded metadata and most other RAW for sidecars by default. Eligible TIFF-based RAW, including ARW, CR2 and NEF, can also embed XMP alone or XMP with IIM after enabling RAW modification. Sidecar creation can be retained with embedding or turned off. Camera Bits lists CR3 and RAF as sidecar-only. [IPTC/XMP preferences](https://docs.camerabits.com/support/solutions/articles/48001146198-iptc-xmp-preferences) · [Format table](https://docs.camerabits.com/support/solutions/articles/48001252642-supported-file-formats) | Ordinary saves use XMP sidecars. Explicit embedding is available for eligible classic DNG, verified Sony ARW layouts, and verified Canon EOS R and EOS R6 Mark III CR3 layouts. Each additional layout needs independent checks of pixels, thumbnails, MakerNotes, container integrity, and reader compatibility. [Sony verification](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/sony-expanded-arw/production-verification.json) · [Canon verification](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/canon-cr3-licensors/production-embed.json) |
+| RAW+JPEG pairs and conflicts | Pair viewing can choose the member supplying metadata. **Update IPTC/XMP** uses the configured read and write policies and can reconcile RAW from JPEG or JPEG from RAW. [IPTC/XMP preferences](https://docs.camerabits.com/support/solutions/articles/48001146198-iptc-xmp-preferences) · [Tools menu](https://docs.camerabits.com/support/solutions/articles/48001281093-tools-menu) | Frame Review groups companions into a capture and overlays explicit sidecar fields on the primary image’s metadata. Its Review commands embed saved edits into eligible members when explicitly requested. Test disagreement among the pair, embedded records and sidecar before adding bulk bidirectional synchronization. [Capture grouping](../../Sources/FrameReviewCore/PhotoLibrary.swift) · [Field overlay](../../Sources/FrameReviewApp/WorkspaceMetadata.swift) |
+| Save, load and apply a template | Template snapshots live in the app. Saving or loading a standalone `.XMP` shares template values with apply and merge choices. An unchecked field can carry a saved value without applying it. Template actions are available for selection, Ingest, copying and other workflows. Native single-photo **Metadata (IPTC) Info → Save** produces an XMP export without the template apply mask. [Template guide](https://docs.camerabits.com/support/solutions/articles/48000207623-using-the-metadata-iptc-template) · [Native Info export](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/photo-mechanic-info-export.xmp) | Import stages an allowlisted operation set. A checked empty literal clears supported fields. A dormant value leaves the photo alone. Apply acts on the confirmed Batch selection, and Copy Photos and Ingest apply to destination sidecars. Authored flat keywords split at commas into separate XMP items. Active variables, code replacements and unsupported operations can still block importing complete public templates. [Template codec](../../Sources/FrameReviewCore/PhotoMechanicTemplate.swift) |
+
+Use one field-level patch across these paths. Preserve unknown XMP, language alternatives and unrelated records. Resolve template operations against each photo’s metadata before writing. Stage and hash the result on writable APFS, recheck file and sidecar revisions before publication, and verify the displaced and published revisions. Keep a write operation for each validated layout so a new container’s rules stay within its own writer. [XMP patch and publication](../../Sources/FrameReviewCore/XMPStore.swift) · [Implementation gates](../implementation-plan.md#release-gates)
+
+## Native Date modes and template masks
+
+The active Date flag is `0x237`. The scratch JPEGs used distinct editorial, EXIF and APFS birth times so the output identified which source Photo Mechanic selected. Readback used ExifTool’s `ExifIFD` group for physical capture metadata. Its composite date can be derived from editorial values. [Native JPEG and template readback](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/native-date-and-rights-masks.json) · [Frame Review Capture Time verification](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/capture-time-template/README.md)
+
+| `ApplyDateType` | Photo Mechanic on the scratch JPEGs | Frame Review policy |
+| --- | --- | --- |
+| `0`, fixed Date | Replaced the calendar day and kept the existing editorial clock and offset. Without an editorial clock, fixed `2009-07-08` produced `2009-07-08T00:14:56.0023+05:45` from EXIF and `2009-07-08T03:04:05-05:00` from APFS birth time on the file without EXIF. | Template import, export, Batch, Copy Photos and Ingest support a literal Fixed Date. Prefer the available editorial clock, then the original physical EXIF clock, then the filesystem creation clock. Keep editorial and EXIF fractions and offsets when recorded. Filesystem creation clocks use whole seconds and the offset at the original instant. Use a date-only value if the file has no readable clock. A resumed transfer uses its recorded creation clock. [Journal readback across time zones](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/fixed-date/journal-timezone.json) |
+| `1`, Today | Used the current system calendar day and kept the existing editorial clock and offset, including on the JPEG with a different EXIF clock. It ignored the stale date literal carried in the mode 1 fixture. [Camera Bits IPTC/XMP preferences](https://docs.camerabits.com/support/solutions/articles/48001146198-iptc-xmp-preferences) | Today stays dynamic through template import, export, and storage. Batch snapshots the local day when applied. Copy Photos and Ingest snapshot it for their previews and keep that day on resume. The resolver uses Frame Review’s Fixed Date clock rules. The native mode 1 probe covered frames with existing editorial time. Frame Review tests cover its clock fallback. |
+| `2`, Capture Time | Used physical EXIF first and kept its fraction and offset. With no EXIF, it retained the existing editorial date and clock. With neither, it used the APFS birth date and time, `2001-01-02T03:04:05-05:00` in the scratch fixture. | Uses the physical EXIF date, fraction and offset in supported JPEG, classic TIFF, HEIF, and Canon CR3 layouts. A missing physical clock leaves Date Created unchanged. A missing EXIF offset stays unspecified. |
+
+Frame Review’s template codec now uses native Apply flags for Contact Email (`0x800a`), Contact Phone (`0x800b`), Image Creators (`0x8019`) and Copyright Owners (`0x801a`). Native template apply verified that Image Creators writes `plus:ImageCreator`. Contact Address (`0x8005`) and Websites (`0x800c`) also apply independently inside `CreatorContactInfo`. Complete public templates with active variables still require variable handling. [Native flag evidence](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/native-date-and-rights-masks.json) · [Template field map](../../Sources/FrameReviewCore/PhotoMechanicTemplate.swift)
+
+Three isolated Photo Mechanic exports identify Contact City (`0x8006`), State or Province (`0x8007`), and Postal Code (`0x8008`). Comparing the archived native exports with Seibert’s starter associates Rights Usage Terms with `0x8004` and Copyright URL with `0x800d`. Copyright URL imports a native literal or an unqualified `rdf:resource` and exports a literal. Frame Review imports and round-trips the full public starter template, including Fixed Date. Tests check independent apply and clear behavior and preservation of the photo location, unselected contact fields, and alternate-language rights text. [Seibert starter template](https://carlseibert.com/import-and-export-metadata-templates/) · [Native comparison and ExifTool readback](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/contact-rights/verification.json)
+
+## Imported template variables
+
+The public sports-ingest template imports and exports with `{city}`, `{country}`, `{evnt}`, `{loc}`, `{day0}`, `{mn0}`, and `{yr4}` intact. Frame Review expands these variables and their supported aliases in Caption, Headline, Copyright, and Special Instructions. It also expands State or Province, editorial date components, the local short capture date, and the original filename without its extension. An active literal or clear in the same template takes precedence over the source sidecar and embedded values. Place fields without values substitute empty text. Values inserted from the photo and existing caption are literal. [Published sports template](https://www.photographie-sportive.com/importer-les-photos-avec-photo-mechanic/) · [Camera Bits variable list](https://docs.camerabits.com/support/solutions/articles/48000358438-list-of-photo-mechanic-variables) · [Camera Bits application order](https://home.camerabits.com/fun-fact-about-photo-mechanic-variables/)
+
+Capture date variables use physical EXIF in supported JPEG, classic TIFF, HEIF, AVIF, and Canon CR3 layouts, with the source file creation day as the fallback. Editorial variables use the result of an active Date Created action, stored sidecar or embedded IPTC date, or the photo's capture or creation day when no editorial date is stored. Frame Review uses English names for editorial months. Copy Photos and Ingest save the fallback day and formatted short date shown in the preview. Indexed case conversion matches native uppercase, lowercase, and proper case. Photo Mechanic 2026.6 expands `{city:UC}` without changing its case. Unknown variables and code replacements still produce a field-specific diagnostic, including the additional expressions in the Boyd’s Station template. [Native date and case proof](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/editorial-variables/native-comparison.json) · [Camera Bits modifier syntax](https://docs.camerabits.com/support/solutions/articles/48001077381-variable-substring-extraction)
+
+## Workflow and verification requirements
+
+- **Current editor.** The registry covers the data represented by Photo Mechanic’s 76 Template rows, treating supplemental categories as one list, supplier name and ID as one record, and dimensions as separate numbers. Frame Review also exposes hierarchical keywords. Photo Mechanic’s portable Color Class and Tag have separate controls from XMP Label and Frame Review’s local Pick. The expanded template fields offer Leave As Is, Set, and Clear. Batch and Ingest templates can set XMP Label and Rating. Model age disclosure, model and property release status, data mining and digital source type offer IPTC or PLUS vocabulary choices, with an exact custom URI when needed. [PLUS XMP reference](https://ns.useplus.org/LDF/ldf-XMPSpecification) · [IPTC Digital Source Type](https://cv.iptc.org/newscodes/digitalsourcetype)
+- **JPEG compatibility.** A JPEG embed synchronizes supported authored fields in existing Photoshop IIM resources, including caption, keywords, editorial date and time, IPTC-owned subject references, and intellectual genre. Frame Review reads those last three directly from JPEG metadata when standard XMP lacks the field. On a legacy-only JPEG, ImageIO reported EXIF capture time in place of the physical editorial date. ExifTool and the separate byte verifier confirmed the corrected dates, subject references, genre, and digest, and verified identical compressed scans and unrelated records. [Reproduction and verification](../../Build/Benchmarks/iptc-legacy-2026-11-25/README.md) · [IPTC legacy mappings](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html)
+- **Editorial date precision.** Partial dates use the legacy zero placeholders for unknown day or month. XMP keeps subsecond precision while the legacy record uses whole seconds. Adding a clock to an existing date can write the legacy time if the clock includes a UTC offset. The writer requires an offset before replacing an existing legacy time. [IPTC date and time definitions](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html#date-created)
+- **Description Writers.** XMP stores one text property, while legacy JPEG IPTC can store repeated Writer/Editor datasets of up to 32 bytes each. Enter semicolons to separate names. Frame Review preserves commas within a name and the exact XMP text, writes separate legacy values, and reads repeated physical datasets when XMP has no value. [Native and ExifTool readback](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/jpeg-description-writers.json) · [Camera Bits repeating field preferences](https://docs.camerabits.com/support/solutions/articles/48001146198-iptc-xmp-preferences)
+- **Single frame and batch.** Caption, Headline, Keywords, Creator, Credit, and Copyright offer independent Leave As Is, Replace, or Clear controls. Caption also offers Prefix and Append. The caption joins exactly as entered, with embedded IPTC/XMP as the starting value when the sidecar omits the caption. Keywords also support Append. The same actions reach Batch Template, Copy Photos, and Ingest. The Photo Mechanic fixture confirmed verbatim caption joining, list append, and explicit empties. [Camera Bits template guide](https://docs.camerabits.com/support/solutions/articles/48000207623-using-the-metadata-iptc-template) · [Native test](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/README.md)
+- **Review marks and advanced template fields.** Rating, Photo Mechanic Color Class, and Tag each have an independent Apply flag and literal value. Zero is an explicit Unrated, Unclassified, or Untagged operation when the corresponding flag is on. These controls are separate from XMP Label and local Pick. Caption Writer and Persons Shown support Append. Template interchange also handles Location Created and Locations Shown, featured organization names and codes, Event, Intellectual Genre, Contact Country, and Extended Description. Structured imports refuse unknown members before any edit is armed. Remaining interchange cases include other structured fields, variables, date and reverse geocoding modes, and extended merge operations. [Native mark application](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/photo-mechanic-advanced-native-apply.json) · [Camera Bits template guide](https://docs.camerabits.com/support/solutions/articles/48000207623-using-the-metadata-iptc-template)
+
+- **Rating precision and Camera Bits marks.** Valid fractional ratings retain their text when an unrelated field changes. The five-star controls still author whole ratings and the embed command transfers whole ratings from sidecars. The tested Photo Mechanic build read explicit XMP rating, tag, and color class when legacy Camera Bits packed values disagreed. Older readers and other preference combinations need separate tests. [IPTC rating definition](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html#image-rating) · [Native mark comparison](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/README.md)
+- **Keyword forms.** Frame Review can edit flat `dc:subject` and `lr:hierarchicalSubject` independently. Photo Mechanic uses the same apply flag for both fields. On a copied JPEG, Replace removed the existing hierarchy when the template omitted it and when the template supplied an empty hierarchy. Frame Review imports both replacement actions and requires an explicit Replace or Clear on each keyword field before exporting that operation. Append retains both existing lists. Frame Review applies explicitly supplied lists, and Photo Mechanic can expand hierarchy into flat keywords according to its preferences. Reverse geocoding populates specific location fields. GPS coordinates and capture-time adjustment have separate tools and file fields. [Native keyword comparison](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/keyword-hierarchy-native-apply.json) · [IPTC/XMP preferences](https://docs.camerabits.com/support/solutions/articles/48001146198) · [GPS menu tools](https://docs.camerabits.com/support/solutions/articles/48001282950-image-menu)
+- **Sony ARW embedding.** The writer appends the new XMP and updates only the existing TIFF tag’s length and pointer. The first TIFF directory, sensor data, JPEG previews, and MakerNote stay at their original offsets. Photo Mechanic displayed the embedded caption and stars from a sidecar-free α7 III copy. Frame Review and ExifTool verified embedded metadata across the supported Sony models, and the production preview and LibRaw sensor pixel digests matched the originals. [α7 III layout proof](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/sony-a7iii-shipping-arw.md) · [Expanded Sony verification](../../Build/Benchmarks/iptc-native-roundtrip-2026-11-25/sony-expanded-arw/production-verification.json)
+- **Wire proof.** For each row, author a unique nonempty value in a disposable Photo Mechanic file, inspect raw `-XMP -b` and grouped `exiftool -G1 -a -s -struct` output, read and change it in Frame Review, then reopen it in Photo Mechanic. Test field-level clear, empty versus missing, mixed templates, multiple structure entries, Unicode and IIM byte limits, older scalar forms, a RAW+JPEG+XMP capture, and a reader that prefers legacy IIM. Compare decoded pixels and untouched resource bytes before and after an embed. Measure the field dialog separately from Contact Sheet and Preview startup. [Frame Review implementation gates](../implementation-plan.md#release-gates)

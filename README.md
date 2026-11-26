@@ -1,0 +1,56 @@
+# Frame Review
+
+A local Apple silicon macOS app for culling photo folders, captioning selects, opening photos in an external editor, and making verified copies.
+
+[Open the implementation plan](docs/implementation-plan.md) · [Photo Mechanic research](docs/photo-mechanic/README.md) · [Benchmarks](docs/benchmark-method.md) · [Local verification](docs/verification.md) · [Antigravity critique](docs/antigravity-review.md)
+
+## Run
+
+Open the installed `Build/Release/FrameReview.app` on this Mac, or open `FrameReview.xcodeproj` in Xcode 27.2 and run the **FrameReview** scheme. The app targets macOS 27 on arm64. The local build uses sandboxed folder access. Reauthorize a folder through **Open Folder** if a rebuilt app loses access to a bookmark.
+
+The signed Nikon candidate at `Build/Release/FrameReview Nikon Candidate.app` adds embedding for verified NEF layouts. It includes decoded RAW thumbnail and Fit preview reuse after embedding, ordered creator bylines, exact fractional ratings, expanded Sony RAW embedding, and reusable caption templates for Batch Template, Copy Photos, and Ingest.
+
+| Task | Where to start |
+| --- | --- |
+| Review a folder | Drag a Finder folder onto the Contact Sheet or choose **Open Folder**, then click a frame. Use the arrows to step, **Space** to preview, **T** to tag or untag, and **0–5** for ratings. |
+| Resume a folder | Reopen it from **Recent** or **Open Folder** to restore its sort, filters, and focused photo. A saved **Show Selected** view also restores its membership. |
+| Use both windows | **⌘1** brings the Contact Sheet forward. **⌘2** opens or raises the 1-Up Preview. **⌘3** opens Compare in Preview. Both windows follow the active folder and share focus and selection. |
+| Customize a toolbar | Bring the Contact Sheet or Preview forward and choose **View → Customize Toolbar**. Drag to reorder buttons, add or remove commands, or restore the default layout. The toolbar’s context menu offers icons and text. Choose **View → Toolbar Size** for **Small** or **Large**. Each window saves its own layout and appearance. |
+| Tag a batch | Select thumbnails, then choose **Tag Selected in View** or **Untag Selected in View** from **Review** or the grid’s context menu. Use the **Tagged** filter to return to your keepers. **⌘A** selects the photos in view. The footer counts visible and hidden selections separately. |
+| Find by filename | Press **⌘F** from either window to search in the Contact Sheet. Find combines with the other filters and updates both windows. **Escape** closes Find and clears its text. |
+| Inspect detail | **Fit** shows the whole photo. Move the zoom slider toward **100%**, or double-click an off-center detail to inspect that spot at **100%**. Drag to pan. Preview loads the original image pixels as you zoom and shows **Preview pixels** if it has to use a fallback. At 100%, one photo pixel occupies one display pixel. |
+| Check an eye | Click the eye button in Preview or press **⇧⌘E**. Frame Review centers a detected eye on the largest face with a usable eye and zooms to **100%** so you can check focus. |
+| Compare | Select a frame and choose **Compare** in Preview. The reference stays pinned while the arrows change the candidate. **Link Zoom** links both zoom and pan. Turn it off to inspect each photo independently. |
+| Caption | Edit IPTC/XMP in **Frame Details**. Commas separate flat keywords. Frame Review keeps unfinished drafts on this Mac so you can reopen the folder and continue. **Save** writes the sidecar. **Save & Next** moves to the next editable frame in the visible shortlist and keeps the same field ready. Press **⌘Return** while editing a field to use it. **Keep Draft** brings outside sidecar changes into your local draft. **Batch Template** confirms how many visible selected frames it will update. |
+| Reuse a template | In **Batch Template → Saved Templates → Save As…**, name a draft for reuse. Load, replace, rename, or delete saved templates from the same menu. Copy Photos and Ingest let you choose a named template directly. **Save as Current** updates the separate Current Template used by existing presets. Saving the workspace from an older release can remove the new library entries and their preset references. |
+| Exchange templates | In **Batch Template**, choose **Open XMP…** to stage a Photo Mechanic template or **Export XMP…** to share the draft. Save imported drafts by name when you need them again. **Apply** confirms the visible selection before changing any photos. |
+| Apply an imported variable template | Frame Review expands supported Camera Bits variables in Caption, Headline, Copyright, and Special Instructions. These include State or Province, editorial dates, capture dates, and the original filename without its extension. Use `{city:0:UC}` to uppercase a city. The saved template keeps the original expressions. |
+| Edit more metadata | Open **More IPTC Fields** in Frame Details, Batch Template, or the Ingest job template. Choose a group for accessibility text, location, creator contact, releases, licensing, or Getty fields. Use **Replace**, **Prefix**, **Append**, or **Clear** for caption templates. The same template actions work in Copy Photos and Auto Ingest. [Photo Mechanic field inventory](docs/photo-mechanic/04-iptc-field-parity.md) |
+| Use capture time | In Batch Template or an Ingest job template, open **More IPTC Fields → Event and Location** and set **Date Created** to **Capture Time**. Each photo uses its own original EXIF clock from a supported JPEG, classic TIFF, HEIF, AVIF, or Canon CR3. If a clock is unavailable, the photo keeps its editorial date. |
+| Set a calendar day | In the same template editor, set **Date Created** to **Fixed Date** and enter a day as **YYYY-MM-DD**. Each photo keeps its available editorial time and offset. Frame Review can use the original capture clock or file creation time when an editorial clock is unavailable. |
+| Reuse today’s date | In the candidate, choose **Date Created → Today** in a template you plan to reuse. Batch uses the local date when you apply it. Copy Photos and Ingest keep the local date from their preview, including on resume. Each photo keeps its available time and offset. |
+| Embed metadata | Save your metadata, then choose the **Review → Embed Saved Metadata** command for JPEG, DNG, Sony ARW, Canon CR3, or Nikon NEF. These commands update eligible originals without recompressing the image and keep their XMP sidecars. JPEG embedding also synchronizes supported edited fields in existing legacy IPTC. Nikon embedding requires a verified camera layout with a writable XMP slot. Other RAW layouts use their sidecars. [Verified formats and camera models](docs/verification.md) |
+| Ingest | Add one or more cards or folders, or use the visible selection. Choose an APFS primary and optional backup on another APFS volume, then review the resolved paths, filenames, and size. Save frequently used settings as a preset. The Contact Sheet can open the first verified folder while the rest copies. |
+| Auto Ingest | Save an Ingest preset with your destinations, then choose **Settings → Auto Ingest → Add Card**. Review the card, source folder, and destinations before enabling it. Frame Review runs the approved rule when that card mounts while the app is open. Incremental verification skips matching copies already at the approved destinations. |
+| Rename | Choose **Rename Selected** to plan new names for the visible selection and its companions. Reopen the plan if a companion appears before approval. Choose a different number or prefix if the name is already used by another capture. Use **Copy Photos** with a filename pattern when you need newly named copies. |
+| Copy photos | Choose **Copy Photos** for the selected captures in view. Pick a destination, optionally name a subfolder, and choose which companions to include. Leave the filename pattern blank to keep existing names. The preview lists the resolved filenames and skipped conflicts. Save the options as a preset if you use them often. |
+| Open in an editor | Focus a photo and press **⌘E** for **Review → Open in Editor**. Choose an application the first time, or use **Review → Choose External Editor** to change it. The editor receives the original file. A paired capture opens the RAW member. |
+| Quit during a transfer | Choose **Keep Working** to return to the active transfer, or **Stop and Quit** to keep the verified files and checkpoint the review. Open **Transfer History** after relaunch to resume the unfinished files. |
+| Recover | Open **Transfer History** and choose **Resume Unfinished Files** after clearing the listed conflict or reconnecting the same destination. Complete an interrupted rename there before editing or handing off its companions. If an edited primary sidecar can no longer supply the original backup bytes, reconnect the original source and resume that job. Use **Open Folder** to renew access to a review folder at the same path and keep its current tab. |
+
+## Filesystem support
+
+Frame Review can browse and preview supported images on mounted volumes that macOS can read, including exFAT camera cards. A Tag is a saved keeper mark you can toggle with **T**. The Contact Sheet highlight shows the current selection for a command. Frame Review stores tags in its own workspace. An ingest or copy source only needs read access.
+
+Saving ratings, labels, or IPTC/XMP to files, embedding metadata, renaming in place, and publishing Copy Photos or Ingest outputs require writable APFS. A typical card workflow is to ingest from exFAT to an APFS work drive, then edit metadata on the work drive. Primary and backup destinations both need APFS.
+
+## Build and test
+
+```sh
+xcodebuild -project FrameReview.xcodeproj -scheme FrameReview -configuration Release build
+swift test
+```
+
+The Release app links the `FrameReviewCore` Swift package. The test suite exercises progressive folder scans, companion grouping, stale source protection, media decoding and caches, XMP round-trips, and interrupted APFS operations. Use disposable media and destination folders for additional tests.
+
+Format smoke tests covered Sony a7 III ARW, Canon EOS R CR3, Nikon Z 6 NEF, Fujifilm X-T4 RAF, and Ricoh GR III DNG. Other camera models depend on macOS decoder support.

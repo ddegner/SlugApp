@@ -1,0 +1,230 @@
+import Foundation
+import UniformTypeIdentifiers
+
+final class DroppedFileURL: NSObject, NSItemProviderReading {
+    static let readableTypeIdentifiersForItemProvider = [UTType.fileURL.identifier]
+    let url: URL
+
+    private init(_ url: URL) { self.url = url }
+
+    static func object(withItemProviderData data: Data, typeIdentifier: String) throws -> Self {
+        guard let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return Self(url)
+    }
+}
+
+struct FolderReference: Codable, Identifiable, Equatable {
+    let path: String
+    let bookmark: Data?
+
+    var id: String { path }
+    var name: String { URL(filePath: path).lastPathComponent }
+}
+
+final class FolderLease: @unchecked Sendable {
+    let url: URL
+    private let originalURL: URL
+    private let access: Bool
+    private let parent: FolderLease?
+
+    init(_ url: URL, parent: FolderLease? = nil) {
+        originalURL = url
+        self.url = url.standardizedFileURL
+        access = url.startAccessingSecurityScopedResource()
+        self.parent = parent
+    }
+
+    static func droppedFolder(_ url: URL) -> FolderLease? {
+        guard url.isFileURL else { return nil }
+        let lease = FolderLease(url)
+        guard let values = try? lease.url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
+              values.isDirectory == true, values.isPackage != true else { return nil }
+        return lease
+    }
+
+    static func reusing(_ lease: FolderLease?, for folder: URL) -> FolderLease {
+        if let lease, lease.url.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path { return lease }
+        return FolderLease(folder, parent: lease)
+    }
+
+    var hasSecurityScope: Bool { access }
+
+    func bookmarkData(readOnly: Bool = false) throws -> Data {
+        let options: URL.BookmarkCreationOptions = readOnly
+            ? [.withSecurityScope, .securityScopeAllowOnlyReadAccess] : .withSecurityScope
+        return try originalURL.bookmarkData(options: options)
+    }
+
+    deinit {
+        if access { originalURL.stopAccessingSecurityScopedResource() }
+    }
+}
+
+@MainActor
+final class FolderAccess {
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    var recent: [FolderReference] { load("reviewFolders") }
+    var favorites: [FolderReference] { load("favoriteFolders") }
+
+    func authorize(_ url: URL, asRecent: Bool = false) -> FolderLease {
+        let lease = FolderLease(url)
+        remember(lease, asRecent: asRecent)
+        return lease
+    }
+
+    func remember(_ lease: FolderLease, asRecent: Bool) {
+        let path = lease.url.path
+        let renewed = try? lease.bookmarkData()
+        // A destination opened through its parent's scope may be unable to renew its own bookmark.
+        let previousRecent = renewed == nil ? recent.first { $0.path == path }?.bookmark : nil
+        let savedBookmark = renewed ?? load("authorizedFolders").first { $0.path == path }?.bookmark
+            ?? previousRecent ?? favorites.first { $0.path == path }?.bookmark
+        let reference = FolderReference(path: path, bookmark: savedBookmark)
+        upsert(reference, in: "authorizedFolders", limit: 100)
+        if asRecent {
+            let recentReference = FolderReference(path: path, bookmark: renewed ?? previousRecent ?? savedBookmark)
+            upsert(recentReference, in: "reviewFolders", limit: 16)
+            var savedFavorites = favorites
+            if renewed != nil, let index = savedFavorites.firstIndex(where: { $0.path == path }) {
+                savedFavorites[index] = reference
+                save(savedFavorites, key: "favoriteFolders")
+            }
+        }
+    }
+
+    func open(_ reference: FolderReference) throws -> FolderLease {
+        if let data = reference.bookmark {
+            var stale = false
+            let url = try URL(
+                resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
+                relativeTo: nil, bookmarkDataIsStale: &stale
+            )
+            let lease = FolderLease(url)
+            guard FileManager.default.isReadableFile(atPath: lease.url.path) else {
+                throw FolderAccessError.reconnect(reference.name)
+            }
+            if stale {
+                refreshSavedBookmark(reference, at: lease.url.path, bookmark: try? lease.bookmarkData())
+            }
+            return lease
+        }
+        let url = URL(filePath: reference.path, directoryHint: .isDirectory)
+        if !FileManager.default.isReadableFile(atPath: url.path),
+           let parent = try? authorization(for: url.deletingLastPathComponent()),
+           FileManager.default.isReadableFile(atPath: url.path) {
+            return FolderLease(url, parent: parent)
+        }
+        guard FileManager.default.isReadableFile(atPath: url.path) else {
+            throw FolderAccessError.reconnect(reference.name)
+        }
+        return FolderLease(url)
+    }
+
+    func authorization(for url: URL) throws -> FolderLease {
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        func contains(_ root: String) -> Bool {
+            path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+        }
+        let candidates = load("authorizedFolders").filter {
+            contains(URL(filePath: $0.path, directoryHint: .isDirectory).resolvingSymlinksInPath().standardizedFileURL.path)
+        }.sorted { $0.path.count > $1.path.count }
+        for reference in candidates {
+            if let lease = try? open(reference), reference.path == lease.url.path,
+               contains(lease.url.resolvingSymlinksInPath().standardizedFileURL.path) {
+                return lease
+            }
+        }
+        throw FolderAccessError.reconnect(url.deletingLastPathComponent().lastPathComponent)
+    }
+
+    func restoredDestination(at path: String) throws -> FolderLease {
+        let folder = URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL
+        let authorized = try authorization(for: folder)
+        var isDirectory: ObjCBool = false
+        let files = FileManager.default
+        guard files.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue,
+              files.isReadableFile(atPath: folder.path) else {
+            throw FolderAccessError.reconnect(folder.lastPathComponent)
+        }
+        return FolderLease.reusing(authorized, for: folder)
+    }
+
+    func autoIngestDestination(at path: String) throws -> (lease: FolderLease, bookmark: Data) {
+        let requested = URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL
+        guard let bookmark = load("authorizedFolders").first(where: { $0.path == requested.path })?.bookmark else {
+            throw FolderAccessError.reconnect(requested.lastPathComponent)
+        }
+        let lease = try Self.openAutoIngestBookmark(bookmark)
+        guard lease.url.resolvingSymlinksInPath().path == requested.resolvingSymlinksInPath().path else {
+            throw FolderAccessError.reconnect(requested.lastPathComponent)
+        }
+        return (lease, bookmark)
+    }
+
+    static func openAutoIngestBookmark(_ bookmark: Data) throws -> FolderLease {
+        var stale = false
+        let url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
+                          relativeTo: nil, bookmarkDataIsStale: &stale)
+        let lease = FolderLease(url)
+        // A stale bookmark may still resolve to the reviewed directory, which the rule checks afterward.
+        guard lease.hasSecurityScope else { throw FolderAccessError.reconnect(lease.url.lastPathComponent) }
+        return lease
+    }
+
+    func toggleFavorite(_ url: URL) {
+        let path = url.standardizedFileURL.path
+        var items = favorites
+        if items.contains(where: { $0.path == path }) {
+            items.removeAll { $0.path == path }
+            save(items, key: "favoriteFolders")
+        } else {
+            let records = load("authorizedFolders")
+            let reference = records.first { $0.path == path } ?? FolderReference(path: path, bookmark: nil)
+            upsert(reference, in: "favoriteFolders", limit: 40)
+        }
+    }
+
+    func refreshSavedBookmark(_ reference: FolderReference, at path: String, bookmark: Data?) {
+        guard let bookmark else { return }
+        let updated = FolderReference(path: path, bookmark: bookmark)
+        upsert(updated, in: "authorizedFolders", limit: 100)
+        replaceSavedReference(at: reference.path, with: updated, in: "reviewFolders")
+        replaceSavedReference(at: reference.path, with: updated, in: "favoriteFolders")
+    }
+
+    private func replaceSavedReference(at path: String, with item: FolderReference, in key: String) {
+        var items = load(key)
+        if item.path != path { items.removeAll { $0.path == item.path } }
+        guard let index = items.firstIndex(where: { $0.path == path }) else { return }
+        items[index] = item
+        save(items, key: key)
+    }
+
+    private func upsert(_ item: FolderReference, in key: String, limit: Int) {
+        let previous = load(key).filter { $0.id != item.id }
+        save([item] + Array(previous.prefix(limit - 1)), key: key)
+    }
+
+    private func load(_ key: String) -> [FolderReference] {
+        guard let data = defaults.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([FolderReference].self, from: data)) ?? []
+    }
+
+    private func save(_ items: [FolderReference], key: String) {
+        defaults.set(try? JSONEncoder().encode(items), forKey: key)
+    }
+}
+
+enum FolderAccessError: LocalizedError {
+    case reconnect(String)
+    var errorDescription: String? {
+        switch self {
+        case .reconnect(let folder): "Open “\(folder)” again to grant access to the folder."
+        }
+    }
+}

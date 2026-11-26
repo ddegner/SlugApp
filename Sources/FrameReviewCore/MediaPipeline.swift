@@ -1,0 +1,900 @@
+import CoreGraphics
+import CoreImage
+import CryptoKit
+import Foundation
+import ImageIO
+import OSLog
+import UniformTypeIdentifiers
+import os
+
+public enum ReviewImageRepresentation: String, Hashable, Sendable {
+    case thumbnail
+    case fit
+    case detail
+}
+
+public enum ReviewImagePriority: Int, Comparable, Sendable {
+    case prefetch
+    case visible
+    case preview
+
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+public enum ReviewImageSource: String, Sendable {
+    case raster
+    case embeddedRAW
+    case renderedRAW
+}
+
+fileprivate struct ReviewPixelDimensions: Hashable, Sendable {
+    static let maximumInspectedSide = 32_768
+
+    let longSide: Int
+    let shortSide: Int
+
+    init?(width: Int, height: Int) {
+        guard width > 0, height > 0, max(width, height) <= Self.maximumInspectedSide else { return nil }
+        longSide = max(width, height)
+        shortSide = min(width, height)
+    }
+
+    init?(size: CGSize) {
+        guard let width = Int(exactly: size.width), let height = Int(exactly: size.height) else { return nil }
+        self.init(width: width, height: height)
+    }
+
+    init?(source: CGImageSource, index: Int) {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(
+            source, index, [kCGImageSourceShouldCache: false] as CFDictionary
+        ) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return nil }
+        self.init(width: width, height: height)
+    }
+
+    var reservation: Int {
+        // Assume the longer side is the row width so rotation still fits the reservation.
+        // Both dimensions are bounded before multiplying.
+        ((longSide * 8 + 255) & ~255) * shortSide
+    }
+
+    func matches(_ image: CGImage) -> Bool {
+        self == ReviewPixelDimensions(width: image.width, height: image.height)
+    }
+}
+
+public struct ReviewImageRequest: Hashable, Sendable {
+    public let url: URL
+    public let revision: String
+    public let isRAW: Bool
+    public let representation: ReviewImageRepresentation
+    public let maximumPixelSize: Int
+    fileprivate let inspectedDimensions: ReviewPixelDimensions?
+
+    public init(
+        url: URL,
+        revision: String,
+        isRAW: Bool,
+        representation: ReviewImageRepresentation,
+        maximumPixelSize: Int
+    ) {
+        self.url = url
+        self.revision = revision
+        self.isRAW = isRAW
+        self.representation = representation
+        self.maximumPixelSize = min(8_192, max(1, maximumPixelSize))
+        inspectedDimensions = nil
+    }
+
+    private init(_ request: Self, dimensions: ReviewPixelDimensions) {
+        url = request.url
+        revision = request.revision
+        isRAW = request.isRAW
+        representation = request.representation
+        maximumPixelSize = dimensions.longSide
+        inspectedDimensions = dimensions
+    }
+
+    /// Requests source pixels for inspection using asynchronously read image dimensions.
+    /// Unavailable or out-of-range dimensions leave the original bounded request in place.
+    public func inspectionRequest() async -> Self {
+        guard representation == .detail, inspectedDimensions == nil, url.isFileURL else { return self }
+        return await InspectionHeaderReader.shared.read(for: self)
+    }
+
+    private actor InspectionHeaderReader {
+        static let shared = InspectionHeaderReader()
+
+        func read(for request: ReviewImageRequest) -> ReviewImageRequest {
+            guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(
+                request.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
+            ), CGImageSourceGetCount(source) > 0, let dimensions = ReviewPixelDimensions(
+                source: source, index: CGImageSourceGetPrimaryImageIndex(source)
+            ), !Task.isCancelled else { return request }
+            return ReviewImageRequest(request, dimensions: dimensions)
+        }
+    }
+
+    fileprivate var reservation: Int {
+        // Reserve for 16-bit RGBA and alignment before the decoder tells us the row stride.
+        if let inspectedDimensions { return inspectedDimensions.reservation }
+        let rowBytes = (maximumPixelSize * 8 + 255) & ~255
+        return rowBytes * maximumPixelSize
+    }
+}
+
+public struct ReviewImage: Sendable {
+    public let image: CGImage
+    public let source: ReviewImageSource
+    /// True when a detail decode matches the verified source dimensions.
+    public let isNativeResolution: Bool
+
+    fileprivate init(image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false) {
+        self.image = image
+        self.source = source
+        self.isNativeResolution = isNativeResolution
+    }
+
+    public var pixelWidth: Int { image.width }
+    public var pixelHeight: Int { image.height }
+
+    fileprivate var cost: Int { image.bytesPerRow * image.height }
+}
+
+public enum ReviewMediaError: LocalizedError, Equatable, Sendable {
+    case imageUnavailable
+    case embeddedPreviewUnavailable
+    case rawRenderUnavailable
+    case imageExceedsBudget
+
+    public var errorDescription: String? {
+        switch self {
+        case .imageUnavailable:
+            "The image could not be read."
+        case .embeddedPreviewUnavailable:
+            "No embedded preview is available. Open the image to render a preview."
+        case .rawRenderUnavailable:
+            "This RAW image could not be rendered by macOS."
+        case .imageExceedsBudget:
+            "The requested image size exceeds the preview memory budget."
+        }
+    }
+}
+
+#if FRAME_REVIEW_PROFILE_PREVIEW
+private enum FitDecodeProfile {
+    enum Phase: Int {
+        case submitted = 20
+        case memoryHit
+        case joined
+        case admitted
+        case workerStarted
+        case diskRead
+        case sourceDecode
+        case workerReturned
+        case actorFinished
+        case cancelled
+    }
+
+    private static let logger = Logger(subsystem: "com.degner.framereview", category: "ReviewLatencyProfile")
+
+    static func start(_ request: ReviewImageRequest) -> UInt64? {
+        request.representation == .fit ? DispatchTime.now().uptimeNanoseconds : nil
+    }
+
+    static func record(_ phase: Phase, _ request: ReviewImageRequest, startedAt: UInt64? = nil, count: Int = 0) {
+        guard request.representation == .fit else { return }
+        let time = DispatchTime.now().uptimeNanoseconds
+        let duration = startedAt.map { time - $0 } ?? 0
+        logger.notice("{\"phase\":\(phase.rawValue, privacy: .public),\"timeNS\":\(time, privacy: .public),\"key\":\(request.hashValue, privacy: .public),\"durationNS\":\(duration, privacy: .public),\"count\":\(count, privacy: .public)}")
+    }
+}
+#endif
+
+public actor MediaPipeline {
+    public static let maximumGridThumbnailPixelSize = 768
+
+    private enum Lane: Sendable {
+        case imageIO
+        case raw
+    }
+
+    private enum DecodeResult: Sendable {
+        case image(ReviewImage, fromDisk: Bool)
+        case needsRawRender
+        case failed(ReviewMediaError)
+    }
+
+    private struct Subscriber {
+        let priority: ReviewImagePriority
+        let continuation: CheckedContinuation<ReviewImage, any Error>
+    }
+
+    private struct Job {
+        let sequence: UInt64
+        var lane: Lane
+        var subscribers: [UUID: Subscriber]
+        var worker: UUID?
+
+        var priority: ReviewImagePriority? {
+            subscribers.values.lazy.map(\.priority).max()
+        }
+    }
+
+    private struct CacheEntry: Sendable {
+        let value: ReviewImage
+        var lastAccess: UInt64
+    }
+
+    private struct RenditionIdentity: Hashable, Sendable {
+        let url: URL
+        let revision: String
+        let isRAW: Bool
+
+        init(_ request: ReviewImageRequest) {
+            url = request.url
+            revision = request.revision
+            isRAW = request.isRAW
+        }
+
+        init(_ file: PhotoFile) {
+            url = file.url
+            revision = file.revision
+            isRAW = file.kind == .raw
+        }
+    }
+
+    private struct DecodedCache: Sendable {
+        var entries: [ReviewImageRequest: CacheEntry] = [:]
+        var renditions: [RenditionIdentity: Set<ReviewImageRequest>] = [:]
+        var cost = 0
+        private var accessClock: UInt64 = 0
+
+        mutating func image(for request: ReviewImageRequest) -> ReviewImage? {
+            guard var entry = entries[request] else { return nil }
+            entry.lastAccess = nextAccess()
+            entries[request] = entry
+            return entry.value
+        }
+
+        mutating func thumbnail(for request: ReviewImageRequest) -> ReviewImage? {
+            let candidates = renditions[RenditionIdentity(request)] ?? []
+            guard let match = candidates.lazy.filter({ $0.representation == .thumbnail }).max(
+                by: { $0.maximumPixelSize < $1.maximumPixelSize }
+            ) else { return nil }
+            return image(for: match)
+        }
+
+        mutating func gridThumbnail(for request: ReviewImageRequest) -> ReviewImage? {
+            if let exact = image(for: request) { return exact }
+            guard request.representation == .thumbnail, !request.isRAW,
+                  let candidates = renditions[RenditionIdentity(request)],
+                  case .heif? = BMFFCaptureMetadata(image: request.url) else { return nil }
+
+            let limit = min(MediaPipeline.maximumGridThumbnailPixelSize, request.maximumPixelSize * 2)
+            var match: (request: ReviewImageRequest, pixels: Int)?
+            for candidate in candidates {
+                guard let value = entries[candidate]?.value, value.source == .raster else { continue }
+                let pixels = max(value.pixelWidth, value.pixelHeight)
+                guard pixels >= request.maximumPixelSize, pixels <= limit,
+                      match.map({ pixels < $0.pixels }) ?? true else { continue }
+                match = (candidate, pixels)
+            }
+            return match.flatMap { image(for: $0.request) }
+        }
+
+        mutating func insert(_ image: ReviewImage, for request: ReviewImageRequest) {
+            let entry = CacheEntry(value: image, lastAccess: nextAccess())
+            insert(entry, for: request)
+        }
+
+        private mutating func insert(_ entry: CacheEntry, for request: ReviewImageRequest) {
+            let previous = entries.updateValue(entry, forKey: request)
+            cost += entry.value.cost - (previous?.value.cost ?? 0)
+            if request.representation != .detail {
+                renditions[RenditionIdentity(request), default: []].insert(request)
+            }
+        }
+
+        mutating func promoteRenditions(from before: PhotoFile, to after: PhotoFile) {
+            guard let previous = renditions[RenditionIdentity(before)] else { return }
+            for request in previous {
+                let current = ReviewImageRequest(
+                    url: after.url, revision: after.revision, isRAW: request.isRAW,
+                    representation: request.representation, maximumPixelSize: request.maximumPixelSize
+                )
+                guard entries[current] == nil, let entry = entries[request] else { continue }
+                _ = remove(request)
+                insert(entry, for: current)
+            }
+        }
+
+        mutating func evict(to budget: Int) -> [ReviewImage] {
+            guard cost > budget,
+                  let oldest = entries.min(by: { $0.value.lastAccess < $1.value.lastAccess })
+            else { return [] }
+
+            if cost - oldest.value.value.cost <= budget {
+                return [remove(oldest.key)].compactMap { $0 }
+            }
+
+            // Sort once when reserving enough space requires several evictions.
+            let keys = entries.sorted { $0.value.lastAccess < $1.value.lastAccess }.map(\.key)
+            var evicted: [ReviewImage] = []
+            for key in keys {
+                if let value = remove(key) { evicted.append(value) }
+                if cost <= budget { break }
+            }
+            return evicted
+        }
+
+        private mutating func nextAccess() -> UInt64 {
+            accessClock &+= 1
+            return accessClock
+        }
+
+        private mutating func remove(_ request: ReviewImageRequest) -> ReviewImage? {
+            guard let entry = entries.removeValue(forKey: request) else { return nil }
+            cost -= entry.value.cost
+            if request.representation != .detail {
+                let identity = RenditionIdentity(request)
+                renditions[identity]?.remove(request)
+                if renditions[identity]?.isEmpty == true {
+                    renditions.removeValue(forKey: identity)
+                }
+            }
+            return entry.value
+        }
+    }
+
+    private static let signposter = OSSignposter(
+        subsystem: "com.frame-review.media",
+        category: "Preview"
+    )
+
+    private let memoryLimit: Int
+    private let disk: ReviewPreviewDiskCache?
+    private let previewQueue = DispatchQueue(
+        label: "com.frame-review.preview.foreground",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    private let gridQueue = DispatchQueue(
+        label: "com.frame-review.preview.grid",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    private let prefetchQueue = DispatchQueue(
+        label: "com.frame-review.preview.prefetch",
+        qos: .utility,
+        attributes: .concurrent
+    )
+    private let rawQueue = DispatchQueue(label: "com.frame-review.preview.raw", qos: .userInitiated)
+    private let rawRenderer = ReviewRAWRenderer()
+
+    private var jobs: [ReviewImageRequest: Job] = [:]
+    private nonisolated let memory = OSAllocatedUnfairLock(initialState: DecodedCache())
+    private var clock: UInt64 = 0
+    private var reservedCost = 0
+    private var diskWriteCost = 0
+    private var imageIOWorkers = 0
+    private var gridWorkers = 0
+    private var rawWorkers = 0
+
+    public init(
+        cacheDirectory: URL? = nil,
+        memoryLimit: Int = 512 * 1024 * 1024,
+        diskLimit: Int = 2 * 1024 * 1024 * 1024
+    ) {
+        self.memoryLimit = max(1, memoryLimit)
+        disk = cacheDirectory.flatMap { directory in
+            diskLimit > 0 ? ReviewPreviewDiskCache(directory: directory, limit: diskLimit) : nil
+        }
+    }
+
+    public func image(
+        for request: ReviewImageRequest,
+        priority: ReviewImagePriority
+    ) async throws -> ReviewImage {
+        try Task.checkCancellation()
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        FitDecodeProfile.record(.submitted, request, count: priority.rawValue)
+        #endif
+        if let cached = peekCachedImage(for: request) {
+            #if FRAME_REVIEW_PROFILE_PREVIEW
+            FitDecodeProfile.record(.memoryHit, request, count: priority.rawValue)
+            #endif
+            return cached
+        }
+        guard request.reservation <= memoryLimit else {
+            throw ReviewMediaError.imageExceedsBudget
+        }
+
+        let subscriberID = UUID()
+        let image: ReviewImage = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let subscriber = Subscriber(priority: priority, continuation: continuation)
+                if var job = jobs[request] {
+                    #if FRAME_REVIEW_PROFILE_PREVIEW
+                    // 0 is an ordinary join, 1 an in-queue promotion, 2 joins a running worker.
+                    let transition = job.worker != nil ? 2 : (job.priority.map { priority > $0 } == true ? 1 : 0)
+                    FitDecodeProfile.record(.joined, request, count: transition)
+                    #endif
+                    job.subscribers[subscriberID] = subscriber
+                    jobs[request] = job
+                } else {
+                    jobs[request] = Job(
+                        sequence: tick(),
+                        lane: request.isRAW && request.representation == .detail ? .raw : .imageIO,
+                        subscribers: [subscriberID: subscriber]
+                    )
+                }
+                schedule()
+            }
+        } onCancel: {
+            Task { await self.cancel(for: request, subscriberID: subscriberID) }
+        }
+        try Task.checkCancellation()
+        return image
+    }
+
+    /// Returns the exact decoded image from memory without scheduling any work.
+    public nonisolated func peekCachedImage(for request: ReviewImageRequest) -> ReviewImage? {
+        memory.withLock { $0.image(for: request) }
+    }
+
+    /// Returns an exact grid image or a sufficiently sized primary HEIF rendition from memory.
+    public nonisolated func peekCachedGridThumbnail(for request: ReviewImageRequest) -> ReviewImage? {
+        memory.withLock { $0.gridThumbnail(for: request) }
+    }
+
+    /// Returns the largest decoded thumbnail for the same file revision without scheduling any work.
+    public nonisolated func peekCachedThumbnail(for request: ReviewImageRequest) -> ReviewImage? {
+        memory.withLock { $0.thumbnail(for: request) }
+    }
+
+    /// Moves decoded thumbnail and Fit pixels to the current revision of the published metadata edit.
+    public nonisolated func promoteCachedRenditions(from staged: StagedMetadataEmbedding, to published: PhotoFile) {
+        guard staged.original.revision != published.revision, staged.matches(published), published.isCurrent() else { return }
+        memory.withLock { $0.promoteRenditions(from: staged.original, to: published) }
+    }
+
+    public func cachedThumbnail(for request: ReviewImageRequest) -> ReviewImage? {
+        peekCachedThumbnail(for: request)
+    }
+
+    public func discardDecodedImages() {
+        let discarded = memory.withLock { cache in
+            let entries = cache.entries
+            cache = DecodedCache()
+            return entries
+        }
+        withExtendedLifetime(discarded) {}
+    }
+
+    private func cancel(for request: ReviewImageRequest, subscriberID: UUID) {
+        guard var job = jobs[request],
+              let subscriber = job.subscribers.removeValue(forKey: subscriberID)
+        else { return }
+
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        FitDecodeProfile.record(.cancelled, request, count: subscriber.priority.rawValue)
+        #endif
+        if job.subscribers.isEmpty && job.worker == nil {
+            jobs.removeValue(forKey: request)
+        } else {
+            jobs[request] = job
+        }
+        subscriber.continuation.resume(throwing: CancellationError())
+        schedule()
+    }
+
+    private func tick() -> UInt64 {
+        clock &+= 1
+        return clock
+    }
+
+    private func schedule() {
+        typealias Candidate = (request: ReviewImageRequest, sequence: UInt64, priority: ReviewImagePriority)
+        var queued: [Candidate] = jobs.compactMap { request, job in
+            guard job.worker == nil, let priority = job.priority else { return nil }
+            return (request, job.sequence, priority)
+        }
+        queued.sort { lhs, rhs in
+            if lhs.priority == rhs.priority { return lhs.sequence < rhs.sequence }
+            return lhs.priority > rhs.priority
+        }
+
+        for (request, _, priority) in queued {
+            guard var job = jobs[request], canStart(lane: job.lane, priority: priority),
+                  request.reservation <= memoryLimit - reservedCost - diskWriteCost
+            else { continue }
+
+            evictDecodedImages(toFit: request.reservation)
+            reservedCost += request.reservation
+            let worker = UUID()
+            job.worker = worker
+            jobs[request] = job
+
+            let queue: DispatchQueue
+            switch job.lane {
+            case .raw:
+                rawWorkers += 1
+                queue = rawQueue
+            case .imageIO:
+                imageIOWorkers += 1
+                if priority < .preview {
+                    gridWorkers += 1
+                }
+                switch priority {
+                case .preview: queue = previewQueue
+                case .visible: queue = gridQueue
+                case .prefetch: queue = prefetchQueue
+                }
+            }
+
+            let lane = job.lane
+            #if FRAME_REVIEW_PROFILE_PREVIEW
+            let scheduledAt = FitDecodeProfile.start(request)
+            FitDecodeProfile.record(.admitted, request, count: priority.rawValue)
+            #endif
+            queue.async { [disk, rawRenderer] in
+                #if FRAME_REVIEW_PROFILE_PREVIEW
+                let startedAt = FitDecodeProfile.start(request)
+                FitDecodeProfile.record(.workerStarted, request, startedAt: scheduledAt, count: priority.rawValue)
+                #endif
+                let result = autoreleasepool {
+                    Self.decode(request, lane: lane, disk: disk, rawRenderer: rawRenderer)
+                }
+                #if FRAME_REVIEW_PROFILE_PREVIEW
+                FitDecodeProfile.record(.workerReturned, request, startedAt: startedAt, count: priority.rawValue)
+                #endif
+                Task {
+                    await self.finish(
+                        result, for: request, worker: worker, lane: lane, priority: priority
+                    )
+                }
+            }
+        }
+    }
+
+    private func canStart(lane: Lane, priority: ReviewImagePriority) -> Bool {
+        switch lane {
+        case .raw:
+            rawWorkers < 1
+        case .imageIO:
+            Self.canStartImageIO(priority, activeWorkers: imageIOWorkers, gridWorkers: gridWorkers)
+        }
+    }
+
+    static func canStartImageIO(_ priority: ReviewImagePriority, activeWorkers: Int, gridWorkers: Int) -> Bool {
+        guard activeWorkers < 4 else { return false }
+        // Three grid jobs leave an ImageIO slot available for Preview.
+        switch priority {
+        case .preview: return activeWorkers - gridWorkers < 3
+        case .visible: return gridWorkers < 3
+        case .prefetch: return gridWorkers < 1
+        }
+    }
+
+    private func finish(
+        _ result: DecodeResult,
+        for request: ReviewImageRequest,
+        worker: UUID,
+        lane: Lane,
+        priority: ReviewImagePriority
+    ) {
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        FitDecodeProfile.record(.actorFinished, request, count: jobs[request]?.subscribers.count ?? 0)
+        #endif
+        reservedCost -= request.reservation
+        switch lane {
+        case .raw:
+            rawWorkers -= 1
+        case .imageIO:
+            imageIOWorkers -= 1
+            if priority < .preview {
+                gridWorkers -= 1
+            }
+        }
+        defer { schedule() }
+
+        guard var job = jobs.removeValue(forKey: request), job.worker == worker,
+              !job.subscribers.isEmpty
+        else { return }
+
+        switch result {
+        case .needsRawRender:
+            job.lane = .raw
+            job.worker = nil
+            jobs[request] = job
+        case let .failed(error):
+            for subscriber in job.subscribers.values {
+                subscriber.continuation.resume(throwing: error)
+            }
+        case let .image(value, fromDisk):
+            guard value.cost <= memoryLimit - reservedCost - diskWriteCost else {
+                for subscriber in job.subscribers.values {
+                    subscriber.continuation.resume(throwing: ReviewMediaError.imageExceedsBudget)
+                }
+                return
+            }
+            evictDecodedImages(toFit: value.cost)
+            memory.withLock { $0.insert(value, for: request) }
+            for subscriber in job.subscribers.values {
+                subscriber.continuation.resume(returning: value)
+            }
+            if !fromDisk {
+                persist(value, for: request)
+            }
+        }
+    }
+
+    private func evictDecodedImages(toFit cost: Int) {
+        let target = memoryLimit - reservedCost - diskWriteCost - cost
+        let evicted = memory.withLock { $0.evict(to: target) }
+        // Releasing bitmap storage can take longer than removing its cache entry.
+        withExtendedLifetime(evicted) {}
+    }
+
+    private func persist(_ value: ReviewImage, for request: ReviewImageRequest) {
+        // A disposable cache must never back-pressure review or retain a write backlog.
+        guard let disk, diskWriteCost == 0, request.representation != .detail,
+              value.cost <= 16 * 1024 * 1024,
+              value.cost <= memoryLimit - reservedCost - memory.withLock({ $0.cost })
+        else { return }
+
+        diskWriteCost = value.cost
+        disk.write(value, for: request) {
+            Task { await self.didPersist() }
+        }
+    }
+
+    private func didPersist() {
+        diskWriteCost = 0
+        schedule()
+    }
+
+    private static func decode(
+        _ request: ReviewImageRequest,
+        lane: Lane,
+        disk: ReviewPreviewDiskCache?,
+        rawRenderer: ReviewRAWRenderer
+    ) -> DecodeResult {
+        let interval = signposter.beginInterval("Decode preview", id: signposter.makeSignpostID())
+        defer { signposter.endInterval("Decode preview", interval) }
+
+        switch lane {
+        case .imageIO:
+            let provenance: ReviewImageSource = request.isRAW ? .embeddedRAW : .raster
+            if request.representation != .detail, let cached = disk?.image(for: request, source: provenance) {
+                return .image(cached, fromDisk: true)
+            }
+            #if FRAME_REVIEW_PROFILE_PREVIEW
+            let startedAt = FitDecodeProfile.start(request)
+            defer { FitDecodeProfile.record(.sourceDecode, request, startedAt: startedAt, count: 0) }
+            #endif
+            guard let source = CGImageSourceCreateWithURL(
+                request.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
+            ), CGImageSourceGetCount(source) > 0 else {
+                return .failed(.imageUnavailable)
+            }
+
+            let index = CGImageSourceGetPrimaryImageIndex(source)
+            let nativeDimensions = request.representation == .detail
+                ? ReviewPixelDimensions(source: source, index: index) : nil
+            if let inspected = request.inspectedDimensions, nativeDimensions != inspected {
+                return .failed(.imageUnavailable)
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: !request.isRAW,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: request.maximumPixelSize
+            ]
+            if let image = CGImageSourceCreateThumbnailAtIndex(
+                source, index, options as CFDictionary
+            ) {
+                let isNative = !request.isRAW && nativeDimensions?.matches(image) == true
+                return .image(ReviewImage(image: image, source: provenance, isNativeResolution: isNative), fromDisk: false)
+            }
+            if request.isRAW {
+                return request.representation == .fit
+                    ? .needsRawRender : .failed(.embeddedPreviewUnavailable)
+            }
+            return .failed(.imageUnavailable)
+        case .raw:
+            if request.representation != .detail, let cached = disk?.image(for: request, source: .renderedRAW) {
+                return .image(cached, fromDisk: true)
+            }
+            #if FRAME_REVIEW_PROFILE_PREVIEW
+            let startedAt = FitDecodeProfile.start(request)
+            defer { FitDecodeProfile.record(.sourceDecode, request, startedAt: startedAt, count: 1) }
+            #endif
+            do {
+                return .image(try rawRenderer.image(for: request), fromDisk: false)
+            } catch {
+                return .failed(error)
+            }
+        }
+    }
+}
+
+private final class ReviewRAWRenderer: @unchecked Sendable {
+    // The renderer is only called by MediaPipeline's serial RAW queue.
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
+
+    func image(for request: ReviewImageRequest) throws(ReviewMediaError) -> ReviewImage {
+        guard let filter = CIRAWFilter(imageURL: request.url) else { throw .rawRenderUnavailable }
+        let nativeSize = filter.nativeSize
+        let nativeSide = max(nativeSize.width, nativeSize.height)
+        guard nativeSide.isFinite && nativeSide > 0 else { throw .rawRenderUnavailable }
+        let nativeDimensions = ReviewPixelDimensions(size: nativeSize)
+        if let inspected = request.inspectedDimensions,
+           nativeDimensions.map({ $0.reservation <= inspected.reservation }) != true {
+            throw .imageExceedsBudget
+        }
+        let pixelSize = CGFloat(request.maximumPixelSize)
+
+        filter.scaleFactor = Float(min(1, pixelSize / nativeSide))
+        filter.isDraftModeEnabled = request.representation != .detail
+        guard var output = filter.outputImage, let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              !output.extent.isEmpty, !output.extent.isInfinite
+        else { throw .rawRenderUnavailable }
+
+        // The RAW decoder may round the dimensions; the final render stays inside the budget.
+        let side = max(output.extent.width, output.extent.height)
+        if side > pixelSize {
+            let scale = pixelSize / side
+            output = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        let bounds = CGRect(
+            x: output.extent.minX,
+            y: output.extent.minY,
+            width: min(pixelSize, floor(output.extent.width)),
+            height: min(pixelSize, floor(output.extent.height))
+        )
+        if let inspected = request.inspectedDimensions,
+           ReviewPixelDimensions(size: bounds.size).map({ $0.reservation <= inspected.reservation }) != true {
+            throw .imageExceedsBudget
+        }
+        guard !bounds.isEmpty,
+              let image = context.createCGImage(output, from: bounds, format: .RGBA8, colorSpace: colorSpace)
+        else { throw .rawRenderUnavailable }
+        let isNative = request.representation == .detail && nativeDimensions?.matches(image) == true
+        return ReviewImage(image: image, source: .renderedRAW, isNativeResolution: isNative)
+    }
+}
+
+private final class ReviewPreviewDiskCache: @unchecked Sendable {
+    private struct Entry {
+        let bytes: Int
+        let modified: Date
+    }
+
+    private static let prefix = "frame-preview-v1-"
+    private let directory: URL
+    private let limit: Int
+    private let queue = DispatchQueue(label: "com.frame-review.preview.disk", qos: .utility)
+    // Accessed only on the disk queue.
+    private var inventory: [URL: Entry]?
+    private var totalBytes = 0
+
+    init(directory: URL, limit: Int) {
+        self.directory = directory
+        self.limit = limit
+    }
+
+    func image(for request: ReviewImageRequest, source: ReviewImageSource) -> ReviewImage? {
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        let startedAt = FitDecodeProfile.start(request)
+        var found = false
+        defer { FitDecodeProfile.record(.diskRead, request, startedAt: startedAt, count: found ? 1 : 0) }
+        #endif
+        let path = fileURL(for: request, source: source)
+        guard let decoder = CGImageSourceCreateWithURL(
+            path as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
+        ), let properties = CGImageSourceCopyPropertiesAtIndex(decoder, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, max(width, height) <= request.maximumPixelSize,
+              let image = CGImageSourceCreateImageAtIndex(
+                decoder, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+              )
+        else { return nil }
+
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        found = true
+        #endif
+        return ReviewImage(image: image, source: source)
+    }
+
+    func write(
+        _ image: ReviewImage,
+        for request: ReviewImageRequest,
+        finished: @escaping @Sendable () -> Void
+    ) {
+        queue.async {
+            defer { finished() }
+            autoreleasepool {
+                self.writeImpl(image, for: request)
+            }
+        }
+    }
+
+    private func writeImpl(_ image: ReviewImage, for request: ReviewImageRequest) {
+        let manager = FileManager.default
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            return
+        }
+        if inventory == nil {
+            loadInventory(manager)
+        }
+
+        let path = fileURL(for: request, source: image.source)
+        let data = NSMutableData()
+        guard let encoder = CGImageDestinationCreateWithData(
+            data, UTType.png.identifier as CFString, 1, nil
+        ) else { return }
+        CGImageDestinationAddImage(encoder, image.image, nil)
+        guard CGImageDestinationFinalize(encoder), data.length <= limit else { return }
+
+        let replacedBytes = inventory?[path]?.bytes ?? 0
+        if totalBytes - replacedBytes + data.length > limit {
+            let oldestFirst = inventory?.sorted { $0.value.modified < $1.value.modified } ?? []
+            for (oldPath, entry) in oldestFirst where oldPath != path {
+                do {
+                    try manager.removeItem(at: oldPath)
+                } catch {
+                    if manager.fileExists(atPath: oldPath.path) { continue }
+                }
+                inventory?.removeValue(forKey: oldPath)
+                totalBytes -= entry.bytes
+                if totalBytes - replacedBytes + data.length <= limit { break }
+            }
+        }
+        guard totalBytes - replacedBytes + data.length <= limit else { return }
+        do {
+            try (data as Data).write(to: path, options: .atomic)
+            inventory?[path] = Entry(bytes: data.length, modified: Date())
+            totalBytes = totalBytes - replacedBytes + data.length
+        } catch {
+            // The source remains available on a cache failure.
+        }
+    }
+
+    private func loadInventory(_ manager: FileManager) {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        let urls = (try? manager.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
+        )) ?? []
+        inventory = [:]
+        for url in urls where url.lastPathComponent.hasPrefix(Self.prefix) && url.pathExtension == "png" {
+            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  let size = values.fileSize
+            else { continue }
+            inventory?[url] = Entry(bytes: size, modified: values.contentModificationDate ?? .distantPast)
+            totalBytes += size
+        }
+    }
+
+    private func fileURL(for request: ReviewImageRequest, source: ReviewImageSource) -> URL {
+        let fields = [
+            request.url.path, request.revision, request.representation.rawValue,
+            String(request.maximumPixelSize), source.rawValue, ProcessInfo.processInfo.operatingSystemVersionString
+        ]
+        let digest = SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(Self.prefix + hex + ".png")
+    }
+}

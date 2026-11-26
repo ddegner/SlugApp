@@ -1,0 +1,507 @@
+import AppKit
+import Dispatch
+import Foundation
+import FrameReviewCore
+import os
+import Testing
+@testable import FrameReviewApp
+
+@MainActor
+struct CopyPhotosTests {
+    @Test func rememberedCopyDestinationNeedsReconnectIfItsAuthorizedChildIsMissingOrAFile() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Frame.JPG": Data("original frame".utf8)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let folder = fixture.root.appending(path: "Remembered Output", directoryHint: .isDirectory)
+        _ = workspace.access.authorize(fixture.root)
+        let options = CopyPhotoOptions(destination: .chosenFolder, chosenFolderPath: folder.path)
+        workspace.saved.copyPhotoOptions = options
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+
+        #expect(draft.copyNeedsDestinationReconnect)
+        #expect(draft.copyOptions.chosenFolderPath == folder.path)
+        #expect(!draft.qualifies)
+        #expect(workspace.previewTransfer(draft) == nil)
+
+        let leaf = URL(filePath: folder.path)
+        try Data("not a directory".utf8).write(to: leaf)
+        workspace.setCopyPhotoOptions(options, for: draft)
+        #expect(draft.copyNeedsDestinationReconnect)
+        #expect(draft.primary == nil)
+
+        try FileManager.default.removeItem(at: leaf)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        workspace.setCopyPhotoOptions(options, for: draft)
+        #expect(draft.primary?.url.path == folder.standardizedFileURL.path)
+        #expect(!draft.copyNeedsDestinationReconnect)
+        let planning = try #require(workspace.previewTransfer(draft))
+        await planning.value
+        #expect(draft.copyPreview?.destination.path == folder.resolvingSymlinksInPath().path)
+    }
+
+    @Test func resumingCopyToAnOpenAuthorizedRootKeepsItsExactDestinationLease() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let bytes = Data("original frame".utf8)
+        try fixture.writeSources(["Frame.JPG": bytes])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        let folder = fixture.root.appending(path: "Authorized Output", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let authorized = workspace.access.authorize(folder)
+        let operations = try #require(workspace.operations)
+        let source = fixture.photos.appending(path: "Frame.JPG")
+        let preview = try await operations.previewPhotoCopy(
+            groups: [PhotoCopyGroup(files: [source])], destination: folder, subfolder: nil, conflicts: .fail
+        )
+        let job = try await operations.confirmPhotoCopy(preview, after: .open)
+        workspace.jobLeases[job.id] = [tab.lease, authorized]
+
+        workspace.retry(job)
+        let resumed = try #require(workspace.transferTask)
+        await resumed.value
+
+        let output = try #require(workspace.activeTab)
+        #expect(output.lease === authorized)
+        #expect(workspace.currentJob?.isComplete == true)
+        #expect(workspace.currentJob?.id == job.id)
+        #expect(try fixture.contents(of: folder) == ["Frame.JPG": bytes])
+        #expect(workspace.access.recent.first?.path == authorized.url.path)
+    }
+
+    @Test func copiesOnlyVisibleSelectedJPEGCompanionsAndOpensVerifiedOutput() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals: [String: Data] = [
+            "Pair.ARW": Data("camera raw".utf8),
+            "Pair.JPG": Data("paired JPEG".utf8),
+            "Pair.xmp": Data(Self.sidecar.utf8),
+            "Pair.acr": Data("raw adjustments".utf8),
+            "Pair.WAV": Data("attached audio".utf8),
+            "Hidden.JPG": Data("filtered JPEG".utf8)
+        ]
+        try fixture.writeSources(originals)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        let destinationRoot = fixture.root.appending(path: "Chosen Output", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: destinationRoot, withIntermediateDirectories: false)
+        _ = workspace.access.authorize(destinationRoot)
+        workspace.selectAll()
+        workspace.setFilenameQuery("Pair", in: tab)
+        #expect(tab.selection.count == 2)
+        #expect(workspace.currentSelection.map(\.filename) == ["Pair.ARW"])
+
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        let options = CopyPhotoOptions(
+            destination: .chosenFolder, chosenFolderPath: destinationRoot.path, subfolderPattern: "{job}",
+            filenamePattern: "{original}_{sequence}",
+            jobName: "Delivery", sequenceStart: 7, sequenceDigits: 3,
+            components: .jpegOnly, includeAudio: false, completion: .open
+        )
+        workspace.setCopyPhotoOptions(options, for: draft)
+        let planning = try #require(workspace.previewTransfer(draft))
+        await planning.value
+        let preview = try #require(draft.copyPreview)
+        let destination = destinationRoot.resolvingSymlinksInPath().appending(path: "Delivery", directoryHint: .isDirectory)
+        #expect(preview.destination.path == destination.path)
+        #expect(Set(preview.items.map { $0.source.lastPathComponent }) == ["Pair.JPG", "Pair.xmp"])
+        #expect(Set(preview.items.map { $0.destination.lastPathComponent }) == ["Pair_007.JPG", "Pair_007.xmp"])
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+
+        let preparing = try #require(workspace.commitTransfer(draft))
+        await preparing.value
+        await workspace.transferTask?.value
+        await workspace.historyTask?.value
+        let outputTab = try #require(workspace.activeTab)
+        await outputTab.scanTask?.value
+        #expect(outputTab.id != tab.id)
+        #expect(outputTab.lease.url.path == destination.path)
+        #expect(outputTab.captures.map(\.filename) == ["Pair_007.JPG"])
+        #expect(tab.selection.count == 2)
+
+        let ledger = try #require(workspace.history.first)
+        #expect(ledger.isComplete)
+        #expect(ledger.items.count == 2)
+        #expect(ledger.items.allSatisfy { $0.verifiedSHA256 != nil })
+        let jpeg = try #require(originals["Pair.JPG"])
+        let sidecar = try #require(originals["Pair.xmp"])
+        #expect(try fixture.contents(of: destination) == [
+            "Pair_007.JPG": jpeg,
+            "Pair_007.xmp": sidecar
+        ])
+        #expect(try fixture.contents(of: fixture.photos) == originals)
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+
+        let reopened = Workspace(supportDirectory: fixture.support)
+        #expect(reopened.saved.copyPhotoOptions == options)
+    }
+
+    @Test func cancelingAReviewedSubfolderCopyCreatesNoFolderOrJournalEntry() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let sources = ["Frame.JPG": Data("original frame".utf8)]
+        try fixture.writeSources(sources)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        let options = CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Proofs")
+        workspace.setCopyPhotoOptions(options, for: draft)
+        let planning = try #require(workspace.previewTransfer(draft))
+        await planning.value
+        let preview = try #require(draft.copyPreview)
+        #expect(preview.items.map { $0.destination.lastPathComponent } == ["Frame.JPG"])
+        #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
+
+        workspace.dialog = nil
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
+        #expect(workspace.transferTask == nil)
+        #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
+        #expect(try fixture.contents(of: fixture.photos) == sources)
+    }
+
+    @Test func quitWaitsForAcceptedCopyCommitAndLeavesItsExactJobForRecovery() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let image = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 3,
+            hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        image.setColor(.green, atX: 0, y: 0)
+        let sourceBytes = try #require(image.representation(using: .jpeg, properties: [:]))
+        try fixture.writeSources(["Frame.JPG": sourceBytes])
+        let holderSource = fixture.root.appending(path: "Journal Gate.JPG")
+        let holderDestination = fixture.root.appending(path: "Journal Gate Output", directoryHint: .isDirectory)
+        try Data("independent photo".utf8).write(to: holderSource)
+        try FileManager.default.createDirectory(at: holderDestination, withIntermediateDirectories: false)
+        let holderEntered = OSAllocatedUnfairLock(initialState: false)
+        let releaseHolder = DispatchSemaphore(value: 0)
+        let (workspace, tab) = try await fixture.open { item, checkpoint in
+            guard item.source.lastPathComponent == "Journal Gate.JPG", case .beforePublish = checkpoint else { return }
+            holderEntered.withLock { $0 = true }
+            guard releaseHolder.wait(timeout: .now() + .seconds(15)) == .success else {
+                throw FileOperationError.journal("The quit test did not release the journal gate.")
+            }
+        }
+        defer { workspace.close(tab) }
+        await workspace.focusedMetadataTask?.value
+        let operations = try #require(workspace.operations)
+        let holder = try await operations.planCopy(groups: [[holderSource]], primary: holderDestination)
+
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        let options = CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Recoverable Copy")
+        workspace.setCopyPhotoOptions(options, for: draft)
+        let planning = try #require(workspace.previewTransfer(draft))
+        await planning.value
+        let preview = try #require(draft.copyPreview)
+        let published = try #require(preview.items.first?.destination)
+
+        let holding = Task { try await operations.run(jobID: holder.id) }
+        defer { releaseHolder.signal() }
+        let holdingDeadline = ContinuousClock.now + .seconds(5)
+        while !holderEntered.withLock({ $0 }), ContinuousClock.now < holdingDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(holderEntered.withLock { $0 })
+
+        _ = try #require(workspace.commitTransfer(draft))
+        var stopConfirmed = false
+        let quit = workspace.prepareToQuit {
+            stopConfirmed = true
+            return true
+        }
+        var quitResult: Bool?
+        let observation = Task { quitResult = await quit.value }
+        let confirmationDeadline = ContinuousClock.now + .seconds(5)
+        while !stopConfirmed, ContinuousClock.now < confirmationDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(stopConfirmed)
+        #expect(workspace.transferCommitTask != nil)
+        #expect(workspace.transferTask == nil)
+        #expect(quitResult == nil)
+        #expect(!FileManager.default.fileExists(atPath: published.path))
+
+        releaseHolder.signal()
+        await observation.value
+        #expect(quitResult == true)
+        #expect(try await holding.value.isComplete)
+        #expect(workspace.transferCommitTask == nil)
+        #expect(workspace.transferTask == nil)
+        #expect(workspace.operationMessage?.contains("Stopped") == true)
+        #expect(!FileManager.default.fileExists(atPath: published.path))
+
+        let reopened = Workspace(supportDirectory: fixture.support)
+        #expect(reopened.saved.copyPhotoOptions == options)
+        let reopenedOperations = try #require(reopened.operations)
+        let jobs = try await reopenedOperations.jobs()
+        let unfinished = try #require(jobs.first { $0.id != holder.id })
+        #expect(jobs.count == 2)
+        #expect(workspace.currentJob?.id == unfinished.id)
+        #expect(unfinished.completedCount == 0)
+        #expect(unfinished.items.map(\.destination) == [published])
+        let resumed = try await reopenedOperations.run(jobID: unfinished.id)
+        #expect(resumed.isComplete)
+        #expect(resumed.id == unfinished.id)
+        #expect(try Data(contentsOf: published) == sourceBytes)
+        #expect(try Data(contentsOf: fixture.photos.appending(path: "Frame.JPG")) == sourceBytes)
+    }
+
+    @Test func appliesTheSavedTemplateOnlyToTheCopiedSidecar() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals = [
+            "Frame.ARW": Data("camera raw".utf8),
+            "Frame.JPG": Data("paired JPEG".utf8),
+            "Frame.xmp": Data(Self.sidecar.utf8)
+        ]
+        try fixture.writeSources(originals)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.saved.template = CaptionTemplate(
+            caption: "Editorial: ", keywordText: "after the concert",
+            iptc: [.city: .set(.text("Boston")), .contactEmail: .set(.text("desk@example.com"))]
+        )
+        workspace.saved.template.setAction(.prefix, for: .caption)
+        workspace.saved.template.setAction(.clear, for: .headline)
+        workspace.selectAll()
+
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        let options = CopyPhotoOptions(
+            destination: .sourceSubfolder, subfolderPattern: "For Editor", components: .jpegOnly,
+            applyTemplate: true
+        )
+        workspace.setCopyPhotoOptions(options, for: draft)
+        let planning = try #require(workspace.previewTransfer(draft))
+        await planning.value
+        let preview = try #require(draft.copyPreview)
+        #expect(Set(preview.items.map { $0.destination.lastPathComponent }) == ["Frame.JPG", "Frame.xmp"])
+        #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
+
+        let preparing = try #require(workspace.commitTransfer(draft))
+        await preparing.value
+        await workspace.transferTask?.value
+        await workspace.historyTask?.value
+        #expect(workspace.history.first?.isComplete == true)
+        let copied = try await workspace.metadata.read(preview.destination.appending(path: "Frame.xmp"))
+        #expect(copied.metadata.caption == "Editorial: Source caption")
+        #expect(copied.metadata.headline == "")
+        #expect(copied.metadata.rating == 4)
+        #expect(copied.metadata.label == "Blue")
+        #expect(copied.metadata.keywords == ["source keyword", "after the concert"])
+        #expect(copied.metadata.iptc == [.city: .text("Boston"), .contactEmail: .text("desk@example.com")])
+        #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == originals["Frame.JPG"])
+        for (name, data) in originals {
+            #expect(try Data(contentsOf: fixture.photos.appending(path: name)) == data)
+        }
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
+    @Test func namedCopyTemplateIsFrozenAtReviewAndUnavailableNamesBlockPlanning() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let photo = Data("original photo".utf8)
+        try fixture.writeSources(["Frame.JPG": photo])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.saved.template = CaptionTemplate(caption: "Current template")
+        let named = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Reviewed desk"), named: "Desk")
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        var options = CopyPhotoOptions(
+            destination: .sourceSubfolder, subfolderPattern: "Delivery", applyTemplate: true, captionTemplateID: UUID()
+        )
+
+        workspace.setCopyPhotoOptions(options, for: draft)
+        #expect(workspace.previewTransfer(draft) == nil)
+        #expect(draft.error == CaptionTemplateLibraryError.missing.localizedDescription)
+        #expect(draft.copyPreview == nil)
+
+        options.captionTemplateID = named.id
+        workspace.setCopyPhotoOptions(options, for: draft)
+        workspace.saveCopyPhotoPreset("Delivery", from: draft)
+        let planning = try #require(workspace.previewTransfer(draft))
+        _ = try workspace.renameNamedCaptionTemplate(named.id, to: "Renamed desk")
+        _ = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Later desk"), named: "Renamed desk")
+        await planning.value
+        let preview = try #require(draft.copyPreview, Comment(rawValue: draft.error ?? "Copy review unavailable"))
+        #expect(draft.previewCaptionTemplateName == "Desk")
+        #expect(workspace.saved.copyPhotoPresets?.first?.options.captionTemplateID == named.id)
+
+        try workspace.deleteNamedCaptionTemplate(named.id)
+        let committing = try #require(workspace.commitTransfer(draft))
+        await committing.value
+        await workspace.transferTask?.value
+        let copied = try await workspace.metadata.read(preview.destination.appending(path: "Frame.xmp"))
+        #expect(copied.metadata.caption == "Reviewed desk")
+        #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == photo)
+        #expect(!FileManager.default.fileExists(atPath: fixture.photos.appending(path: "Frame.xmp").path))
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
+    @Test func legacyTemplateDecodesAndOnlyExplicitEditorialChangesAreApplied() throws {
+        let old = Data(#"{"caption":"","headline":"","keywordText":"","appendKeywords":true,"creator":"","credit":"","copyright":""}"#.utf8)
+        var template = try JSONDecoder().decode(CaptionTemplate.self, from: old)
+        #expect(template.iptc.isEmpty)
+        #expect(template.rating == nil)
+        #expect(template.xmpLabel == nil)
+        #expect(!template.hasContent)
+        template.iptc = [.city: .unchanged, .rightsUsageTerms: .clear]
+        #expect(template.hasContent)
+        #expect(template.xmpPatch.iptc == [.rightsUsageTerms: .clear])
+        template.rating = 0
+        template.xmpLabel = .clear
+        #expect(template.xmpPatch.rating == .set(0))
+        #expect(template.xmpPatch.label == .clear)
+        #expect(try JSONDecoder().decode(CaptionTemplate.self, from: JSONEncoder().encode(template)) == template)
+    }
+
+    @Test func textActionsKeepTheirIntentWhenPersistedAndPreserveLegacyDefaults() throws {
+        let old = Data(#"{"caption":"Old caption","headline":"Old headline","keywordText":"one, two","appendKeywords":true,"creator":"Old creator","credit":"Old credit","copyright":"Old copyright"}"#.utf8)
+        var template = try JSONDecoder().decode(CaptionTemplate.self, from: old)
+        #expect(template.xmpPatch.caption == .set("Old caption"))
+        #expect(template.xmpPatch.captionPlacement == nil)
+        #expect(template.xmpPatch.keywords == .append(["one", "two"]))
+
+        template.setAction(.prefix, for: .caption)
+        template.setAction(.leaveAsIs, for: .headline)
+        template.setAction(.clear, for: .keywords)
+        template.setAction(.clear, for: .creator)
+        template.setAction(.clear, for: .credit)
+        template.setAction(.clear, for: .copyright)
+        let restored = try JSONDecoder().decode(CaptionTemplate.self, from: JSONEncoder().encode(template))
+        #expect(restored == template)
+        #expect(restored.headline == "Old headline")
+        #expect(restored.xmpPatch.headline == .unchanged)
+        #expect(restored.xmpPatch.captionPlacement == .prefix)
+        #expect(restored.xmpPatch.creator == .set(""))
+        #expect(restored.xmpPatch.credit == .set(""))
+        #expect(restored.xmpPatch.copyright == .set(""))
+        #expect(restored.xmpPatch.keywords == .replace([]))
+
+        var empty = CaptionTemplate()
+        empty.setAction(.append, for: .caption)
+        empty.setAction(.append, for: .keywords)
+        #expect(!empty.hasContent)
+        empty.setAction(.replace, for: .caption)
+        #expect(empty.hasContent)
+        #expect(empty.xmpPatch.caption == .set(""))
+    }
+
+    @Test func savedPresetReopensForReviewAndCanBeDeletedWithoutCopying() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Frame.JPG": Data("original frame".utf8)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        let options = CopyPhotoOptions(
+            destination: .sourceSubfolder, subfolderPattern: "Delivered", filenamePattern: "{job}_{sequence}",
+            jobName: "Concert", sequenceStart: 3, components: .rawOnly,
+            includeAudio: false, collision: .unique
+        )
+        workspace.setCopyPhotoOptions(options, for: draft)
+        workspace.saveCopyPhotoPreset("Editorial delivery", from: draft)
+        await workspace.writeTask?.value
+
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        let preset = try #require(reopened.saved.copyPhotoPresets?.first)
+        #expect(preset.name == "Editorial delivery")
+        #expect(preset.options == options)
+        reopened.selectAll()
+        reopened.beginCopyPhotos()
+        let review = try #require(reopened.dialog)
+        reopened.loadCopyPhotoPreset(preset, in: review)
+        #expect(review.copyOptions == options)
+        #expect(review.copyPreview == nil)
+        #expect(reopened.transferTask == nil)
+        let planning = try #require(reopened.previewTransfer(review))
+        await planning.value
+        let preview = try #require(review.copyPreview)
+        #expect(preview.items.map { $0.destination.lastPathComponent } == ["Concert_0003.JPG"])
+        #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
+
+        reopened.deleteCopyPhotoPreset(preset)
+        await reopened.writeTask?.value
+        let latest = Workspace(supportDirectory: fixture.support)
+        #expect(latest.saved.copyPhotoPresets?.isEmpty ?? true)
+        let operations = try #require(latest.operations)
+        #expect(try await operations.jobs().isEmpty)
+    }
+
+    private static let sidecar = """
+    <x:xmpmeta xmlns:x="adobe:ns:meta/">
+      <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+            xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Rating="4" xmp:Label="Blue">
+          <dc:subject><rdf:Bag><rdf:li>source keyword</rdf:li></rdf:Bag></dc:subject>
+          <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Source caption</rdf:li></rdf:Alt></dc:description>
+        </rdf:Description>
+      </rdf:RDF>
+    </x:xmpmeta>
+    """
+
+    private struct Fixture {
+        let root: URL
+        let photos: URL
+        let support: URL
+        let preferences: String
+
+        init() throws {
+            let identity = UUID().uuidString
+            root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+                .appending(path: "frame-review-copy-photos-" + identity, directoryHint: .isDirectory)
+            photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+            support = root.appending(path: "Support", directoryHint: .isDirectory)
+            preferences = "FrameReviewCopyPhotosTests." + identity
+            try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        }
+
+        func remove() {
+            UserDefaults(suiteName: preferences)?.removePersistentDomain(forName: preferences)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        func writeSources(_ sources: [String: Data]) throws {
+            for (name, data) in sources { try data.write(to: photos.appending(path: name)) }
+        }
+
+        func contents(of directory: URL) throws -> [String: Data] {
+            let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            return try Dictionary(uniqueKeysWithValues: names.map { name in
+                (name, try Data(contentsOf: directory.appending(path: name)))
+            })
+        }
+
+        @MainActor
+        func open(transferFault: @escaping FileOperations.FaultInjection = { _, _ in }) async throws -> (Workspace, ReviewTab) {
+            let defaults = try #require(UserDefaults(suiteName: preferences))
+            let workspace = Workspace(
+                supportDirectory: support, transferFault: transferFault, folderAccess: FolderAccess(defaults: defaults)
+            )
+            let tab = ReviewTab(lease: FolderLease(photos))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            workspace.refreshHistory()
+            await workspace.historyTask?.value
+            workspace.scan(tab)
+            await tab.scanTask?.value
+            try #require(tab.completedOnce)
+            return (workspace, tab)
+        }
+    }
+}

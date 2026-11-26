@@ -1,0 +1,416 @@
+import CoreGraphics
+import Foundation
+import FrameReviewCore
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import FrameReviewApp
+
+@MainActor
+struct MetadataDraftRecoveryTests {
+    @Test func latestDraftSurvivesQuitAndIsWrittenToXMPOnlyOnSave() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        workspace.updateMetadata(capture) { $0.caption = "Earlier draft" }
+        workspace.updateMetadata(capture) {
+            $0.caption = "Latest caption\nSecond line"
+            $0.headline = "Local headline"
+            $0.keywords = ["client", "portrait"]
+            $0.iptc[.altText] = .text("Two people talking backstage")
+        }
+
+        try await flush(workspace)
+        #expect(FileManager.default.fileExists(atPath: fixture.checkpoint.path))
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+
+        let (reopened, restoredCapture) = try await fixture.open()
+        let draft = try #require(reopened.drafts[restoredCapture.id])
+        #expect(draft.value.caption == "Latest caption\nSecond line")
+        #expect(draft.value.headline == "Local headline")
+        #expect(draft.value.keywords == ["client", "portrait"])
+        #expect(draft.value.iptc[.altText] == .text("Two people talking backstage"))
+        #expect(draft.isDirty)
+        #expect(!FileManager.default.fileExists(atPath: restoredCapture.sidecar.path))
+
+        reopened.saveMetadata(restoredCapture)
+        try #require(reopened.metadataPending.contains(restoredCapture.id))
+        try await flush(reopened)
+        let written = try await reopened.metadata.read(restoredCapture.sidecar)
+        #expect(written.metadata.caption == draft.value.caption)
+        #expect(written.metadata.headline == draft.value.headline)
+        #expect(written.metadata.keywords == draft.value.keywords)
+        #expect(written.metadata.iptc == draft.value.iptc)
+
+        let (saved, savedCapture) = try await fixture.open()
+        #expect(saved.drafts[savedCapture.id]?.value.caption == draft.value.caption)
+        #expect(saved.drafts[savedCapture.id]?.value.iptc == draft.value.iptc)
+        #expect(saved.drafts[savedCapture.id]?.isDirty == false)
+    }
+
+    @Test func editingAKeywordRowSplitsCommasAndPreservesUntouchedEntriesThroughTheSidecar() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (initial, unmodified) = try await fixture.open()
+        initial.close(try #require(initial.activeTab))
+
+        let store = XMPStore()
+        let old = try await store.readJPEG(unmodified.primary)
+        let original = ["Washington, D.C.", "Desk ownership", "Two\nlines"]
+        _ = try await store.embedJPEG(XMPPatch(keywords: .replace(original)),
+                                      in: unmodified.primary, expected: old.version)
+
+        let (workspace, capture) = try await fixture.open()
+        let draft = try #require(workspace.drafts[capture.id])
+        #expect(draft.value.keywords == original)
+        #expect(!draft.isDirty)
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        workspace.updateMetadata(capture) { $0.caption = "Caption edit only" }
+        workspace.saveMetadata(capture)
+        try await flush(workspace)
+        let captionOnly = try await store.read(capture.sidecar)
+        #expect(!captionOnly.hasExplicitKeywords)
+        #expect(workspace.drafts[capture.id]?.value.keywords == original)
+
+        var rows = IPTCEditableRows<String>()
+        let pasted = IPTCKeywordRowInput("Cambridge, MA,\ntwo\nlines", at: 1)
+        let updated = rows.editKeywords(pasted, in: draft.value.keywords)
+        let edited = try #require(updated)
+        workspace.updateMetadata(capture) { $0.keywords = edited }
+        workspace.saveMetadata(capture)
+        try await flush(workspace)
+
+        let saved = try await store.read(capture.sidecar)
+        let expected = ["Washington, D.C.", "Cambridge", "MA", "two\nlines", "Two\nlines"]
+        #expect(saved.metadata.keywords == expected)
+        let (reopened, restoredCapture) = try await fixture.open()
+        #expect(reopened.drafts[restoredCapture.id]?.value.keywords == expected)
+    }
+
+    @Test func saveAndNextWritesTheCurrentKeywordInputOnlyToItsOriginalFrame() async throws {
+        let fixture = try Fixture(includeNextFrame: true)
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        let next = try #require(tab.visible.first { $0.filename == "B.jpg" })
+
+        var rows = IPTCEditableRows<String>()
+        rows.addPlaceholder("")
+        let typed = IPTCKeywordRowInput("Cambridge, MA", at: 0)
+        let values = rows.editKeywords(typed, in: [])
+        let edited = try #require(values)
+        workspace.updateMetadata(capture) { $0.keywords = edited }
+
+        var advancedTo: String?
+        workspace.saveMetadata(capture, advance: true) { advancedTo = $0 }
+        try await flush(workspace)
+        await workspace.focusedMetadataTask?.value
+
+        let first = try await workspace.metadata.read(capture.sidecar)
+        #expect(first.metadata.keywords == ["Cambridge", "MA"])
+        #expect(advancedTo == next.id)
+        #expect(workspace.focusedCapture?.id == next.id)
+        let nextDraft = try #require(workspace.drafts[next.id])
+        #expect(nextDraft.value.keywords.isEmpty)
+        #expect(!nextDraft.isDirty)
+        #expect(!FileManager.default.fileExists(atPath: next.sidecar.path))
+    }
+
+    @Test func idleEditCheckpointsBeforeQuit() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        workspace.updateMetadata(capture) { $0.caption = "Periodic checkpoint" }
+
+        try await waitUntil { FileManager.default.fileExists(atPath: fixture.checkpoint.path) }
+        let (reopened, restoredCapture) = try await fixture.open()
+        #expect(reopened.drafts[restoredCapture.id]?.value.caption == "Periodic checkpoint")
+        #expect(reopened.drafts[restoredCapture.id]?.isDirty == true)
+        #expect(!FileManager.default.fileExists(atPath: restoredCapture.sidecar.path))
+    }
+
+    @Test func textEnteredAfterSaveStartsStaysInTheDraftAndKeepsFocus() async throws {
+        let fixture = try Fixture(includeNextFrame: true)
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        try #require(tab.visible.map(\.filename) == ["A.jpg", "B.jpg"])
+        workspace.updateMetadata(capture) { $0.caption = "Submitted caption" }
+
+        var advancedTo: String?
+        workspace.saveMetadata(capture, advance: true) { advancedTo = $0 }
+        try #require(workspace.metadataPending.contains(capture.id))
+        workspace.updateMetadata(capture) { $0.caption = "Newer unsaved caption" }
+        try await flush(workspace)
+
+        #expect(advancedTo == nil)
+        #expect(workspace.focusedCapture?.id == capture.id)
+        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Submitted caption")
+        let (reopened, restoredCapture) = try await fixture.open()
+        #expect(restoredCapture.id == capture.id)
+        #expect(reopened.drafts[restoredCapture.id]?.baseline.caption == "Submitted caption")
+        #expect(reopened.drafts[restoredCapture.id]?.value.caption == "Newer unsaved caption")
+        #expect(reopened.drafts[restoredCapture.id]?.isDirty == true)
+        #expect(reopened.metadataErrors[restoredCapture.id] == nil)
+    }
+
+    @Test func restoredDraftConflictsWithAnOutsideSidecarEditUntilRebased() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        workspace.updateMetadata(capture) {
+            $0.caption = "Local caption"
+            $0.iptc[.city] = .text("Local city")
+        }
+        let original = try #require(workspace.drafts[capture.id]?.snapshot.version)
+        try await flush(workspace)
+
+        let writer = XMPStore()
+        let external = try await writer.apply(
+            XMPPatch(rating: .set(4), caption: .set("Outside caption"), credit: .set("Outside credit"), iptc: [
+                .city: .set(.text("Outside city")), .jobIdentifier: .set(.text("Outside job"))
+            ]),
+            to: capture.sidecar, expected: original, sourceFiles: [capture.primary]
+        )
+        let (reopened, restoredCapture) = try await fixture.open()
+        #expect(reopened.metadataErrors[restoredCapture.id] == XMPStoreError.conflict.localizedDescription)
+        #expect(reopened.drafts[restoredCapture.id]?.snapshot.version == original)
+        #expect(reopened.drafts[restoredCapture.id]?.value.caption == "Local caption")
+
+        reopened.saveMetadata(restoredCapture)
+        try await waitUntil { !reopened.metadataPending.contains(restoredCapture.id) }
+        #expect(try await writer.read(capture.sidecar) == external)
+
+        let recheck = try #require(reopened.recheckMetadataVersion(restoredCapture))
+        await recheck.value
+        #expect(reopened.metadataErrors[restoredCapture.id] == nil)
+        #expect(reopened.drafts[restoredCapture.id]?.snapshot.version == external.version)
+        #expect(reopened.drafts[restoredCapture.id]?.value.caption == "Local caption")
+        #expect(reopened.drafts[restoredCapture.id]?.value.credit == "Outside credit")
+        #expect(reopened.drafts[restoredCapture.id]?.value.iptc == [
+            .city: .text("Local city"), .jobIdentifier: .text("Outside job")
+        ])
+        #expect(try await writer.read(capture.sidecar) == external)
+
+        try await flush(reopened)
+        let (rebased, rebasedCapture) = try await fixture.open()
+        #expect(rebased.metadataErrors[rebasedCapture.id] == nil)
+        #expect(rebased.drafts[rebasedCapture.id]?.value.caption == "Local caption")
+        #expect(rebased.drafts[rebasedCapture.id]?.value.credit == "Outside credit")
+        #expect(rebased.drafts[rebasedCapture.id]?.value.iptc == [
+            .city: .text("Local city"), .jobIdentifier: .text("Outside job")
+        ])
+        #expect(rebased.drafts[rebasedCapture.id]?.snapshot.version == external.version)
+    }
+
+    @Test func clearingAnInheritedEditorialFieldStaysClearedAfterReopening() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (initial, unmodified) = try await fixture.open()
+        initial.close(try #require(initial.activeTab))
+        let store = XMPStore()
+        let old = try await store.readJPEG(unmodified.primary)
+        _ = try await store.embedJPEG(
+            XMPPatch(label: .set("Embedded label"), iptc: [.city: .set(.text("Embedded city"))]),
+            in: unmodified.primary, expected: old.version
+        )
+
+        let (workspace, capture) = try await fixture.open()
+        #expect(workspace.drafts[capture.id]?.value.iptc[.city] == .text("Embedded city"))
+        workspace.updateMetadata(capture) {
+            $0.iptc[.city] = .text("")
+            $0.label = "Desk priority"
+        }
+        workspace.saveMetadata(capture)
+        try await flush(workspace)
+        #expect(workspace.portableLabels[capture.id] == "Desk priority")
+
+        let (reopened, restoredCapture) = try await fixture.open()
+        #expect(try await reopened.metadata.read(restoredCapture.sidecar).metadata.iptc[.city] == .text(""))
+        #expect(try await reopened.metadata.readJPEG(restoredCapture.primary).metadata.iptc[.city] == .text("Embedded city"))
+        #expect(reopened.drafts[restoredCapture.id]?.value.iptc[.city] == nil)
+        reopened.updateMetadata(restoredCapture) { $0.iptc[.city] = .text("") }
+        #expect(reopened.drafts[restoredCapture.id]?.isDirty == false)
+        reopened.updateMetadata(restoredCapture) { $0.label = "" }
+        reopened.saveMetadata(restoredCapture)
+        try await flush(reopened)
+        let saved = try await reopened.metadata.read(restoredCapture.sidecar)
+        #expect(saved.hasExplicitLabel)
+        #expect(saved.metadata.label == nil)
+        #expect(reopened.portableLabels[restoredCapture.id] == "")
+    }
+
+    @Test func discardingRestoredDraftClearsItsCheckpoint() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        workspace.updateMetadata(capture) { $0.caption = "Discard this draft" }
+        try await flush(workspace)
+
+        let (reopened, restoredCapture) = try await fixture.open()
+        try #require(reopened.drafts[restoredCapture.id]?.isDirty == true)
+        reopened.reloadMetadata(restoredCapture)
+        await reopened.focusedMetadataTask?.value
+        try await flush(reopened)
+
+        let (discarded, discardedCapture) = try await fixture.open()
+        #expect(discarded.drafts[discardedCapture.id]?.value.caption == nil)
+        #expect(discarded.drafts[discardedCapture.id]?.isDirty == false)
+        #expect(!FileManager.default.fileExists(atPath: discardedCapture.sidecar.path))
+    }
+
+    @Test func sameNameReplacementKeepsTheOldDraftReadableWithoutApplyingIt() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        workspace.updateMetadata(capture) { $0.caption = "Caption for the original JPEG" }
+        try await flush(workspace)
+
+        let replacement = try Fixture.jpeg(red: 0.9)
+        try replacement.write(to: capture.primary.url, options: .atomic)
+        let (reopened, restoredCapture) = try await fixture.open()
+        #expect(restoredCapture.id == capture.id)
+        try #require(restoredCapture.primary.revision != capture.primary.revision)
+        #expect(reopened.metadataErrors[restoredCapture.id] == XMPStoreError.sourceChanged.localizedDescription)
+        #expect(reopened.drafts[restoredCapture.id]?.value.caption == "Caption for the original JPEG")
+
+        reopened.saveMetadata(restoredCapture)
+        try await waitUntil { !reopened.metadataPending.contains(restoredCapture.id) }
+        #expect(!FileManager.default.fileExists(atPath: restoredCapture.sidecar.path))
+        #expect(try Data(contentsOf: restoredCapture.primary.url) == replacement)
+        #expect(reopened.drafts[restoredCapture.id]?.isDirty == true)
+    }
+
+    @Test func checkpointFailureBlocksQuitAndLeavesTheDraftAvailableForRetry() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        try FileManager.default.createDirectory(at: fixture.checkpoint, withIntermediateDirectories: false)
+        try Data([1]).write(to: fixture.checkpoint.appending(path: "Obstacle"))
+        workspace.updateMetadata(capture) { $0.caption = "Save this after the retry" }
+
+        let failed = try #require(workspace.flushPendingSaves())
+        #expect(await failed.value == false)
+        #expect(workspace.drafts[capture.id]?.value.caption == "Save this after the retry")
+        #expect(workspace.drafts[capture.id]?.isDirty == true)
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+
+        try FileManager.default.removeItem(at: fixture.checkpoint)
+        try await flush(workspace)
+        let (reopened, restoredCapture) = try await fixture.open()
+        #expect(reopened.drafts[restoredCapture.id]?.value.caption == "Save this after the retry")
+        #expect(reopened.drafts[restoredCapture.id]?.isDirty == true)
+    }
+
+    @Test func unreadableCheckpointIsPreservedWhileExplicitXMPSaveStillWorks() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let corrupt = Data("{ unfinished checkpoint".utf8)
+        try FileManager.default.createDirectory(at: fixture.support, withIntermediateDirectories: false)
+        try corrupt.write(to: fixture.checkpoint)
+
+        let (workspace, capture) = try await fixture.open()
+        #expect(workspace.notice?.contains("Local caption drafts could not be opened") == true)
+        workspace.notice = nil
+        workspace.updateMetadata(capture) { $0.caption = "Caption saved to the sidecar" }
+        let blocked = try #require(workspace.flushPendingSaves())
+        #expect(await blocked.value == false)
+        #expect(workspace.drafts[capture.id]?.isDirty == true)
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        #expect(try Data(contentsOf: fixture.checkpoint) == corrupt)
+
+        workspace.notice = nil
+        workspace.saveMetadata(capture)
+        try #require(workspace.metadataPending.contains(capture.id))
+        try await flush(workspace)
+        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Caption saved to the sidecar")
+        #expect(workspace.drafts[capture.id]?.isDirty == false)
+        #expect(try Data(contentsOf: fixture.checkpoint) == corrupt)
+    }
+
+    @Test func alreadyVerifiedCaptionClearsAStaleCheckpointOnOpen() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        workspace.updateMetadata(capture) { $0.caption = "Caption already published" }
+        let original = try #require(workspace.drafts[capture.id]?.snapshot.version)
+        try await flush(workspace)
+
+        let writer = XMPStore()
+        let published = try await writer.apply(
+            XMPPatch(caption: .set("Caption already published"), credit: .set("Outside credit")),
+            to: capture.sidecar, expected: original, sourceFiles: [capture.primary]
+        )
+        let (reopened, restoredCapture) = try await fixture.open()
+        #expect(reopened.drafts[restoredCapture.id]?.isDirty == false)
+        #expect(reopened.drafts[restoredCapture.id]?.snapshot.version == published.version)
+        #expect(reopened.drafts[restoredCapture.id]?.value.credit == "Outside credit")
+        #expect(reopened.metadataErrors[restoredCapture.id] == nil)
+        #expect(try await writer.read(capture.sidecar) == published)
+
+        try await flush(reopened)
+        let recovered = Workspace(supportDirectory: fixture.support)
+        #expect(recovered.drafts[restoredCapture.id]?.isDirty != true)
+    }
+
+    private func flush(_ workspace: Workspace) async throws {
+        if let pending = workspace.flushPendingSaves() { try #require(await pending.value) }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition())
+    }
+
+    @MainActor
+    private struct Fixture {
+        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "frame-review-draft-recovery-\(UUID())", directoryHint: .isDirectory)
+        let photos: URL
+        let support: URL
+        var checkpoint: URL { support.appending(path: "MetadataDrafts.json") }
+
+        init(includeNextFrame: Bool = false) throws {
+            photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+            support = root.appending(path: "Support", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+            try Self.jpeg(red: 0.3).write(to: photos.appending(path: "A.jpg"))
+            if includeNextFrame { try Self.jpeg(red: 0.6).write(to: photos.appending(path: "B.jpg")) }
+        }
+
+        func open() async throws -> (Workspace, PhotoCapture) {
+            let workspace = Workspace(supportDirectory: support)
+            workspace.transferReservations = [:]
+            workspace.addTab(FolderLease(photos))
+            let scan = try #require(workspace.activeTab?.scanTask)
+            await scan.value
+            let capture = try #require(workspace.focusedCapture)
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.drafts[capture.id] != nil)
+            return (workspace, capture)
+        }
+
+        func remove() {
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        static func jpeg(red: CGFloat) throws -> Data {
+            let context = try #require(CGContext(
+                data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            context.setFillColor(red: red, green: 0.5, blue: 0.7, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+            let image = try #require(context.makeImage())
+            let bytes = NSMutableData()
+            let encoder = try #require(CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(encoder, image, nil)
+            try #require(CGImageDestinationFinalize(encoder))
+            return bytes as Data
+        }
+    }
+}

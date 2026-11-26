@@ -1,0 +1,264 @@
+import AppKit
+import SwiftUI
+
+@main
+struct FrameReviewApp: App {
+    @State private var workspace = Workspace()
+    @NSApplicationDelegateAdaptor(ReviewApplicationDelegate.self) private var applicationDelegate
+    @AppStorage(ReviewWindow.contactSheet.toolbarSizeKey) private var contactSheetToolbarSize = ReviewToolbarSize.small
+    @AppStorage(ReviewWindow.preview.toolbarSizeKey) private var previewToolbarSize = ReviewToolbarSize.small
+    @AppStorage(ReviewWindow.contactSheet.toolbarLabelStyleKey) private var contactSheetToolbarLabels = ToolbarLabelStyle.iconOnly
+    @AppStorage(ReviewWindow.preview.toolbarLabelStyleKey) private var previewToolbarLabels = ToolbarLabelStyle.iconOnly
+
+    var body: some Scene {
+        Group {
+            Window("Contact Sheet", id: ReviewWindow.contactSheet.rawValue) {
+                ContactSheetScene(workspace: workspace)
+                    .frame(minWidth: 880, minHeight: 580)
+                    .navigationTitle(workspace.activeTab?.title ?? "Contact Sheet")
+                    .environment(\.reviewToolbarSize, contactSheetToolbarSize)
+                    .modifier(ReviewScene(workspace: workspace, role: .contactSheet, applicationDelegate: applicationDelegate))
+            }
+            .defaultSize(width: 1380, height: 880)
+            .windowToolbarStyle(.unified(showsTitle: true))
+            .windowToolbarLabelStyle($contactSheetToolbarLabels)
+
+            Window("Preview", id: ReviewWindow.preview.rawValue) {
+                PreviewWindowView(workspace: workspace)
+                    .disabled(workspace.hasReviewModal)
+                    .frame(minWidth: 780, minHeight: 560)
+                    .environment(\.reviewToolbarSize, previewToolbarSize)
+                    .modifier(ReviewScene(workspace: workspace, role: .preview, applicationDelegate: applicationDelegate))
+            }
+            .defaultSize(width: 1160, height: 800)
+            .windowToolbarStyle(.unified(showsTitle: false))
+            .windowToolbarLabelStyle($previewToolbarLabels)
+            .defaultLaunchBehavior(.suppressed)
+            .restorationBehavior(.disabled)
+        }
+        .commands {
+            ToolbarCommands()
+            ReviewToolbarCommands()
+            CommandGroup(replacing: .newItem) {
+                Button("Open Folder…", action: workspace.openFolder)
+                    .keyboardShortcut("o")
+                    .disabled(workspace.hasReviewModal)
+                Button("Ingest…", action: workspace.beginIngest)
+                    .keyboardShortcut("g")
+                    .disabled(workspace.hasReviewModal)
+            }
+            ReviewCommands(workspace: workspace)
+        }
+
+        Settings {
+            SettingsView(workspace: workspace)
+                .padding(20)
+        }
+    }
+}
+
+@MainActor
+private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
+    weak var workspace: Workspace?
+    private var isWaitingToQuit = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isWaitingToQuit { return .terminateLater }
+        guard let workspace else { return .terminateNow }
+        isWaitingToQuit = true
+        let preparation = workspace.prepareToQuit { Self.confirmStoppingTransfer() }
+        Task { @MainActor in
+            let finished = await preparation.value
+            isWaitingToQuit = false
+            sender.reply(toApplicationShouldTerminate: finished)
+        }
+        return .terminateLater
+    }
+
+    private static func confirmStoppingTransfer() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "A transfer is in progress."
+        alert.informativeText = "Stop safely and keep the verified files. Resume unfinished work from Transfer History."
+        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
+private struct ContactSheetScene: View {
+    @Bindable var workspace: Workspace
+
+    var body: some View {
+        WorkspaceView(workspace: workspace)
+            .sheet(item: $workspace.dialog) { draft in
+                TransferSheet(workspace: workspace, draft: draft)
+            }
+            .sheet(isPresented: $workspace.showTransferHistory) {
+                TransferHistoryView(workspace: workspace)
+            }
+            .sheet(isPresented: $workspace.showTemplateEditor) {
+                TemplateEditor(workspace: workspace)
+            }
+    }
+}
+
+private struct ReviewScene: ViewModifier {
+    let workspace: Workspace
+    let role: ReviewWindow
+    let applicationDelegate: ReviewApplicationDelegate
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    func body(content: Content) -> some View {
+        content
+            .focusedSceneValue(\.reviewToolbarWindow, role)
+            .background {
+                ReviewWindowRegistration(workspace: workspace, role: role)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .onAppear {
+                applicationDelegate.workspace = workspace
+                workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
+                workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
+                workspace.startReviewMonitoring()
+            }
+            .onDisappear {
+                if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
+                if role == .preview { workspace.previewDidClose() }
+                else { workspace.contactSheetWindow = nil }
+            }
+            .alert("Frame Review", isPresented: Binding(
+                get: { workspace.noticeWindow == role && workspace.notice != nil },
+                set: { if !$0, workspace.noticeWindow == role { workspace.notice = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(workspace.notice ?? "")
+            }
+            .alert(workspace.metadataEmbeddingRequest?.format.confirmationTitle ?? "Embed Saved Metadata?", isPresented: Binding(
+                get: { workspace.metadataEmbeddingRequest?.window == role },
+                set: { if !$0, workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil } }
+            ), presenting: workspace.metadataEmbeddingRequest) { request in
+                Button("Embed Metadata") { workspace.embedMetadata(request) }
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                Text(request.scopeText)
+            }
+    }
+}
+
+private struct ReviewWindowRegistration: NSViewRepresentable {
+    let workspace: Workspace
+    let role: ReviewWindow
+
+    func makeNSView(context: Context) -> RegistrationView {
+        let view = RegistrationView()
+        view.workspace = workspace
+        view.role = role
+        return view
+    }
+
+    func updateNSView(_ view: RegistrationView, context: Context) {}
+
+    final class RegistrationView: NSView {
+        weak var workspace: Workspace?
+        var role: ReviewWindow = .contactSheet
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            switch role {
+            case .contactSheet: workspace?.contactSheetWindow = window
+            case .preview: workspace?.previewWindow = window
+            }
+        }
+    }
+}
+
+private struct ReviewCommands: Commands {
+    let workspace: Workspace
+    @AppStorage("reviewContactSheetShowsSources") private var showsSources = true
+    @FocusedValue(\.reviewToolbarWindow) private var focusedReviewWindow
+    @FocusedValue(\.previewPanels) private var previewPanels
+    @FocusedValue(\.previewEyeZoom) private var previewEyeZoom
+
+    private var reviewWindow: ReviewWindow { focusedReviewWindow ?? workspace.keyReviewWindow }
+
+    private var surfaceMode: ReviewMode {
+        if reviewWindow == .contactSheet { return .grid }
+        return workspace.activeTab?.mode == .compare ? .compare : .preview
+    }
+
+    var body: some Commands {
+        CommandMenu("Review") {
+            reviewActions
+                .disabled(workspace.hasReviewModal)
+        }
+    }
+
+    private var reviewActions: some View {
+        Group {
+            Button("Find Filename…", action: workspace.findFilename)
+                .keyboardShortcut("f")
+                .disabled(workspace.activeTab == nil)
+            Button("Recheck Folder", action: workspace.refresh)
+                .keyboardShortcut("r")
+                .disabled(workspace.activeTab == nil)
+            Button(workspace.activeFolderIsFavorite ? "Remove Folder from Favorites" : "Add Folder to Favorites",
+                   action: workspace.toggleFavorite)
+                .disabled(workspace.activeTab == nil)
+            Button("Show Contact Sheet", action: workspace.showGrid)
+                .keyboardShortcut("1")
+            Button("Open Preview", action: workspace.openPreview)
+                .keyboardShortcut("2")
+                .disabled(workspace.focusedCapture == nil)
+            Button("Compare Frames", action: workspace.openComparison)
+                .keyboardShortcut("3")
+                .disabled(workspace.focusedCapture == nil)
+            Button("Pin Reference", action: workspace.pinReference)
+                .disabled(surfaceMode != .compare || workspace.focusedCapture == nil)
+            Button("Zoom to Eye") { previewEyeZoom?.perform() }
+                .keyboardShortcut(PreviewEyeZoomCommand.shortcut)
+                .disabled(reviewWindow != .preview || previewEyeZoom?.isEnabled != true)
+            if reviewWindow == .contactSheet {
+                Button(showsSources ? "Hide Folders" : "Show Folders") { showsSources.toggle() }
+                Button(workspace.preferences.showInspector ? "Hide Frame Details" : "Show Frame Details") {
+                    workspace.preferences.showInspector.toggle()
+                    workspace.savePreferences()
+                }
+                .disabled(workspace.activeTab == nil)
+            } else if let previewPanels {
+                let filmstrip = previewPanels.filmstrip
+                let details = previewPanels.details
+                Button(filmstrip.wrappedValue ? "Hide Filmstrip" : "Show Filmstrip") { filmstrip.wrappedValue.toggle() }
+                Button(details.wrappedValue ? "Hide Frame Details" : "Show Frame Details") { details.wrappedValue.toggle() }
+            }
+            Divider()
+            Button(workspace.focusedCapture.flatMap { workspace.saved.marks[$0.id]?.picked } == true ? "Untag Frame" : "Tag Frame") {
+                workspace.togglePick(surfaceMode: surfaceMode)
+            }
+            .disabled(workspace.focusedCapture == nil)
+            Button("Tag Selected in View") { workspace.setPickedForSelection(true, surfaceMode: surfaceMode) }
+                .disabled(!workspace.canSetPickedForSelection(true))
+            Button("Untag Selected in View") { workspace.setPickedForSelection(false, surfaceMode: surfaceMode) }
+                .disabled(!workspace.canSetPickedForSelection(false))
+            ForEach(MetadataEmbeddingFormat.allCases, id: \.self) { format in
+                Button(format.commandTitle) { workspace.requestMetadataEmbedding(in: format) }
+                    .disabled(!workspace.canEmbedMetadata(in: format))
+            }
+            Button("Rename Selection…", action: workspace.beginRename)
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(!workspace.canRename)
+            Button("Copy Photos…", action: workspace.beginCopyPhotos)
+                .disabled(!workspace.canHandoff)
+            Button("Open in Editor", action: workspace.openInEditor)
+                .keyboardShortcut("e")
+                .disabled(!workspace.canOpenInEditor)
+            Button("Choose External Editor…", action: workspace.chooseExternalEditor)
+                .disabled(workspace.hasReviewModal || workspace.isQuitting)
+            Button("Transfer History", action: workspace.showHistory)
+                .keyboardShortcut("j")
+        }
+    }
+}

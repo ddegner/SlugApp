@@ -1,0 +1,910 @@
+import CryptoKit
+@testable import FrameReviewCore
+import Foundation
+import Testing
+import os
+
+struct FileOperationsTests {
+    @Test func previewThenVerifiedCopyPreservesCompanionNamesAndSources() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("DSC0001.ARW", bytes: Data(repeating: 211, count: 1_200_000))
+        let sidecar = try fixture.makeFile("DSC0001.xmp", bytes: Data("<xmp/>".utf8))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let plan = try await service.previewCopy(
+            groups: [[raw, sidecar]], primary: fixture.output, rename: RenameRecipe(prefix: "Job_", start: 28)
+        )
+        #expect(try await service.jobs().isEmpty)
+        #expect(plan.items.map(\.destination.lastPathComponent) == ["Job_0028.ARW", "Job_0028.xmp"])
+
+        try await service.persist(plan)
+        let result = try await service.run(jobID: plan.id) { progress in
+            #expect(progress.copyDestinations.hasVerifiedPrimaryCapture == progress.isComplete)
+        }
+        #expect(result.isComplete)
+        #expect(result.completedCount == 2)
+        for item in result.items {
+            let original = try Data(contentsOf: item.source)
+            #expect(try Data(contentsOf: item.destination) == original)
+            #expect(item.verifiedSHA256 == SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined())
+        }
+        #expect(try await service.jobs().first?.isComplete == true)
+    }
+
+    @Test func companionGroupRemainsProtectedUntilItsPublishedSidecarHasAVerifiedReceipt() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Café.ARW", bytes: Data("raw data".utf8))
+        let jpeg = try fixture.makeFile("Partial_Detail.JPG", bytes: Data("jpeg data".utf8))
+        let sidecarData = Data("existing xmp".utf8)
+        let sidecar = try fixture.makeFile("Café.xmp", bytes: sidecarData)
+        let aliasJPEG = try fixture.makeFile("CAFE\u{301}.JPG", bytes: Data("matching stem".utf8))
+        let other = try fixture.makeFile("Other_Detail.HEIC", bytes: Data("other group".utf8))
+        let tail = try fixture.makeFile("Tail.JPG", bytes: Data("last group".utf8))
+        let service = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.group == 0, item.source.pathExtension == "xmp", case .afterPublish = checkpoint {
+                throw InjectedInterruption.stop
+            }
+        }
+        let plan = try await service.planCopy(
+            groups: [[raw, jpeg, sidecar, aliasJPEG], [other], [tail]], primary: fixture.output
+        )
+        let ids = plan.items.map { CopyDestinations.captureID(for: $0.destination) }
+        let partialIDs: Set<String> = [ids[0], ids[1]]
+        #expect(ids[0] == ids[2])
+        #expect(ids[0] == ids[3])
+        #expect(Set(ids).count == 4)
+
+        let reports = OSAllocatedUnfairLock(initialState: [CopyDestinations]())
+        let observe: @Sendable (FileJob, CopyDestinations) -> Void = { job, destinations in
+            let reference = job.copyDestinations
+            #expect(destinations.waitingCaptureIDs == reference.waitingCaptureIDs)
+            #expect(destinations.hasVerifiedPrimaryCapture == reference.hasVerifiedPrimaryCapture)
+            reports.withLock { $0.append(destinations) }
+        }
+        let (partial, partialDestinations) = try await service.runReportingDestinations(jobID: plan.id, progress: observe)
+        let initialReports = reports.withLock { $0 }
+        #expect(initialReports.first?.waitingCaptureIDs == Set(ids))
+        #expect(initialReports.first?.hasVerifiedPrimaryCapture == false)
+        #expect(initialReports.contains {
+            $0.hasVerifiedPrimaryCapture && $0.waitingCaptureIDs == partialIDs.union([ids[5]])
+        })
+        #expect(initialReports.last?.waitingCaptureIDs == partialIDs)
+        #expect(partialDestinations.waitingCaptureIDs == partialIDs)
+        #expect(partialDestinations.hasVerifiedPrimaryCapture)
+        #expect(partial.items.map(\.status) == [.complete, .complete, .failed, .complete, .complete, .complete])
+        let publishedSidecar = partial.items[2]
+        #expect(publishedSidecar.verifiedSHA256 != nil)
+        #expect(try Data(contentsOf: publishedSidecar.destination) == sidecarData)
+        try FileManager.default.removeItem(at: sidecar)
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let persisted = try await relaunched.jobs()
+        #expect(persisted.first?.copyDestinations.waitingCaptureIDs == partialIDs)
+        let (recovered, recoveredDestinations) = try await relaunched.runReportingDestinations(jobID: plan.id, progress: observe)
+        let resumedReports = reports.withLock { $0.dropFirst(initialReports.count) }
+        #expect(resumedReports.first?.waitingCaptureIDs == partialIDs)
+        #expect(resumedReports.first?.hasVerifiedPrimaryCapture == true)
+        #expect(resumedReports.last?.waitingCaptureIDs.isEmpty == true)
+        #expect(recoveredDestinations.waitingCaptureIDs.isEmpty)
+        #expect(recoveredDestinations.hasVerifiedPrimaryCapture)
+        #expect(recovered.isComplete)
+        #expect(recovered.copyDestinations.waitingCaptureIDs.isEmpty)
+        #expect(recovered.items[2].verifiedSHA256 == publishedSidecar.verifiedSHA256)
+        #expect(try Data(contentsOf: publishedSidecar.destination) == sidecarData)
+    }
+
+    @Test func progressKeepsAnAliasReservedUntilBothGroupsVerify() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Café.ARW", bytes: Data([1]))
+        let sidecar = try fixture.makeFile("Café.xmp", bytes: Data([2]))
+        // An auxiliary file can share the conservative reservation for another capture group.
+        let alias = try fixture.makeFile("CAFE\u{301}.notes", bytes: Data([3]))
+        let detail = try fixture.makeFile("Detail.HEIC", bytes: Data([4]))
+        let tail = try fixture.makeFile("Tail.JPG", bytes: Data([5]))
+        let service = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.source == alias, case .afterPublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let plan = try await service.planCopy(groups: [[raw, sidecar], [alias, detail], [tail]], primary: fixture.output)
+        let captureIDs = plan.items.map { CopyDestinations.captureID(for: $0.destination) }
+        let shared = captureIDs[0]
+        #expect(captureIDs[1] == shared)
+        #expect(captureIDs[2] == shared)
+        let waiting: Set = [shared, captureIDs[3]]
+
+        let firstRun = TransferProgressTrace()
+        let partial = try await service.runReportingProgress(jobID: plan.id, progress: firstRun.record)
+        try firstRun.expectReplay(from: plan, through: partial.job, destinations: partial.destinations)
+        let firstReady = try #require(firstRun.updates.first { $0.verifiedPrimaryDirectory != nil })
+        #expect(firstReady.primary.completed == 2)
+        #expect(firstReady.releasedCaptureIDs.isEmpty)
+        #expect(firstRun.releases == [captureIDs[4]])
+        #expect(partial.destinations.waitingCaptureIDs == waiting)
+        #expect(partial.job.items.map(\.status) == [.complete, .complete, .failed, .complete, .complete])
+        let published = partial.job.items[2]
+        #expect(published.verifiedSHA256 != nil)
+        #expect(try Data(contentsOf: published.destination) == Data([3]))
+        try FileManager.default.removeItem(at: alias)
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let resume = TransferProgressTrace()
+        let complete = try await relaunched.runReportingProgress(jobID: plan.id, progress: resume.record)
+        try resume.expectReplay(from: partial.job, through: complete.job, destinations: complete.destinations)
+        #expect(resume.updates.first?.initialWaitingCaptureIDs == waiting)
+        #expect(resume.releases == waiting)
+        #expect(resume.updates.flatMap(\.updatedItems).map(\.id) == [published.id])
+        #expect(complete.job.isComplete)
+        #expect(complete.job.items[2].verifiedSHA256 == published.verifiedSHA256)
+
+        let alreadyComplete = TransferProgressTrace()
+        let unchanged = try await relaunched.runReportingProgress(jobID: plan.id, progress: alreadyComplete.record)
+        try alreadyComplete.expectReplay(from: complete.job, through: unchanged.job, destinations: unchanged.destinations)
+        #expect(alreadyComplete.updates.first?.initialWaitingCaptureIDs == [])
+        #expect(alreadyComplete.updates.flatMap(\.updatedItems).isEmpty)
+    }
+
+    @Test func progressResumesCanceledIngestFromTheLastVerifiedState() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("First.ARW", bytes: Data([1]))
+        let sidecar = try fixture.makeFile("First.xmp", bytes: Data([2]))
+        let second = try fixture.makeFile("Second.JPG", bytes: Data([3]))
+        let last = try fixture.makeFile("Last.JPG", bytes: Data([4]))
+        let service = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            guard case .afterPublish = checkpoint else { return }
+            if item.source == sidecar { throw InjectedInterruption.stop }
+            if item.source == second { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        let preview = try await service.previewIngest(groups: [
+            IngestGroup(files: [raw, sidecar], relativeDirectory: ["First"]),
+            IngestGroup(files: [second], relativeDirectory: ["Second"]),
+            IngestGroup(files: [last], relativeDirectory: ["Last"]),
+        ], primary: fixture.output)
+        let plan = try await service.confirmIngest(preview)
+        let firstRun = TransferProgressTrace()
+        let attempt = Task { try await service.runReportingProgress(jobID: plan.id, progress: firstRun.record) }
+        await #expect(throws: CancellationError.self) { _ = try await attempt.value }
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let persisted = try await relaunched.job(id: plan.id)
+        let partial = try #require(persisted)
+        #expect(partial.items.map(\.status) == [.complete, .failed, .complete, .pending])
+        let secondFolder = fixture.output.appendingPathComponent("Second", isDirectory: true)
+        #expect(firstRun.updates.last?.verifiedPrimaryDirectory == secondFolder)
+        try firstRun.expectReplay(from: plan, through: partial, destinations: partial.copyDestinations)
+
+        let resume = TransferProgressTrace()
+        let complete = try await relaunched.runReportingProgress(jobID: plan.id, progress: resume.record)
+        try resume.expectReplay(from: partial, through: complete.job, destinations: complete.destinations)
+        #expect(resume.updates.first?.verifiedPrimaryDirectory == secondFolder)
+        #expect(resume.updates.first?.primary.completed == 2)
+        #expect(resume.updates.first?.failedCount == 1)
+        #expect(resume.updates.last?.verifiedPrimaryDirectory == fixture.output.appendingPathComponent("First", isDirectory: true))
+        #expect(Set(resume.updates.flatMap(\.updatedItems).map(\.id)) == [plan.items[1].id, plan.items[3].id])
+        #expect(complete.job.isComplete)
+    }
+
+    @Test func progressReplaysRenameReceiptsWithoutCopyReservations() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Original.ARW", bytes: Data([1]))
+        let jpeg = try fixture.makeFile("Original.JPG", bytes: Data([2]))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let plan = try await service.planRename(groups: [[raw, jpeg]], recipe: RenameRecipe(prefix: "Selected-"))
+        let trace = TransferProgressTrace()
+        let complete = try await service.runReportingProgress(jobID: plan.id, progress: trace.record)
+        try trace.expectReplay(from: plan, through: complete.job, destinations: complete.destinations)
+        #expect(complete.job.isComplete)
+        #expect(complete.job.items.map(\.destination.lastPathComponent) == ["Selected-0001.ARW", "Selected-0001.JPG"])
+    }
+
+    @Test func restartReconcilesVerifiedPublishAndDoesNotNeedSourceAgain() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let data = Data(repeating: 13, count: 100)
+        let raw = try fixture.makeFile("DSC0001.ARW", bytes: data)
+        let interrupted = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
+            if case .afterPublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let plan = try await interrupted.planCopy(groups: [[raw]], primary: fixture.output)
+        let initial = try await interrupted.run(jobID: plan.id)
+        let item = try #require(initial.items.first)
+        #expect(item.status == .failed)
+        #expect(item.verifiedSHA256 != nil)
+        #expect(try Data(contentsOf: item.destination) == data)
+        try FileManager.default.removeItem(at: raw)
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let recovered = try await relaunched.run(jobID: plan.id)
+        #expect(recovered.isComplete)
+        #expect(try Data(contentsOf: item.destination) == data)
+    }
+
+    @Test func restartRetriesStagedCopyAfterRestoringItsModificationTime() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let contents = Data("staged data".utf8)
+        let raw = try fixture.makeFile("DSC0001.ARW", bytes: contents)
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: raw.path)
+        let interrupted = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
+            if case .afterStageSync = checkpoint { throw InjectedInterruption.stop }
+        }
+        let plan = try await interrupted.planCopy(groups: [[raw]], primary: fixture.output)
+        let initial = try await interrupted.run(jobID: plan.id)
+        let item = try #require(initial.items.first)
+        #expect(item.status == .failed)
+        #expect(!FileManager.default.fileExists(atPath: item.destination.path))
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let recovered = try await relaunched.run(jobID: plan.id)
+        #expect(recovered.isComplete)
+        #expect(try Data(contentsOf: item.destination) == contents)
+        #expect(try item.destination.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == modified)
+    }
+
+    @Test func retryDoesNotTreatAnOlderDigestAsVerificationOfANewStage() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let contents = Data("source file".utf8)
+        let raw = try fixture.makeFile("DSC0001.ARW", bytes: contents)
+        let failedPublish = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
+            if case .beforePublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let plan = try await failedPublish.planCopy(groups: [[raw]], primary: fixture.output)
+        let initial = try await failedPublish.run(jobID: plan.id)
+        let item = try #require(initial.items.first)
+        #expect(item.verifiedSHA256 != nil)
+        let stage = fixture.output.appendingPathComponent(".frame-review-\(item.id.uuidString).partial")
+        try FileManager.default.removeItem(at: stage)
+
+        let partialWrite = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
+            if case .afterStageSync = checkpoint {
+                try Data("partial write".utf8).write(to: stage)
+                throw InjectedInterruption.stop
+            }
+        }
+        #expect(try await partialWrite.run(jobID: plan.id).failedCount == 1)
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        #expect(try await relaunched.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: item.destination) == contents)
+    }
+
+    @Test func unownedStagingPathIsLeftUntouched() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let contents = Data("source file".utf8)
+        let raw = try fixture.makeFile("DSC0001.ARW", bytes: contents)
+        let service = try FileOperations(journalURL: fixture.journal)
+        let plan = try await service.planCopy(groups: [[raw]], primary: fixture.output)
+        let item = try #require(plan.items.first)
+        let unownedStage = fixture.output.appendingPathComponent(".frame-review-\(item.id.uuidString).partial")
+        let unknownContents = Data("unowned file".utf8)
+        try unknownContents.write(to: unownedStage)
+
+        #expect(try await service.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: unownedStage) == unknownContents)
+        #expect(try Data(contentsOf: item.destination) == contents)
+    }
+
+    @Test func destinationCreatedAfterPlanningIsPreserved() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let source = try fixture.makeFile("File.jpg", bytes: Data("original".utf8))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let plan = try await service.planCopy(groups: [[source]], primary: fixture.output)
+        let destination = try #require(plan.items.first?.destination)
+        let newcomer = Data("new file".utf8)
+        try newcomer.write(to: destination)
+
+        let result = try await service.run(jobID: plan.id)
+        #expect(result.failedCount == 1)
+        #expect(try Data(contentsOf: destination) == newcomer)
+        #expect(try Data(contentsOf: source) == Data("original".utf8))
+    }
+
+    @Test(arguments: ["Café.ARW", "Cafe\u{301}.JPEG", "Cafe\u{301}.XMP", "Café.ACR", "Café.WAV"])
+    func copyPlanRejectsAnExistingCompanion(_ existingName: String) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let source = try fixture.makeFile("Café.JPG", bytes: Data("new image".utf8))
+        let existing = fixture.output.appendingPathComponent(existingName)
+        let prior = Data("previous capture".utf8)
+        try prior.write(to: existing)
+        let service = try FileOperations(journalURL: fixture.journal)
+
+        await expectCompanionConflict(between: ["Café.JPG", existingName]) {
+            try await service.planCopy(groups: [[source]], primary: fixture.output)
+        }
+        #expect(try await service.jobs().isEmpty)
+        #expect(try Data(contentsOf: existing) == prior)
+        #expect(try Data(contentsOf: source) == Data("new image".utf8))
+    }
+
+    @Test func renamePlanRejectsAnExistingCompanionButAllowsAWholeCaptureNoOp() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let original = try fixture.makeFile("Frame.ARW", bytes: Data("source raw".utf8))
+        let existing = try fixture.makeFile("Select_0001.JPG", bytes: Data("existing JPEG".utf8))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let recipe = RenameRecipe(prefix: "Select_")
+
+        await expectCompanionConflict(between: ["Select_0001.ARW", "Select_0001.JPG"]) {
+            try await service.planRename(groups: [[original]], recipe: recipe)
+        }
+        #expect(try await service.jobs().isEmpty)
+
+        let sidecar = try fixture.makeFile("Select_0001.xmp", bytes: Data("existing sidecar".utf8))
+        let noOp = try await service.planRename(groups: [[existing, sidecar]], recipe: recipe)
+        #expect(try await service.run(jobID: noOp.id).isComplete)
+        #expect(try Data(contentsOf: original) == Data("source raw".utf8))
+        #expect(try Data(contentsOf: existing) == Data("existing JPEG".utf8))
+        #expect(try Data(contentsOf: sidecar) == Data("existing sidecar".utf8))
+    }
+
+    @Test func distinctGroupsCannotFlattenOntoOneCaptureStem() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Café.ARW", bytes: Data("first capture".utf8))
+        let otherFolder = fixture.source.appendingPathComponent("Second Card", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: false)
+        let jpeg = otherFolder.appendingPathComponent("Cafe\u{301}.JPG")
+        try Data("second capture".utf8).write(to: jpeg)
+        let service = try FileOperations(journalURL: fixture.journal)
+
+        await expectCompanionConflict(between: ["Café.ARW", "Cafe\u{301}.JPG"]) {
+            try await service.planCopy(groups: [[raw], [jpeg]], primary: fixture.output)
+        }
+        #expect(try await service.jobs().isEmpty)
+
+        let plan = try await service.planCopy(
+            groups: [[raw], [jpeg]], primary: fixture.output, rename: RenameRecipe(prefix: "Separate_")
+        )
+        #expect(try await service.run(jobID: plan.id).isComplete)
+        #expect(plan.items.map(\.destination.lastPathComponent) == ["Separate_0001.ARW", "Separate_0002.JPG"])
+    }
+
+    @Test(arguments: [FileJobKind.copy, .rename])
+    func plannedCompanionsCannotContainTwoRasterImages(_ kind: FileJobKind) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Frame.ARW", bytes: Data("camera RAW".utf8))
+        let jpeg = try fixture.makeFile("Frame.JPG", bytes: Data("camera JPEG".utf8))
+        let tiff = try fixture.makeFile("Frame.TIFF", bytes: Data("edited TIFF".utf8))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let recipe = RenameRecipe(prefix: "Job_")
+        let groups = [[raw, jpeg, tiff]]
+
+        await expectCompanionConflict(between: ["Job_0001.JPG", "Job_0001.TIFF"]) {
+            switch kind {
+            case .copy: try await service.planCopy(groups: groups, primary: fixture.output, rename: recipe)
+            case .rename: try await service.planRename(groups: groups, recipe: recipe)
+            }
+        }
+        #expect(try await service.jobs().isEmpty)
+    }
+
+    @Test func unrelatedExtensionDoesNotReserveTheCaptureStem() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let data = Data("image".utf8)
+        let image = try fixture.makeFile("Frame.JPG", bytes: data)
+        let listing = fixture.output.appendingPathComponent("Frame.txt")
+        let listingData = Data("production notes".utf8)
+        try listingData.write(to: listing)
+        let differentStem = fixture.output.appendingPathComponent("Frame.JPG.ARW")
+        try data.write(to: differentStem)
+        let service = try FileOperations(journalURL: fixture.journal)
+
+        let plan = try await service.planCopy(groups: [[image]], primary: fixture.output)
+        #expect(try await service.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: fixture.output.appendingPathComponent("Frame.JPG")) == data)
+        #expect(try Data(contentsOf: listing) == listingData)
+        #expect(try Data(contentsOf: differentStem) == data)
+    }
+
+    @Test func maximumLengthCopyNameSkipsOverlongCompanionCandidates() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let filename = String(repeating: "f", count: 251) + ".JPG"
+        let data = Data("long filename capture".utf8)
+        let source = try fixture.makeFile(filename, bytes: data)
+        let service = try FileOperations(journalURL: fixture.journal)
+
+        let plan = try await service.planCopy(groups: [[source]], primary: fixture.output)
+        #expect(try await service.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: fixture.output.appendingPathComponent(filename)) == data)
+    }
+
+    @Test func lateCompanionConflictsWithMaximumLengthUnicodeStem() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let stem = String(repeating: "字", count: 251)
+        let original = Data("photo fixture".utf8)
+        let source = try fixture.makeFile(stem + ".JPG", bytes: original)
+        let destination = fixture.output.appendingPathComponent(stem + ".JPG")
+        let companion = fixture.output.appendingPathComponent(stem + ".xmp")
+        let foreignMetadata = Data("external metadata".utf8)
+        let service = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
+            if case .beforePublish = checkpoint { try foreignMetadata.write(to: companion) }
+        }
+        let plan = try await service.planCopy(groups: [[source]], primary: fixture.output)
+
+        let held = try await service.run(jobID: plan.id)
+        #expect(held.failedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+        #expect(try Data(contentsOf: companion) == foreignMetadata)
+
+        let parked = fixture.root.appendingPathComponent("Original-companion.xmp")
+        try FileManager.default.moveItem(at: companion, to: parked)
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        #expect(try await relaunched.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: destination) == original)
+        #expect(try Data(contentsOf: parked) == foreignMetadata)
+    }
+
+    @Test(arguments: [FileJobKind.copy, .rename])
+    func companionArrivingAtPublishPreventsMutation(_ kind: FileJobKind) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let original = Data("new capture".utf8)
+        let raw = try fixture.makeFile("Frame.ARW", bytes: original)
+        let recipe = RenameRecipe(prefix: "Job_")
+        let folder = kind == .copy ? fixture.output : fixture.source
+        let destination = folder.appendingPathComponent("Job_0001.ARW")
+        let newcomer = folder.appendingPathComponent("Job_0001.JPG")
+        let newcomerData = Data("external JPEG".utf8)
+        let service = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
+            if case .beforePublish = checkpoint { try newcomerData.write(to: newcomer) }
+        }
+        let plan = switch kind {
+        case .copy: try await service.planCopy(groups: [[raw]], primary: folder, rename: recipe)
+        case .rename: try await service.planRename(groups: [[raw]], recipe: recipe)
+        }
+
+        let result = try await service.run(jobID: plan.id)
+        #expect(result.failedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+        #expect((try? Data(contentsOf: raw)) == original)
+        #expect(try Data(contentsOf: newcomer) == newcomerData)
+    }
+
+    @Test(arguments: [FileJobKind.copy, .rename])
+    func companionArrivingAfterMoveHoldsVerification(_ kind: FileJobKind) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let original = Data("camera RAW".utf8)
+        let raw = try fixture.makeFile("Frame.ARW", bytes: original)
+        let folder = kind == .copy ? fixture.output : fixture.source
+        let recipe = RenameRecipe(prefix: "Job_")
+        let destination = folder.appendingPathComponent("Job_0001.ARW")
+        let newcomer = folder.appendingPathComponent("Job_0001.xmp")
+        let newcomerData = Data("external metadata file".utf8)
+        let service = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
+            if case .afterPublish = checkpoint { try newcomerData.write(to: newcomer) }
+        }
+        let plan = switch kind {
+        case .copy: try await service.planCopy(groups: [[raw]], primary: folder, rename: recipe)
+        case .rename: try await service.planRename(groups: [[raw]], recipe: recipe)
+        }
+
+        let result = try await service.run(jobID: plan.id)
+        #expect(result.failedCount == 1)
+        #expect(try Data(contentsOf: destination) == original)
+        #expect(try Data(contentsOf: newcomer) == newcomerData)
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        #expect(try await relaunched.run(jobID: plan.id).failedCount == 1)
+        let displaced = fixture.root.appendingPathComponent("Moved.xmp")
+        try FileManager.default.moveItem(at: newcomer, to: displaced)
+        #expect(try await relaunched.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: destination) == original)
+        #expect(try Data(contentsOf: displaced) == newcomerData)
+    }
+
+    @Test func renamePlanRequiresExistingSourceCompanionsBeforeCreatingAJob() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Frame.ARW", bytes: Data("RAW".utf8))
+        let jpeg = try fixture.makeFile("Frame.JPG", bytes: Data("JPEG".utf8))
+        let sidecarData = Data("existing metadata".utf8)
+        let sidecar = try fixture.makeFile("Frame.XmP", bytes: sidecarData)
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let recipe = RenameRecipe(prefix: "Job_")
+
+        do {
+            _ = try await operations.previewRename(groups: [[raw, jpeg]], recipe: recipe)
+            Issue.record("Expected preview to reject the omitted source sidecar.")
+        } catch FileOperationError.unplannedSourceCompanion(let source, let existing) {
+            #expect(source == raw)
+            #expect(existing == sidecar)
+        }
+        await #expect(throws: FileOperationError.self) {
+            _ = try await operations.planRename(groups: [[raw, jpeg], [sidecar]], recipe: recipe)
+        }
+        #expect(try await operations.jobs().isEmpty)
+
+        let plan = try await operations.planRename(groups: [[raw, jpeg, sidecar]], recipe: recipe)
+        let result = try await operations.run(jobID: plan.id)
+        #expect(result.isComplete)
+        #expect(try Data(contentsOf: fixture.source.appendingPathComponent("Job_0001.XmP")) == sidecarData)
+    }
+
+    enum SourceCompanionArrival: CaseIterable { case beforeRun, beforeMove, afterMove }
+
+    @Test(arguments: SourceCompanionArrival.allCases)
+    func renameHoldsAnUnplannedSourceCompanionUntilMovedAside(_ arrival: SourceCompanionArrival) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let rawData = Data("original raw".utf8)
+        let jpegData = Data("original jpeg".utf8)
+        let newcomerData = Data("new metadata".utf8)
+        let raw = try fixture.makeFile("Frame.ARW", bytes: rawData)
+        let jpeg = try fixture.makeFile("Frame.JPG", bytes: jpegData)
+        let newcomer = fixture.source.appendingPathComponent("Frame.xmp")
+        let rawDestination = fixture.source.appendingPathComponent("Job_0001.ARW")
+        let jpegDestination = fixture.source.appendingPathComponent("Job_0001.JPG")
+        let sidecarDestination = fixture.source.appendingPathComponent("Job_0001.xmp")
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            guard item.source == raw else { return }
+            switch (arrival, checkpoint) {
+            case (.beforeMove, .beforePublish), (.afterMove, .afterPublish):
+                try newcomerData.write(to: newcomer)
+            default:
+                break
+            }
+        }
+        let plan = try await operations.planRename(groups: [[raw, jpeg]], recipe: RenameRecipe(prefix: "Job_"))
+        if arrival == .beforeRun { try newcomerData.write(to: newcomer) }
+
+        let held = try await operations.run(jobID: plan.id)
+        #expect(held.completedCount == 0)
+        #expect(held.items.first?.error == FileOperationError.unplannedSourceCompanion(
+            source: raw, existing: newcomer
+        ).localizedDescription)
+        #expect(held.renameReservations == plan.renameReservations)
+        #expect(try Data(contentsOf: arrival == .afterMove ? rawDestination : raw) == rawData)
+        #expect(try Data(contentsOf: jpeg) == jpegData)
+        #expect(try Data(contentsOf: newcomer) == newcomerData)
+        #expect(!FileManager.default.fileExists(atPath: jpegDestination.path))
+        #expect(!FileManager.default.fileExists(atPath: sidecarDestination.path))
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        #expect(try await relaunched.run(jobID: plan.id).completedCount == 0)
+        let displaced = fixture.root.appendingPathComponent("Preserved.xmp")
+        try FileManager.default.moveItem(at: newcomer, to: displaced)
+        let resumed = try await relaunched.run(jobID: plan.id)
+        #expect(resumed.isComplete)
+        #expect(resumed.renameReservations.isEmpty)
+        #expect(try Data(contentsOf: rawDestination) == rawData)
+        #expect(try Data(contentsOf: jpegDestination) == jpegData)
+        #expect(try Data(contentsOf: displaced) == newcomerData)
+        #expect(!FileManager.default.fileExists(atPath: sidecarDestination.path))
+    }
+
+    @Test func renameResumeIdentifiesForeignFileAtAnAlreadyMovedSourceName() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let original = Data("camera RAW".utf8)
+        let replacement = Data("external RAW".utf8)
+        let raw = try fixture.makeFile("Frame.ARW", bytes: original)
+        let jpeg = try fixture.makeFile("Frame.JPG", bytes: Data("JPEG".utf8))
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.source == raw, case .afterPublish = checkpoint { try replacement.write(to: raw) }
+        }
+        let plan = try await operations.planRename(groups: [[raw, jpeg]], recipe: RenameRecipe(prefix: "Job_"))
+        let destination = try #require(plan.items.first?.destination)
+        let expected = FileOperationError.unplannedSourceCompanion(source: raw, existing: raw).localizedDescription
+        let result = try await operations.run(jobID: plan.id)
+        #expect(result.items.first?.error == expected)
+        #expect(try Data(contentsOf: destination) == original)
+        #expect(try Data(contentsOf: raw) == replacement)
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let held = try await relaunched.run(jobID: plan.id)
+        #expect(held.items.first?.error == expected)
+        #expect(held.completedCount == 0)
+        let parked = fixture.root.appendingPathComponent("Preserved.ARW")
+        try FileManager.default.moveItem(at: raw, to: parked)
+        #expect(try await relaunched.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: destination) == original)
+        #expect(try Data(contentsOf: parked) == replacement)
+    }
+
+    @Test(arguments: [FileJobKind.copy, .rename], [false, true])
+    func resumeDistinguishesPublishedCompanionFromForeignCompanion(
+        _ kind: FileJobKind, replacesPublishedRAW: Bool
+    ) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let original = Data("camera raw".utf8)
+        let originalMetadata = Data("camera metadata".utf8)
+        let raw = try fixture.makeFile("Frame.ARW", bytes: original)
+        let sidecar = try fixture.makeFile("Frame.xmp", bytes: originalMetadata)
+        let folder = kind == .copy ? fixture.output : fixture.source
+        let recipe = RenameRecipe(prefix: "Job_")
+        let interrupted = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.source == sidecar, case .beforePublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let plan = switch kind {
+        case .copy: try await interrupted.planCopy(groups: [[raw, sidecar]], primary: folder, rename: recipe)
+        case .rename: try await interrupted.planRename(groups: [[raw, sidecar]], recipe: recipe)
+        }
+        let initial = try await interrupted.run(jobID: plan.id)
+        #expect(initial.items.map(\.status) == [.complete, .failed])
+
+        let rawDestination = folder.appendingPathComponent("Job_0001.ARW")
+        let sidecarDestination = folder.appendingPathComponent("Job_0001.xmp")
+        let parkedRAW = fixture.root.appendingPathComponent("Parked.ARW")
+        let newcomer = replacesPublishedRAW ? rawDestination : folder.appendingPathComponent("Job_0001.JPG")
+        let newcomerData = Data("foreign image".utf8)
+        if replacesPublishedRAW { try FileManager.default.moveItem(at: rawDestination, to: parkedRAW) }
+        try newcomerData.write(to: newcomer)
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let held = try await relaunched.run(jobID: plan.id)
+        #expect(held.completedCount == 1)
+        #expect(try Data(contentsOf: replacesPublishedRAW ? parkedRAW : rawDestination) == original)
+        #expect(try Data(contentsOf: newcomer) == newcomerData)
+        #expect(!FileManager.default.fileExists(atPath: sidecarDestination.path))
+        #expect((try? Data(contentsOf: sidecar)) == originalMetadata)
+
+        let displaced = fixture.root.appendingPathComponent(newcomer.lastPathComponent)
+        try FileManager.default.moveItem(at: newcomer, to: displaced)
+        if replacesPublishedRAW { try FileManager.default.moveItem(at: parkedRAW, to: rawDestination) }
+        let recovered = try await relaunched.run(jobID: plan.id)
+        #expect(recovered.isComplete)
+        #expect(try Data(contentsOf: rawDestination) == original)
+        #expect(try Data(contentsOf: sidecarDestination) == originalMetadata)
+        #expect(try Data(contentsOf: displaced) == newcomerData)
+    }
+
+    @Test(arguments: [false, true])
+    func exclusivePublishPreservesFileCreatedAfterVerification(_ createsSymbolicLink: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let source = try fixture.makeFile("File.jpg", bytes: Data("source".utf8))
+        let newcomer = Data("simultaneous writer".utf8)
+        let linkTarget = try fixture.makeFile("External.txt", bytes: newcomer)
+        let service = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            guard case .beforePublish = checkpoint else { return }
+            if createsSymbolicLink {
+                try FileManager.default.createSymbolicLink(at: item.destination, withDestinationURL: linkTarget)
+            } else {
+                try newcomer.write(to: item.destination)
+            }
+        }
+        let plan = try await service.planCopy(groups: [[source]], primary: fixture.output)
+        let initial = try await service.run(jobID: plan.id)
+        let item = try #require(initial.items.first)
+        #expect(item.status == .failed)
+        #expect(item.verifiedSHA256 != nil)
+        #expect(try Data(contentsOf: item.destination) == newcomer)
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let recovered = try await relaunched.run(jobID: plan.id)
+        #expect(recovered.failedCount == 1)
+        #expect(try Data(contentsOf: item.destination) == newcomer)
+        if createsSymbolicLink {
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: item.destination.path) == linkTarget.path)
+        }
+    }
+
+    @Test func changedInPlaceRenameSourceReportsThatItsVersionChanged() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let jpeg = try fixture.makeFile("Select_0001.JPG", bytes: Data("original JPEG".utf8))
+        let raw = try fixture.makeFile("Other.ARW", bytes: Data("camera raw".utf8))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let plan = try await service.planRename(groups: [[jpeg, raw]], recipe: RenameRecipe(prefix: "Select_"))
+        let replacement = Data("updated JPEG".utf8)
+        try replacement.write(to: jpeg)
+
+        let result = try await service.run(jobID: plan.id)
+        #expect(result.completedCount == 0)
+        #expect(result.items.first?.error == FileOperationError.changed(jpeg).localizedDescription)
+        #expect(try Data(contentsOf: jpeg) == replacement)
+        #expect(try Data(contentsOf: raw) == Data("camera raw".utf8))
+        #expect(!FileManager.default.fileExists(atPath: fixture.source.appendingPathComponent("Select_0001.ARW").path))
+    }
+
+    @Test(arguments: [FileJobKind.copy, .rename])
+    func resumeRejectsSameInodeCompanionRewrittenAfterPublication(_ kind: FileJobKind) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let manager = FileManager.default
+        let original = Data("camera-original".utf8)
+        let replacement = Data("outside-rewrite".utf8)
+        try #require(original.count == replacement.count)
+        let originalDate = Date(timeIntervalSince1970: 1_600_000_000)
+        let raw = try fixture.makeFile("Frame.ARW", bytes: original)
+        try manager.setAttributes([.modificationDate: originalDate], ofItemAtPath: raw.path)
+        let originalMetadata = Data("camera metadata".utf8)
+        let sidecar = try fixture.makeFile("Frame.xmp", bytes: originalMetadata)
+        let folder = kind == .copy ? fixture.output : fixture.source
+        let recipe = RenameRecipe(prefix: "Job_")
+        let interrupted = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.source == sidecar, case .beforePublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let plan = switch kind {
+        case .copy: try await interrupted.planCopy(groups: [[raw, sidecar]], primary: folder, rename: recipe)
+        case .rename: try await interrupted.planRename(groups: [[raw, sidecar]], recipe: recipe)
+        }
+        #expect(try await interrupted.run(jobID: plan.id).items.map(\.status) == [.complete, .failed])
+
+        let published = folder.appendingPathComponent("Job_0001.ARW")
+        let pending = folder.appendingPathComponent("Job_0001.xmp")
+        let inode = try #require(try manager.attributesOfItem(atPath: published.path)[.systemFileNumber] as? NSNumber)
+        try replacement.write(to: published)
+        try manager.setAttributes([.modificationDate: originalDate.addingTimeInterval(5)], ofItemAtPath: published.path)
+        #expect(try manager.attributesOfItem(atPath: published.path)[.systemFileNumber] as? NSNumber == inode)
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let held = try await relaunched.run(jobID: plan.id)
+        #expect(held.items.map(\.status) == [.complete, .failed])
+        #expect(!manager.fileExists(atPath: pending.path))
+        #expect(try Data(contentsOf: published) == replacement)
+
+        try original.write(to: published)
+        try manager.setAttributes([.modificationDate: originalDate], ofItemAtPath: published.path)
+        #expect(try await relaunched.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: published) == original)
+        #expect(try Data(contentsOf: pending) == originalMetadata)
+    }
+
+    @Test func changedSourceCannotPublishCopy() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let source = try fixture.makeFile("File.jpg", bytes: Data("first".utf8))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let plan = try await service.planCopy(groups: [[source]], primary: fixture.output)
+        try Data("replacement".utf8).write(to: source, options: .atomic)
+
+        let result = try await service.run(jobID: plan.id)
+        let item = try #require(result.items.first)
+        #expect(item.status == .failed)
+        #expect(!FileManager.default.fileExists(atPath: item.destination.path))
+        #expect(try Data(contentsOf: source) == Data("replacement".utf8))
+    }
+
+    @Test func restartCompletesInterruptedCompanionRename() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("DSC0001.ARW", bytes: Data("image".utf8))
+        let sidecar = try fixture.makeFile("DSC0001.xmp", bytes: Data("sidecar".utf8))
+        let interrupted = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.source == raw, case .afterPublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let plan = try await interrupted.planRename(groups: [[raw, sidecar]], recipe: RenameRecipe(prefix: "New_"))
+        let reserved = Set([raw, try #require(plan.items.first?.destination)].map { CopyDestinations.captureID(for: $0) })
+        #expect(reserved.count == 2)
+        #expect(plan.renameReservations == reserved)
+        let initial = try await interrupted.run(jobID: plan.id)
+        #expect(initial.items.map(\.status) == [.failed, .pending])
+        #expect(initial.renameReservations == reserved)
+        #expect(FileManager.default.fileExists(atPath: sidecar.path))
+        #expect(!FileManager.default.fileExists(atPath: raw.path))
+
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        #expect(try await relaunched.jobs().first?.renameReservations == reserved)
+        let recovered = try await relaunched.run(jobID: plan.id)
+        #expect(recovered.items.map(\.destination.lastPathComponent) == ["New_0001.ARW", "New_0001.xmp"])
+        #expect(recovered.isComplete)
+        #expect(recovered.renameReservations.isEmpty)
+        #expect(try Data(contentsOf: recovered.items[0].destination) == Data("image".utf8))
+        #expect(try Data(contentsOf: recovered.items[1].destination) == Data("sidecar".utf8))
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+    }
+
+    @Test func adjustedCaptureOneFolderAndSameVolumeBackupAreRejected() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let source = try fixture.makeFile("DSC0001.ARW", bytes: Data("image".utf8))
+        let captureOneSettings = fixture.source.appendingPathComponent("CaptureOne", isDirectory: true)
+        try FileManager.default.createDirectory(at: captureOneSettings, withIntermediateDirectories: false)
+        let service = try FileOperations(journalURL: fixture.journal)
+
+        await #expect(throws: FileOperationError.self) {
+            _ = try await service.previewRename(groups: [[source]], recipe: RenameRecipe(prefix: "New_"))
+        }
+        await #expect(throws: FileOperationError.self) {
+            _ = try await service.previewCopy(groups: [[source]], primary: fixture.output, backup: fixture.source)
+        }
+        #expect(try await service.jobs().isEmpty)
+    }
+
+    private func expectCompanionConflict(
+        between names: Set<String>, _ operation: () async throws -> FileJob
+    ) async {
+        do {
+            _ = try await operation()
+            Issue.record("Expected a collision between \(names.sorted().joined(separator: " and ")).")
+        } catch FileOperationError.companionDestinationConflict(let destination, let existing) {
+            #expect(Set([destination.lastPathComponent, existing.lastPathComponent]) == names)
+        } catch {
+            Issue.record("Expected a companion destination collision. Received \(error).")
+        }
+    }
+}
+
+private enum InjectedInterruption: Error { case stop }
+
+struct TransferProgressTrace: Sendable {
+    private let log = OSAllocatedUnfairLock(initialState: [TransferProgressUpdate]())
+
+    var updates: [TransferProgressUpdate] { log.withLock { $0 } }
+    var releases: Set<String> { Set(updates.flatMap(\.releasedCaptureIDs)) }
+
+    func record(_ update: TransferProgressUpdate) { log.withLock { $0.append(update) } }
+
+    func expectReplay(from baseline: FileJob, through result: FileJob, destinations: CopyDestinations) throws {
+        let reports = updates
+        let first = try #require(reports.first)
+        let reference = result.copyDestinations
+        var waiting = baseline.copyDestinations.waitingCaptureIDs
+        #expect(first.initialWaitingCaptureIDs == (baseline.kind == .copy ? waiting : nil))
+        #expect(first.updatedItems.isEmpty)
+        #expect(first.releasedCaptureIDs.isEmpty)
+        #expect(reports.dropFirst().allSatisfy { $0.initialWaitingCaptureIDs == nil })
+        var receipts = Dictionary(uniqueKeysWithValues: baseline.items.map { ($0.id, $0) })
+        for report in reports {
+            #expect(report.jobID == baseline.id)
+            #expect(report.totalCount == baseline.items.count)
+            #expect(report.releasedCaptureIDs.isSubset(of: waiting))
+            waiting.subtract(report.releasedCaptureIDs)
+            #expect(Set(report.updatedItems.map(\.id)).count == report.updatedItems.count)
+            for item in report.updatedItems {
+                #expect(receipts[item.id] != nil)
+                receipts[item.id] = item
+            }
+            #expect(report.completedCount == receipts.values.count { $0.status == .complete })
+            #expect(report.failedCount == receipts.values.count { $0.status == .failed })
+        }
+        #expect(receipts.count == result.items.count)
+        for item in result.items {
+            let receipt = try #require(receipts[item.id])
+            #expect(receipt.status == item.status)
+            #expect(receipt.error == item.error)
+            #expect(receipt.verifiedSHA256 == item.verifiedSHA256)
+        }
+        let last = try #require(reports.last)
+        #expect(waiting == reference.waitingCaptureIDs)
+        #expect(destinations.waitingCaptureIDs == reference.waitingCaptureIDs)
+        #expect(last.verifiedPrimaryDirectory == reference.verifiedPrimaryDirectory)
+        #expect(destinations.verifiedPrimaryDirectory == reference.verifiedPrimaryDirectory)
+        #expect(last.primary.completed == reference.primary.completed)
+        #expect(last.primary.total == reference.primary.total)
+        #expect(destinations.primary.completed == reference.primary.completed)
+        #expect(destinations.primary.total == reference.primary.total)
+        #expect(last.backup.completed == reference.backup.completed)
+        #expect(last.backup.total == reference.backup.total)
+        #expect(destinations.backup.completed == reference.backup.completed)
+        #expect(destinations.backup.total == reference.backup.total)
+    }
+}
+
+private struct OperationFixture {
+    let root: URL
+    let source: URL
+    let output: URL
+    let journal: URL
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("FrameReviewOperations-\(UUID().uuidString)", isDirectory: true)
+        source = root.appendingPathComponent("Source", isDirectory: true)
+        output = root.appendingPathComponent("Output", isDirectory: true)
+        journal = root.appendingPathComponent("Journal/operations.sqlite3", isDirectory: false)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+    }
+
+    func makeFile(_ name: String, bytes: Data) throws -> URL {
+        let file = source.appendingPathComponent(name, isDirectory: false)
+        try bytes.write(to: file)
+        return file
+    }
+
+    func cleanUp() { try? FileManager.default.removeItem(at: root) }
+}

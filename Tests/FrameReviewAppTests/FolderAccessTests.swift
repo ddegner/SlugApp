@@ -1,0 +1,80 @@
+import Foundation
+import Testing
+@testable import FrameReviewApp
+
+@MainActor
+struct FolderAccessTests {
+    @Test func rememberingAPathOnlyLeaseKeepsItsExistingBookmarks() throws {
+        let suite = "FrameReview.FolderAccessTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = URL(filePath: "/private/tmp/\(suite)/Missing", directoryHint: .isDirectory)
+        let grants = FolderReference(path: folder.path, bookmark: Data([1]))
+        let recent = FolderReference(path: folder.path, bookmark: Data([2]))
+        let favorite = FolderReference(path: folder.path, bookmark: Data([3]))
+        let encoder = JSONEncoder()
+        defaults.set(try encoder.encode([grants]), forKey: "authorizedFolders")
+        defaults.set(try encoder.encode([recent]), forKey: "reviewFolders")
+        defaults.set(try encoder.encode([favorite]), forKey: "favoriteFolders")
+        let lease = FolderLease(folder)
+        #expect(throws: (any Error).self) { try lease.bookmarkData() }
+
+        FolderAccess(defaults: defaults).remember(lease, asRecent: true)
+
+        let reopened = FolderAccess(defaults: defaults)
+        let saved = try JSONDecoder().decode([FolderReference].self, from: #require(defaults.data(forKey: "authorizedFolders")))
+        #expect(saved == [grants])
+        #expect(reopened.recent == [recent])
+        #expect(reopened.favorites == [favorite])
+
+        defaults.removeObject(forKey: "reviewFolders")
+        reopened.remember(lease, asRecent: true)
+        #expect(reopened.recent == [grants])
+    }
+
+    @Test func failedBookmarkRenewalKeepsAllSavedGrantsByteIdentical() throws {
+        let suite = "FrameReview.FolderAccessTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stale = reference("Original", bookmark: 1)
+        let another = reference("Another", bookmark: 2)
+        let before = try JSONEncoder().encode([another, stale])
+        let keys = ["authorizedFolders", "reviewFolders", "favoriteFolders"]
+        for key in keys { defaults.set(before, forKey: key) }
+        let access = FolderAccess(defaults: defaults)
+
+        access.refreshSavedBookmark(stale, at: "/Moved", bookmark: nil)
+
+        for key in keys { #expect(defaults.data(forKey: key) == before) }
+    }
+
+    @Test func bookmarkRenewalMatchesSavedPathAndKeepsTheOriginalPositionAfterAMove() throws {
+        let suite = "FrameReview.FolderAccessTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let opened = reference("Original", bookmark: 1)
+        let otherSavedCopy = reference("Original", bookmark: 2)
+        let oldDestination = reference("Moved", bookmark: 3)
+        let first = reference("First", bookmark: 4)
+        let last = reference("Last", bookmark: 5)
+        let renewed = reference("Moved", bookmark: 6)
+        let encoder = JSONEncoder()
+        defaults.set(try encoder.encode([first, otherSavedCopy, oldDestination, last]), forKey: "authorizedFolders")
+        defaults.set(try encoder.encode([first, otherSavedCopy, oldDestination, last]), forKey: "reviewFolders")
+        defaults.set(try encoder.encode([oldDestination, first, otherSavedCopy, last]), forKey: "favoriteFolders")
+        let access = FolderAccess(defaults: defaults)
+
+        access.refreshSavedBookmark(opened, at: renewed.path, bookmark: renewed.bookmark)
+
+        let grants = try JSONDecoder().decode(
+            [FolderReference].self, from: #require(defaults.data(forKey: "authorizedFolders"))
+        )
+        #expect(grants == [renewed, first, otherSavedCopy, last])
+        #expect(access.recent == [first, renewed, last])
+        #expect(access.favorites == [first, renewed, last])
+    }
+
+    private func reference(_ name: String, bookmark: UInt8) -> FolderReference {
+        FolderReference(path: "/\(name)", bookmark: Data([bookmark]))
+    }
+}

@@ -1,0 +1,153 @@
+import CoreGraphics
+import Testing
+@testable import FrameReviewApp
+
+struct PreviewGeometryTests {
+    @Test func sliderProgressUsesTheSameModesAsTheFitAnd100PercentButtons() {
+        let fit = PreviewMagnification(progress: 0)
+        let midpoint = PreviewMagnification(progress: 0.5)
+        let fullSize = PreviewMagnification(progress: 1)
+
+        #expect(fit == .fit)
+        #expect(fit.progress == 0)
+        #expect(!fit.inspectsPixels)
+        #expect(PreviewMagnification(progress: -0.01) == .fit)
+        #expect(midpoint == .towardPixels(0.5))
+        #expect(midpoint.progress == 0.5)
+        #expect(midpoint.inspectsPixels)
+        #expect(fullSize == .pixels)
+        #expect(fullSize.progress == 1)
+        #expect(fullSize.inspectsPixels)
+        #expect(PreviewMagnification(progress: 1.01) == .pixels)
+    }
+
+    @Test func dragContinuesFromTheUpdatedOriginWhenGeometryChanges() {
+        let initialPointer = CGPoint(x: 500, y: 300)
+        let initialOrigin = CGPoint(x: 200, y: 150)
+        var drag = PreviewDrag(pointer: initialPointer, origin: initialOrigin)
+
+        #expect(drag.origin(at: initialPointer) == initialOrigin)
+        #expect(drag.origin(at: CGPoint(x: 475, y: 320)) == CGPoint(x: 225, y: 170))
+        let lastPointer = CGPoint(x: 455, y: 310)
+        #expect(drag.origin(at: lastPointer) == CGPoint(x: 245, y: 160))
+
+        let updatedOrigin = CGPoint(x: 720, y: 410)
+        drag.rebase(to: updatedOrigin)
+        #expect(drag.origin(at: lastPointer) == updatedOrigin)
+        #expect(drag.origin(at: CGPoint(x: 460, y: 330)) == CGPoint(x: 715, y: 430))
+    }
+
+    @Test func fittingAndZoomingPreservePortraitProportions() {
+        let viewport = CGSize(width: 800, height: 512)
+        let pixels = CGSize(width: 1024, height: 2048)
+        let fit = PreviewGeometry(viewport: viewport, pixels: pixels, backingScale: 2, magnification: .fit)
+        let zoom = PreviewGeometry(viewport: viewport, pixels: pixels, backingScale: 2, magnification: .towardPixels(0.5))
+
+        #expect(fit.documentSize == viewport)
+        #expect(fit.imageRect == CGRect(x: 272, y: 0, width: 256, height: 512))
+        #expect(zoom.documentSize == CGSize(width: 800, height: 768))
+        #expect(zoom.imageRect == CGRect(x: 208, y: 0, width: 384, height: 768))
+        #expect(zoom.imagePoint(at: CGPoint(x: 304, y: 192)) == CGPoint(x: 0.25, y: 0.25))
+        #expect(zoom.imagePoint(at: CGPoint(x: 80, y: 800)) == CGPoint(x: 0, y: 1))
+    }
+
+    @Test(arguments: [256.0, 1024.0, 2048.0])
+    func zoomStaysBetweenFitAnd100PercentForSmallAndLargeImages(width: CGFloat) {
+        let viewport = CGSize(width: 512, height: 256)
+        let pixels = CGSize(width: width, height: width / 2)
+        let widths = [0.0, 0.25, 0.5, 0.75, 1.0].map { progress in
+            PreviewGeometry(
+                viewport: viewport, pixels: pixels, backingScale: 2,
+                magnification: PreviewMagnification(progress: progress)
+            ).imageRect.width
+        }
+        let nativeWidth = pixels.width / 2
+
+        #expect(widths == [viewport.width, (3 * viewport.width + nativeWidth) / 4,
+                           (viewport.width + nativeWidth) / 2, (viewport.width + 3 * nativeWidth) / 4, nativeWidth])
+    }
+
+    @Test(arguments: [1.0, 2.0])
+    func actualPixelsUseTheDisplaysBackingScale(backing: CGFloat) {
+        let pixels = CGSize(width: 1800, height: 1200)
+        let geometry = PreviewGeometry(
+            viewport: CGSize(width: 750, height: 500),
+            pixels: pixels,
+            backingScale: backing,
+            magnification: .pixels
+        )
+
+        #expect(geometry.imageRect.width * backing == pixels.width)
+        #expect(geometry.imageRect.height * backing == pixels.height)
+        #expect(geometry.documentSize == geometry.imageRect.size)
+    }
+
+    @Test func actualPixelsCenterASmallImageWithoutUpscalingIt() {
+        let viewport = CGSize(width: 1000, height: 600)
+        let geometry = PreviewGeometry(
+            viewport: viewport,
+            pixels: CGSize(width: 251, height: 201),
+            backingScale: 2,
+            magnification: .pixels
+        )
+
+        #expect(geometry.documentSize == viewport)
+        #expect(geometry.imageRect == CGRect(x: 437, y: 249.5, width: 125.5, height: 100.5))
+        #expect(geometry.constrainedOrigin(CGPoint(x: 6, y: 10)) == .zero)
+        #expect(
+            geometry.imagePoint(at: CGPoint(x: geometry.imageRect.midX, y: geometry.imageRect.midY))
+                == CGPoint(x: 0.5, y: 0.5)
+        )
+    }
+
+    @Test func zoomKeepsAnOffCenterPhotoPointUnderThePointer() {
+        let viewport = CGSize(width: 800, height: 600)
+        let pixels = CGSize(width: 3200, height: 2400)
+        let fit = PreviewGeometry(viewport: viewport, pixels: pixels, backingScale: 2, magnification: .fit)
+        let zoom = PreviewGeometry(viewport: viewport, pixels: pixels, backingScale: 2, magnification: .pixels)
+        let pointer = CGPoint(x: 520, y: 180)
+        let photoPoint = fit.imagePoint(at: pointer)
+        let origin = zoom.scrollOrigin(for: photoPoint, at: pointer)
+
+        #expect(origin == CGPoint(x: 520, y: 180))
+        #expect(zoom.imagePoint(at: CGPoint(x: origin.x + pointer.x, y: origin.y + pointer.y)) == photoPoint)
+    }
+
+    @Test func panClampsEachAxisAndAlignsRetinaScrollOffsets() {
+        let geometry = PreviewGeometry(
+            viewport: CGSize(width: 799.75, height: 600),
+            pixels: CGSize(width: 3200, height: 2400),
+            backingScale: 2,
+            magnification: .pixels
+        )
+
+        #expect(geometry.constrainedOrigin(CGPoint(x: 999, y: -10)) == CGPoint(x: 800, y: 0))
+        #expect(geometry.constrainedOrigin(CGPoint(x: 40.24, y: 20.27)) == CGPoint(x: 40, y: 20.5))
+        #expect(geometry.scrollOrigin(for: .zero, at: CGPoint(x: 400, y: 300)) == .zero)
+    }
+
+    @Test func matchingNormalizedCentersWorkAcrossDifferentImageShapes() {
+        let viewport = CGSize(width: 800, height: 600)
+        let reference = PreviewGeometry(
+            viewport: viewport,
+            pixels: CGSize(width: 2400, height: 4000),
+            backingScale: 2,
+            magnification: .pixels
+        )
+        let candidate = PreviewGeometry(
+            viewport: viewport,
+            pixels: CGSize(width: 3200, height: 2400),
+            backingScale: 2,
+            magnification: .pixels
+        )
+        let center = CGPoint(x: 400, y: 300)
+        let photoPoint = CGPoint(x: 0.625, y: 0.375)
+        let referenceOrigin = reference.scrollOrigin(for: photoPoint, at: center)
+        let candidateOrigin = candidate.scrollOrigin(for: photoPoint, at: center)
+
+        #expect(referenceOrigin == CGPoint(x: 350, y: 450))
+        #expect(candidateOrigin == CGPoint(x: 600, y: 150))
+        #expect(reference.imagePoint(at: CGPoint(x: 750, y: 750)) == photoPoint)
+        #expect(candidate.imagePoint(at: CGPoint(x: 1000, y: 450)) == photoPoint)
+    }
+}

@@ -1,0 +1,176 @@
+import Foundation
+import FrameReviewCore
+
+enum InspectorSection: String, Codable, CaseIterable, Identifiable, Sendable {
+    case photoInfo, marks, metadata, histogram
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .photoInfo: "Photo Info"
+        case .marks: "Marks"
+        case .metadata: "Edit Metadata"
+        case .histogram: "Histogram"
+        }
+    }
+
+    var hasFieldPicker: Bool { self == .photoInfo || self == .metadata }
+}
+
+enum InspectorMetadataField: String, Codable, CaseIterable, Sendable {
+    case caption, headline, keywords, creator, credit, copyright, label
+
+    var title: String { self == .label ? "XMP Label" : rawValue.capitalized }
+
+    var textPath: WritableKeyPath<XMPMetadata, String?>? {
+        switch self {
+        case .caption: \.caption
+        case .headline: \.headline
+        case .creator: \.creator
+        case .credit: \.credit
+        case .copyright: \.copyright
+        case .label: \.label
+        case .keywords: nil
+        }
+    }
+}
+
+enum InspectorField: Codable, Hashable, Identifiable, Sendable {
+    case capture(CaptureInfoField)
+    case metadata(InspectorMetadataField)
+    case iptc(IPTCField)
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .capture(let field): field.title
+        case .metadata(let field): field.title
+        case .iptc(.dateCreated): "IPTC Date Created"
+        case .iptc(let field): field.title
+        }
+    }
+
+    var needsFullWidth: Bool {
+        switch self {
+        case .capture(.camera), .capture(.lens), .metadata, .iptc: true
+        default: false
+        }
+    }
+
+    func value(captureInfo: CaptureInfo, metadata: XMPMetadata?) -> String? {
+        switch self {
+        case .capture(let field):
+            captureInfo[field]
+        case .metadata(.keywords):
+            metadata?.keywords.filter { !$0.isEmpty }.joined(separator: ", ")
+        case .metadata(let field):
+            field.textPath.flatMap { metadata?[keyPath: $0] }
+        case .iptc(let field):
+            iptcText(field, metadata?.iptc[field])
+        }
+    }
+
+    private func iptcText(_ field: IPTCField, _ value: IPTCValue?) -> String? {
+        switch value {
+        case .text(let text):
+            field.controlledValues.first(where: { $0.uri == text })?.label ?? text
+        case .list(let entries):
+            entries.joined(separator: ", ")
+        case .records(let records):
+            records.map { record in
+                field.recordFields.compactMap { member in
+                    switch record.fields[member] {
+                    case .text(let text) where !text.isEmpty: "\(member.title): \(text)"
+                    case .list(let values) where !values.isEmpty: "\(member.title): \(values.joined(separator: ", "))"
+                    default: nil
+                    }
+                }.joined(separator: " · ")
+            }.filter { !$0.isEmpty }.joined(separator: "\n")
+        case nil:
+            nil
+        }
+    }
+}
+
+struct InspectorLayout: Codable, Equatable {
+    static let maximumSummaryFields = 3
+
+    private(set) var order: [InspectorSection] = [.marks, .metadata, .photoInfo, .histogram]
+    private(set) var expanded: Set<InspectorSection> = [.metadata, .marks]
+    private(set) var photoInfoFields: [InspectorField] = [
+        .captureDate, .captureTime, .shutterSpeed, .aperture, .iso, .focalLength,
+        .dimensions, .fileSize, .camera, .lens
+    ].map(InspectorField.capture)
+    private(set) var metadataFields: [InspectorField] = [.metadata(.caption), .metadata(.headline), .metadata(.keywords)]
+    private(set) var summaryFields: [InspectorField] = [.capture(.captureDate), .capture(.captureTime)]
+
+    func fields(in section: InspectorSection) -> [InspectorField] {
+        switch section {
+        case .photoInfo: photoInfoFields
+        case .metadata: metadataFields
+        default: []
+        }
+    }
+
+    mutating func setExpanded(_ isExpanded: Bool, section: InspectorSection) {
+        if isExpanded { expanded.insert(section) }
+        else { expanded.remove(section) }
+    }
+
+    mutating func setShown(_ shown: Bool, field: InspectorField, section: InspectorSection) {
+        switch section {
+        case .photoInfo:
+            Self.setMembership(shown, field, in: &photoInfoFields)
+            if !shown { summaryFields.removeAll { $0 == field } }
+        case .metadata:
+            Self.setMembership(shown, field, in: &metadataFields)
+        default:
+            break
+        }
+    }
+
+    func canPin(_ field: InspectorField) -> Bool {
+        photoInfoFields.contains(field) && (summaryFields.contains(field) || summaryFields.count < Self.maximumSummaryFields)
+    }
+
+    mutating func setPinned(_ pinned: Bool, field: InspectorField) {
+        guard !pinned || canPin(field) else { return }
+        Self.setMembership(pinned, field, in: &summaryFields)
+    }
+
+    mutating func move(_ sections: [InspectorSection], before target: InspectorSection?) {
+        let moving = Set(sections)
+        let items = order.filter { moving.contains($0) }
+        guard !items.isEmpty, target.map({ !moving.contains($0) }) ?? true else { return }
+        var remaining = order.filter { !moving.contains($0) }
+        if let target {
+            guard let index = remaining.firstIndex(of: target) else { return }
+            remaining.insert(contentsOf: items, at: index)
+        } else {
+            remaining.append(contentsOf: items)
+        }
+        order = remaining
+    }
+
+    mutating func step(_ section: InspectorSection, by offset: Int) {
+        guard let index = order.firstIndex(of: section), order.indices.contains(index + offset) else { return }
+        order.swapAt(index, index + offset)
+    }
+
+    func summary(captureInfo: CaptureInfo, metadata: XMPMetadata?) -> String {
+        summaryFields.compactMap { field in
+            guard let text = field.value(captureInfo: captureInfo, metadata: metadata)?
+                .split(whereSeparator: \.isWhitespace).joined(separator: " "),
+                  !text.isEmpty else { return nil }
+            let compact = text.count > 42 ? String(text.prefix(41)) + "…" : text
+            return field == .capture(.iso) ? "ISO \(compact)" : compact
+        }.joined(separator: " · ")
+    }
+
+    private static func setMembership(_ included: Bool, _ field: InspectorField, in fields: inout [InspectorField]) {
+        if included, !fields.contains(field) { fields.append(field) }
+        if !included { fields.removeAll { $0 == field } }
+    }
+}

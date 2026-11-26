@@ -1,0 +1,305 @@
+import Foundation
+
+enum ImageMetadataReaderVersion: Int, Codable, Sendable {
+    case original = 1
+    case containerClocks
+    case boundedJPEGAndHEIFXMP
+    case primaryHEIFDescriptions
+    case physicalEditorialDates
+    case physicalContainerEditorial
+    case expandedTemplateVariables
+
+    static let current = Self.expandedTemplateVariables
+
+    var jpegHeaders: JPEGXMPLayout.HeaderVersion {
+        rawValue >= Self.boundedJPEGAndHEIFXMP.rawValue ? .bounded : .original
+    }
+    var stripsHEIFPacketTerminator: Bool { rawValue >= Self.boundedJPEGAndHEIFXMP.rawValue }
+    var validatesPrimaryHEIFDescriptionsOnly: Bool { rawValue >= Self.primaryHEIFDescriptions.rawValue }
+    var usesPhysicalAVIF: Bool { rawValue >= Self.physicalEditorialDates.rawValue }
+    var readsTIFFEditorialDate: Bool { rawValue >= Self.physicalEditorialDates.rawValue }
+    var usesStoredContainerEditorial: Bool { rawValue >= Self.physicalContainerEditorial.rawValue }
+    var expandsInstructionsVariables: Bool { rawValue >= Self.expandedTemplateVariables.rawValue }
+}
+
+struct TIFFCaptureMetadata {
+    let original: String
+    let subseconds: String?
+    let offset: String?
+
+    static func read(from image: URL, version: ImageMetadataReaderVersion = .current) -> Self? {
+        readWithProvenance(from: image, version: version).clock
+    }
+
+    static func readWithProvenance(
+        from image: URL, version: ImageMetadataReaderVersion = .current
+    ) -> (clock: Self?, hasPhysicalReader: Bool) {
+        guard image.isFileURL else { return (nil, false) }
+        if JPEGXMPLayout.hasJPEGExtension(image) {
+            let data = try? JPEGXMPLayout.readHeaderExifTIFF(image, version: version.jpegHeaders)
+            return (data.flatMap { readTIFF($0) }, true)
+        }
+        if version != .original, let container = BMFFCaptureMetadata(image: image, version: version) {
+            return (container.readClock(from: image, version: version), true)
+        }
+        guard mayContainClassicTIFF(image) else { return (nil, false) }
+        return CaptureMetadataFile.readFile(image) { file in
+            func reading(_ range: Range<Int>) -> Data? {
+                try? file.read(UInt64(range.lowerBound)..<UInt64(range.upperBound))
+            }
+            guard let header = directoryHeader({ readBytes($0, $1, size: Int(file.length), reading: reading) })
+            else { return nil }
+            return (parse(size: Int(file.length), knownHeader: header, reading: reading), true)
+        } ?? (nil, false)
+    }
+
+    static func readTIFF(_ data: Data, standaloneExifDirectory: Bool = false) -> Self? {
+        parse(size: data.count, standaloneExifDirectory: standaloneExifDirectory) { data.subdata(in: $0) }
+    }
+
+    struct Attribution {
+        var caption: String?
+        var creator: String?
+        var copyright: String?
+    }
+
+    static func attribution(inTIFF data: Data) -> Attribution {
+        func read(_ offset: Int, _ count: Int) -> Data? {
+            readBytes(offset, count, size: data.count) { range in
+                let start = data.startIndex + range.lowerBound
+                return Data(data[start..<(start + range.count)])
+            }
+        }
+        guard let (order, offset) = directoryHeader(read),
+              let root = directory(at: offset, order: order, reading: read) else { return Attribution() }
+
+        func ascii(_ tag: UInt16) -> String? {
+            guard case .present(let row, 2, let count, let offset) = field(tag, in: root.entries, order: order),
+                  (2...8192).contains(count) else { return nil }
+            let bytes: Data
+            if count <= 4 {
+                bytes = root.entries.subdata(in: (row + 8)..<(row + 8 + count))
+            } else {
+                guard offset >= 8, !root.range.overlaps(offset..<(offset + count)),
+                      let value = read(offset, count) else { return nil }
+                bytes = value
+            }
+            guard bytes.last == 0 else { return nil }
+            let text = bytes.split(separator: 0).compactMap { String(bytes: $0, encoding: .ascii) }
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            return text.isEmpty ? nil : text.joined(separator: "\n")
+        }
+        return Attribution(caption: ascii(270), creator: ascii(315), copyright: ascii(33432))
+    }
+
+    static func mayContainClassicTIFF(_ image: URL) -> Bool {
+        let ext = image.pathExtension.lowercased()
+        return PhotoFile.Kind.from(extension: ext) == .raw || ext == "tif" || ext == "tiff"
+    }
+
+    static func readEditorialPacket(from image: URL) -> Data? {
+        withEditorialDirectory(image) { header, root, read in
+            root.flatMap { editorialField(.xmp, root: $0, order: header.order, read: read)?.data }
+        }
+    }
+
+    // A result with no value distinguishes a recognized TIFF without an editorial date.
+    struct EditorialDate {
+        let value: IPTCValue?
+    }
+
+    static func readEditorialDate(from image: URL, xmpDate: (Data) -> IPTCValue?) -> EditorialDate? {
+        withEditorialDirectory(image) { header, root, read in
+            guard let root else { return EditorialDate(value: nil) }
+            let packet = editorialField(.xmp, root: root, order: header.order, read: read)?.data
+            if let packet, let date = xmpDate(removingUTF8Padding(packet)) { return EditorialDate(value: date) }
+
+            let direct: IPTCValue?
+            if let iim = editorialField(.iptc, root: root, order: header.order, read: read) {
+                let data = restoringIIMByteOrder(iim.data, wordEncoded: iim.type == 4)
+                direct = (try? JPEGIPTC.editorialFields(inIIM: data, wordPadding: iim.type == 4))?[.dateCreated]
+            } else {
+                direct = nil
+            }
+            let photoshop = editorialField(.photoshop, root: root, order: header.order, read: read)?.data
+            let resourceDate = photoshop.flatMap {
+                (try? JPEGIPTC.editorialFields(in: [Data(JPEGIPTC.photoshopIdentifier) + $0]))?[.dateCreated]
+            }
+            if let direct, let resourceDate, direct != resourceDate { return EditorialDate(value: nil) }
+            return EditorialDate(value: direct ?? resourceDate)
+        }
+    }
+
+    private enum EditorialTag: UInt16 {
+        case xmp = 700
+        case iptc = 33723
+        case photoshop = 34377
+
+        func width(of type: UInt16) -> Int? {
+            switch (self, type) {
+            case (_, 1), (_, 7), (.iptc, 2): 1
+            case (.iptc, 4): 4
+            default: nil
+            }
+        }
+    }
+
+    private static func editorialField(
+        _ tag: EditorialTag, root: Directory, order: TIFFByteOrder, read: ReadRange
+    ) -> (type: UInt16, data: Data)? {
+        guard case .present(let row, let type, let count, let offset) = field(tag.rawValue, in: root.entries, order: order),
+              let width = tag.width(of: type), (1...(TIFFXMPDirectory.packetLimit / width)).contains(count)
+        else { return nil }
+        let length = count * width
+        if length <= 4 { return (type, root.entries.subdata(in: (row + 8)..<(row + 8 + length))) }
+        guard offset >= 8, !root.range.overlaps(offset..<(offset + length)), let data = read(offset, length)
+        else { return nil }
+        return (type, data)
+    }
+
+    private static func removingUTF8Padding(_ data: Data) -> Data {
+        guard data.last == 0, let last = data.lastIndex(where: { $0 != 0 }) else { return data }
+        let packet = data[...last]
+        return packet.contains(0) ? data : packet
+    }
+
+    private static func restoringIIMByteOrder(_ data: Data, wordEncoded: Bool) -> Data {
+        guard wordEncoded, data.first != 0x1c, data.count >= 4, data[3] == 0x1c else { return data }
+        var restored = data
+        restored.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for start in stride(from: 0, to: bytes.count, by: 4) {
+                bytes.swapAt(start, start + 3)
+                bytes.swapAt(start + 1, start + 2)
+            }
+        }
+        return restored
+    }
+
+    private static func withEditorialDirectory<Value>(
+        _ image: URL, extract: (Header, Directory?, ReadRange) -> Value?
+    ) -> Value? {
+        guard mayContainClassicTIFF(image) else { return nil }
+        return CaptureMetadataFile.readFile(image) { file in
+            func read(_ offset: Int, _ count: Int) -> Data? {
+                readBytes(offset, count, size: Int(file.length)) {
+                    try? file.read(UInt64($0.lowerBound)..<UInt64($0.upperBound))
+                }
+            }
+            guard let header = directoryHeader(read) else { return nil }
+            let root = directory(at: header.offset, order: header.order, reading: read)
+            return extract(header, root, read)
+        }
+    }
+
+    private typealias Directory = (entries: Data, range: Range<Int>)
+    private typealias Header = (order: TIFFByteOrder, offset: Int)
+    private typealias ReadRange = (Int, Int) -> Data?
+
+    private static func readBytes(
+        _ offset: Int, _ count: Int, size: Int, reading: (Range<Int>) -> Data?
+    ) -> Data? {
+        guard !Task.isCancelled, offset >= 0, offset <= size, count <= size - offset,
+              let data = reading(offset..<(offset + count)), data.count == count else { return nil }
+        return data
+    }
+
+    private static func directoryHeader(_ read: ReadRange) -> Header? {
+        guard let header = read(0, 8) else { return nil }
+        let order: TIFFByteOrder
+        switch (header[0], header[1]) {
+        case (0x49, 0x49): order = .little
+        case (0x4d, 0x4d): order = .big
+        default: return nil
+        }
+        let rootOffset = header.withUnsafeBytes { bytes -> Int? in
+            guard order.uint16(bytes, at: 2) == 42 else { return nil }
+            return Int(order.uint32(bytes, at: 4))
+        }
+        return rootOffset.map { (order, $0) }
+    }
+
+    private static func directory(at offset: Int, order: TIFFByteOrder, reading: (Int, Int) -> Data?) -> Directory? {
+        guard offset >= 8, offset.isMultiple(of: 2), let countBytes = reading(offset, 2) else { return nil }
+        let count = countBytes.withUnsafeBytes { Int(order.uint16($0, at: 0)) }
+        guard (1...512).contains(count), let bytes = reading(offset + 2, 12 * count + 4) else { return nil }
+        return (bytes, offset..<(offset + 2 + bytes.count))
+    }
+
+    private static func parse(
+        size: Int, standaloneExifDirectory: Bool = false, knownHeader: Header? = nil, reading: (Range<Int>) -> Data?
+    ) -> Self? {
+        func read(_ offset: Int, _ count: Int) -> Data? {
+            readBytes(offset, count, size: size, reading: reading)
+        }
+        guard let (order, rootOffset) = knownHeader ?? directoryHeader(read),
+              let first = directory(at: rootOffset, order: order, reading: read) else { return nil }
+        let root: Directory?
+        let exif: Directory
+        if standaloneExifDirectory {
+            // Canon's CMT2 box starts a TIFF whose first directory is already ExifIFD.
+            root = nil
+            exif = first
+        } else {
+            guard case .present(_, let type, 1, let exifOffset) = field(34665, in: first.entries, order: order),
+                  type == 4 || type == 13,
+                  let linked = directory(at: exifOffset, order: order, reading: read),
+                  !first.range.overlaps(linked.range) else { return nil }
+            root = first
+            exif = linked
+        }
+
+        func ascii(_ field: Field, in entries: Data, counts: ClosedRange<Int>, subsecond: Bool = false) -> String? {
+            guard case let .present(row, 2, count, offset) = field, counts.contains(count) else { return nil }
+            let data: Data
+            if count <= 4 {
+                data = entries.subdata(in: (row + 8)..<(row + 8 + count))
+            } else {
+                let range = offset..<(offset + count)
+                guard offset >= 8, root?.range.overlaps(range) != true, !exif.range.overlaps(range),
+                      let value = read(offset, count) else { return nil }
+                data = value
+            }
+            guard data.last == 0 else { return nil }
+            guard subsecond else { return String(bytes: data.dropLast(), encoding: .ascii) }
+            // EXIF permits trailing ASCII spaces before the terminator. Some cameras reserve more NULs after it.
+            let text = data.prefix { $0 != 0 }
+            guard data.dropFirst(text.count).allSatisfy({ $0 == 0 }),
+                  let end = text.lastIndex(where: { $0 != 0x20 }) else { return nil }
+            return String(bytes: text[...end], encoding: .ascii)
+        }
+
+        let exifOriginal = field(36867, in: exif.entries, order: order)
+        let subseconds = field(37521, in: exif.entries, order: order)
+        let offset = field(36881, in: exif.entries, order: order)
+        guard let original = ascii(exifOriginal, in: exif.entries, counts: 20...20),
+              subseconds != .duplicate, offset != .duplicate else { return nil }
+        if let root {
+            // Nikon can repeat DateTimeOriginal in IFD0. Its value must agree with the linked Exif IFD.
+            let rootOriginal = field(36867, in: root.entries, order: order)
+            guard rootOriginal == .absent || ascii(rootOriginal, in: root.entries, counts: 20...20) == original else {
+                return nil
+            }
+        }
+        return Self(original: original, subseconds: ascii(subseconds, in: exif.entries, counts: 2...128, subsecond: true),
+                    offset: ascii(offset, in: exif.entries, counts: 7...7))
+    }
+
+    private enum Field: Equatable {
+        case absent
+        case present(row: Int, type: UInt16, count: Int, offset: Int)
+        case duplicate
+    }
+
+    private static func field(_ tag: UInt16, in entries: Data, order: TIFFByteOrder) -> Field {
+        entries.withUnsafeBytes { bytes in
+            var match = Field.absent
+            // The last four bytes of the table are its next-IFD pointer.
+            for row in stride(from: 0, to: bytes.count - 4, by: 12) where order.uint16(bytes, at: row) == tag {
+                guard match == .absent else { return .duplicate }
+                match = .present(row: row, type: order.uint16(bytes, at: row + 2),
+                                 count: Int(order.uint32(bytes, at: row + 4)), offset: Int(order.uint32(bytes, at: row + 8)))
+            }
+            return match
+        }
+    }
+}

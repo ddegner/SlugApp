@@ -1,0 +1,833 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import os
+import Testing
+import UniformTypeIdentifiers
+@testable import FrameReviewApp
+@testable import FrameReviewCore
+
+@MainActor
+struct JPEGEmbeddingTests {
+    @Test func batchTemplateExpandsImportedPhotoMechanicVariablesPerPhoto() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.makeJPEG("A.jpg", captureTime: ("2025:03:04 06:28:17", "+05:45"))
+        let second = try fixture.makeJPEG("B.jpg", caption: "Prior second", captureTime: ("2026:12:21 14:08:16", "-05:00"))
+        let images = [first, second]
+        let originals = try images.map { try Data(contentsOf: $0) }
+        try await fixture.writeSidecar(XMPPatch(caption: .set("Prior first"), iptc: [
+            .city: .set(.text("Sidecar city")), .event: .set(.text("Old event"))
+        ]), for: first)
+        let patch = XMPPatch(
+            caption: .set("{evnt} in {city}. "), captionPlacement: .prefix,
+            headline: .set("Filed {yr4}{mn0}{day0}"), copyright: .set("© {year4} Newsroom"),
+            iptc: [.event: .set(.text("New event"))], templateVariableStyle: .photoMechanic
+        )
+        let template = try CaptionTemplate(importing: PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(patch)))
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        let approved = Set(workspace.currentSelection.map(\.id))
+        let firstSidecar = fixture.sidecar(for: first)
+        let originalSidecar = try Data(contentsOf: firstSidecar)
+
+        var invalid = template
+        invalid.caption = "{unsupportedVariable}"
+        #expect(!workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: invalid))
+        #expect(try Data(contentsOf: firstSidecar) == originalSidecar)
+        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: second).path))
+
+        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
+        let capture = try #require(tab.captures.first)
+        let write = try #require(workspace.focusedMetadataWrites[capture.id])
+        await write.value
+
+        let savedFirst = try await workspace.metadata.read(firstSidecar)
+        let savedSecond = try await workspace.metadata.read(fixture.sidecar(for: second))
+        #expect(savedFirst.metadata.caption == "New event in Sidecar city. Prior first")
+        #expect(savedSecond.metadata.caption == "New event in Embedded city. Prior second")
+        #expect(savedFirst.metadata.headline == "Filed 20250304")
+        #expect(savedSecond.metadata.headline == "Filed 20261221")
+        #expect(savedFirst.metadata.copyright == "© 2025 Newsroom")
+        #expect(savedSecond.metadata.copyright == "© 2026 Newsroom")
+        #expect(workspace.saved.template.xmpPatch == patch)
+        #expect(workspace.notice == "Template saved to 2 sidecars.")
+        #expect(try images.map { try Data(contentsOf: $0) } == originals)
+    }
+
+    @Test func batchTemplateAppendsEmbeddedKeywordsAndHonorsAnExplicitSidecarClear() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let inherited = try fixture.makeJPEG("A.jpg")
+        let cleared = try fixture.makeJPEG("B.jpg")
+        try await fixture.writeSidecar(XMPPatch(keywords: .replace([])), for: cleared)
+        let before = try [inherited, cleared].map { try Data(contentsOf: $0) }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.saved.template = try CaptionTemplate(importing: XMPPatch(
+            keywords: .append(["Assignment, Assignment", "Cambridge, MA"])
+        ))
+        workspace.applyTemplate()
+        let first = try #require(tab.focused)
+        let write = try #require(workspace.focusedMetadataWrites[first.id])
+        await write.value
+
+        let merged = try await workspace.metadata.read(fixture.sidecar(for: inherited))
+        let replaced = try await workspace.metadata.read(fixture.sidecar(for: cleared))
+        #expect(merged.metadata.keywords == ["Embedded keyword", "Assignment", "Cambridge", "MA"])
+        #expect(replaced.metadata.keywords == ["Assignment", "Cambridge", "MA"])
+        #expect(workspace.notice == "Template saved to 2 sidecars.")
+        #expect(try [inherited, cleared].map { try Data(contentsOf: $0) } == before)
+    }
+
+    @Test func batchTemplateAppliesActiveContactAndRightsWithoutOverwritingPhotoLocation() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let image = try fixture.makeJPEG("A.jpg")
+        let original = try Data(contentsOf: image)
+        let sidecar = fixture.sidecar(for: image)
+        try Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+          xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+          xmlns:core="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+          xmlns:rights="http://ns.adobe.com/xap/1.0/rights/" xmlns:vendor="urn:example:vendor">
+          <rdf:Description rdf:about="" photoshop:City="Photo City" photoshop:State="Photo State"
+            rights:Marked="True">
+            <core:CreatorContactInfo core:CiAdrCity="Old City" core:CiAdrRegion="Old State"
+              core:CiAdrPcode="99000" core:CiEmailWork="keep@example.test" vendor:OfficeHours="Weekdays"/>
+            <rights:UsageTerms><rdf:Alt>
+              <rdf:li xml:lang="x-default">Old terms</rdf:li>
+              <rdf:li xml:lang="fr">Conditions conservées</rdf:li>
+            </rdf:Alt></rights:UsageTerms>
+            <rights:WebStatement rdf:resource="https://old.example.test/rights"/>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8).write(to: sidecar)
+
+        let imported = try PhotoMechanicTemplate.decode(Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+          xmlns:pm="http://ns.camerabits.com/photomechanic/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+          xmlns:core="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" xmlns:rights="http://ns.adobe.com/xap/1.0/rights/">
+          <rdf:Description rdf:about="" photoshop:City="Inactive City" photoshop:State="Inactive State"
+            rights:WebStatement="https://example.test/rights">
+            <core:CreatorContactInfo core:CiAdrCity="Contact City" core:CiAdrRegion=""
+              core:CiAdrPcode="02115" core:CiEmailWork="inactive@example.test"/>
+            <rights:UsageTerms><rdf:Alt><rdf:li xml:lang="x-default">Editorial use by permission</rdf:li></rdf:Alt></rights:UsageTerms>
+            <pm:FieldsToApply><rdf:Bag>
+              <rdf:li>0x8004</rdf:li><rdf:li>0x8006</rdf:li><rdf:li>0x8007</rdf:li>
+              <rdf:li>0x8008</rdf:li><rdf:li>0x800d</rdf:li>
+            </rdf:Bag></pm:FieldsToApply>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8))
+        let template = try CaptionTemplate(importing: imported)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let capture = try #require(tab.captures.first)
+        workspace.selectAll()
+        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: [capture.id], stagedTemplate: template))
+        let write = try #require(workspace.focusedMetadataWrites[capture.id])
+        await write.value
+
+        let saved = try await workspace.metadata.read(sidecar)
+        #expect(saved.metadata.iptc[.contactCity] == .text("Contact City"))
+        #expect(saved.metadata.iptc[.contactStateOrProvince] == .text(""))
+        #expect(saved.metadata.iptc[.contactPostalCode] == .text("02115"))
+        #expect(saved.metadata.iptc[.rightsUsageTerms] == .text("Editorial use by permission"))
+        #expect(saved.metadata.iptc[.copyrightURL] == .text("https://example.test/rights"))
+        #expect(saved.metadata.iptc[.city] == .text("Photo City"))
+        #expect(saved.metadata.iptc[.stateOrProvince] == .text("Photo State"))
+        #expect(saved.metadata.iptc[.contactEmail] == .text("keep@example.test"))
+        let document = try XMLDocument(contentsOf: sidecar, options: [.nodeLoadExternalEntitiesNever])
+        #expect(try document.nodes(forXPath: "//*[local-name()='UsageTerms']//*[@xml:lang='fr']").first?.stringValue == "Conditions conservées")
+        #expect(try document.nodes(forXPath: "//@*[local-name()='OfficeHours']").first?.stringValue == "Weekdays")
+        #expect(try document.nodes(forXPath: "//@*[local-name()='Marked']").first?.stringValue == "True")
+        #expect(workspace.saved.template.xmpPatch == imported)
+        #expect(workspace.notice == "Template saved to 1 sidecar.")
+        #expect(try Data(contentsOf: image) == original)
+    }
+
+    @Test func batchTemplateUsesCaptureTimeAndPreservesDatesOnFramesWithoutACaptureClock() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let dated = try fixture.makeJPEG("A.jpg", captureTime: ("2026:11:25 06:28:17", "-05:00"))
+        let missing = try fixture.makeJPEG("B.jpg")
+        let originalDate = IPTCValue.text("2019-05-12")
+        try await fixture.writeSidecar(XMPPatch(iptc: [.dateCreated: .set(originalDate)]), for: missing)
+        let missingSidecar = fixture.sidecar(for: missing)
+        let preservedFiles = [dated, missing, missingSidecar]
+        let originals = try preservedFiles.map { try Data(contentsOf: $0) }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let first = try #require(tab.captures.first)
+        workspace.selectAll()
+        let approved = Set(workspace.currentSelection.map(\.id))
+        var template = CaptionTemplate()
+        template.setIPTCAction(.captureTime, for: .dateCreated)
+
+        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
+        let write = try #require(workspace.focusedMetadataWrites[first.id])
+        await write.value
+        #expect(workspace.metadataPending.isEmpty)
+        #expect(workspace.saved.template.xmpPatch.dateCreatedSource == .captureTime)
+        let saved = try await workspace.metadata.read(fixture.sidecar(for: dated))
+        let preserved = try await workspace.metadata.read(missingSidecar)
+        #expect(saved.metadata.iptc[.dateCreated] == .text("2026-11-25T06:28:17-05:00"))
+        #expect(preserved.metadata.iptc[.dateCreated] == originalDate)
+        #expect(try preservedFiles.map { try Data(contentsOf: $0) } == originals)
+        #expect(workspace.notice == "Template saved to 1 sidecar. 1 unchanged.")
+    }
+
+    @Test func batchFixedDateRejectsAnInvalidDayAndPreservesEachPhotoClock() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.makeJPEG("A.jpg", captureTime: ("2026:11:25 06:28:17", "-05:00"))
+        let second = try fixture.makeJPEG("B.jpg", captureTime: ("2025:06:22 20:41:04", "-04:00"))
+        let editorial = IPTCValue.text("2019-05-12T14:06:09.004+05:45")
+        try await fixture.writeSidecar(XMPPatch(iptc: [.dateCreated: .set(editorial)]), for: first)
+        let firstSidecar = fixture.sidecar(for: first)
+        let originalSidecar = try Data(contentsOf: firstSidecar)
+        let images = [first, second]
+        let originalImages = try images.map { try Data(contentsOf: $0) }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        let approved = Set(workspace.currentSelection.map(\.id))
+        var template = CaptionTemplate()
+        template.setIPTCAction(.fixedDay, for: .dateCreated)
+        template.editIPTC(.dateCreated, value: .text("2030-02-30"))
+        template.editIPTC(.city, value: .text("Cambridge"))
+
+        #expect(!workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
+        #expect(workspace.notice == "Enter a valid Fixed Date in YYYY-MM-DD format.")
+        #expect(workspace.metadataPending.isEmpty)
+        #expect(workspace.saved.template == CaptionTemplate())
+        #expect(try Data(contentsOf: firstSidecar) == originalSidecar)
+        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: second).path))
+
+        template.editIPTC(.dateCreated, value: .text("2032-02-29"))
+        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
+        let focus = try #require(tab.focused)
+        let write = try #require(workspace.focusedMetadataWrites[focus.id])
+        await write.value
+        let savedFirst = try await workspace.metadata.read(firstSidecar)
+        let savedSecond = try await workspace.metadata.read(fixture.sidecar(for: second))
+        #expect(savedFirst.metadata.iptc[.dateCreated] == .text("2032-02-29T14:06:09.004+05:45"))
+        #expect(savedSecond.metadata.iptc[.dateCreated] == .text("2032-02-29T20:41:04-04:00"))
+        #expect(savedSecond.metadata.iptc[.city] == .text("Cambridge"))
+        #expect(workspace.saved.template.xmpPatch.dateCreatedSource == .fixedDay("2032-02-29"))
+        #expect(workspace.notice == "Template saved to 2 sidecars.")
+        #expect(try images.map { try Data(contentsOf: $0) } == originalImages)
+    }
+
+    @Test(arguments: [IPTCTemplateAction.captureTime, .fixedDay])
+    func copyPhotosAndIngestApplyTemplateDatesAndKeywordsToDestinationSidecarsOnly(
+        dateAction: IPTCTemplateAction
+    ) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let dated = try fixture.makeJPEG("A.jpg", captureTime: ("2026:11:25 06:28:17", "-05:00"))
+        let missing = try fixture.makeJPEG("B.jpg")
+        let oldDate = IPTCValue.text("2019-05-12T14:06:09.004+05:45")
+        try await fixture.writeSidecar(XMPPatch(iptc: [.dateCreated: .set(oldDate)]), for: missing)
+        let sources = [dated, missing, fixture.sidecar(for: missing)]
+        let original = try sources.map { try Data(contentsOf: $0) }
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        var template = CaptionTemplate()
+        template.setIPTCAction(dateAction, for: .dateCreated)
+        if dateAction == .fixedDay { template.editIPTC(.dateCreated, value: .text("2032-02-29")) }
+
+        var rows = IPTCEditableRows<String>()
+        rows.addPlaceholder("")
+        let keywords = rows.editKeywords(IPTCKeywordRowInput("Cambridge, MA", at: 0), in: [])
+        template.setKeywords(try #require(keywords))
+        let ingestFolder = fixture.root.appending(path: "Ingested", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: ingestFolder, withIntermediateDirectories: false)
+        workspace.beginIngest()
+        let ingest = try #require(workspace.dialog)
+        ingest.primary = FolderLease(ingestFolder)
+        ingest.ingestOptions = IngestOptions(metadata: .job, jobTemplate: template, completion: .closed)
+        workspace.addIngestFolders([FolderLease(fixture.photos)], to: ingest)
+        for task in ingest.ingestScans.values { await task.value }
+        if dateAction == .fixedDay {
+            var invalid = template
+            invalid.editIPTC(.dateCreated, value: .text("2031-02-29"))
+            ingest.ingestOptions.jobTemplate = invalid
+            workspace.saveIngestPreset("Invalid", from: ingest)
+            #expect(workspace.saved.ingestPresets?.isEmpty != false)
+            #expect(ingest.error == "Enter a valid Fixed Date in YYYY-MM-DD format.")
+            #expect(workspace.previewTransfer(ingest) == nil)
+            ingest.ingestOptions.jobTemplate = template
+            #expect(ingest.qualifies)
+        }
+        let ingestPlanning = try #require(workspace.previewTransfer(ingest))
+        await ingestPlanning.value
+        let readyIngest = try #require(ingest.ingestPreview)
+        #expect(readyIngest.items.count == 4)
+        let ingestCommit = try #require(workspace.commitTransfer(ingest))
+        await ingestCommit.value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+
+        workspace.saved.template = template
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let copy = try #require(workspace.dialog)
+        workspace.setCopyPhotoOptions(CopyPhotoOptions(
+            destination: .sourceSubfolder, subfolderPattern: "Copied", applyTemplate: true
+        ), for: copy)
+        let copyPlanning = try #require(workspace.previewTransfer(copy))
+        await copyPlanning.value
+        let readyCopy = try #require(copy.copyPreview)
+        #expect(readyCopy.items.count == 4)
+        let copyCommit = try #require(workspace.commitTransfer(copy))
+        await copyCommit.value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+
+        for folder in [ingestFolder, readyCopy.destination] {
+            let first = try await workspace.metadata.read(folder.appending(path: "A.xmp"))
+            let second = try await workspace.metadata.read(folder.appending(path: "B.xmp"))
+            let expectedFirst = dateAction == .fixedDay ? "2032-02-29T06:28:17-05:00" : "2026-11-25T06:28:17-05:00"
+            let expectedSecond = dateAction == .fixedDay ? IPTCValue.text("2032-02-29T14:06:09.004+05:45") : oldDate
+            #expect(first.metadata.iptc[.dateCreated] == .text(expectedFirst))
+            #expect(second.metadata.iptc[.dateCreated] == expectedSecond)
+            #expect(first.metadata.keywords == ["Embedded keyword", "Cambridge", "MA"])
+            #expect(second.metadata.keywords == first.metadata.keywords)
+            #expect(try Data(contentsOf: folder.appending(path: "A.jpg")) == original[0])
+            #expect(try Data(contentsOf: folder.appending(path: "B.jpg")) == original[1])
+        }
+        #expect(try sources.map { try Data(contentsOf: $0) } == original)
+        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: dated).path))
+    }
+
+    @Test func batchTodayUsesOneDayAndKeepsTheTemplateDynamic() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.makeJPEG("A.jpg", captureTime: ("2026:11:25 06:28:17", "-05:00"))
+        let second = try fixture.makeJPEG("B.jpg", captureTime: ("2025:06:22 20:41:04", "-04:00"))
+        let editorial = IPTCValue.text("2019-05-12T14:06:09.004+05:45")
+        try await fixture.writeSidecar(XMPPatch(iptc: [.dateCreated: .set(editorial)]), for: first)
+        let originals = try [first, second].map { try Data(contentsOf: $0) }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        let approved = Set(workspace.currentSelection.map(\.id))
+        var template = CaptionTemplate()
+        template.setIPTCAction(.today, for: .dateCreated)
+        let timeZone = TimeZone.current
+        let beforeApply = template.xmpPatch.resolvingToday(in: timeZone)
+        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
+        let afterApply = template.xmpPatch.resolvingToday(in: timeZone)
+        let firstCapture = try #require(tab.captures.first)
+        let write = try #require(workspace.focusedMetadataWrites[firstCapture.id])
+        await write.value
+
+        let savedFirst = try await workspace.metadata.read(fixture.sidecar(for: first))
+        let savedSecond = try await workspace.metadata.read(fixture.sidecar(for: second))
+        #expect([beforeApply, afterApply].contains { accepted in
+            guard case .fixedDay(let day) = accepted.dateCreatedSource else { return false }
+            return savedFirst.metadata.iptc[.dateCreated] == .text(day + "T14:06:09.004+05:45")
+                && savedSecond.metadata.iptc[.dateCreated] == .text(day + "T20:41:04-04:00")
+        })
+        #expect(workspace.saved.template.xmpPatch.dateCreatedSource == .today)
+        #expect(workspace.notice == "Template saved to 2 sidecars.")
+        #expect(try [first, second].map { try Data(contentsOf: $0) } == originals)
+    }
+
+    @Test func viewportReadsMoreThanOneBatchAndUsesPortableMarks() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        for index in 1...17 {
+            let image = try fixture.makeJPEG(String(format: "%02d.jpg", index))
+            if index == 17 { try await fixture.writeSidecar(XMPPatch(rating: .set(5), label: .clear), for: image) }
+        }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let last = try #require(tab.captures.last)
+        await workspace.loadViewportReviewMarks(tab.captures, in: tab)
+
+        #expect(tab.captures.count == 17)
+        #expect(tab.captures.dropLast().allSatisfy { workspace.ratings[$0.id] == 2 && workspace.portableLabels[$0.id] == "Blue" })
+        #expect(workspace.ratings[last.id] == 5)
+        #expect(workspace.portableLabels[last.id] == "")
+        #expect(tab.captures.allSatisfy { workspace.ratingVersions[$0.id] != nil })
+
+        let canceled = Task { try await workspace.ratingReader.readReviewMarks(for: tab.captures) }
+        canceled.cancel()
+        do {
+            _ = try await canceled.value
+            Issue.record("Canceled review-mark reads should exit before processing the batch.")
+        } catch is CancellationError {
+        }
+    }
+
+    @Test func focusedMetadataDoesNotShowOlderEmbeddedStarsOverAFractionalSidecarRating() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let image = try fixture.makeJPEG("A.jpg")
+        try Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="2.75"/>
+            </rdf:RDF>
+            """.utf8).write(to: fixture.sidecar(for: image))
+
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let capture = try #require(tab.captures.first)
+        tab.choose(capture.id, extending: false, toggling: false)
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+
+        let draft = try #require(workspace.drafts[capture.id])
+        #expect(draft.snapshot.metadata.hasExplicitRating)
+        #expect(draft.value.rating == nil)
+        #expect(draft.value.caption == "Embedded caption")
+        #expect(workspace.ratings[capture.id] == 0)
+        #expect(workspace.metadataErrors[capture.id] == nil)
+    }
+
+    @Test func focusedCollidingImagesKeepSeparateEmbeddedCaptionsAndRejectSidecarEditing() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.makeJPEG("Frame.jpg", caption: "First image", rating: 2, label: "Blue")
+        let second = try fixture.makeJPEG("Frame.jpeg", caption: "Second image", rating: 4, label: "Green")
+        let nested = try fixture.makeRAW("Frame.jpg.arw")
+        try await fixture.writeSidecar(XMPPatch(rating: .set(5), label: .set("Red"), caption: .set("Shared stem")), for: first)
+        try await fixture.writeSidecar(XMPPatch(rating: .set(3), caption: .set("Nested stem")), for: nested)
+        let sources = [first, second, nested, fixture.sidecar(for: first), fixture.sidecar(for: nested)]
+        let before = try sources.map { try Data(contentsOf: $0) }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+
+        for (url, caption, rating, label) in [(first, "First image", 2, "Blue"), (second, "Second image", 4, "Green")] {
+            let capture = try #require(tab.captures.first { $0.primary.url == url })
+            workspace.select(capture.id)
+            await workspace.focusedMetadataTask?.value
+            let draft = try #require(workspace.drafts[capture.id])
+            #expect(draft.value.caption == caption)
+            #expect(draft.value.rating == rating)
+            #expect(draft.value.label == label)
+            #expect(!draft.snapshot.version.exists)
+            #expect(!workspace.canWriteMetadata(for: capture, in: tab))
+            #expect(!workspace.canHandoff)
+            #expect(!workspace.canRename)
+            #expect(!workspace.canEmbedMetadata(in: .jpeg))
+            workspace.updateMetadata(capture) { $0.caption = "Attempted edit" }
+            #expect(workspace.drafts[capture.id]?.isDirty == false)
+        }
+
+        let ordinary = try #require(tab.captures.first { $0.primary.url == nested })
+        workspace.select(ordinary.id)
+        await workspace.focusedMetadataTask?.value
+        #expect(workspace.drafts[ordinary.id]?.value.caption == "Nested stem")
+        #expect(workspace.drafts[ordinary.id]?.value.rating == 3)
+        #expect(try sources.map { try Data(contentsOf: $0) } == before)
+    }
+
+    @Test func mixedSelectionEmbedsExplicitSavedFieldsAndKeepsReviewIdentity() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let standalone = try fixture.makeJPEG("A.jpg")
+        let pairedJPEG = try fixture.makeJPEG("B.JPEG")
+        let pairedRAW = try fixture.makeRAW("B.ARW")
+        let otherRAW = try fixture.makeRAW("C.ARW")
+        let noSidecar = try fixture.makeJPEG("D.jpg")
+        try await fixture.writeSidecar(XMPPatch(label: .clear, keywords: .replace([]), iptc: [.city: .clear]), for: standalone)
+        try await fixture.writeSidecar(
+            XMPPatch(rating: .set(5), caption: .set("Paired editorial caption"),
+                     iptc: [.altText: .set(.text("Close-up on stage"))]), for: pairedJPEG
+        )
+        try await fixture.writeSidecar(XMPPatch(label: .set("Red")), for: otherRAW)
+        let untouchedFiles = [pairedRAW, otherRAW, noSidecar, fixture.sidecar(for: standalone),
+                              fixture.sidecar(for: pairedJPEG), fixture.sidecar(for: otherRAW)]
+        let untouchedBytes = try untouchedFiles.map { try Data(contentsOf: $0) }
+
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let original = tab.captures
+        try #require(original.map(\.filename) == ["A.jpg", "B.ARW", "C.ARW", "D.jpg"])
+        try #require(original[1].isPair)
+        let gridRequest = reviewRequest(original[0], representation: .thumbnail, pixels: 384, pairedJPEG: true)
+        let previewRequest = reviewRequest(original[1], representation: .fit, pixels: 2048, pairedJPEG: true)
+        let gridPixels = try await workspace.media.image(for: gridRequest, priority: .visible).image
+        let previewPixels = try await workspace.media.image(for: previewRequest, priority: .preview).image
+        workspace.selectAll()
+        tab.focus = original[1].id
+        workspace.requestMetadataEmbedding(in: .jpeg)
+
+        let request = try #require(workspace.metadataEmbeddingRequest)
+        #expect(request.selectionIDs == original.map(\.id))
+        #expect(request.captures.map(\.id) == [original[0].id, original[1].id, original[3].id])
+        #expect(request.scopeText.contains("1 selected frame has no JPEG"))
+        let write = try #require(workspace.embedMetadata(request))
+        #expect(workspace.metadataEmbeddingProgress?.total == 3)
+        #expect(!workspace.metadataPending.contains(original[2].id))
+        await write.value
+
+        #expect(workspace.metadataEmbeddingProgress == nil)
+        #expect(workspace.metadataPending.isEmpty)
+        #expect(workspace.notice?.contains("2 JPEGs updated, 1 unchanged") == true)
+        let refreshed = tab.captures
+        try #require(refreshed.map(\.id) == request.selectionIDs)
+        #expect(refreshed[0].primary.revision != original[0].primary.revision)
+        #expect(refreshed[1].raster?.revision != original[1].raster?.revision)
+        #expect(refreshed[1].primary == original[1].primary)
+        #expect(refreshed[2] == original[2])
+        #expect(refreshed[3] == original[3])
+        #expect(tab.focused == refreshed[1])
+        #expect(tab.selection == Set(request.selectionIDs))
+        let refreshedGrid = reviewRequest(refreshed[0], representation: .thumbnail, pixels: 384, pairedJPEG: true)
+        let refreshedPreview = reviewRequest(refreshed[1], representation: .fit, pixels: 2048, pairedJPEG: true)
+        #expect(workspace.media.peekCachedImage(for: refreshedGrid)?.image === gridPixels)
+        #expect(workspace.media.peekCachedImage(for: refreshedPreview)?.image === previewPixels)
+
+        let standaloneMetadata = try await workspace.metadata.readJPEG(refreshed[0].primary)
+        #expect(standaloneMetadata.hasExplicitLabel)
+        #expect(standaloneMetadata.metadata.label == nil)
+        #expect(standaloneMetadata.hasExplicitKeywords)
+        #expect(standaloneMetadata.metadata.keywords.isEmpty)
+        #expect(standaloneMetadata.metadata.rating == 2)
+        #expect(standaloneMetadata.metadata.caption == "Embedded caption")
+        #expect(standaloneMetadata.metadata.iptc[.city] == .text(""))
+
+        let pairedFile = try #require(refreshed[1].raster)
+        let pairMetadata = try await workspace.metadata.readJPEG(pairedFile)
+        #expect(pairMetadata.metadata.rating == 5)
+        #expect(pairMetadata.metadata.caption == "Paired editorial caption")
+        #expect(pairMetadata.metadata.label == "Blue")
+        #expect(pairMetadata.metadata.keywords == ["Embedded keyword"])
+        #expect(pairMetadata.metadata.iptc[.altText] == .text("Close-up on stage"))
+        #expect(try untouchedFiles.map { try Data(contentsOf: $0) } == untouchedBytes)
+        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: noSidecar).path))
+        await workspace.focusedMetadataTask?.value
+    }
+
+    @Test func confirmationRefusesSelectionThatChangedWhenAFrameWasFilteredOut() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.makeJPEG("A.jpg")
+        let last = try fixture.makeJPEG("B.jpg")
+        try await fixture.writeSidecar(XMPPatch(rating: .set(5)), for: first)
+        try await fixture.writeSidecar(XMPPatch(rating: .set(5)), for: last)
+        let original = try [first, last].map { try Data(contentsOf: $0) }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.requestMetadataEmbedding(in: .jpeg)
+        let request = try #require(workspace.metadataEmbeddingRequest)
+        try #require(request.selectionIDs.count == 2)
+
+        workspace.setFilenameQuery("A.jpg", in: tab)
+        #expect(tab.selection == Set(request.selectionIDs))
+        #expect(workspace.currentSelection.map(\.filename) == ["A.jpg"])
+        #expect(workspace.canEmbedMetadata(in: .jpeg))
+        #expect(workspace.embedMetadata(request) == nil)
+        #expect(workspace.metadataEmbeddingRequest == nil)
+        #expect(workspace.notice?.contains("selected files changed") == true)
+        #expect(try [first, last].map { try Data(contentsOf: $0) } == original)
+        await workspace.focusedMetadataTask?.value
+    }
+
+    @Test(arguments: [false, true])
+    func refreshDuringJPEGPublicationKeepsDecodedPixelsAndRefreshesOtherCaptures(
+        replaceDuringPublication: Bool
+    ) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let original = try fixture.makeJPEG("A.jpg")
+        let jpeg: URL
+        if replaceDuringPublication {
+            let nested = fixture.photos.appending(path: "Nested", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+            jpeg = nested.appending(path: "A.jpg")
+            try FileManager.default.moveItem(at: original, to: jpeg)
+        } else {
+            jpeg = original
+        }
+        let replacement = try fixture.makeJPEG("outside.jpg", width: 19)
+        let replacementBytes = try Data(contentsOf: replacement)
+        try FileManager.default.removeItem(at: replacement)
+        try await fixture.writeSidecar(XMPPatch(rating: .set(5)), for: jpeg)
+
+        let exchanged = OSAllocatedUnfairLock(initialState: false)
+        let release = DispatchSemaphore(value: 0)
+        let writer = XMPStore(beforePublish: {}, afterExchange: {
+            exchanged.withLock { $0 = true }
+            _ = release.wait(timeout: .now() + .seconds(10))
+        })
+        let (workspace, tab) = try await fixture.open(
+            embeddingMetadataWriter: writer,
+            recursive: replaceDuringPublication,
+            watchesFolder: !replaceDuringPublication
+        )
+        defer { workspace.close(tab) }
+        let before = try #require(tab.captures.first)
+        let grid = reviewRequest(before, representation: .thumbnail, pixels: 384, pairedJPEG: true)
+        let preview = reviewRequest(before, representation: .fit, pixels: 2048, pairedJPEG: true)
+        let gridPixels = try await workspace.media.image(for: grid, priority: .visible).image
+        let previewPixels = try await workspace.media.image(for: preview, priority: .preview).image
+
+        workspace.select(before.id)
+        workspace.requestMetadataEmbedding(in: .jpeg)
+        let request = try #require(workspace.metadataEmbeddingRequest)
+        let task = try #require(workspace.embedMetadata(request))
+        defer { release.signal() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !exchanged.withLock({ $0 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(exchanged.withLock { $0 })
+        let published = try #require(PhotoFile(url: jpeg, kind: .raster))
+        try #require(published.revision != before.primary.revision)
+
+        _ = try fixture.makeJPEG("B.jpg")
+        if replaceDuringPublication {
+            workspace.scheduleRefresh(tab)
+            await tab.debounce?.value
+            await tab.scanTask?.value
+        } else {
+            let refreshDeadline = ContinuousClock.now + .seconds(5)
+            while !tab.captures.contains(where: { $0.filename == "B.jpg" }), ContinuousClock.now < refreshDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        #expect(workspace.metadataEmbeddingProgress?.processed == 0)
+        #expect(Set(tab.captures.map(\.filename)) == ["A.jpg", "B.jpg"])
+        let during = try #require(tab.byID[before.id])
+        #expect(during.primary == before.primary)
+        let duringGrid = reviewRequest(during, representation: .thumbnail, pixels: 384, pairedJPEG: true)
+        let duringPreview = reviewRequest(during, representation: .fit, pixels: 2048, pairedJPEG: true)
+        #expect(workspace.media.peekCachedImage(for: duringGrid)?.image === gridPixels)
+        #expect(workspace.media.peekCachedImage(for: duringPreview)?.image === previewPixels)
+
+        if !replaceDuringPublication {
+            release.signal()
+            await task.value
+            let completed = try #require(tab.byID[before.id])
+            #expect(completed.primary == published)
+            let completedPreview = reviewRequest(completed, representation: .fit, pixels: 2048, pairedJPEG: true)
+            #expect(workspace.media.peekCachedImage(for: completedPreview)?.image === previewPixels)
+            #expect(workspace.notice == "1 JPEG updated, 0 unchanged, 0 couldn’t be updated.")
+        }
+
+        try replacementBytes.write(to: jpeg, options: .atomic)
+        workspace.scan(tab)
+        // A watcher scan can already be running. Wait for the scan queued behind it too.
+        while let scan = tab.scanTask { await scan.value }
+
+        let outside = try #require(tab.byID[before.id])
+        #expect(outside.primary.revision != published.revision)
+        #expect(outside.primary.revision != before.primary.revision)
+        let outsidePreview = reviewRequest(outside, representation: .fit, pixels: 2048, pairedJPEG: true)
+        #expect(workspace.media.peekCachedImage(for: outsidePreview) == nil)
+        let outsidePixels = try await workspace.media.image(for: outsidePreview, priority: .preview)
+        #expect(outsidePixels.pixelWidth == 19)
+        #expect(outsidePixels.pixelHeight == 8)
+
+        if replaceDuringPublication {
+            #expect(workspace.metadataEmbeddingProgress?.processed == 0)
+            release.signal()
+            await task.value
+            #expect(workspace.notice?.contains("0 JPEGs updated, 0 unchanged, 1 couldn’t be updated.") == true)
+            #expect(tab.byID[before.id]?.primary == outside.primary)
+            #expect(try Data(contentsOf: jpeg) == replacementBytes)
+        }
+    }
+
+    @Test func closingTheSourceTabStopsAnInFlightBatchAfterItsLastVerifiedWrite() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals = try ["A.jpg", "B.jpg", "C.jpg"].map { try fixture.makeJPEG($0) }
+        for image in originals { try await fixture.writeSidecar(XMPPatch(rating: .set(5)), for: image) }
+        let sidecars = originals.map(fixture.sidecar(for:))
+        let originalImages = try originals.map { try Data(contentsOf: $0) }
+        let originalSidecars = try sidecars.map { try Data(contentsOf: $0) }
+
+        let entered = OSAllocatedUnfairLock(initialState: 0)
+        let release = DispatchSemaphore(value: 0)
+        let writer = XMPStore {
+            entered.withLock { $0 += 1 }
+            guard release.wait(timeout: .now() + .seconds(10)) == .success else {
+                throw CocoaError(.userCancelled)
+            }
+        }
+        let (workspace, tab) = try await fixture.open(embeddingMetadataWriter: writer)
+        defer { workspace.close(tab) }
+        let destination = fixture.root.appending(path: "Other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        workspace.addTab(FolderLease(destination), activateTab: false)
+        let other = try #require(workspace.tabs.last)
+        try #require(other !== tab)
+        defer { workspace.close(other) }
+        await other.scanTask?.value
+
+        workspace.selectAll()
+        workspace.requestMetadataEmbedding(in: .jpeg)
+        let request = try #require(workspace.metadataEmbeddingRequest)
+        let task = try #require(workspace.embedMetadata(request))
+        defer {
+            task.cancel()
+            release.signal()
+        }
+        func awaitPublish(_ count: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while entered.withLock({ $0 }) < count, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(entered.withLock { $0 } == count)
+        }
+        try await awaitPublish(1)
+        workspace.activate(other)
+        release.signal()
+        try await awaitPublish(2)
+        #expect(workspace.metadataEmbeddingProgress?.processed == 1)
+
+        workspace.close(tab)
+        release.signal()
+        await task.value
+
+        #expect(workspace.activeTab === other)
+        #expect(workspace.metadataEmbeddingProgress == nil)
+        #expect(workspace.metadataPending.isEmpty)
+        #expect(workspace.focusedMetadataWrites.isEmpty)
+        #expect(workspace.notice == "Embedding stopped. 1 JPEG updated, 0 unchanged, 0 couldn’t be updated.")
+        let currentImages = try originals.map { try Data(contentsOf: $0) }
+        #expect(currentImages[0] != originalImages[0])
+        #expect(currentImages.dropFirst() == originalImages.dropFirst())
+        #expect(try sidecars.map { try Data(contentsOf: $0) } == originalSidecars)
+        let saved = try await workspace.metadata.readEmbedded(originals[0])
+        #expect(saved.rating == 5)
+        let folderNames = try FileManager.default.contentsOfDirectory(atPath: fixture.photos.path)
+        #expect(!folderNames.contains { $0.hasPrefix(".frame-review-xmp-") })
+    }
+
+    @Test func unsavedCaptionPreventsRequestAndInvalidatesAnOpenConfirmation() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let image = try fixture.makeJPEG("A.jpg")
+        let original = try Data(contentsOf: image)
+        try await fixture.writeSidecar(XMPPatch(caption: .set("Verified sidecar caption")), for: image)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let capture = try #require(tab.captures.first)
+        tab.choose(capture.id, extending: false, toggling: false)
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        try #require(workspace.drafts[capture.id]?.value.caption == "Verified sidecar caption")
+        workspace.requestMetadataEmbedding(in: .jpeg)
+        let request = try #require(workspace.metadataEmbeddingRequest)
+
+        workspace.updateMetadata(capture) { $0.caption = "Unsaved caption" }
+        #expect(!workspace.canEmbedMetadata(in: .jpeg))
+        #expect(workspace.embedMetadata(request) == nil)
+        workspace.notice = nil
+        workspace.requestMetadataEmbedding(in: .jpeg)
+        #expect(workspace.metadataEmbeddingRequest == nil)
+        #expect(workspace.drafts[capture.id]?.isDirty == true)
+        #expect(workspace.drafts[capture.id]?.value.caption == "Unsaved caption")
+        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Verified sidecar caption")
+        #expect(try Data(contentsOf: image) == original)
+        if let flush = workspace.flushPendingSaves() {
+            #expect(await flush.value)
+        }
+    }
+
+    private struct Fixture {
+        let root: URL
+        let photos: URL
+
+        init() throws {
+            root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+                .appending(path: "frame-review-jpeg-embedding-" + UUID().uuidString, directoryHint: .isDirectory)
+            photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        }
+
+        func remove() { try? FileManager.default.removeItem(at: root) }
+
+        func makeJPEG(
+            _ name: String, caption: String = "Embedded caption", rating: Int = 2, label: String = "Blue",
+            captureTime: (clock: String, offset: String)? = nil, width: Int = 8
+        ) throws -> URL {
+            let context = try #require(CGContext(
+                data: nil, width: width, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            context.setFillColor(red: 0.2, green: 0.5, blue: 0.7, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: 8))
+            let image = try #require(context.makeImage())
+            let packet = Data("""
+                <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"
+                        xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmp:Rating="\(rating)" xmp:Label="\(label)" photoshop:City="Embedded city">
+                      <dc:description><rdf:Alt><rdf:li xml:lang="x-default">\(caption)</rdf:li></rdf:Alt></dc:description>
+                      <dc:subject><rdf:Bag><rdf:li>Embedded keyword</rdf:li></rdf:Bag></dc:subject>
+                    </rdf:Description>
+                  </rdf:RDF>
+                </x:xmpmeta>
+                """.utf8)
+            let tags = try #require(CGImageMetadataCreateFromXMPData(packet as CFData))
+            let url = photos.appending(path: name)
+            let encoder = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            let properties = captureTime.map { time in
+                [kCGImagePropertyExifDictionary: [
+                    kCGImagePropertyExifDateTimeOriginal: time.clock,
+                    kCGImagePropertyExifOffsetTimeOriginal: time.offset
+                ]] as CFDictionary
+            }
+            CGImageDestinationAddImageAndMetadata(encoder, image, tags, properties)
+            try #require(CGImageDestinationFinalize(encoder))
+            return url
+        }
+
+        func makeRAW(_ name: String) throws -> URL {
+            let url = photos.appending(path: name)
+            try Data("Untouched RAW test companion".utf8).write(to: url)
+            return url
+        }
+
+        func sidecar(for image: URL) -> URL { image.deletingPathExtension().appendingPathExtension("xmp") }
+
+        func writeSidecar(_ patch: XMPPatch, for image: URL) async throws {
+            let store = XMPStore()
+            let target = sidecar(for: image)
+            let prior = try await store.read(target)
+            _ = try await store.apply(patch, to: target, expected: prior.version)
+        }
+
+        @MainActor
+        func open(
+            embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility),
+            recursive: Bool = false, watchesFolder: Bool = false
+        ) async throws -> (Workspace, ReviewTab) {
+            let workspace = Workspace(
+                supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
+                folderScanner: { PhotoLibrary.scan($0, recursive: recursive, previousCaptures: $1, observe: $2) },
+                embeddingMetadataWriter: embeddingMetadataWriter
+            )
+            workspace.transferReservations = [:]
+            let lease = FolderLease(photos)
+            let tab: ReviewTab
+            if watchesFolder {
+                workspace.addTab(lease)
+                tab = try #require(workspace.activeTab)
+                try #require(tab.watcher != nil)
+            } else {
+                tab = ReviewTab(lease: lease)
+                workspace.tabs = [tab]
+                workspace.activeID = tab.id
+                workspace.scan(tab)
+            }
+            await tab.scanTask?.value
+            try #require(tab.canWrite)
+            try #require(tab.completedOnce)
+            return (workspace, tab)
+        }
+    }
+}

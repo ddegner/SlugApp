@@ -1,0 +1,334 @@
+import Foundation
+import FrameReviewCore
+import Testing
+@testable import FrameReviewApp
+
+@MainActor
+struct ReviewSessionTests {
+    @Test func restoresFolderFiltersAndFocusWithoutRestoringAnOrdinaryBatchOrPreview() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let photos = try makePhotos(["Keep A.jpg", "Keep B.jpg", "Other.jpg"], in: root)
+        let captures = try #require(try await scan(photos).last).captures
+        let initial = Workspace(supportDirectory: support)
+        for capture in captures {
+            let snapshot = try await initial.metadata.read(capture.sidecar)
+            _ = try await initial.metadata.apply(
+                XMPPatch(rating: .set(capture.filename == "Other.jpg" ? 2 : 5)),
+                to: capture.sidecar, expected: snapshot.version, sourceFiles: [capture.primary]
+            )
+            initial.saved.marks[capture.id] = LocalMark(picked: true, label: .amber)
+        }
+        initial.saveWorkspace()
+        await initial.writeTask?.value
+
+        let original = try open(photos, in: initial)
+        await original.scanTask?.value
+        original.sort = .rating
+        original.reverse = true
+        original.scope = .picks
+        original.minimumRating = 4
+        original.label = .amber
+        original.showsFilenameFind = true
+        initial.setFilenameQuery("Keep", in: original)
+        initial.changeFilters()
+        await original.allRatingsTask?.value
+        let target = try #require(original.visible.first { $0.filename == "Keep A.jpg" })
+        initial.select(target.id)
+        #expect(original.selection == [target.id])
+        original.mode = .preview
+        await initial.flushReviewSessions()?.value
+        initial.close(original)
+
+        let reopened = Workspace(supportDirectory: support)
+        let restored = try open(photos, in: reopened)
+        defer { reopened.close(restored) }
+        #expect(restored.sort == .rating)
+        #expect(restored.reverse)
+        #expect(restored.scope == .picks)
+        #expect(restored.minimumRating == 4)
+        #expect(restored.label == .amber)
+        #expect(restored.filenameQuery == "Keep")
+        #expect(restored.showsFilenameFind)
+        await restored.scanTask?.value
+        await restored.allRatingsTask?.value
+        await reopened.focusedMetadataTask?.value
+        #expect(restored.visible.map(\.filename) == ["Keep B.jpg", "Keep A.jpg"])
+        #expect(restored.focused?.id == target.id)
+        #expect(restored.selection.isEmpty)
+        #expect(restored.mode == .grid)
+        #expect(reopened.drafts[target.id]?.value.rating == 5)
+
+        let anotherFolder = try makePhotos(["Other.jpg"], in: root, name: "Another")
+        let another = try open(anotherFolder, in: reopened)
+        defer { reopened.close(another) }
+        await another.scanTask?.value
+        #expect(another.sort == .filename)
+        #expect(another.scope == .all)
+        #expect(!another.reverse)
+        #expect(another.minimumRating == 0)
+        #expect(another.label == nil)
+        #expect(another.filenameQuery.isEmpty)
+    }
+
+    @Test func selectedScopeKeepsItsMembershipAfterClosingAndReopening() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let photos = try makePhotos(["A.jpg", "B.jpg", "C.jpg"], in: root)
+        let initial = Workspace(supportDirectory: support)
+        let original = try open(photos, in: initial)
+        await original.scanTask?.value
+        let first = try #require(original.captures.first)
+        let last = try #require(original.captures.last)
+        original.selection = [first.id, last.id]
+        original.focus = last.id
+        original.scope = .selected
+        initial.changeFilters()
+        initial.close(original)
+        await initial.flushReviewSessions()?.value
+
+        let reopened = Workspace(supportDirectory: support)
+        let restored = try open(photos, in: reopened)
+        defer { reopened.close(restored) }
+        await restored.scanTask?.value
+        #expect(restored.scope == .selected)
+        #expect(restored.visible.map(\.filename) == ["A.jpg", "C.jpg"])
+        #expect(restored.selection == [first.id, last.id])
+        #expect(restored.focused?.id == last.id)
+    }
+
+    @Test(arguments: [false, true])
+    func restoresALateFocusUnlessThePhotographerNavigatesFirst(_ navigates: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let names = (1...72).map { String(format: "Frame_%03d.jpg", $0) }
+        let photos = try makePhotos(names, in: root)
+        let initial = Workspace(supportDirectory: support)
+        let original = try open(photos, in: initial)
+        await original.scanTask?.value
+        let last = try #require(original.captures.last)
+        initial.select(last.id)
+        await initial.flushReviewSessions()?.value
+        initial.close(original)
+
+        let batches = try await scan(photos)
+        let first = try #require(batches.first { !$0.isComplete })
+        let final = try #require(batches.last)
+        let feed = ScanFeed()
+        let reopened = Workspace(supportDirectory: support, folderScanner: feed.scan)
+        let restored = try open(photos, in: reopened)
+        defer { reopened.close(restored) }
+        try #require(await eventually { feed.continuation != nil })
+        let continuation = try #require(feed.continuation)
+        continuation.yield(first)
+        try #require(await eventually { !restored.visible.isEmpty })
+        #expect(restored.isLoading)
+        #expect(restored.visible.count == first.captures.count)
+        #expect(!restored.visible.contains { $0.id == last.id })
+        #expect(restored.focused == nil)
+        #expect(reopened.focusedMetadataTask == nil)
+        let chosen = first.captures[4]
+        if navigates { reopened.select(chosen.id) }
+        continuation.yield(final)
+        continuation.finish()
+        await restored.scanTask?.value
+        #expect(!restored.isLoading)
+        #expect(restored.focused?.id == (navigates ? chosen.id : last.id))
+    }
+
+    @Test func reverseOrderRestoresFocusAfterTheFinalProjection() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let names = (1...72).map { String(format: "Frame_%03d.jpg", $0) }
+        let photos = try makePhotos(names, in: root)
+        let initial = Workspace(supportDirectory: support)
+        let original = try open(photos, in: initial)
+        await original.scanTask?.value
+        let target = try #require(original.visible.first)
+        original.reverse = true
+        initial.changeFilters()
+        initial.select(target.id)
+        await initial.flushReviewSessions()?.value
+        initial.close(original)
+
+        let batches = try await scan(photos)
+        let first = try #require(batches.first { !$0.isComplete })
+        let final = try #require(batches.last)
+        let feed = ScanFeed()
+        let reopened = Workspace(supportDirectory: support, folderScanner: feed.scan)
+        let restored = try open(photos, in: reopened)
+        defer { reopened.close(restored) }
+        try #require(await eventually { feed.continuation != nil })
+        let continuation = try #require(feed.continuation)
+        continuation.yield(first)
+        try #require(await eventually { !restored.visible.isEmpty })
+        #expect(restored.visible.last?.id == target.id)
+        #expect(restored.visible.count == first.captures.count)
+        #expect(restored.focused == nil)
+
+        continuation.yield(final)
+        continuation.finish()
+        await restored.scanTask?.value
+        #expect(restored.focused?.id == target.id)
+        #expect(restored.position[target.id] == final.captures.count - 1)
+    }
+
+    @Test func aRemovedFocusedCaptureFallsBackNearItsSavedIndex() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let photos = try makePhotos(["A.jpg", "B.jpg", "C.jpg", "D.jpg"], in: root)
+        let initial = Workspace(supportDirectory: support)
+        let original = try open(photos, in: initial)
+        await original.scanTask?.value
+        let removed = try #require(original.visible.first { $0.filename == "B.jpg" })
+        initial.select(removed.id)
+        await initial.flushReviewSessions()?.value
+        initial.close(original)
+        try FileManager.default.removeItem(at: removed.primary.url)
+
+        let reopened = Workspace(supportDirectory: support)
+        let restored = try open(photos, in: reopened)
+        defer { reopened.close(restored) }
+        await restored.scanTask?.value
+        #expect(restored.focused?.filename == "C.jpg")
+        #expect(restored.selection.isEmpty)
+    }
+
+    @Test func ordinaryNavigationCheckpointsTheLatestFocusWithoutClosing() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let photos = try makePhotos(["A.jpg", "B.jpg", "C.jpg"], in: root)
+        let workspace = Workspace(supportDirectory: support)
+        let tab = try open(photos, in: workspace)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+        let first = try #require(tab.visible.first)
+        let target = try #require(tab.visible.last)
+        workspace.select(first.id)
+        workspace.moveFocus(by: 1)
+        workspace.moveFocus(by: 1)
+        try #require(tab.focused?.id == target.id)
+
+        let sessionFile = support.appending(path: "ReviewSessions.json")
+        let folderPath = tab.lease.url.path
+        let checkpointed = await eventually {
+            guard let data = try? Data(contentsOf: sessionFile),
+                  let sessions = try? JSONDecoder().decode([SavedReviewSession].self, from: data)
+            else { return false }
+            return sessions.first(where: { $0.folderPath == folderPath })?.position?.captureID == target.id
+        }
+        #expect(checkpointed)
+    }
+
+    @Test func quitFlushIncludesAMarkWriteWhenTheSessionHasNotChanged() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let photos = try makePhotos(["A.jpg"], in: root)
+        let workspace = Workspace(supportDirectory: support)
+        let tab = try open(photos, in: workspace)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+        let target = try #require(tab.focused)
+        await workspace.flushReviewSessions()?.value
+
+        workspace.togglePick(surfaceMode: .grid)
+        #expect(workspace.flushReviewSessions() == nil)
+        let writes = try #require(workspace.flushPendingSaves())
+        await writes.value
+
+        let state = try JSONDecoder().decode(
+            SavedWorkspace.self, from: Data(contentsOf: support.appending(path: "Workspace.json"))
+        )
+        #expect(state.marks[target.id]?.picked == true)
+    }
+
+    @Test func capturedTimeRestorationLoadsTheSavedFramesMetadata() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let photos = try makePhotos(["A.jpg", "B.jpg"], in: root)
+        for (index, name) in ["A.jpg", "B.jpg"].enumerated() {
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000 + Double(index))],
+                ofItemAtPath: photos.appending(path: name).path
+            )
+        }
+        let captures = try #require(try await scan(photos).last).captures
+        let target = try #require(captures.first { $0.filename == "A.jpg" })
+        let initial = Workspace(supportDirectory: support)
+        let snapshot = try await initial.metadata.read(target.sidecar)
+        _ = try await initial.metadata.apply(
+            XMPPatch(rating: .set(4)), to: target.sidecar, expected: snapshot.version, sourceFiles: [target.primary]
+        )
+        let original = try open(photos, in: initial)
+        await original.scanTask?.value
+        original.sort = .captured
+        initial.changeFilters()
+        await original.dateTask?.value
+        initial.select(target.id)
+        await initial.flushReviewSessions()?.value
+        initial.close(original)
+
+        let reopened = Workspace(supportDirectory: support)
+        let restored = try open(photos, in: reopened)
+        defer { reopened.close(restored) }
+        await restored.scanTask?.value
+        await restored.dateTask?.value
+        await reopened.focusedMetadataTask?.value
+        #expect(restored.sort == .captured)
+        #expect(restored.focused?.id == target.id)
+        #expect(reopened.drafts[target.id]?.value.rating == 4)
+    }
+
+    private func makeRoot() throws -> URL {
+        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "frame-review-session-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        return root
+    }
+
+    private func makePhotos(_ names: [String], in root: URL, name: String = "Photos") throws -> URL {
+        let photos = root.appending(path: name, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        for name in names { try Data([0]).write(to: photos.appending(path: name)) }
+        return photos
+    }
+
+    private func open(_ photos: URL, in workspace: Workspace) throws -> ReviewTab {
+        workspace.addTab(FolderLease(photos))
+        return try #require(workspace.activeTab)
+    }
+
+    private func scan(_ photos: URL) async throws -> [FolderScan] {
+        var batches: [FolderScan] = []
+        for try await batch in PhotoLibrary.scan(photos) { batches.append(batch) }
+        return batches
+    }
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return condition()
+    }
+
+    private final class ScanFeed {
+        var continuation: AsyncThrowingStream<FolderScan, any Error>.Continuation?
+
+        func scan(
+            _ root: URL, previous: [PhotoCapture]?, observe: (@Sendable (FolderScanMilestone) -> Void)?
+        ) -> AsyncThrowingStream<FolderScan, any Error> {
+            let (stream, continuation) = AsyncThrowingStream<FolderScan, any Error>.makeStream()
+            self.continuation = continuation
+            return stream
+        }
+    }
+}

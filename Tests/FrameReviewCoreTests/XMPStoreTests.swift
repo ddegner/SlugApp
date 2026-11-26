@@ -1,0 +1,907 @@
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import XCTest
+@testable import FrameReviewCore
+
+@MainActor
+final class XMPStoreTests: XCTestCase {
+    func testPhotoMechanicVariablesRespectClearsAndResolveOnlyAuthoredTemplateText() async throws {
+        try await withFixture { sidecar in
+            let store = XMPStore()
+            let empty = try await store.read(sidecar)
+            let prior = try await store.apply(
+                XMPPatch(caption: .set("Archive caption {city}"), iptc: [.country: .set(.text("Prior country"))]),
+                to: sidecar, expected: empty.version
+            )
+            let expanded = try await store.apply(
+                XMPPatch(
+                    caption: .set("{city} | {country} | "), captionPlacement: .prefix,
+                    iptc: [.city: .set(.text("Local desk {day0}")), .country: .clear],
+                    templateVariableStyle: .photoMechanic
+                ),
+                to: sidecar, expected: prior.version
+            )
+            XCTAssertEqual(expanded.metadata.caption, "Local desk {day0} |  | Archive caption {city}")
+            let unchanged = try Data(contentsOf: sidecar)
+            do {
+                _ = try await store.apply(
+                    XMPPatch(headline: .set("{unknown}"), templateVariableStyle: .photoMechanic),
+                    to: sidecar, expected: expanded.version
+                )
+                XCTFail("An unsupported native variable must prevent the edit.")
+            } catch let error as PhotoMechanicTemplateError {
+                XCTAssertEqual(error, .unsupported(["Headline variables or code replacements"]))
+            }
+            XCTAssertEqual(try Data(contentsOf: sidecar), unchanged)
+        }
+    }
+
+    func testPhotoMechanicVariablesUseCreationDayOnReadableRawWithoutEmbeddedMetadata() async throws {
+        try await withFixture { sidecar in
+            let raw = sidecar.deletingLastPathComponent().appending(path: "Unsupported.ARW")
+            try Data("Readable RAW without an ImageIO decoder".utf8).write(to: raw)
+            let birth = try XCTUnwrap(ISO8601DateFormatter().date(from: "2001-01-02T03:04:05Z"))
+            try FileManager.default.setAttributes([.creationDate: birth], ofItemAtPath: raw.path)
+            let image = try XCTUnwrap(PhotoFile(url: raw, kind: .raw))
+            let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            let store = XMPStore()
+            let before = try await store.read(sidecar)
+            let saved = try await store.apply(
+                XMPPatch(caption: .set("Location: {city}. Day: {day0}."), templateVariableStyle: .photoMechanic),
+                to: sidecar, expected: before.version, inheritingKeywordsFrom: image, fixedDateTimeZone: utc
+            )
+            XCTAssertEqual(saved.metadata.caption, "Location: . Day: 02.")
+        }
+    }
+
+    func testTodayResolvesToTheOperationsLocalDayAcrossNewYear() throws {
+        let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-31T23:45:00Z"))
+        let eastern = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let kathmandu = try XCTUnwrap(TimeZone(identifier: "Asia/Kathmandu"))
+        let template = XMPPatch(caption: .set("Assignment"), dateCreatedSource: .today)
+        let before = template.resolvingToday(on: instant, in: eastern)
+        let after = template.resolvingToday(on: instant, in: kathmandu)
+        XCTAssertEqual(before, XMPPatch(caption: .set("Assignment"), dateCreatedSource: .fixedDay("2026-12-31")))
+        XCTAssertEqual(after, XMPPatch(caption: .set("Assignment"), dateCreatedSource: .fixedDay("2027-01-01")))
+        XCTAssertEqual(template.dateCreatedSource, .today)
+        XCTAssertEqual(before.resolvingToday(on: instant, in: kathmandu), before)
+    }
+
+    func testWritesCaptureOneFieldsAndReadsAPersistedSidecar() async throws {
+        try await withFixture { sidecar in
+            let store = XMPStore()
+            let start = try await store.read(sidecar)
+            XCTAssertFalse(start.version.exists)
+            let metadata = XMPMetadata(
+                rating: 4,
+                caption: "Tour de café\nPortrait & rehearsal",
+                headline: "Opening night",
+                keywords: ["Boston", "Music", "Youth"],
+                creator: "David",
+                credit: "News desk",
+                copyright: "© 2026"
+            )
+            let saved = try await store.save(metadata, to: sidecar, expected: start.version)
+            XCTAssertTrue(saved.version.exists)
+            XCTAssertEqual(saved.metadata, metadata)
+            let afterRelaunch = try await XMPStore().read(sidecar)
+            XCTAssertEqual(afterRelaunch, saved)
+        }
+    }
+
+    func testPatchMergesExistingRDFWithoutRewritingUnrelatedValues() async throws {
+        try await withFixture { sidecar in
+            try Data(
+                """
+                <?xpacket begin="\u{FEFF}" id="W5M0MpCehiHzreSzNTczkc9d"?>
+                <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                  <r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <r:Description r:about="" xmlns:alt="http://purl.org/dc/elements/1.1/"
+                      xmlns:m="http://ns.adobe.com/xap/1.0/" xmlns:c="http://example.test/custom/"
+                      m:Rating="2" c:OtherAttribute="keep">
+                      <alt:description><r:Alt><r:li xml:lang="x-default">before</r:li><r:li xml:lang="fr">garder</r:li></r:Alt></alt:description>
+                      <alt:subject><r:Bag><r:li>portrait</r:li></r:Bag></alt:subject>
+                      <alt:creator><r:Seq><r:li>old</r:li><r:li>other creator</r:li></r:Seq></alt:creator>
+                      <c:Opaque r:parseType="Resource"><c:code>unchanged</c:code></c:Opaque>
+                    </r:Description>
+                    <r:Description r:about="urn:external:thing" xmlns:m="http://ns.adobe.com/xap/1.0/" m:Rating="5"/>
+                  </r:RDF>
+                </x:xmpmeta>
+                <?xpacket end="w"?>
+                """.utf8
+            ).write(to: sidecar)
+            let store = XMPStore()
+            let start = try await store.read(sidecar)
+            XCTAssertEqual(start.metadata.rating, 2)
+            let saved = try await store.apply(
+                XMPPatch(rating: .set(3), caption: .set("Updated"), keywords: .append(["portrait", "music"]), creator: .set("new")),
+                to: sidecar,
+                expected: start.version
+            )
+            XCTAssertEqual(saved.metadata.keywords, ["portrait", "music"])
+            XCTAssertEqual(saved.metadata.rating, 3)
+            XCTAssertEqual(saved.metadata.creator, "new")
+            let clear = try await store.apply(XMPPatch(caption: .clear), to: sidecar, expected: saved.version)
+            XCTAssertNil(clear.metadata.caption)
+            let document = try XMLDocument(contentsOf: sidecar, options: [.nodeLoadExternalEntitiesNever])
+            XCTAssertEqual(try document.nodes(forXPath: "//*[@xml:lang = 'fr']").first?.stringValue, "garder")
+            XCTAssertEqual(try document.nodes(forXPath: "//*[local-name() = 'code']").first?.stringValue, "unchanged")
+            XCTAssertEqual(try document.nodes(forXPath: "//@*[local-name() = 'OtherAttribute']").first?.stringValue, "keep")
+            XCTAssertEqual(try document.nodes(forXPath: "//*[local-name() = 'creator']//*[local-name() = 'li']").map(\.stringValue), ["new", "other creator"])
+            XCTAssertEqual(try document.nodes(forXPath: "//*[@*[local-name() = 'about'] = 'urn:external:thing']/@*[local-name() = 'Rating']").first?.stringValue, "5")
+
+            let beforeCreatorClear = try Data(contentsOf: sidecar)
+            for creator: XMPChange<String> in [.clear, .set("")] {
+                do {
+                    _ = try await store.apply(XMPPatch(creator: creator), to: sidecar, expected: clear.version)
+                    XCTFail("A primary creator clear must preserve the contributor list.")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .unsupportedProperty("dc:creator"))
+                }
+                XCTAssertEqual(try Data(contentsOf: sidecar), beforeCreatorClear)
+            }
+        }
+    }
+
+    func testQualifiedKeywordBagFailsClosedWhenReplacingOrClearingButAppendsInPlace() async throws {
+        try await withFixture { sidecar in
+            let input = opaqueRDF("""
+              <dc:subject opaque:property="retained">
+                <rdf:Bag opaque:array="retained"><rdf:li opaque:item="retained">Prior</rdf:li></rdf:Bag>
+              </dc:subject>
+              """)
+            try input.write(to: sidecar)
+            let store = XMPStore()
+            let before = try await store.read(sidecar)
+            for edit: XMPKeywordsChange in [.replace(["New"]), .replace([]), .clear] {
+                try await assertOpaqueWriteRejected(XMPPatch(keywords: edit), property: "dc:subject", current: before,
+                                                    sidecar: sidecar, bytes: input, store: store)
+            }
+
+            let same = try await store.apply(XMPPatch(keywords: .replace(["Prior"])), to: sidecar, expected: before.version)
+            XCTAssertEqual(same, before)
+            XCTAssertEqual(try Data(contentsOf: sidecar), input)
+            let appended = try await store.apply(XMPPatch(keywords: .append(["New"])), to: sidecar, expected: before.version)
+            XCTAssertEqual(appended.metadata.keywords, ["Prior", "New"])
+            let document = try XMLDocument(contentsOf: sidecar, options: [.nodeLoadExternalEntitiesNever])
+            for attribute in ["property", "array", "item"] {
+                XCTAssertEqual(try document.nodes(forXPath: "//@*[local-name()='\(attribute)']").map(\.stringValue), ["retained"])
+            }
+        }
+    }
+
+    func testQualifiedScalarKeywordsCannotBeDiscardedWhenConvertingToABag() async throws {
+        try await withFixture { sidecar in
+            let input = opaqueRDF("<dc:subject opaque:id=\"retained\">Prior</dc:subject>")
+            try input.write(to: sidecar)
+            let store = XMPStore()
+            let before = try await store.read(sidecar)
+            XCTAssertEqual(before.metadata.keywords, ["Prior"])
+            try await assertOpaqueWriteRejected(XMPPatch(keywords: .append(["New"])), property: "dc:subject", current: before,
+                                                sidecar: sidecar, bytes: input, store: store)
+
+            try opaqueRDF("<dc:subject>Prior</dc:subject>").write(to: sidecar)
+            let plain = try await store.read(sidecar)
+            let appended = try await store.apply(XMPPatch(keywords: .append(["New"])), to: sidecar, expected: plain.version)
+            XCTAssertEqual(appended.metadata.keywords, ["Prior", "New"])
+        }
+    }
+
+    func testGuardedLiteralLanguageAndCreatorDetachesKeepOpaqueMetadata() async throws {
+        try await withFixture { sidecar in
+            let fixtures: [(String, XMPPatch, String)] = [
+                ("<ps:Headline opaque:id=\"retained\">Heading</ps:Headline>", XMPPatch(headline: .clear), "photoshop:Headline"),
+                ("<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\" opaque:id=\"retained\">Prior</rdf:li></rdf:Alt></dc:description>",
+                 XMPPatch(caption: .clear), "dc:description"),
+                ("<dc:rights><rdf:Alt opaque:id=\"retained\"><rdf:li xml:lang=\"x-default\">Owner</rdf:li></rdf:Alt></dc:rights>",
+                 XMPPatch(copyright: .clear), "dc:rights"),
+                ("<dc:description opaque:id=\"retained\">Prior</dc:description>", XMPPatch(caption: .set("Replacement")), "dc:description"),
+                ("<dc:creator><rdf:Seq><rdf:li opaque:id=\"retained\">Prior</rdf:li></rdf:Seq></dc:creator>",
+                 XMPPatch(creator: .clear), "dc:creator"),
+                ("<dc:creator opaque:id=\"retained\">Prior</dc:creator>", XMPPatch(creator: .set("Replacement")), "dc:creator")
+            ]
+            let store = XMPStore()
+            for (property, patch, expected) in fixtures {
+                let input = opaqueRDF(property)
+                try input.write(to: sidecar)
+                let before = try await store.read(sidecar)
+                try await assertOpaqueWriteRejected(patch, property: expected, current: before,
+                                                    sidecar: sidecar, bytes: input, store: store)
+            }
+        }
+    }
+
+    func testRemovingPlainDefaultFromQualifiedLanguageArrayKeepsOtherLanguagesAndTheirQualifiers() async throws {
+        try await withFixture { sidecar in
+            try opaqueRDF("""
+              <dc:description opaque:property="retained"><rdf:Alt opaque:array="retained">
+                <rdf:li xml:lang="x-default">English default</rdf:li>
+                <rdf:li xml:lang="fr" opaque:item="retained">Description française</rdf:li>
+              </rdf:Alt></dc:description>
+              """).write(to: sidecar)
+            let store = XMPStore()
+            let before = try await store.read(sidecar)
+            let cleared = try await store.apply(XMPPatch(caption: .clear), to: sidecar, expected: before.version)
+            XCTAssertNil(cleared.metadata.caption)
+            let document = try XMLDocument(contentsOf: sidecar, options: [.nodeLoadExternalEntitiesNever])
+            XCTAssertEqual(try document.nodes(forXPath: "//*[@xml:lang='fr']").map(\.stringValue), ["Description française"])
+            for attribute in ["property", "array", "item"] {
+                XCTAssertEqual(try document.nodes(forXPath: "//@*[local-name()='\(attribute)']").map(\.stringValue), ["retained"])
+            }
+        }
+    }
+
+    private func opaqueRDF(_ input: String) -> Data {
+        Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:ps="http://ns.adobe.com/photoshop/1.0/" xmlns:opaque="https://example.test/opaque/">
+            \(input)
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+    }
+
+    private func assertOpaqueWriteRejected(
+        _ patch: XMPPatch, property: String, current: XMPSnapshot, sidecar: URL, bytes: Data, store: XMPStore
+    ) async throws {
+        do {
+            _ = try await store.apply(patch, to: sidecar, expected: current.version)
+            XCTFail("Expected opaque qualifiers on \(property) to prevent replacement")
+        } catch let error as XMPStoreError {
+            XCTAssertEqual(error, .unsupportedProperty(property))
+        }
+        XCTAssertEqual(try Data(contentsOf: sidecar), bytes)
+    }
+
+    func testRejectsStaleWriterAndDoesNotChangeExistingSidecar() async throws {
+        try await withFixture { sidecar in
+            let writer = XMPStore()
+            let old = try await writer.read(sidecar)
+            let first = try await writer.apply(XMPPatch(rating: .set(2)), to: sidecar, expected: old.version)
+            let updated = try await XMPStore().apply(
+                XMPPatch(caption: .set("External edit")),
+                to: sidecar,
+                expected: first.version
+            )
+            let currentData = try Data(contentsOf: sidecar)
+            do {
+                _ = try await writer.apply(XMPPatch(rating: .set(5)), to: sidecar, expected: first.version)
+                XCTFail("Expected an optimistic conflict")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .conflict)
+            }
+            XCTAssertEqual(try Data(contentsOf: sidecar), currentData)
+            let current = try await writer.read(sidecar)
+            XCTAssertEqual(current, updated)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sidecar.deletingLastPathComponent().path), [sidecar.lastPathComponent])
+        }
+    }
+
+    func testConcurrentReplacementBetweenPreflightAndPublishIsRestored() async throws {
+        try await withFixture { sidecar in
+            let normal = XMPStore()
+            let missing = try await normal.read(sidecar)
+            let start = try await normal.apply(
+                XMPPatch(caption: .set("First save")), to: sidecar, expected: missing.version
+            )
+            let rival = sidecar.deletingLastPathComponent().appendingPathComponent("rival.xmp")
+            _ = try await normal.save(XMPMetadata(caption: "Concurrent edit"), to: rival, expected: missing.version)
+            let rivalData = try Data(contentsOf: rival)
+            let racingWriter = XMPStore(beforePublish: {
+                try rivalData.write(to: sidecar, options: .atomic)
+            })
+            do {
+                _ = try await racingWriter.apply(XMPPatch(rating: .set(5)), to: sidecar, expected: start.version)
+                XCTFail("Expected a conflict after the concurrent replacement")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .conflict)
+            }
+            XCTAssertEqual(try Data(contentsOf: sidecar), rivalData)
+            let parent = sidecar.deletingLastPathComponent()
+            XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: parent.path)), ["rival.xmp", "Fixture.xmp"])
+        }
+    }
+
+    func testRejectsDocumentTypeAndSymlinkSidecars() async throws {
+        try await withFixture { sidecar in
+            let store = XMPStore()
+            let dtd = Data(
+                """
+                <!DOCTYPE x:xmpmeta [ <!ENTITY indirect SYSTEM "file:///private/test-unreadable"> ]>
+                <x:xmpmeta xmlns:x="adobe:ns:meta/">&indirect;</x:xmpmeta>
+                """.utf8
+            )
+            try dtd.write(to: sidecar)
+            do {
+                _ = try await store.read(sidecar)
+                XCTFail("Expected document type rejection")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .invalidPacket)
+            }
+
+            let symbolicLink = sidecar.deletingLastPathComponent().appendingPathComponent("Ref.xmp")
+            try FileManager.default.createSymbolicLink(at: symbolicLink, withDestinationURL: sidecar)
+            do {
+                _ = try await store.read(symbolicLink)
+                XCTFail("Expected symbolic link rejection")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .invalidLocation)
+            }
+            XCTAssertEqual(try Data(contentsOf: sidecar), dtd)
+        }
+    }
+
+    func testExplicitEmptyValuesSurviveRelaunchForInheritedMetadata() async throws {
+        try await withFixture { sidecar in
+            let store = XMPStore()
+            let start = try await store.read(sidecar)
+            XCTAssertFalse(start.hasExplicitKeywords)
+            let patch = XMPPatch(caption: .set(""), keywords: .replace([]))
+            let saved = try await store.apply(patch, to: sidecar, expected: start.version)
+            XCTAssertEqual(saved.metadata.caption, "")
+            XCTAssertTrue(saved.hasExplicitKeywords)
+            let persisted = try await XMPStore().read(sidecar)
+            XCTAssertEqual(persisted, saved)
+            let cleared = try await store.apply(
+                XMPPatch(caption: .clear, keywords: .clear), to: sidecar, expected: persisted.version
+            )
+            XCTAssertNil(cleared.metadata.caption)
+            XCTAssertFalse(cleared.hasExplicitKeywords)
+        }
+    }
+
+    func testEmbeddedImageIOReadOnlyHandoff() async throws {
+        try await withFixture { sidecar in
+            let writer = XMPStore()
+            let empty = try await writer.read(sidecar)
+            let metadata = XMPMetadata(rating: 5, caption: "Test image caption", keywords: ["Color"])
+            _ = try await writer.save(metadata, to: sidecar, expected: empty.version)
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            let packet = try Data(contentsOf: sidecar)
+            let xmp = try XCTUnwrap(CGImageMetadataCreateFromXMPData(packet as CFData))
+            try writeJPEG(jpeg, xmp: xmp)
+            let repeated = try await writer.readEmbedded(jpeg)
+            XCTAssertEqual(repeated, metadata)
+            let missingSidecar = sidecar.deletingLastPathComponent().appendingPathComponent("Other.xmp")
+            let embeddedRating = try await writer.readRating(sidecar: missingSidecar, embedded: jpeg)
+            XCTAssertEqual(embeddedRating, 5)
+            let previous = try await writer.read(sidecar)
+            _ = try await writer.apply(XMPPatch(rating: .set(0)), to: sidecar, expected: previous.version)
+            let sidecarRating = try await writer.readRating(sidecar: sidecar, embedded: jpeg)
+            XCTAssertEqual(sidecarRating, 0)
+        }
+    }
+
+    func testFractionalSidecarRatingPreservesItsTextAndTakesPrecedenceOverEmbeddedStars() async throws {
+        try await withFixture { sidecar in
+            let image = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEGWithLabel("Blue", rating: "4", to: image)
+            let fractional = "+02.5000000000000000000000001"
+            try Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="\(fractional)"/>
+                </rdf:RDF>
+                """.utf8).write(to: sidecar)
+
+            let store = XMPStore()
+            let start = try await store.read(sidecar)
+            XCTAssertTrue(start.metadata.hasExplicitRating)
+            XCTAssertNil(start.metadata.rating)
+            let marks = try await store.readReviewMarks(sidecar: sidecar, embedded: image)
+            XCTAssertNil(marks.rating)
+            XCTAssertEqual(marks.label, "Blue")
+            let rating = try await store.readRating(sidecar: sidecar, embedded: image)
+            XCTAssertNil(rating)
+
+            let saved = try await store.apply(XMPPatch(caption: .set("New caption")), to: sidecar, expected: start.version)
+            XCTAssertEqual(saved.metadata.caption, "New caption")
+            XCTAssertTrue(saved.metadata.hasExplicitRating)
+            let document = try XMLDocument(contentsOf: sidecar, options: [.nodeLoadExternalEntitiesNever])
+            XCTAssertEqual(try document.nodes(forXPath: "//@*[local-name()='Rating']").first?.stringValue, fractional)
+
+            let cleared = try await store.apply(XMPPatch(rating: .clear), to: sidecar, expected: saved.version)
+            XCTAssertFalse(cleared.metadata.hasExplicitRating)
+            let clearedDocument = try XMLDocument(contentsOf: sidecar, options: [.nodeLoadExternalEntitiesNever])
+            XCTAssertTrue(try clearedDocument.nodes(forXPath: "//@*[local-name()='Rating']").isEmpty)
+            let revealedRating = try await store.readRating(sidecar: sidecar, embedded: image)
+            XCTAssertEqual(revealedRating, 4)
+        }
+    }
+
+    func testJPEGFractionalRatingSurvivesAnUnrelatedEmbedAndCanBeReplaced() async throws {
+        try await withFixture { sidecar in
+            let image = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEGWithLabel("Purple", rating: ".2500", to: image)
+            let file = try XCTUnwrap(PhotoFile(url: image, kind: .raster))
+            let store = XMPStore()
+            let start = try await store.readJPEG(file)
+            XCTAssertTrue(start.metadata.hasExplicitRating)
+            XCTAssertNil(start.metadata.rating)
+            let embedded = try await store.readEmbedded(image)
+            XCTAssertEqual(embedded.label, "Purple")
+            XCTAssertTrue(embedded.hasExplicitRating)
+            XCTAssertNil(embedded.rating)
+
+            let result = try await store.embedJPEG(XMPPatch(caption: .set("Embedded caption")), in: file, expected: start.version)
+            XCTAssertEqual(result.snapshot.metadata.caption, "Embedded caption")
+            XCTAssertTrue(result.snapshot.metadata.hasExplicitRating)
+            let data = try Data(contentsOf: image)
+            let packet = try XCTUnwrap(JPEGXMPLayout(data).packet(in: data))
+            let document = try XMLDocument(data: packet, options: [.nodeLoadExternalEntitiesNever])
+            XCTAssertEqual(try document.nodes(forXPath: "//@*[local-name()='Rating']").first?.stringValue, ".2500")
+            let replaced = try await store.embedJPEG(XMPPatch(rating: .set(3)), in: result.image, expected: result.snapshot.version)
+            XCTAssertTrue(replaced.snapshot.metadata.hasExplicitRating)
+            XCTAssertEqual(replaced.snapshot.metadata.rating, 3)
+        }
+    }
+
+    func testEmbedsSavedFractionalRatingExactlyWithOrWithoutAnotherEdit() async throws {
+        let fractional = "+02.5000000000000000000000001"
+        for caption: String? in [nil, "Saved caption"] {
+            try await withFixture { sidecar in
+                let image = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+                if caption == nil {
+                    try writeJPEG(image)
+                } else {
+                    try writeJPEGWithLabel("Blue", rating: "4", to: image)
+                }
+                let captionElement = caption.map {
+                    "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">\($0)</rdf:li></rdf:Alt></dc:description>"
+                } ?? ""
+                let savedPacket = Data("""
+                    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                      <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                        xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Rating="\(fractional)">\(captionElement)</rdf:Description>
+                    </rdf:RDF>
+                    """.utf8)
+                try savedPacket.write(to: sidecar)
+
+                let store = XMPStore()
+                let file = try XCTUnwrap(PhotoFile(url: image, kind: .raster))
+                let updated = try await store.embedSavedMetadata(from: sidecar, in: file)
+                XCTAssertNotEqual(updated.revision, file.revision)
+                let readback = try await store.readJPEG(updated)
+                XCTAssertTrue(readback.metadata.hasExplicitRating)
+                XCTAssertNil(readback.metadata.rating)
+                XCTAssertEqual(readback.metadata.caption, caption)
+                XCTAssertEqual(readback.metadata.label, caption == nil ? nil : "Blue")
+                let bytes = try Data(contentsOf: image)
+                let packet = try XCTUnwrap(JPEGXMPLayout(bytes).packet(in: bytes))
+                let document = try XMLDocument(data: packet, options: [.nodeLoadExternalEntitiesNever])
+                let rating = try document.nodes(forXPath: "//*[local-name()='Rating'] | //@*[local-name()='Rating']")
+                XCTAssertEqual(rating.map(\.stringValue), [fractional])
+                let repeated = try await store.embedSavedMetadata(from: sidecar, in: updated)
+                XCTAssertEqual(repeated, updated)
+                XCTAssertEqual(try Data(contentsOf: image), bytes)
+                XCTAssertEqual(try Data(contentsOf: sidecar), savedPacket)
+            }
+        }
+    }
+
+    func testMalformedAndOutOfRangeDecimalRatingsRemainUnsupported() async throws {
+        try await withFixture { sidecar in
+            let store = XMPStore()
+            for text in ["-0.01", "-1.1", "5.000000000000000000000000001", "2e0", "."] {
+                try Data("""
+                    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                      <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="\(text)"/>
+                    </rdf:RDF>
+                    """.utf8).write(to: sidecar)
+                do {
+                    _ = try await store.read(sidecar)
+                    XCTFail("Expected an unsupported XMP rating for \(text)")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .unsupportedProperty("xmp:Rating"))
+                }
+            }
+        }
+    }
+
+    func testReadsLegacyEmbeddedIPTCCaptionsAndKeywords() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEG(jpeg, properties: [
+                kCGImagePropertyIPTCDictionary: [
+                    kCGImagePropertyIPTCCaptionAbstract: "Legacy embedded caption",
+                    kCGImagePropertyIPTCKeywords: ["legacy", "portrait"]
+                ]
+            ] as CFDictionary)
+            let metadata = try await XMPStore().readEmbedded(jpeg)
+            XCTAssertEqual(metadata.caption, "Legacy embedded caption")
+            XCTAssertEqual(metadata.keywords, ["legacy", "portrait"])
+        }
+    }
+
+    func testRelativeCaptionRespectsExplicitSidecarValueAndFallsBackToEmbeddedJPEG() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEG(jpeg, properties: [
+                kCGImagePropertyIPTCDictionary: [
+                    kCGImagePropertyIPTCCaptionAbstract: "Embedded caption",
+                    kCGImagePropertyIPTCKeywords: ["embedded", "portrait"]
+                ]
+            ] as CFDictionary)
+            let photo = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+            let originalJPEG = try Data(contentsOf: jpeg)
+            let store = XMPStore()
+            let initial = try await store.read(sidecar)
+            let merged = try await store.apply(
+                XMPPatch(caption: .set("Desk: "), captionPlacement: .prefix, keywords: .append(["portrait", "news"])),
+                to: sidecar, expected: initial.version, inheritingKeywordsFrom: photo
+            )
+            XCTAssertEqual(merged.metadata.caption, "Desk: Embedded caption")
+            XCTAssertEqual(merged.metadata.keywords, ["embedded", "portrait", "news"])
+            let noChange = try await store.apply(XMPPatch(caption: .set(""), captionPlacement: .append),
+                                                 to: sidecar, expected: merged.version, inheritingKeywordsFrom: photo)
+            XCTAssertEqual(noChange, merged)
+            let cleared = try await store.apply(XMPPatch(caption: .set(""), keywords: .replace([])),
+                                                to: sidecar, expected: merged.version, inheritingKeywordsFrom: photo)
+            XCTAssertEqual(cleared.metadata.caption, "")
+            XCTAssertTrue(cleared.hasExplicitKeywords)
+            let appended = try await store.apply(
+                XMPPatch(caption: .set("New caption"), captionPlacement: .append, keywords: .append(["news"])),
+                to: sidecar, expected: cleared.version, inheritingKeywordsFrom: photo
+            )
+            XCTAssertEqual(appended.metadata.caption, "New caption")
+            XCTAssertEqual(appended.metadata.keywords, ["news"])
+            XCTAssertEqual(try Data(contentsOf: jpeg), originalJPEG)
+        }
+    }
+
+    func testPortableLabelLeavesLegacyUrgencyAndRatingIndependent() async throws {
+        try await withFixture { sidecar in
+            let legacy = Data("""
+                <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about="" xmlns:m="http://ns.adobe.com/xap/1.0/"
+                      xmlns:ps="http://ns.adobe.com/photoshop/1.0/" m:Rating="3" ps:Urgency="2" ps:Headline="Existing headline"/>
+                  </rdf:RDF>
+                </x:xmpmeta>
+                """.utf8)
+            try legacy.write(to: sidecar)
+            let store = XMPStore()
+            let original = try await store.read(sidecar)
+            XCTAssertEqual(original.metadata.rating, 3)
+            XCTAssertNil(original.metadata.label)
+            XCTAssertFalse(original.hasExplicitLabel)
+
+            let saved = try await store.apply(XMPPatch(label: .set("Blue")), to: sidecar, expected: original.version)
+            XCTAssertEqual(saved.metadata.rating, 3)
+            XCTAssertEqual(saved.metadata.headline, "Existing headline")
+            XCTAssertEqual(saved.metadata.label, "Blue")
+            XCTAssertTrue(saved.hasExplicitLabel)
+            let persisted = try await XMPStore().read(sidecar)
+            XCTAssertEqual(persisted, saved)
+            let document = try XMLDocument(contentsOf: sidecar, options: [.nodeLoadExternalEntitiesNever])
+            XCTAssertEqual(try document.nodes(forXPath: "//@*[local-name() = 'Urgency']").map(\.stringValue), ["2"])
+        }
+    }
+
+    func testPreservesAnUnknownLabelAcrossUnrelatedMetadataEdits() async throws {
+        try await withFixture { sidecar in
+            try Data("""
+                <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about="" xmlns:m="http://ns.adobe.com/xap/1.0/" xmlns:c="http://example.test/custom/"
+                      m:Label="  Desk &amp; café  " c:Label="Outside XMP"/>
+                    <rdf:Description rdf:about="urn:other:subject" xmlns:m="http://ns.adobe.com/xap/1.0/" m:Label="Other subject"/>
+                  </rdf:RDF>
+                </x:xmpmeta>
+                """.utf8).write(to: sidecar)
+            let store = XMPStore()
+            let original = try await store.read(sidecar)
+            XCTAssertEqual(original.metadata.label, "  Desk & café  ")
+            XCTAssertTrue(original.hasExplicitLabel)
+
+            let saved = try await store.apply(
+                XMPPatch(rating: .set(4), caption: .set("New caption"), keywords: .append(["Portrait"])),
+                to: sidecar,
+                expected: original.version
+            )
+            XCTAssertEqual(saved.metadata.label, original.metadata.label)
+            XCTAssertEqual(saved.metadata.rating, 4)
+            XCTAssertEqual(saved.metadata.caption, "New caption")
+            XCTAssertEqual(saved.metadata.keywords, ["Portrait"])
+            let persisted = try await XMPStore().read(sidecar)
+            XCTAssertEqual(persisted, saved)
+            let image = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            let marks = try await store.readReviewMarks(sidecar: sidecar, embedded: image)
+            XCTAssertEqual(marks.label, "  Desk & café  ")
+            let document = try XMLDocument(contentsOf: sidecar, options: [.nodeLoadExternalEntitiesNever])
+            XCTAssertEqual(
+                Set(try document.nodes(forXPath: "//@*[local-name() = 'Label']").compactMap(\.stringValue)),
+                ["  Desk & café  ", "Outside XMP", "Other subject"]
+            )
+        }
+    }
+
+    func testExplicitLabelClearSurvivesRelaunchWithAnOlderEmbeddedLabel() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            let companion = sidecar.deletingLastPathComponent().appendingPathComponent("Companion.jpg")
+            let unlabeled = sidecar.deletingLastPathComponent().appendingPathComponent("Unlabeled.jpg")
+            try writeJPEGWithLabel("Purple", rating: "3", to: jpeg)
+            try writeJPEGWithLabel("Yellow", rating: "5", to: companion)
+            try writeJPEG(unlabeled)
+            let sourceBytes = try Data(contentsOf: jpeg)
+            let store = XMPStore()
+            let original = try await store.read(sidecar)
+            let imageMetadata = try await store.readEmbedded(jpeg)
+            XCTAssertEqual(imageMetadata.label, "Purple")
+            XCTAssertNil(original.metadata.label)
+            XCTAssertFalse(original.hasExplicitLabel)
+            let inherited = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg, pairedJPEG: companion)
+            XCTAssertEqual(inherited.label, "Purple")
+            XCTAssertEqual(inherited.rating, 3)
+            let companionFallback = try await store.readReviewMarks(
+                sidecar: sidecar, embedded: unlabeled, pairedJPEG: companion
+            )
+            XCTAssertEqual(companionFallback.label, "Yellow")
+            XCTAssertNil(companionFallback.rating)
+
+            let cleared = try await store.apply(XMPPatch(label: .clear), to: sidecar, expected: original.version)
+            XCTAssertTrue(cleared.version.exists)
+            XCTAssertNil(cleared.metadata.label)
+            XCTAssertTrue(cleared.hasExplicitLabel)
+            let persisted = try await XMPStore().read(sidecar)
+            XCTAssertEqual(persisted, cleared)
+            let visible = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg, pairedJPEG: companion)
+            XCTAssertEqual(visible.label, "")
+            XCTAssertEqual(visible.rating, 3)
+            let decoded = try JSONDecoder().decode(XMPSnapshot.self, from: JSONEncoder().encode(cleared))
+            XCTAssertEqual(decoded, cleared)
+            let repeated = try await store.apply(XMPPatch(label: .set("")), to: sidecar, expected: persisted.version)
+            XCTAssertEqual(repeated, cleared)
+            let rated = try await store.apply(XMPPatch(rating: .set(2)), to: sidecar, expected: repeated.version)
+            XCTAssertTrue(rated.hasExplicitLabel)
+            let ratedMarks = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg, pairedJPEG: companion)
+            XCTAssertEqual(ratedMarks.rating, 2)
+            XCTAssertEqual(ratedMarks.label, "")
+            _ = try await store.apply(XMPPatch(label: .set("Red")), to: sidecar, expected: rated.version)
+            let relabeled = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg, pairedJPEG: companion)
+            XCTAssertEqual(relabeled.rating, 2)
+            XCTAssertEqual(relabeled.label, "Red")
+            XCTAssertEqual(try Data(contentsOf: jpeg), sourceBytes)
+        }
+    }
+
+    func testReviewMarksFindLateSidecarsAndIgnoreUnsafeReplacements() async throws {
+        try await withFixture { sidecar in
+            let folder = sidecar.deletingLastPathComponent()
+            let image = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEGWithLabel("Blue", rating: "3", to: image)
+            var scanned: [PhotoCapture] = []
+            for try await batch in PhotoLibrary.scan(folder) where batch.isComplete {
+                scanned = batch.captures
+            }
+            let capture = try XCTUnwrap(scanned.first)
+            XCTAssertEqual(capture.files.map(\.kind), [.raster])
+
+            let store = XMPStore()
+            let original = try await store.read(sidecar)
+            _ = try await store.apply(XMPPatch(rating: .set(5), label: .clear), to: sidecar, expected: original.version)
+            let late = try await store.readReviewMarks(for: [capture])
+            XCTAssertEqual(late[0]?.rating, 5)
+            XCTAssertEqual(late[0]?.label, "")
+
+            let other = folder.appendingPathComponent("Other.XMP")
+            try FileManager.default.moveItem(at: sidecar, to: other)
+            let missing = try await store.readReviewMarks(for: [capture])
+            XCTAssertEqual(missing[0]?.rating, 3)
+            XCTAssertEqual(missing[0]?.label, "Blue")
+
+            try FileManager.default.createSymbolicLink(at: sidecar, withDestinationURL: other)
+            let linked = try await store.readReviewMarks(for: [capture])
+            XCTAssertEqual(linked[0]?.rating, 3)
+            XCTAssertEqual(linked[0]?.label, "Blue")
+
+            try FileManager.default.removeItem(at: sidecar)
+            let madeFIFO = sidecar.withUnsafeFileSystemRepresentation { path in
+                path.map { mkfifo($0, 0o600) } ?? -1
+            }
+            XCTAssertEqual(madeFIFO, 0)
+            let fifo = try await store.readReviewMarks(for: [capture])
+            XCTAssertEqual(fifo[0]?.rating, 3)
+            XCTAssertEqual(fifo[0]?.label, "Blue")
+        }
+    }
+
+    func testBatchDistinguishesUnavailableCapturesFromReadableUnmarkedNeighbors() async throws {
+        try await withFixture { sidecar in
+            let folder = sidecar.deletingLastPathComponent()
+            let names = ["Gone.jpg", "Unmarked.jpg", "Fixture.jpg", "Malformed.jpg", "Marked.jpg"]
+            let images = names.map { folder.appendingPathComponent($0) }
+            for image in images.prefix(3) { try writeJPEG(image) }
+            try writeJPEGWithLabel("Blue", rating: "3", to: images[3])
+            try writeJPEGWithLabel("Red", rating: "2", to: images[4])
+            let malformed = images[3].deletingPathExtension().appendingPathExtension("xmp")
+            try Data("This is not XML".utf8).write(to: malformed)
+            let store = XMPStore()
+            let original = try await store.read(sidecar)
+            _ = try await store.apply(XMPPatch(rating: .set(5)), to: sidecar, expected: original.version)
+            var scanned: [PhotoCapture] = []
+            for try await batch in PhotoLibrary.scan(folder) where batch.isComplete { scanned = batch.captures }
+            let captures = try names.map { name in try XCTUnwrap(scanned.first { $0.filename == name }) }
+            XCTAssertEqual(captures[2].files.map(\.kind), [.raster, .xmp])
+
+            try FileManager.default.removeItem(at: images[0])
+            try FileManager.default.removeItem(at: sidecar)
+            let marks = try await store.readReviewMarks(for: captures)
+
+            XCTAssertNil(marks[0])
+            let unmarked = try XCTUnwrap(marks[1])
+            XCTAssertNil(unmarked.rating)
+            XCTAssertNil(unmarked.label)
+            XCTAssertNil(marks[2])
+            XCTAssertEqual(marks[3]?.rating, 3)
+            XCTAssertEqual(marks[3]?.label, "Blue")
+            XCTAssertEqual(marks[4]?.rating, 2)
+            XCTAssertEqual(marks[4]?.label, "Red")
+        }
+    }
+
+    func testCollidingImagesUseEmbeddedMarksUntilTheSidecarHasOneOwner() async throws {
+        try await withFixture { sidecar in
+            let folder = sidecar.deletingLastPathComponent()
+            let first = folder.appendingPathComponent("Fixture.jpg")
+            let second = folder.appendingPathComponent("Fixture.jpeg")
+            try writeJPEGWithLabel("Blue", rating: "2", to: first)
+            try writeJPEGWithLabel("Green", rating: "4", to: second)
+            let store = XMPStore()
+            let original = try await store.read(sidecar)
+            _ = try await store.apply(XMPPatch(rating: .set(5), label: .set("Red")), to: sidecar, expected: original.version)
+            var scanned: [PhotoCapture] = []
+            for try await batch in PhotoLibrary.scan(folder) where batch.isComplete { scanned = batch.captures }
+            let captures = try [first, second].map { url in
+                try XCTUnwrap(scanned.first { $0.filename == url.lastPathComponent })
+            }
+            XCTAssertTrue(captures.allSatisfy(\.hasAmbiguousCompanions))
+
+            let marks = try await store.readReviewMarks(for: captures)
+            XCTAssertEqual(marks[0]?.rating, 2)
+            XCTAssertEqual(marks[0]?.label, "Blue")
+            XCTAssertEqual(marks[1]?.rating, 4)
+            XCTAssertEqual(marks[1]?.label, "Green")
+            for capture in captures {
+                let disputed = try await store.readReviewSidecar(for: capture)
+                XCTAssertFalse(disputed.version.exists)
+            }
+
+            try FileManager.default.removeItem(at: second)
+            for try await batch in PhotoLibrary.scan(folder) where batch.isComplete { scanned = batch.captures }
+            let remaining = try XCTUnwrap(scanned.first)
+            XCTAssertFalse(remaining.hasAmbiguousCompanions)
+            let snapshot = try await store.readReviewSidecar(for: remaining)
+            XCTAssertEqual(snapshot.metadata.label, "Red")
+            let resolved = try await store.readReviewMarks(for: [remaining])
+            XCTAssertEqual(resolved[0]?.rating, 5)
+            XCTAssertEqual(resolved[0]?.label, "Red")
+        }
+    }
+
+    func testEmbeddedExplicitEmptyLabelMasksACompanionLabel() async throws {
+        try await withFixture { sidecar in
+            let primary = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            let companion = sidecar.deletingLastPathComponent().appendingPathComponent("Companion.jpg")
+            try writeJPEGWithLabel("", rating: "2", to: primary)
+            try writeJPEGWithLabel("Green", rating: "4", to: companion)
+            let store = XMPStore()
+
+            let embedded = try await store.readEmbedded(primary)
+            let label = try await store.readEmbeddedLabel(primary)
+            let marks = try await store.readReviewMarks(sidecar: sidecar, embedded: primary, pairedJPEG: companion)
+            XCTAssertEqual(embedded.label, "")
+            XCTAssertEqual(label, "")
+            XCTAssertEqual(marks.label, "")
+            XCTAssertEqual(marks.rating, 2)
+        }
+    }
+
+    func testLegacyCheckpointDecodesWithoutAnExplicitLabel() throws {
+        let digest = Data(repeating: 1, count: 32).base64EncodedString()
+        let checkpoint = Data("""
+            {
+              "metadata": {"rating": 4, "caption": "Old checkpoint", "keywords": ["Original"]},
+              "version": {"digest": "\(digest)", "device": 1, "inode": 42},
+              "hasExplicitKeywords": true
+            }
+            """.utf8)
+        let restored = try JSONDecoder().decode(XMPSnapshot.self, from: checkpoint)
+        XCTAssertTrue(restored.version.exists)
+        XCTAssertEqual(restored.metadata.rating, 4)
+        XCTAssertEqual(restored.metadata.caption, "Old checkpoint")
+        XCTAssertEqual(restored.metadata.keywords, ["Original"])
+        XCTAssertTrue(restored.hasExplicitKeywords)
+        XCTAssertNil(restored.metadata.label)
+        XCTAssertFalse(restored.hasExplicitLabel)
+    }
+
+    func testRejectsAStaleLabelClearAfterAnExternalLabelChange() async throws {
+        try await withFixture { sidecar in
+            let writer = XMPStore()
+            let original = try await writer.read(sidecar)
+            let red = try await writer.apply(
+                XMPPatch(label: .set("Red"), caption: .set("Keep editorial text")), to: sidecar, expected: original.version
+            )
+            let external = try await XMPStore().apply(
+                XMPPatch(label: .set("Desk label")), to: sidecar, expected: red.version
+            )
+            let externalBytes = try Data(contentsOf: sidecar)
+            do {
+                _ = try await writer.apply(XMPPatch(label: .clear), to: sidecar, expected: red.version)
+                XCTFail("Expected a conflict after the label changed externally")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .conflict)
+            }
+            let persisted = try await writer.read(sidecar)
+            XCTAssertEqual(persisted, external)
+            XCTAssertEqual(persisted.metadata.label, "Desk label")
+            XCTAssertEqual(persisted.metadata.caption, "Keep editorial text")
+            XCTAssertEqual(try Data(contentsOf: sidecar), externalBytes)
+        }
+    }
+
+    private func writeJPEGWithLabel(_ label: String, rating: String, to url: URL) throws {
+        let attributes = "xmp:Label=\"\(label)\" xmp:Rating=\"\(rating)\""
+        let packet = Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+              <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" \(attributes)/>
+              </rdf:RDF>
+            </x:xmpmeta>
+            """.utf8)
+        try writeJPEG(url)
+        let image = try Data(contentsOf: url)
+        try JPEGTestFixture.inserting([try JPEGTestFixture.xmpSegment(packet)], in: image).write(to: url)
+    }
+
+    private func writeJPEG(_ url: URL, xmp: CGImageMetadata? = nil, properties: CFDictionary? = nil) throws {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 16,
+            height: 8,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.4, green: 0.1, blue: 0.7, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 8))
+        let image = try XCTUnwrap(context.makeImage())
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        if let xmp {
+            CGImageDestinationAddImageAndMetadata(destination, image, xmp, properties)
+        } else {
+            CGImageDestinationAddImage(destination, image, properties)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    private func withFixture(_ test: (URL) async throws -> Void) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReview-XMP-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await test(folder.appendingPathComponent("Fixture.xmp"))
+    }
+}
+
+enum JPEGTestFixture {
+    static let xmpIdentifier = Data("http://ns.adobe.com/xap/1.0/\0".utf8)
+
+    static func xmpSegment(_ packet: Data) throws -> Data {
+        try segment(0xE1, payload: xmpIdentifier + packet)
+    }
+
+    static func segment(_ marker: UInt8, payload: Data) throws -> Data {
+        let length = try XCTUnwrap(UInt16(exactly: payload.count + 2))
+        return Data([0xFF, marker, UInt8(length >> 8), UInt8(truncatingIfNeeded: length)]) + payload
+    }
+
+    static func inserting(_ segments: [Data], in image: Data) -> Data {
+        XCTAssertEqual(image.prefix(2), Data([0xFF, 0xD8]))
+        return segments.reduce(Data(image.prefix(2)), +) + image.dropFirst(2)
+    }
+}

@@ -1,0 +1,396 @@
+import AppKit
+import Foundation
+import FrameReviewCore
+import Observation
+import Testing
+import os
+@testable import FrameReviewApp
+
+@MainActor
+struct ReviewTabTests {
+    @Test func switchesBetweenUnfilteredAndFilteredViews() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            try #require(captures.map(\.filename) == ["Frame_2.JPG", "Frame_10.ARW", "Frame_20.JPG"])
+            let first = captures[0]
+            let middle = captures[1]
+            let last = captures[2]
+            let tab = ReviewTab(lease: FolderLease(root))
+            let marks = [first.id: LocalMark(picked: true), last.id: LocalMark(picked: true, label: .red)]
+            let ratings = [middle.id: 3, last.id: 5]
+            tab.isLoading = false
+            tab.replaceCaptures(captures, complete: true, marks: marks, ratings: ratings)
+            expectVisible(tab, captures)
+            tab.choose(last.id, extending: false, toggling: false)
+
+            tab.reverse = true
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [last, middle, first])
+
+            tab.scope = .picks
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [last, first])
+
+            tab.scope = .selected
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [last])
+
+            tab.scope = .all
+            tab.reverse = false
+            tab.minimumRating = 3
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [middle, last])
+
+            tab.label = .red
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [last])
+
+            tab.minimumRating = 0
+            tab.label = LocalLabel.none
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [first, middle])
+            #expect(tab.focus == first.id)
+            #expect(tab.selection == [last.id])
+
+            tab.label = nil
+            tab.sort = .rating
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [last, middle, first])
+
+            tab.sort = .filename
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, captures)
+
+            tab.choose(last.id, extending: false, toggling: false)
+            tab.reference = last.id
+            tab.isLoading = true
+            tab.replaceCaptures([first, middle], complete: false, marks: marks, ratings: ratings)
+            #expect(tab.focus == last.id)
+            #expect(tab.focused == nil)
+            #expect(tab.selection == [last.id])
+            #expect(tab.reference == last.id)
+
+            tab.isLoading = false
+            tab.replaceCaptures([first, middle], complete: true, marks: marks, ratings: ratings)
+            expectVisible(tab, [first, middle])
+            #expect(tab.selection.isEmpty)
+            #expect(tab.reference == nil)
+            #expect(tab.focus == first.id)
+        }
+    }
+
+    @Test func refreshesSamePathCompanionWithoutChangingReviewIdentity() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            try #require(captures.count == 3)
+            let middle = captures[1]
+            let pairedJPEG = try #require(middle.raster)
+            let tab = ReviewTab(lease: FolderLease(root))
+            tab.isLoading = false
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(middle.id, extending: false, toggling: false)
+            tab.reference = middle.id
+            let generation = tab.layoutGeneration
+
+            try Data([1, 2]).write(to: pairedJPEG.url, options: .atomic)
+            let rescanned = try await scan(root)
+            try #require(rescanned.map(\.id) == captures.map(\.id))
+            #expect(rescanned[1].primary.revision == middle.primary.revision)
+            #expect(rescanned[1].raster?.revision != pairedJPEG.revision)
+            tab.replaceCaptures(rescanned, complete: true, marks: [:], ratings: [:])
+
+            expectVisible(tab, rescanned)
+            #expect(tab.layoutGeneration == generation + 1)
+            #expect(tab.selection == [middle.id])
+            #expect(tab.focused == rescanned[1])
+            #expect(tab.pinned == rescanned[1])
+            tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
+            #expect(tab.layoutGeneration == generation + 1)
+        }
+    }
+
+    @Test func observesFilteredOutReferenceOnlyAfterItsSnapshotChanges() async throws {
+        try await withFolder { root in
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            workspace.refresh()
+            await tab.scanTask?.value
+            let pin = try #require(tab.captures.first { $0.isPair })
+            let jpeg = try #require(pin.raster)
+            let candidate = try #require(tab.captures.last)
+            tab.mode = .compare
+            tab.reference = pin.id
+            workspace.setFilenameQuery(candidate.filename, in: tab)
+            #expect(tab.visible == [candidate])
+            #expect(tab.pinned == pin)
+            let generation = tab.layoutGeneration
+            let changes = OSAllocatedUnfairLock(initialState: 0)
+            withObservationTracking {
+                _ = tab.pinned
+            } onChange: {
+                changes.withLock { $0 += 1 }
+            }
+
+            workspace.refresh()
+            await tab.scanTask?.value
+            #expect(changes.withLock { $0 } == 0)
+
+            try Data([1, 2]).write(to: jpeg.url, options: .atomic)
+            workspace.refresh()
+            await tab.scanTask?.value
+            #expect(changes.withLock { $0 } == 1)
+            #expect(tab.pinned?.id == pin.id)
+            #expect(tab.pinned?.raster?.revision != jpeg.revision)
+            #expect(tab.visible == [candidate])
+            #expect(tab.layoutGeneration == generation)
+        }
+    }
+
+    @Test func nativeGridSelectAllUsesVisibleWorkspaceSelection() async throws {
+        try await withFolder { root in
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.isLoading = false
+            tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
+            workspace.setFilenameQuery("Frame_10", in: tab)
+            let visible = try #require(tab.visible.first)
+            let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
+            let grid = try #require((controller.view as? NSScrollView)?.documentView as? GridSurface)
+
+            grid.selectAll(nil)
+
+            #expect(workspace.currentSelection == [visible])
+        }
+    }
+
+    @Test func findsImageFilenamesAndPreservesHiddenSelection() async throws {
+        try await withFolder { root in
+            for name in ["Café Take.ARW", "Café Take.JpG", "Café Take.xmp"] {
+                try Data([0]).write(to: root.appendingPathComponent(name))
+            }
+            let captures = try await scan(root)
+            let pair = try #require(captures.first { $0.filename == "Café Take.ARW" })
+            let selected = try #require(captures.first { $0.filename == "Frame_20.JPG" })
+            let tab = ReviewTab(lease: FolderLease(root))
+            let marks = [selected.id: LocalMark(picked: true), pair.id: LocalMark(picked: true, label: .red)]
+            let ratings = [pair.id: 4, selected.id: 2]
+            tab.isLoading = false
+            tab.replaceCaptures(captures, complete: true, marks: marks, ratings: ratings)
+            tab.choose(selected.id, extending: false, toggling: false)
+            tab.reference = selected.id
+            tab.mode = .compare
+
+            tab.filenameQuery = "  CAFE\u{301} TAKE.JPG  "
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [pair])
+            #expect(tab.selection == [selected.id])
+            #expect(tab.focus == pair.id)
+            #expect(tab.pinned == selected)
+
+            tab.mode = .grid
+            tab.filenameQuery = ".XMP"
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [])
+            #expect(tab.focus == nil)
+
+            tab.filenameQuery = "  "
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, captures)
+            #expect(tab.focus == selected.id)
+            #expect(tab.selection == [selected.id])
+
+            tab.scope = .picks
+            tab.label = .red
+            tab.minimumRating = 4
+            tab.filenameQuery = "jpg"
+            tab.updateVisible(marks: marks, ratings: ratings)
+            expectVisible(tab, [pair])
+            #expect(tab.selection == [selected.id])
+        }
+    }
+
+    @Test func refreshesTheFilenameFilterWhenACompanionIsRenamed() async throws {
+        try await withFolder { root in
+            let initial = try await scan(root)
+            let pair = try #require(initial.first { $0.isPair })
+            let jpeg = try #require(pair.raster)
+            let tab = ReviewTab(lease: FolderLease(root))
+            tab.isLoading = false
+            tab.replaceCaptures(initial, complete: true, marks: [:], ratings: [:])
+            tab.choose(pair.id, extending: false, toggling: false)
+            tab.filenameQuery = "FRAME_10.JPEG"
+            tab.updateVisible(marks: [:], ratings: [:])
+            expectVisible(tab, [])
+
+            let renamed = root.appendingPathComponent("Frame_10.JPEG")
+            try FileManager.default.moveItem(at: jpeg.url, to: renamed)
+            let refreshed = try await scan(root)
+            tab.replaceCaptures(refreshed, complete: true, marks: [:], ratings: [:])
+            let match = try #require(refreshed.first { $0.id == pair.id })
+            expectVisible(tab, [match])
+            #expect(match.raster?.url == renamed)
+            #expect(tab.selection == [pair.id])
+            #expect(tab.focused == match)
+
+            let otherTab = ReviewTab(lease: FolderLease(root))
+            otherTab.replaceCaptures(refreshed, complete: true, marks: [:], ratings: [:])
+            expectVisible(otherTab, refreshed)
+            #expect(otherTab.filenameQuery.isEmpty)
+        }
+    }
+
+    @Test func picksOnlyVisibleSelectedFramesWithoutAdvancing() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            try #require(captures.count == 3)
+            let first = captures[0]
+            let middle = captures[1]
+            let hidden = captures[2]
+            let support = root.appendingPathComponent("Support", isDirectory: true)
+            let workspace = Workspace(supportDirectory: support)
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            workspace.preferences.autoAdvance = true
+            workspace.saved.marks[first.id] = LocalMark(label: .red)
+            let hiddenMark = LocalMark(picked: true, label: .blue, usesStemID: true)
+            workspace.saved.marks[hidden.id] = hiddenMark
+            workspace.ratings = [first.id: 3, middle.id: 4]
+            tab.mode = .preview
+            tab.minimumRating = 2
+            tab.isLoading = false
+            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+            tab.selection = Set(captures.map(\.id))
+            tab.focus = first.id
+
+            #expect(workspace.canSetPickedForSelection(true))
+            #expect(!workspace.canSetPickedForSelection(false))
+            workspace.setPickedForSelection(true)
+            #expect(workspace.saved.marks[first.id] == LocalMark(picked: true, label: .red, usesStemID: true))
+            #expect(workspace.saved.marks[middle.id]?.picked == true)
+            #expect(workspace.saved.marks[hidden.id] == hiddenMark)
+            #expect(tab.focus == first.id)
+            #expect(!workspace.canSetPickedForSelection(true))
+            #expect(workspace.canSetPickedForSelection(false))
+
+            await workspace.writeTask?.value
+            #expect(Workspace(supportDirectory: support).saved.marks == workspace.saved.marks)
+
+            workspace.setPickedForSelection(false)
+            await workspace.writeTask?.value
+            #expect(workspace.saved.marks[first.id] == LocalMark(label: .red, usesStemID: true))
+            #expect(workspace.saved.marks[middle.id]?.picked == false)
+            #expect(workspace.saved.marks[hidden.id] == hiddenMark)
+            #expect(tab.selection == Set(captures.map(\.id)))
+            #expect(tab.focus == first.id)
+            #expect(captures.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+        }
+    }
+
+    @Test func unpickingSelectedFramesRefreshesPicksAndFocus() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            try #require(captures.count == 3)
+            let first = captures[0]
+            let second = captures[1]
+            let remaining = captures[2]
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent("Support", isDirectory: true))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) })
+            tab.scope = .picks
+            tab.mode = .preview
+            tab.isLoading = false
+            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: [:])
+            tab.selection = [first.id, second.id]
+            tab.focus = second.id
+            let generation = tab.layoutGeneration
+
+            workspace.setPickedForSelection(false)
+            await workspace.writeTask?.value
+            await workspace.focusedMetadataTask?.value
+
+            expectVisible(tab, [remaining])
+            #expect(tab.layoutGeneration == generation + 1)
+            #expect(tab.focused == remaining)
+            #expect(tab.selection == [first.id, second.id])
+            #expect(workspace.currentSelection.isEmpty)
+            #expect(!workspace.canSetPickedForSelection(false))
+        }
+    }
+
+    @Test func migratesLegacyAmbiguousMarksAfterIdentifyingOrdinaryCaptures() async throws {
+        try await withFolder { root in
+            let jpeg = root.appendingPathComponent("shot.jpg")
+            let nestedStem = root.appendingPathComponent("shot.jpg.arw")
+            for url in [jpeg, root.appendingPathComponent("shot.jpeg")] {
+                try Data([0]).write(to: url)
+            }
+            let tab = ReviewTab(lease: FolderLease(root))
+            tab.scope = .picks
+            let legacyID = jpeg.path
+            let legacy = [legacyID: try JSONDecoder().decode(
+                LocalMark.self, from: Data(#"{"picked":true,"label":"Amber"}"#.utf8)
+            )]
+            let withoutNestedStem = try await scan(root)
+            let ambiguous = try #require(withoutNestedStem.first { $0.primary.url == jpeg })
+            #expect(tab.replaceCaptures(withoutNestedStem, complete: false, marks: legacy, ratings: [:]) == nil)
+
+            let migrated = try #require(tab.replaceCaptures(
+                withoutNestedStem, complete: true, marks: legacy, ratings: [:]
+            ))
+            #expect(migrated == [ambiguous.id: LocalMark(picked: true, label: .amber, usesStemID: false)])
+            #expect(tab.visible == [ambiguous])
+
+            let newer = LocalMark(label: .violet, usesStemID: false)
+            let concurrentEdit = try #require(tab.replaceCaptures(
+                withoutNestedStem, complete: true, marks: legacy.merging([ambiguous.id: newer]) { _, new in new },
+                ratings: [:]
+            ))
+            #expect(concurrentEdit == [ambiguous.id: newer])
+
+            try Data([0]).write(to: nestedStem)
+            let withNestedStem = try await scan(root)
+            let retained = try #require(tab.replaceCaptures(
+                withNestedStem, complete: true, marks: legacy, ratings: [:]
+            ))
+            #expect(retained == [legacyID: LocalMark(picked: true, label: .amber, usesStemID: true)])
+            #expect(tab.visible.map(\.primary.url) == [nestedStem])
+            try FileManager.default.removeItem(at: nestedStem)
+            #expect(tab.replaceCaptures(try await scan(root), complete: true, marks: retained, ratings: [:]) == nil)
+            #expect(tab.visible.isEmpty)
+        }
+    }
+
+    private func expectVisible(_ tab: ReviewTab, _ expected: [PhotoCapture]) {
+        #expect(tab.visible == expected)
+        #expect(tab.position.count == expected.count)
+        for (index, capture) in expected.enumerated() {
+            #expect(tab.position[capture.id] == index)
+            #expect(tab.byID[capture.id] == capture)
+        }
+    }
+
+    private func withFolder(_ run: (URL) async throws -> Void) async throws {
+        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appendingPathComponent("frame-review-tests-" + UUID().uuidString.lowercased(), isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["Frame_20.JPG", "Frame_2.JPG", "Frame_10.ARW", "Frame_10.JPG"] {
+            try Data([0]).write(to: root.appendingPathComponent(name))
+        }
+        try await run(root)
+    }
+
+    private func scan(_ root: URL) async throws -> [PhotoCapture] {
+        for try await batch in PhotoLibrary.scan(root) where batch.isComplete {
+            return batch.captures
+        }
+        throw CocoaError(.fileReadUnknown)
+    }
+}

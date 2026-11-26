@@ -1,0 +1,622 @@
+import CoreGraphics
+import Dispatch
+import Foundation
+import FrameReviewCore
+import ImageIO
+import os
+import Testing
+import UniformTypeIdentifiers
+@testable import FrameReviewApp
+
+@MainActor
+struct CaptionAdvanceTests {
+    @Test(arguments: [ReviewMode.grid, .preview])
+    func savesAndAdvancesWithinTheVisibleShortlist(_ mode: ReviewMode) async throws {
+        try await withShortlist(mode: mode) { workspace, tab, captures in
+            let first = captures[0]
+            let intervening = captures[1]
+            let next = captures[2]
+            let hidden = captures[3]
+            let selection = tab.selection
+            let sourceBytes = try Data(contentsOf: first.primary.url)
+            try #require(workspace.currentSelection.map(\.id) == [first.id, next.id])
+            try #require(tab.visible.contains(intervening) && !tab.visible.contains(hidden))
+
+            try await editCaption("First keeper", for: first, in: workspace)
+            let destination = try await saveAndWait(first, in: workspace)
+
+            #expect(destination == next.id)
+            #expect(tab.focused == next)
+            #expect(tab.selection == selection)
+            #expect(workspace.currentSelection.map(\.id) == [first.id, next.id])
+            #expect(workspace.metadataErrors[first.id] == nil)
+            #expect(workspace.drafts[first.id]?.isDirty == false)
+            let saved = try await workspace.metadata.read(first.sidecar)
+            #expect(saved.metadata.caption == "First keeper")
+            #expect(try Data(contentsOf: first.primary.url) == sourceBytes)
+            for untouched in captures.dropFirst() {
+                #expect(!FileManager.default.fileExists(atPath: untouched.sidecar.path))
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func savesAndSkipsNeighborsThatCannotBeEdited(hasEligibleSelection: Bool) async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, original in
+            let first = original[0]
+            let unselected = original[1]
+            let reserved = original[3]
+            let pending = original[4]
+            let jpeg = try testJPEG()
+            for name in ["C.JPEG", "F.JPG", "G.JPG"] {
+                try jpeg.write(to: tab.lease.url.appending(path: name))
+            }
+            var captures: [PhotoCapture] = []
+            for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete { captures = batch.captures }
+            let ambiguous = captures.filter(\.hasAmbiguousCompanions)
+            try #require(ambiguous.count == 2)
+            let eligible = try #require(captures.first { $0.filename == "F.JPG" })
+            let hidden = try #require(captures.first { $0.filename == "G.JPG" })
+            workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.filter { $0 != hidden }.map {
+                ($0.id, LocalMark(picked: true))
+            })
+            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+            var selection = Set([first.id, reserved.id, pending.id, hidden.id] + ambiguous.map(\.id))
+            if hasEligibleSelection { selection.insert(eligible.id) }
+            tab.selection = selection
+            let reservedPath = reserved.directory.resolvingSymlinksInPath().appendingPathComponent(reserved.filename)
+            let reservation = try #require(TransferReservation(
+                captureIDs: [CopyDestinations.captureID(for: reservedPath)], kind: .copy
+            ))
+            workspace.transferReservations = [UUID(): reservation]
+            workspace.metadataPending.insert(pending.id)
+            defer { workspace.metadataPending.remove(pending.id) }
+            try #require(tab.focused == first)
+            try #require(tab.visible.contains(unselected) && !tab.visible.contains(hidden))
+            try #require(workspace.transferBlock(for: reserved) == reservation.message)
+
+            try await editCaption("Saved before skipping the held frames", for: first, in: workspace)
+            let destination = try await saveAndWait(first, in: workspace)
+
+            #expect(destination == (hasEligibleSelection ? eligible.id : nil))
+            #expect(tab.focused == (hasEligibleSelection ? eligible : first))
+            #expect(tab.selection == selection)
+            #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == "Saved before skipping the held frames")
+            for untouched in captures where untouched != first {
+                #expect(!FileManager.default.fileExists(atPath: untouched.sidecar.path))
+            }
+        }
+    }
+
+    @Test(arguments: [ReviewMode.grid, .preview])
+    func savesTheLastVisibleSelectWithoutLeavingTheShortlist(_ mode: ReviewMode) async throws {
+        try await withShortlist(mode: mode) { workspace, tab, captures in
+            let lastSelect = captures[2]
+            let hidden = captures[3]
+            let laterUnselected = captures[4]
+            tab.focus = lastSelect.id
+            let selection = tab.selection
+            try #require(tab.visible.last == laterUnselected)
+            try #require(tab.selection.contains(hidden.id))
+
+            try await editCaption("Last keeper", for: lastSelect, in: workspace)
+            let destination = try await saveAndWait(lastSelect, in: workspace)
+
+            #expect(destination == nil)
+            #expect(tab.focused == lastSelect)
+            #expect(tab.selection == selection)
+            #expect(workspace.metadataErrors[lastSelect.id] == nil)
+            #expect(workspace.drafts[lastSelect.id]?.isDirty == false)
+            let saved = try await workspace.metadata.read(lastSelect.sidecar)
+            #expect(saved.metadata.caption == "Last keeper")
+            #expect(!FileManager.default.fileExists(atPath: laterUnselected.sidecar.path))
+        }
+    }
+
+    @Test func aConflictingSidecarLeavesTheDraftAndFocusInPlace() async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, captures in
+            let first = captures[0]
+            let next = captures[2]
+            let selection = tab.selection
+            let writer = XMPStore()
+            let missing = try await writer.read(first.sidecar)
+            let original = try await writer.apply(
+                XMPPatch(caption: .set("Original caption")), to: first.sidecar, expected: missing.version
+            )
+            try await editCaption("Unsaved correction", for: first, in: workspace)
+            try #require(workspace.drafts[first.id]?.snapshot.version == original.version)
+            let elsewhere = try await writer.apply(
+                XMPPatch(caption: .set("External edit")), to: first.sidecar, expected: original.version
+            )
+            let beforeSave = try Data(contentsOf: first.sidecar)
+
+            let destination = try await saveAndWait(first, in: workspace)
+
+            #expect(destination == nil)
+            #expect(tab.focused == first)
+            #expect(tab.selection == selection)
+            #expect(workspace.drafts[first.id]?.value.caption == "Unsaved correction")
+            #expect(workspace.drafts[first.id]?.snapshot.version == original.version)
+            #expect(workspace.drafts[first.id]?.isDirty == true)
+            #expect(workspace.metadataErrors[first.id] == XMPStoreError.conflict.localizedDescription)
+            #expect(try Data(contentsOf: first.sidecar) == beforeSave)
+            #expect(try await writer.read(first.sidecar) == elsewhere)
+            #expect(!FileManager.default.fileExists(atPath: next.sidecar.path))
+        }
+    }
+
+    @Test func recheckingAConflictPreservesEditsMadeAfterRequestingIt() async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, captures in
+            let first = captures[0]
+            let external = try await createConflictingCaptionDraft(for: first, in: workspace)
+            let recheck = try #require(workspace.recheckMetadataVersion(first))
+            workspace.updateMetadata(first) {
+                $0.caption = "Latest draft correction"
+                $0.headline = "New draft headline"
+            }
+
+            await recheck.value
+
+            let rebased = try #require(workspace.drafts[first.id])
+            #expect(rebased.snapshot == external)
+            #expect(rebased.baseline.caption == "External caption")
+            #expect(rebased.value.caption == "Latest draft correction")
+            #expect(rebased.value.headline == "New draft headline")
+            #expect(rebased.value.credit == "External credit")
+            #expect(workspace.ratings[first.id] == 4)
+            #expect(rebased.isDirty)
+            #expect(workspace.metadataErrors[first.id] == nil)
+            #expect(tab.focused == first)
+            #expect(try await workspace.metadata.read(first.sidecar) == external)
+
+            let next = try await saveAndWait(first, in: workspace)
+            let saved = try await workspace.metadata.read(first.sidecar)
+            #expect(next == captures[2].id)
+            #expect(saved.metadata.caption == "Latest draft correction")
+            #expect(saved.metadata.headline == "New draft headline")
+            #expect(saved.metadata.credit == "External credit")
+            #expect(saved.metadata.rating == 4)
+        }
+    }
+
+    @Test func recheckingAConflictCannotRestoreADraftDiscardedByReload() async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, captures in
+            let first = captures[0]
+            let external = try await createConflictingCaptionDraft(for: first, in: workspace)
+            let recheck = try #require(workspace.recheckMetadataVersion(first))
+            workspace.reloadMetadata(first)
+
+            await recheck.value
+            await workspace.focusedMetadataTask?.value
+
+            let reloaded = try #require(workspace.drafts[first.id])
+            #expect(reloaded.snapshot == external)
+            #expect(reloaded.value.caption == "External caption")
+            #expect(reloaded.value.credit == "External credit")
+            #expect(!reloaded.isDirty)
+            #expect(workspace.metadataErrors[first.id] == nil)
+            #expect(tab.focused == first)
+            #expect(try await workspace.metadata.read(first.sidecar) == external)
+        }
+    }
+
+    @Test func replacingThePhotoKeepsItsOldDraftOffTheReplacement() async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, captures in
+            let original = captures[0]
+            let oldCaption = "Draft for the original photo"
+            try await editCaption(oldCaption, for: original, in: workspace)
+            let replacementBytes = try testJPEG(red: 0.9)
+            try #require(try Data(contentsOf: original.primary.url) != replacementBytes)
+            try replacementBytes.write(to: original.primary.url, options: .atomic)
+            workspace.refresh()
+            let scan = try #require(tab.scanTask)
+            await scan.value
+
+            let replacement = try #require(tab.focused)
+            try #require(replacement.id == original.id)
+            try #require(replacement.primary.url == original.primary.url)
+            try #require(replacement.primary.revision != original.primary.revision)
+            var advanced = false
+            workspace.saveMetadata(replacement, advance: true) { _ in advanced = true }
+            try await waitUntil { !workspace.metadataPending.contains(replacement.id) }
+
+            #expect(!advanced)
+            #expect(tab.focused == replacement)
+            #expect(workspace.metadataErrors[replacement.id] == XMPStoreError.sourceChanged.localizedDescription)
+            #expect(workspace.drafts[replacement.id]?.value.caption == oldCaption)
+            #expect(workspace.drafts[replacement.id]?.isDirty == true)
+            #expect(!FileManager.default.fileExists(atPath: replacement.sidecar.path))
+
+            await workspace.recheckMetadataVersion(replacement)?.value
+
+            #expect(workspace.metadataErrors[replacement.id] == XMPStoreError.sourceChanged.localizedDescription)
+            #expect(workspace.drafts[replacement.id]?.value.caption == oldCaption)
+            #expect(workspace.drafts[replacement.id]?.isDirty == true)
+            #expect(!FileManager.default.fileExists(atPath: replacement.sidecar.path))
+
+            workspace.reloadMetadata(replacement)
+            await workspace.focusedMetadataTask?.value
+            let reloaded = try #require(workspace.drafts[replacement.id])
+            #expect(reloaded.value.caption == nil)
+            #expect(!reloaded.isDirty)
+            #expect(workspace.metadataErrors[replacement.id] == nil)
+            try await editCaption("Caption for the replacement", for: replacement, in: workspace)
+            _ = try await saveAndWait(replacement, in: workspace)
+            #expect(try await workspace.metadata.read(replacement.sidecar).metadata.caption == "Caption for the replacement")
+            #expect(try Data(contentsOf: replacement.primary.url) == replacementBytes)
+        }
+    }
+
+    @Test func namedBatchDoesNotReplaceTheCurrentTemplate() async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, captures in
+            let current = CaptionTemplate(caption: "Current caption")
+            let named = CaptionTemplate(caption: "Named job caption")
+            workspace.saved.template = current
+            let preset = try workspace.saveNamedCaptionTemplate(named, named: "Concert")
+            let approved = Set(workspace.currentSelection.map(\.id))
+            try #require(approved == [captures[0].id, captures[2].id])
+
+            #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved,
+                                            stagedTemplate: preset.template, updateCurrentTemplate: false))
+            try await waitUntil { workspace.metadataPending.isEmpty }
+            #expect(workspace.saved.template == current)
+            #expect(try workspace.saved.resolveCaptionTemplate(id: preset.id) == named)
+            for capture in captures {
+                let caption = try await workspace.metadata.read(capture.sidecar).metadata.caption
+                #expect(caption == (approved.contains(capture.id) ? "Named job caption" : nil))
+            }
+        }
+    }
+
+    @Test func templateRequiresTheApprovedTabAndMembership() async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, captures in
+            let first = captures[0]
+            let intervening = captures[1]
+            let next = captures[2]
+            let hidden = captures[3]
+            let selection = tab.selection
+            let approved = Set(workspace.currentSelection.map(\.id))
+            try #require(approved == [first.id, next.id])
+            let previousTemplate = CaptionTemplate(caption: "Previously saved template")
+            workspace.saved.template = previousTemplate
+            let words = ["Washington, D.C.", "music; performance"]
+            let people = ["Person, with comma", "Another person"]
+            let stagedTemplate = try CaptionTemplate(importing: XMPPatch(
+                rating: .set(0), label: .set("Night desk"), caption: .set("\nDesk note."), captionPlacement: .append,
+                keywords: .replace(words), credit: .clear, iptc: [
+                    .jobIdentifier: .set(.text("Desk assignment")),
+                    .photoMechanicColorClass: .set(.text("3")),
+                    .photoMechanicTag: .set(.text("False"))
+                ],
+                iptcAppends: [.personsShown: .list(people)]
+            ))
+
+            #expect(!workspace.applyTemplate(expectedTabID: UUID(), expectedCaptureIDs: approved, stagedTemplate: stagedTemplate))
+            #expect(workspace.notice?.contains("selected frames in view changed") == true)
+            #expect(workspace.metadataPending.isEmpty)
+            #expect(workspace.writeTask == nil)
+            #expect(workspace.saved.template == previousTemplate)
+            workspace.notice = nil
+
+            tab.selection = [first.id, intervening.id, hidden.id]
+            try #require(workspace.currentSelection.count == approved.count)
+            #expect(!workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: stagedTemplate))
+            #expect(workspace.notice?.contains("selected frames in view changed") == true)
+            #expect(workspace.metadataPending.isEmpty)
+            #expect(workspace.writeTask == nil)
+            #expect(workspace.saved.template == previousTemplate)
+            #expect(captures.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+
+            for (capture, previousCaption) in [(first, "First caption"), (next, "Next caption")] {
+                let prior = try await workspace.metadata.read(capture.sidecar)
+                _ = try await workspace.metadata.apply(XMPPatch(
+                    caption: .set(previousCaption), credit: .set("Old credit"),
+                    iptc: [.personsShown: .set(.list([previousCaption]))]
+                ), to: capture.sidecar, expected: prior.version)
+            }
+            tab.selection = selection
+            #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: stagedTemplate))
+            try #require(workspace.metadataPending == approved)
+            #expect(workspace.saved.template == stagedTemplate)
+            try await waitUntil { workspace.metadataPending.isEmpty }
+            await workspace.writeTask?.value
+            await workspace.focusedMetadataTask?.value
+            for capture in [first, next] {
+                let metadata = try await workspace.metadata.read(capture.sidecar).metadata
+                #expect(metadata.iptc[.jobIdentifier] == .text("Desk assignment"))
+                let previousPerson = capture.id == first.id ? "First caption" : "Next caption"
+                #expect(metadata.iptc[.personsShown] == .list([previousPerson] + people))
+                #expect(metadata.caption == (capture.id == first.id ? "First caption\nDesk note." : "Next caption\nDesk note."))
+                #expect(metadata.keywords == ["Washington", "D.C.", "music; performance"])
+                #expect(metadata.credit == "")
+                #expect(metadata.rating == 0)
+                #expect(metadata.label == "Night desk")
+                #expect(metadata.iptc[.photoMechanicColorClass] == .text("3"))
+                #expect(metadata.iptc[.photoMechanicTag] == .text("False"))
+                #expect(workspace.saved.marks[capture.id]?.picked == true)
+                #expect(workspace.ratings[capture.id] == 0)
+                #expect(workspace.portableLabels[capture.id] == "Night desk")
+            }
+            #expect(!FileManager.default.fileExists(atPath: intervening.sidecar.path))
+            #expect(!FileManager.default.fileExists(atPath: hidden.sidecar.path))
+        }
+    }
+
+    @Test func editingTheXMPLabelKeepsSaveAndNextOnTheVisibleShortlist() async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, captures in
+            let first = captures[0]
+            let unselected = captures[1]
+            let next = captures[2]
+            let selection = tab.selection
+            for capture in captures {
+                let prior = try await workspace.metadata.read(capture.sidecar)
+                _ = try await workspace.metadata.apply(XMPPatch(label: .set("Blue")),
+                                                       to: capture.sidecar, expected: prior.version)
+                workspace.portableLabels[capture.id] = "Blue"
+            }
+            tab.label = .blue
+            tab.updateVisible(marks: workspace.saved.marks, ratings: workspace.ratings, labels: workspace.portableLabels)
+            try #require(tab.visible.prefix(3).map(\.id) == [first.id, unselected.id, next.id])
+            workspace.loadFocusedMetadata(force: true)
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.drafts[first.id]?.value.label == "Blue")
+
+            workspace.updateMetadata(first) { $0.label = "Night desk" }
+            let destination = try await saveAndWait(first, in: workspace)
+
+            #expect(destination == next.id)
+            #expect(tab.focus == next.id)
+            #expect(tab.position[first.id] == nil)
+            #expect(tab.position[unselected.id] != nil)
+            #expect(tab.selection == selection)
+            #expect(workspace.portableLabels[first.id] == "Night desk")
+        }
+    }
+
+    @Test func captionsAndPreservesAConflictWhileAnIngestIsPublishing() async throws {
+        let ingestWaiting = OSAllocatedUnfairLock(initialState: false)
+        let resumeIngest = DispatchSemaphore(value: 0)
+        try await withShortlist(
+            mode: .preview,
+            transferFault: { _, checkpoint in
+                guard case .beforePublish = checkpoint else { return }
+                ingestWaiting.withLock { $0 = true }
+                guard resumeIngest.wait(timeout: .now() + .seconds(15)) == .success else {
+                    throw FileOperationError.journal("The caption test did not resume the ingest.")
+                }
+            }
+        ) { workspace, tab, captures in
+            let root = tab.lease.url.deletingLastPathComponent()
+            let source = root.appending(path: "Card", directoryHint: .isDirectory)
+            let primary = root.appending(path: "Ingest", directoryHint: .isDirectory)
+            let manager = FileManager.default
+            try manager.createDirectory(at: source, withIntermediateDirectories: true)
+            try manager.createDirectory(at: primary, withIntermediateDirectories: true)
+            let incoming = source.appending(path: "Incoming.JPG")
+            let incomingBytes = try testJPEG()
+            try incomingBytes.write(to: incoming)
+
+            let operations = try #require(workspace.operations)
+            let ingest = TransferDraft(purpose: .ingest, prefix: "")
+            ingest.source = FolderLease(source)
+            ingest.primary = FolderLease(primary)
+            ingest.plan = try await operations.previewCopy(groups: [[incoming]], primary: primary)
+            workspace.commitTransfer(ingest)
+            let transfer = try #require(workspace.transferTask)
+
+            let captioning: Result<Void, any Error>
+            do {
+                try await waitUntil { ingestWaiting.withLock { $0 } }
+                try #require(workspace.runningTransfer)
+                let first = captures[0]
+                let next = captures[2]
+                let selection = tab.selection
+                workspace.saved.template.caption = "Caption from shortlist template"
+                workspace.applyTemplate()
+                try #require(workspace.metadataPending == [first.id, next.id])
+                try await waitUntil { workspace.metadataPending.isEmpty }
+                await workspace.focusedMetadataTask?.value
+                let firstPacket = try await workspace.metadata.read(first.sidecar)
+                let nextPacket = try await workspace.metadata.read(next.sidecar)
+                #expect(firstPacket.metadata.caption == "Caption from shortlist template")
+                #expect(nextPacket.metadata.caption == "Caption from shortlist template")
+                for index in [1, 3, 4] {
+                    #expect(!manager.fileExists(atPath: captures[index].sidecar.path))
+                }
+
+                try await editCaption("Revised first keeper", for: first, in: workspace)
+                let destination = try await saveAndWait(first, in: workspace)
+                #expect(destination == next.id)
+                #expect(tab.selection == selection)
+                try #require(tab.focused == next)
+                #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == "Revised first keeper")
+
+                try await editCaption("My draft for the second keeper", for: next, in: workspace)
+                let external = XMPStore()
+                let elsewhere = try await external.apply(
+                    XMPPatch(caption: .set("External correction")), to: next.sidecar, expected: nextPacket.version
+                )
+                let interveningBytes = try Data(contentsOf: next.sidecar)
+                let conflictedDestination = try await saveAndWait(next, in: workspace)
+
+                #expect(conflictedDestination == nil)
+                #expect(workspace.runningTransfer)
+                #expect(tab.focused == next)
+                #expect(tab.selection == selection)
+                #expect(workspace.drafts[next.id]?.value.caption == "My draft for the second keeper")
+                #expect(workspace.drafts[next.id]?.isDirty == true)
+                #expect(workspace.metadataErrors[next.id] == XMPStoreError.conflict.localizedDescription)
+                #expect(try Data(contentsOf: next.sidecar) == interveningBytes)
+                #expect(try await external.read(next.sidecar) == elsewhere)
+                captioning = .success(())
+            } catch {
+                captioning = .failure(error)
+            }
+
+            resumeIngest.signal()
+            await transfer.value
+            await workspace.writeTask?.value
+            await workspace.historyTask?.value
+            for openTab in workspace.tabs { await openTab.scanTask?.value }
+            await workspace.focusedMetadataTask?.value
+            try captioning.get()
+            #expect(workspace.currentJob?.isComplete == true)
+            #expect(try Data(contentsOf: primary.appending(path: incoming.lastPathComponent)) == incomingBytes)
+            #expect(try Data(contentsOf: incoming) == incomingBytes)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func closingThePrimaryAfterFirstVerificationDoesNotReopenIt(primaryAlreadyOpen: Bool) async throws {
+        let ingestWaiting = OSAllocatedUnfairLock(initialState: false)
+        let resumeIngest = DispatchSemaphore(value: 0)
+        try await withShortlist(mode: .grid, transferFault: { item, checkpoint in
+            guard item.group == 1, case .beforePublish = checkpoint else { return }
+            ingestWaiting.withLock { $0 = true }
+            guard resumeIngest.wait(timeout: .now() + .seconds(15)) == .success else {
+                throw FileOperationError.journal("The primary tab test did not resume the ingest.")
+            }
+        }) { workspace, review, captures in
+            let primary = review.lease.url.deletingLastPathComponent().appending(path: "Ingest", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: primary, withIntermediateDirectories: true)
+            let lease = FolderLease(primary)
+            let groups = captures.prefix(2).map { [$0.primary.url] }
+            let operations = try #require(workspace.operations)
+            let ingest = TransferDraft(purpose: .ingest, prefix: "")
+            ingest.source = review.lease
+            ingest.primary = lease
+            let plan = try await operations.previewCopy(groups: groups, primary: primary)
+            ingest.plan = plan
+            let firstItemID = try #require(plan.items.first?.id)
+            if primaryAlreadyOpen {
+                workspace.addTab(lease)
+                workspace.activate(review)
+            }
+            workspace.commitTransfer(ingest)
+            let transfer = try #require(workspace.transferTask)
+
+            let whilePaused: Result<Void, any Error>
+            do {
+                try await waitUntil {
+                    ingestWaiting.withLock { $0 }
+                        && workspace.runningTransferItems[firstItemID]?.status == .complete
+                        && workspace.tabs.contains { $0.lease.url == lease.url }
+                }
+                let primaryTab = try #require(workspace.tabs.first { $0.lease.url == lease.url })
+                #expect(workspace.activeTab === (primaryAlreadyOpen ? review : primaryTab))
+                workspace.close(primaryTab)
+                workspace.moveFocus(by: 1)
+                #expect(review.focused == captures[1])
+                #expect(review.selection == [captures[1].id])
+                whilePaused = .success(())
+            } catch {
+                whilePaused = .failure(error)
+            }
+
+            resumeIngest.signal()
+            await transfer.value
+            await workspace.historyTask?.value
+            try whilePaused.get()
+            #expect(workspace.currentJob?.isComplete == true)
+            #expect(!workspace.tabs.contains { $0.lease.url == lease.url })
+            #expect(workspace.activeTab === review)
+            #expect(review.focused == captures[1])
+            #expect(review.selection == [captures[1].id])
+            for capture in captures.prefix(2) {
+                let copied = primary.appending(path: capture.primary.url.lastPathComponent)
+                #expect(try Data(contentsOf: copied) == Data(contentsOf: capture.primary.url))
+            }
+        }
+    }
+
+    private func editCaption(_ caption: String, for capture: PhotoCapture, in workspace: Workspace) async throws {
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        try #require(workspace.drafts[capture.id] != nil)
+        workspace.updateMetadata(capture) { $0.caption = caption }
+        try #require(workspace.drafts[capture.id]?.isDirty == true)
+    }
+
+    private func createConflictingCaptionDraft(for capture: PhotoCapture, in workspace: Workspace) async throws -> XMPSnapshot {
+        try await editCaption("First draft correction", for: capture, in: workspace)
+        let writer = XMPStore()
+        let missing = try await writer.read(capture.sidecar)
+        try #require(!missing.version.exists)
+        let external = try await writer.apply(
+            XMPPatch(rating: .set(4), caption: .set("External caption"), credit: .set("External credit")),
+            to: capture.sidecar, expected: missing.version
+        )
+        _ = try await saveAndWait(capture, in: workspace)
+        try #require(workspace.metadataErrors[capture.id] == XMPStoreError.conflict.localizedDescription)
+        return external
+    }
+
+    private func saveAndWait(_ capture: PhotoCapture, in workspace: Workspace) async throws -> String? {
+        var destination: String?
+        workspace.saveMetadata(capture, advance: true) { destination = $0 }
+        try #require(workspace.metadataPending.contains(capture.id))
+        try await waitUntil { !workspace.metadataPending.contains(capture.id) }
+        await workspace.focusedMetadataTask?.value
+        return destination
+    }
+
+    private func waitUntil(_ predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !predicate(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(predicate())
+    }
+
+    private func withShortlist(
+        mode: ReviewMode, transferFault: @escaping FileOperations.FaultInjection = { _, _ in },
+        _ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
+    ) async throws {
+        let manager = FileManager.default
+        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "frame-review-caption-advance-" + UUID().uuidString, directoryHint: .isDirectory)
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try manager.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let names = ["A.JPG", "B.JPG", "C.JPG", "D.JPG", "E.JPG"]
+        let jpeg = try testJPEG()
+        for name in names { try jpeg.write(to: photos.appending(path: name)) }
+
+        let workspace = Workspace(
+            supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory), transferFault: transferFault
+        )
+        workspace.preferences.autoAdvance = false
+        workspace.transferReservations = [:]
+        let tab = ReviewTab(lease: FolderLease(photos))
+        workspace.tabs = [tab]
+        workspace.activeID = tab.id
+        defer { for openTab in workspace.tabs { workspace.close(openTab) } }
+        tab.mode = mode
+        tab.isLoading = false
+        tab.scope = .picks
+        var captures: [PhotoCapture] = []
+        for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete { captures = batch.captures }
+        try #require(captures.map(\.filename) == names)
+        let picks = captures.filter { $0.id != captures[3].id }
+        workspace.saved.marks = Dictionary(uniqueKeysWithValues: picks.map { ($0.id, LocalMark(picked: true)) })
+        tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+        tab.selection = [captures[0].id, captures[2].id, captures[3].id]
+        tab.focus = captures[0].id
+        try await body(workspace, tab, captures)
+    }
+
+    private func testJPEG(red: CGFloat = 0.3) throws -> Data {
+        let context = try #require(CGContext(
+            data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(red: red, green: 0.5, blue: 0.7, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let image = try #require(context.makeImage())
+        let bytes = NSMutableData()
+        let encoder = try #require(CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(encoder, image, nil)
+        try #require(CGImageDestinationFinalize(encoder))
+        return bytes as Data
+    }
+}

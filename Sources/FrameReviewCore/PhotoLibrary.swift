@@ -1,0 +1,453 @@
+import Foundation
+import ImageIO
+import os
+
+public struct PhotoFile: Codable, Hashable, Sendable {
+    public enum Kind: Codable, Sendable {
+        case raw, raster, xmp, adjustment, audio
+
+        public var isImage: Bool { self == .raw || self == .raster }
+
+        private static let kindsByExtension = Dictionary(uniqueKeysWithValues: [
+            (Self.raw, ["arw", "cr2", "cr3", "dng", "nef", "nrw", "raf", "orf", "rw2", "pef", "srw", "3fr", "iiq", "mos"]),
+            (.raster, ["jpg", "jpeg", "heic", "heif", "hif", "tiff", "tif", "png", "webp", "avif", "jxl", "psd"]),
+            (.xmp, ["xmp"]), (.adjustment, ["acr"]), (.audio, ["wav"]),
+        ].flatMap { kind, extensions in extensions.map { ($0, kind) } })
+
+        static let extensions = kindsByExtension.keys.sorted()
+
+        public static func from(extension ext: String) -> Self? {
+            kindsByExtension[ext.lowercased()]
+        }
+    }
+
+    public let url: URL
+    public let kind: Kind
+    public let bytes: Int64
+    public let modified: Date?
+    public let revision: String
+
+    init?(url: URL, kind: Kind) {
+        var info = stat()
+        let result = url.withUnsafeFileSystemRepresentation { path in
+            path.map { lstat($0, &info) } ?? -1
+        }
+        guard result == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        self.init(url: url, kind: kind, fileState: info)
+    }
+
+    init(url: URL, kind: Kind, fileState info: stat) {
+        self.url = url
+        self.kind = kind
+        bytes = info.st_size
+        modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) * 1e-9)
+        revision = "\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+    }
+
+    public func isCurrent() -> Bool {
+        PhotoFile(url: url, kind: kind)?.revision == revision
+    }
+
+    fileprivate var revisionBeforeExchange: String {
+        revision.split(separator: ":").dropLast(2).joined(separator: ":") + ":"
+    }
+}
+
+/// Identifies this writer's verified staging inode while the exchange is being checked.
+public struct StagedMetadataEmbedding: Sendable {
+    let original: PhotoFile
+    private let stagedRevisionPrefix: String
+
+    init(original: PhotoFile, staged: stat) {
+        self.original = original
+        // APFS updates ctime during the swap. The full revision is known only after publication.
+        stagedRevisionPrefix = PhotoFile(url: original.url, kind: original.kind, fileState: staged).revisionBeforeExchange
+    }
+
+    func matches(_ file: PhotoFile) -> Bool {
+        file.url == original.url && file.kind == original.kind && file.revision.hasPrefix(stagedRevisionPrefix)
+    }
+
+    public func retainingOriginal(in capture: PhotoCapture, from previous: PhotoCapture) -> PhotoCapture? {
+        guard previous.files.contains(original), let index = capture.files.firstIndex(where: matches) else { return nil }
+        var files = capture.files
+        files[index] = original
+        return PhotoCapture(id: capture.id, files: files, directory: capture.directory,
+                            storageStem: capture.storageStem, hasAmbiguousCompanions: capture.hasAmbiguousCompanions)
+    }
+}
+
+public struct PhotoCapture: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let files: [PhotoFile]
+    public let directory: URL
+    public let storageStem: String
+    public let hasAmbiguousCompanions: Bool
+
+    public var primary: PhotoFile { files.first { $0.kind == .raw } ?? files.first { $0.kind == .raster }! }
+    public var raster: PhotoFile? { files.first { $0.kind == .raster } }
+    public var filename: String { primary.url.lastPathComponent }
+    public var sidecar: URL {
+        files.first { $0.kind == .xmp }?.url ?? directory.appendingPathComponent(storageStem).appendingPathExtension("xmp")
+    }
+    /// A disputed sidecar cannot be attributed to any of the split images.
+    public var reviewSidecar: URL? { hasAmbiguousCompanions ? nil : sidecar }
+    public var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
+    public var isPair: Bool { files.contains { $0.kind == .raw } && raster != nil }
+    public var formatLabel: String {
+        if isPair, let raster { return "\(primary.url.pathExtension.uppercased()) + \(raster.url.pathExtension.uppercased())" }
+        return primary.url.pathExtension.uppercased()
+    }
+}
+
+public struct FolderScan: Sendable {
+    public let captures: [PhotoCapture]
+    public let isComplete: Bool
+    public let isUnchanged: Bool
+
+    fileprivate init(captures: [PhotoCapture], isComplete: Bool, isUnchanged: Bool = false) {
+        self.captures = captures
+        self.isComplete = isComplete
+        self.isUnchanged = isUnchanged
+    }
+}
+
+public enum FolderScanMilestone: Sendable {
+    case workerStarted
+    case firstBatchProduced(count: Int)
+}
+
+public enum PhotoLibrary {
+    static let signposter = OSSignposter(subsystem: "com.degner.framereview", category: "Library")
+
+    /// Milestones are delivered synchronously on the worker. The first batch marker precedes publication.
+    /// A refresh with a previous snapshot publishes one complete result and compares it on the worker.
+    public static func scan(
+        _ root: URL,
+        recursive: Bool = false,
+        previousCaptures: [PhotoCapture]? = nil,
+        observe: (@Sendable (FolderScanMilestone) -> Void)? = nil
+    ) -> AsyncThrowingStream<FolderScan, any Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(2)) { continuation in
+            let work = Task.detached(priority: .userInitiated) {
+                observe?(.workerStarted)
+                var firstBatchObserver = observe
+                func publish(_ batch: FolderScan) {
+                    if let observer = firstBatchObserver {
+                        firstBatchObserver = nil
+                        observer(.firstBatchProduced(count: batch.captures.count))
+                    }
+                    if batch.isComplete, let previousCaptures, batch.captures == previousCaptures {
+                        continuation.yield(FolderScan(captures: previousCaptures, isComplete: true, isUnchanged: true))
+                    } else {
+                        continuation.yield(batch)
+                    }
+                }
+
+                do {
+                    let interval = signposter.beginInterval("FolderScan", id: signposter.makeSignpostID())
+                    defer { signposter.endInterval("FolderScan", interval) }
+                    let manager = FileManager.default
+                    let caseSensitive = caseSensitiveNames(at: root)
+                    if recursive {
+                        let captures = try scanRecursively(root, caseSensitive: caseSensitive, manager: manager)
+                        publish(FolderScan(captures: captures, isComplete: true))
+                    } else {
+                        let urls = try manager.contentsOfDirectory(
+                            at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+                        )
+                        try publishFlatScan(urls, caseSensitive: caseSensitive,
+                                            progressive: previousCaptures == nil, publish: publish)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in work.cancel() }
+        }
+    }
+
+    private static func scanRecursively(_ root: URL, caseSensitive: Bool, manager: FileManager) throws -> [PhotoCapture] {
+        typealias Member = (url: URL, kind: PhotoFile.Kind)
+        var groups: [String: [Member]] = [:]
+        var walkError: (any Error)?
+
+        func appendImageOrCompanion(_ url: URL) {
+            guard let kind = PhotoFile.Kind.from(extension: url.pathExtension) else { return }
+            groups[captureID(for: url, caseSensitive: caseSensitive), default: []].append((url, kind))
+        }
+
+        if let walker = manager.enumerator(
+            at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { _, error in
+                walkError = error
+                return false
+            }
+        ) {
+            while let item = walker.nextObject() {
+                try Task.checkCancellation()
+                guard let url = item as? URL else { continue }
+                if url.lastPathComponent == "CaptureOne" { walker.skipDescendants() }
+                appendImageOrCompanion(url)
+            }
+        } else {
+            let urls = try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            for url in urls {
+                try Task.checkCancellation()
+                appendImageOrCompanion(url)
+            }
+        }
+        if let walkError { throw walkError }
+
+        let keys = groups.keys.sorted(by: naturalOrder)
+        var captures: [PhotoCapture] = []
+        captures.reserveCapacity(keys.count)
+        for key in keys {
+            try Task.checkCancellation()
+            let files = (groups[key] ?? []).sorted { $0.url.path < $1.url.path }.compactMap {
+                PhotoFile(url: $0.url, kind: $0.kind)
+            }
+            captures.append(contentsOf: groupFiles(key: key, files: files))
+        }
+        return captures
+    }
+
+    private static func publishFlatScan(
+        _ urls: [URL],
+        caseSensitive: Bool,
+        progressive: Bool,
+        publish: (FolderScan) -> Void
+    ) throws {
+        guard let first = urls.first else {
+            publish(FolderScan(captures: [], isComplete: true))
+            return
+        }
+        let parentPath = first.deletingLastPathComponent().path
+        let prefix = identifierComponent(parentPath, caseSensitive: caseSensitive) + (parentPath.hasSuffix("/") ? "" : "/")
+        var pairs: [String: [(url: URL, name: String, kind: PhotoFile.Kind)]] = [:]
+        pairs.reserveCapacity(urls.count)
+        for url in urls {
+            try Task.checkCancellation()
+            let name = url.lastPathComponent
+            let leaf = name as NSString
+            guard let kind = PhotoFile.Kind.from(extension: leaf.pathExtension) else { continue }
+            let stem = identifierComponent(leaf.deletingPathExtension, caseSensitive: caseSensitive)
+            pairs[stem, default: []].append((url, name, kind))
+        }
+
+        typealias Member = (url: URL, name: String, kind: PhotoFile.Kind)
+        var captures: [PhotoCapture] = []
+        captures.reserveCapacity(pairs.count)
+        var nextPublication = 64
+
+        func appendGroup(_ stem: String, _ members: [Member]) throws {
+            try Task.checkCancellation()
+            let files = members.sorted { $0.name < $1.name }.compactMap {
+                PhotoFile(url: $0.url, kind: $0.kind)
+            }
+            captures.append(contentsOf: groupFiles(key: prefix + stem, files: files))
+            if progressive, captures.count >= nextPublication {
+                publish(FolderScan(captures: captures, isComplete: false))
+                nextPublication *= 4
+            }
+        }
+
+        // Group every entry before selecting the first stems. A widely separated
+        // RAW, JPEG, or XMP can still belong to the same first visible capture.
+        if progressive, pairs.count > 256 {
+            let leading = try earliestStems(
+                pairs.lazy.filter { $0.value.contains { $0.kind.isImage } }.map(\.key),
+                limit: nextPublication
+            )
+            for stem in leading {
+                if let members = pairs.removeValue(forKey: stem) {
+                    try appendGroup(stem, members)
+                }
+            }
+        }
+
+        // Invalid image entries such as symlinks can leave fewer than 64 captures
+        // in the first stems. Continue the same ordering and publication thresholds.
+        for stem in pairs.keys.sorted(by: naturalOrder) {
+            if let members = pairs[stem] {
+                try appendGroup(stem, members)
+            }
+        }
+        publish(FolderScan(captures: captures, isComplete: true))
+    }
+
+    /// Selects the first natural-order stems with a bounded max heap.
+    private static func earliestStems<Stems: Sequence>(
+        _ stems: Stems, limit: Int
+    ) throws -> [String] where Stems.Element == String {
+        var heap: [String] = []
+        heap.reserveCapacity(limit)
+
+        for stem in stems {
+            try Task.checkCancellation()
+            if heap.count < limit {
+                heap.append(stem)
+                var child = heap.count - 1
+                while child > 0 {
+                    let parent = (child - 1) / 2
+                    guard naturalOrder(heap[parent], heap[child]) else { break }
+                    heap.swapAt(parent, child)
+                    child = parent
+                }
+            } else if naturalOrder(stem, heap[0]) {
+                heap[0] = stem
+                var parent = 0
+                while parent * 2 + 1 < heap.count {
+                    let left = parent * 2 + 1
+                    let right = left + 1
+                    let child = right < heap.count && naturalOrder(heap[left], heap[right]) ? right : left
+                    guard naturalOrder(heap[parent], heap[child]) else { break }
+                    heap.swapAt(parent, child)
+                    parent = child
+                }
+            }
+        }
+        return heap.sorted(by: naturalOrder)
+    }
+
+    private static func naturalOrder(_ lhs: String, _ rhs: String) -> Bool {
+        let order = lhs.localizedStandardCompare(rhs)
+        return order == .orderedSame ? lhs < rhs : order == .orderedAscending
+    }
+
+    public static func caseSensitiveNames(at url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? true
+    }
+
+    public static func captureID(for file: URL, caseSensitive: Bool) -> String {
+        identifierComponent(file.deletingPathExtension().path, caseSensitive: caseSensitive)
+    }
+
+    static func identifierComponent(_ value: String, caseSensitive: Bool) -> String {
+        if value.utf8.allSatisfy({ $0 < 128 }) {
+            return caseSensitive ? value : value.lowercased()
+        }
+        let composed = value.precomposedStringWithCanonicalMapping
+        return caseSensitive ? composed : composed.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    static func groupFiles(key: String, files: [PhotoFile]) -> [PhotoCapture] {
+        let images = files.filter { $0.kind.isImage }
+        guard let lead = images.first else { return [] }
+        let nonImages = files.filter { !$0.kind.isImage }
+        let ambiguous = images.filter { $0.kind == .raw }.count > 1 ||
+            images.filter { $0.kind == .raster }.count > 1 ||
+            Set(nonImages.map(\.kind)).count != nonImages.count
+        let directory = lead.url.deletingLastPathComponent()
+        let storageStem = lead.url.deletingPathExtension().lastPathComponent
+        if ambiguous {
+            return images.map {
+                // An image's full path can also be another capture's stem.
+                PhotoCapture(id: "ambiguous-file:\($0.url.path)", files: [$0], directory: directory,
+                             storageStem: storageStem, hasAmbiguousCompanions: true)
+            }
+        }
+        return [PhotoCapture(id: key, files: images + nonImages, directory: directory, storageStem: storageStem, hasAmbiguousCompanions: false)]
+    }
+
+    public static func captureDate(for capture: PhotoCapture) -> Date? {
+        captureDate(for: capture) { includesOffset in
+            captureDateFormatter(timeZone: .current, includesOffset: includesOffset)
+        }
+    }
+
+    /// Uses the original EXIF clock as an editorial Date Created value without filling in missing time information.
+    public static func captureDateCreatedText(for image: URL) -> String? {
+        captureDateCreatedText(for: image, version: .current)
+    }
+
+    static func captureDateCreatedText(for image: URL, version: ImageMetadataReaderVersion) -> String? {
+        // ImageIO can synthesize EXIF from editorial XMP or omit a recorded RAW offset.
+        guard let capture = TIFFCaptureMetadata.read(from: image, version: version) else { return nil }
+        return CaptureClock(capture.original, subseconds: capture.subseconds, offset: capture.offset)?.editorialText
+    }
+
+    public static func captureDates(for captures: [PhotoCapture]) -> [String: Date] {
+        let timeZone = TimeZone.current
+        let local = captureDateFormatter(timeZone: timeZone, includesOffset: false)
+        let offset = captureDateFormatter(timeZone: timeZone, includesOffset: true)
+        var dates = Dictionary<String, Date>(minimumCapacity: captures.count)
+        for capture in captures {
+            if Task.isCancelled { break }
+            dates[capture.id] = captureDate(for: capture) { $0 ? offset : local }
+        }
+        return dates
+    }
+
+    private static func captureDate(for capture: PhotoCapture, formatter: (Bool) -> DateFormatter) -> Date? {
+        let image = capture.primary
+        let metadata = TIFFCaptureMetadata.readWithProvenance(from: image.url)
+        let clock: CaptureClock?
+        if let physical = metadata.clock {
+            clock = CaptureClock(physical.original, subseconds: physical.subseconds, offset: physical.offset)
+        } else {
+            // For known layouts, ImageIO could substitute an editorial date for missing EXIF.
+            let options = [kCGImageSourceShouldCache: false] as CFDictionary
+            guard !metadata.hasPhysicalReader, !Task.isCancelled,
+                  let source = CGImageSourceCreateWithURL(image.url as CFURL, options),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options)
+                      as? [CFString: Any],
+                  let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any],
+                  let original = exif[kCGImagePropertyExifDateTimeOriginal] as? String else { return image.modified }
+            clock = CaptureClock(original, subseconds: exif[kCGImagePropertyExifSubsecTimeOriginal] as? String,
+                                 offset: exif[kCGImagePropertyExifOffsetTimeOriginal] as? String)
+        }
+        guard let clock,
+              let date = formatter(clock.offset != nil).date(from: clock.original + (clock.offset ?? ""))
+        else { return image.modified }
+        // DateFormatter's fractional-second formats use millisecond precision.
+        let fraction = clock.subseconds.flatMap { Double("0.\($0)") } ?? 0
+        return date.addingTimeInterval(fraction)
+    }
+
+    struct CaptureClock {
+        let original: String
+        let subseconds: String?
+        let offset: String?
+
+        init?(_ original: String, subseconds: String?, offset: String?) {
+            guard let parts = original.wholeMatch(of: /([0-9]{4}):([0-9]{2}):([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})/),
+                  IPTCLegacyDate.validDate(year: parts.1, month: parts.2, day: parts.3),
+                  IPTCLegacyDate.validClock(hour: parts.4, minute: parts.5, second: parts.6) else { return nil }
+
+            self.original = original
+            self.subseconds = subseconds.flatMap { $0.wholeMatch(of: /[0-9]+/) == nil ? nil : $0 }
+            self.offset = offset.flatMap {
+                $0.wholeMatch(of: /[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00)/) == nil ? nil : $0
+            }
+        }
+
+        var editorialText: String {
+            let day = original.prefix(10).replacingOccurrences(of: ":", with: "-")
+            let fraction = subseconds.map { ".\($0)" } ?? ""
+            return "\(day)T\(original.suffix(8))\(fraction)\(offset ?? "")"
+        }
+    }
+
+    private static func captureDateFormatter(timeZone: TimeZone, includesOffset: Bool) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = includesOffset ? "yyyy:MM:dd HH:mm:ssXXXXX" : "yyyy:MM:dd HH:mm:ss"
+        return formatter
+    }
+
+    public static func isLocalAPFS(_ url: URL) -> Bool {
+        var info = statfs()
+        let result = url.withUnsafeFileSystemRepresentation { path in
+            path.map { statfs($0, &info) } ?? -1
+        }
+        guard result == 0, info.f_flags & UInt32(MNT_LOCAL) != 0,
+              info.f_flags & UInt32(MNT_RDONLY) == 0 else { return false }
+        return withUnsafeBytes(of: &info.f_fstypename) { name in
+            String(decoding: name.prefix { $0 != 0 }, as: UTF8.self) == "apfs"
+        }
+    }
+}

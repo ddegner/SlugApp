@@ -1,0 +1,277 @@
+import AppKit
+import Foundation
+import FrameReviewCore
+import Observation
+import Testing
+import os
+@testable import FrameReviewApp
+
+@MainActor
+struct ReviewWindowTests {
+    @Test(arguments: [true, false])
+    func focusMetadataOnlyPublishesRatingChanges(_ hasViewportRating: Bool) async throws {
+        try await withReview { workspace, tab, captures in
+            let capture = captures[0]
+            if hasViewportRating { workspace.ratings[capture.id] = 0 }
+            tab.focus = capture.id
+            let ratingChanged = OSAllocatedUnfairLock(initialState: false)
+            withObservationTracking {
+                _ = workspace.ratings
+            } onChange: {
+                ratingChanged.withLock { $0 = true }
+            }
+
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+
+            #expect(workspace.drafts[capture.id] != nil)
+            #expect(workspace.ratings[capture.id] == 0)
+            #expect(ratingChanged.withLock { $0 } == !hasViewportRating)
+        }
+    }
+
+    @Test func contactSheetCanSelectThePinnedFrameWhileCompareSkipsIt() async throws {
+        try await withReview { workspace, tab, captures in
+            let first = captures[0]
+            let reference = captures[1]
+            let candidate = captures[2]
+            tab.reference = reference.id
+            tab.choose(candidate.id, extending: false, toggling: false)
+            tab.choose(first.id, extending: false, toggling: true)
+
+            workspace.moveFocus(by: 1, surfaceMode: .compare)
+
+            #expect(tab.focused == candidate)
+            #expect(tab.selection == [first.id, candidate.id])
+
+            tab.focus = first.id
+            workspace.moveFocus(by: 1, surfaceMode: .grid)
+
+            #expect(tab.focused == reference)
+            #expect(tab.selection == [reference.id])
+            #expect(tab.pinned == reference)
+            #expect(tab.mode == .compare)
+        }
+    }
+
+    @Test func contactSheetPickTargetsFocusAndComparePickAutoAdvances() async throws {
+        try await withReview { workspace, tab, captures in
+            let first = captures[0]
+            let candidate = captures[2]
+            tab.reference = captures[1].id
+            tab.choose(candidate.id, extending: false, toggling: false)
+            tab.choose(first.id, extending: false, toggling: true)
+
+            workspace.togglePick(surfaceMode: .grid)
+
+            #expect(workspace.saved.marks[first.id]?.picked == true)
+            #expect(workspace.saved.marks[candidate.id] == nil)
+            #expect(tab.focused == first)
+
+            workspace.togglePick(surfaceMode: .compare)
+
+            #expect(workspace.saved.marks[first.id]?.picked == false)
+            #expect(workspace.saved.marks[candidate.id] == nil)
+            #expect(tab.focused == candidate)
+            #expect(tab.selection == [first.id, candidate.id])
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func queuedRatingUsesTheSurfaceThatRequestedTheLatestValue(_ finishesInCompare: Bool) async throws {
+        try await withReview { workspace, tab, captures in
+            let focus = captures[1]
+            let reference = captures[2]
+            let next = captures[3]
+            tab.reference = reference.id
+            tab.choose(focus.id, extending: false, toggling: false)
+
+            workspace.rate(2, surfaceMode: finishesInCompare ? .grid : .compare)
+            workspace.rate(4, surfaceMode: finishesInCompare ? .compare : .grid)
+
+            try #require(workspace.isRatingWritePending(focus.id))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while workspace.isRatingWritePending(focus.id), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(!workspace.isRatingWritePending(focus.id))
+
+            let saved = try await workspace.metadata.read(focus.sidecar)
+            #expect(saved.metadata.rating == 4)
+            #expect(workspace.ratings[focus.id] == 4)
+            let expectedFocus = finishesInCompare ? next : focus
+            #expect(tab.focused == expectedFocus)
+            #expect(tab.selection == [expectedFocus.id])
+            #expect(tab.pinned == reference)
+        }
+    }
+
+    @Test func raisingContactSheetRetainsCompareAndClosingPreviewReturnsToGrid() async throws {
+        try await withReview { workspace, tab, captures in
+            let reference = captures[0]
+            let focus = captures[1]
+            tab.reference = reference.id
+            tab.choose(focus.id, extending: false, toggling: false)
+            var requestedWindows: [ReviewWindow] = []
+            var dismissals = 0
+            workspace.presentReviewWindow = { requestedWindows.append($0) }
+            workspace.dismissPreviewWindow = { dismissals += 1 }
+
+            workspace.showGrid()
+
+            #expect(requestedWindows == [.contactSheet])
+            #expect(tab.mode == .compare)
+            #expect(dismissals == 0)
+
+            workspace.openComparison()
+            workspace.closePreview()
+
+            #expect(requestedWindows == [.contactSheet, .preview, .contactSheet])
+            #expect(dismissals == 1)
+            #expect(tab.mode == .grid)
+            #expect(tab.focused == focus)
+            #expect(tab.selection == [focus.id])
+            #expect(tab.pinned == reference)
+        }
+    }
+
+    @Test func openingCompareWithThePinnedFrameFocusedSelectsAnotherCandidate() async throws {
+        try await withReview { workspace, tab, captures in
+            let reference = captures[1]
+            let candidate = captures[2]
+            tab.reference = reference.id
+            workspace.select(reference.id, surfaceMode: .grid)
+
+            workspace.openComparison()
+
+            #expect(tab.pinned == reference)
+            #expect(tab.focused == candidate)
+            #expect(tab.selection == [reference.id])
+        }
+    }
+
+    @Test func templateSheetBlocksReviewInASeparateWindow() async throws {
+        try await withReview { workspace, _, _ in
+            let preview = NSWindow()
+            #expect(workspace.permitsReviewInteraction(in: preview))
+
+            workspace.showTemplateEditor = true
+            #expect(!workspace.permitsReviewInteraction(in: preview))
+
+            workspace.showTemplateEditor = false
+            #expect(workspace.permitsReviewInteraction(in: preview))
+        }
+    }
+
+    @Test func hiddenContactSheetAppliesOnlyTheLatestPicksOnRestore() async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) })
+            tab.scope = .picks
+            tab.updateVisible(marks: workspace.saved.marks, ratings: [:])
+            workspace.select(captures[0].id, surfaceMode: .grid)
+            let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
+            let scroll = try #require(controller.view as? NSScrollView)
+            let grid = try #require(scroll.documentView as? GridSurface)
+            let window = UnorderedTestWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 880, height: 580),
+                styleMask: [.titled], backing: .buffered, defer: true
+            )
+            window.contentView = scroll
+            defer {
+                controller.cancelPrefetch()
+                window.contentView = nil
+            }
+
+            window.reportVisible(true)
+            try #require(grid.numberOfItems(inSection: 0) == 4)
+            window.reportVisible(false)
+            for _ in 0..<2 {
+                workspace.togglePick(surfaceMode: .preview)
+                controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+                #expect(grid.numberOfItems(inSection: 0) == 4)
+            }
+            #expect(tab.visible == Array(captures.suffix(2)))
+            #expect(tab.focus == captures[2].id)
+
+            window.reportVisible(true)
+            #expect(grid.numberOfItems(inSection: 0) == 2)
+            #expect(tab.selection == [captures[2].id])
+        }
+    }
+
+    @Test func visibleContactSheetUpdatesForOneDeletionAndForDeletionWithReorder() async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) })
+            tab.scope = .picks
+            tab.updateVisible(marks: workspace.saved.marks, ratings: [:])
+            workspace.select(captures[1].id, surfaceMode: .grid)
+            let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
+            let scroll = try #require(controller.view as? NSScrollView)
+            let grid = try #require(scroll.documentView as? GridSurface)
+            let data = try #require(grid.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
+            let window = UnorderedTestWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 880, height: 580),
+                styleMask: [.titled], backing: .buffered, defer: true
+            )
+            window.contentView = scroll
+            defer {
+                controller.cancelPrefetch()
+                window.contentView = nil
+            }
+            window.reportVisible(true)
+            try #require(data.snapshot().itemIdentifiers == captures.map(\.id))
+
+            workspace.togglePick(surfaceMode: .preview)
+            controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+            #expect(data.snapshot().itemIdentifiers == [captures[0].id, captures[2].id, captures[3].id])
+            #expect(tab.focus == captures[2].id)
+            #expect(tab.selection == [captures[2].id])
+
+            tab.reverse = true
+            workspace.togglePick(surfaceMode: .preview)
+            controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+            #expect(data.snapshot().itemIdentifiers == [captures[3].id, captures[0].id])
+            #expect(tab.focus == captures[3].id)
+            #expect(tab.selection == [captures[3].id])
+        }
+    }
+
+    private final class UnorderedTestWindow: NSWindow {
+        private var simulatesVisible = false
+        override var isVisible: Bool { simulatesVisible }
+
+        func reportVisible(_ visible: Bool) {
+            simulatesVisible = visible
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self)
+        }
+    }
+
+    private func withReview(_ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void) async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "frame-review-window-" + UUID().uuidString, directoryHint: .isDirectory)
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try manager.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        for name in ["A.JPG", "B.JPG", "C.JPG", "D.JPG"] {
+            try Data([1]).write(to: photos.appending(path: name))
+        }
+
+        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.preferences.autoAdvance = true
+        workspace.transferReservations = [:]
+        let tab = ReviewTab(lease: FolderLease(photos))
+        workspace.tabs = [tab]
+        workspace.activeID = tab.id
+        tab.isLoading = false
+        tab.mode = .compare
+        defer { workspace.close(tab) }
+        for try await batch in PhotoLibrary.scan(photos) where batch.isComplete {
+            tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
+        }
+        try #require(tab.captures.count == 4)
+
+        try await body(workspace, tab, tab.captures)
+        await workspace.writeTask?.value
+        await workspace.focusedMetadataTask?.value
+    }
+}

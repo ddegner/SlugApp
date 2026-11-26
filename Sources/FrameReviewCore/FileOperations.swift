@@ -1,0 +1,2494 @@
+import CryptoKit
+import Darwin
+import Dispatch
+import Foundation
+import SQLite3
+
+public struct RenameRecipe: Sendable {
+    public let prefix: String
+    public let start: Int
+    public let padding: Int
+
+    public init(prefix: String, start: Int = 1, padding: Int = 4) {
+        self.prefix = prefix
+        self.start = start
+        self.padding = padding
+    }
+
+    public func filename(groupOffset: Int, extension fileExtension: String) throws -> String {
+        let (sequence, overflow) = start.addingReportingOverflow(groupOffset)
+        guard !overflow, sequence >= 0, (1...12).contains(padding),
+              !prefix.contains("/"), !prefix.contains(":"), !prefix.utf8.contains(0),
+              !fileExtension.contains("/"), !fileExtension.contains(":"), !fileExtension.utf8.contains(0) else {
+            throw FileOperationError.invalidRecipe
+        }
+        let digits = String(sequence)
+        let suffix = fileExtension.isEmpty ? "" : ".\(fileExtension)"
+        let name = prefix + String(repeating: "0", count: max(0, padding - digits.count)) + digits + suffix
+        guard name.utf8.count <= Int(NAME_MAX) else { throw FileOperationError.invalidRecipe }
+        return name
+    }
+}
+
+public enum FileJobKind: String, Codable, Sendable {
+    case copy, rename
+}
+
+public enum FileJobRole: String, Codable, Sendable {
+    case primary, backup, rename
+}
+
+public enum FileJobStatus: String, Codable, Sendable {
+    case pending, complete, failed
+}
+
+public struct FileJobItem: Identifiable, Codable, Sendable {
+    public let id: UUID
+    public let group: Int
+    public let source: URL
+    public let destination: URL
+    public let role: FileJobRole
+    public fileprivate(set) var status: FileJobStatus = .pending
+    public fileprivate(set) var error: String?
+    public fileprivate(set) var verifiedSHA256: String?
+
+    fileprivate let sourceVersion: FileVersion
+    fileprivate var folderIdentity: FileIdentity
+    fileprivate var volumeUUID: String?
+    fileprivate var stageIdentity: FileIdentity?
+    fileprivate var stageToken: UUID?
+    fileprivate var stageVerified: Bool?
+    fileprivate var copyMetadata: PreparedCopyMetadata?
+    fileprivate var expectedNoSidecar: URL?
+    fileprivate var verifiedOutputByteCount: Int64?
+    fileprivate var copyFinishAction: PhotoCopyFinishAction?
+    fileprivate var ingestFinishAction: IngestFinishAction?
+    fileprivate var autoIngestRuleID: UUID?
+
+    fileprivate var stageName: String { ".frame-review-\((stageToken ?? id).uuidString).partial" }
+
+    fileprivate func checkPhotoCopySourceVersion() throws {
+        if let copyMetadata { try copyMetadata.checkSources() }
+        else if try FileVersion.read(source) != sourceVersion { throw FileOperationError.changed(source) }
+        try checkExpectedSidecarAbsence()
+    }
+
+    fileprivate func checkExpectedSidecarAbsence() throws {
+        if let expectedNoSidecar { try requireMissingCopySidecar(expectedNoSidecar) }
+    }
+
+    func ingestSourceProof() throws -> IngestSourceProof {
+        try checkPhotoCopySourceVersion()
+        let digest: String
+        if let copyMetadata {
+            digest = try copyMetadata.plannedDigest ?? PreparedCopyMetadata.digest(copyMetadata.render())
+        } else {
+            let file = try ReadFile(url: source)
+            guard file.version == sourceVersion else { throw FileOperationError.changed(source) }
+            digest = try file.consume()
+        }
+        try checkPhotoCopySourceVersion()
+        return IngestSourceProof(digest: digest, revalidate: { try checkPhotoCopySourceVersion() })
+    }
+
+    func ingestReceiptProof() throws -> IngestFileProof? {
+        guard status == .complete, stageVerified != false, let digest = verifiedSHA256, let stageIdentity else { return nil }
+        let parent = destination.deletingLastPathComponent()
+        let name = destination.lastPathComponent
+        let folder = try JobDirectory(url: parent, writable: false)
+        guard folder.url.path == parent.path, folder.identity == folderIdentity, folder.volumeUUID == volumeUUID else {
+            return nil
+        }
+        let output = try ReadFile(folder: folder, name: name)
+        let version = output.version
+        guard version.identity == stageIdentity, version.byteCount == (verifiedOutputByteCount ?? sourceVersion.byteCount),
+              try output.consume() == digest, try folder.version(name) == version else { return nil }
+        try folder.checkPathIdentity()
+        return IngestFileProof(digest: digest, revalidate: {
+            let folder = try JobDirectory(url: parent, writable: false)
+            guard folder.url.path == parent.path, folder.identity == folderIdentity, folder.volumeUUID == volumeUUID,
+                  try folder.version(name) == version else { throw FileOperationError.changed(destination) }
+            try folder.checkPathIdentity()
+        })
+    }
+}
+
+fileprivate struct PreparedCopyMetadata: Codable, Sendable {
+    let image: URL
+    let imageVersion: FileVersion
+    let sidecar: URL
+    let sidecarVersion: FileVersion?
+    let patch: XMPPatch
+    // A reopened job uses the preview's creation clock and day even if the Mac's time zone changed.
+    let fixedDateBirthClock: String?
+    let variableCaptureDayFallback: String?
+    let variableCaptureShortDate: String?
+    // The former flag is needed for journals written before the reader version was recorded.
+    let readsContainerMetadata: Bool?
+    let metadataReaderVersion: ImageMetadataReaderVersion?
+    var plannedDigest: String?
+    var plannedByteCount: Int64?
+
+    func checkSources() throws {
+        guard try FileVersion.readIfPresent(image) == imageVersion else { throw FileOperationError.changed(image) }
+        guard try FileVersion.readIfPresent(sidecar) == sidecarVersion else { throw FileOperationError.changed(sidecar) }
+    }
+
+    func render() throws -> Data {
+        // Older accepted jobs can contain an empty sidecar. They must still produce their planned bytes.
+        guard let bytes = try render(includingUnchangedEmptyPacket: true) else {
+            throw FileOperationError.changed(sidecar)
+        }
+        return bytes
+    }
+
+    func plannedOutput() throws -> Self? {
+        if plannedDigest != nil { return self }
+        guard let bytes = try render(includingUnchangedEmptyPacket: false) else {
+            guard sidecarVersion == nil else { throw FileOperationError.changed(sidecar) }
+            return nil
+        }
+        var planned = self
+        planned.plannedDigest = Self.digest(bytes)
+        planned.plannedByteCount = Int64(bytes.count)
+        return planned
+    }
+
+    private func render(includingUnchangedEmptyPacket: Bool) throws -> Data? {
+        try checkSources()
+        let reader = metadataReaderVersion ?? (readsContainerMetadata == true ? .containerClocks : .original)
+        let bytes = try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image,
+                                                  fixedDateBirthClock: fixedDateBirthClock,
+                                                  variableCaptureDayFallback: variableCaptureDayFallback,
+                                                  variableCaptureShortDate: variableCaptureShortDate,
+                                                  metadataReaderVersion: reader,
+                                                  includingUnchangedEmptyPacket: includingUnchangedEmptyPacket)
+        try checkSources()
+        if let plannedDigest {
+            guard let bytes, Self.digest(bytes) == plannedDigest else {
+                throw FileOperationError.changed(sidecarVersion == nil ? image : sidecar)
+            }
+        }
+        return bytes
+    }
+
+    static func digest(_ bytes: Data) -> String {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private func requireMissingCopySidecar(_ sidecar: URL) throws {
+    guard try FileVersion.readIfPresent(sidecar) == nil else { throw FileOperationError.changed(sidecar) }
+}
+
+public struct FileJob: Identifiable, Sendable {
+    public let id: UUID
+    public let kind: FileJobKind
+    public let createdAt: Date
+    public fileprivate(set) var items: [FileJobItem]
+
+    public var isComplete: Bool { items.allSatisfy { $0.status == .complete } }
+    public var completedCount: Int { items.count { $0.status == .complete } }
+    public var failedCount: Int { items.filter { $0.status == .failed }.count }
+    public var copyFinishAction: PhotoCopyFinishAction? { items.first?.copyFinishAction }
+    public var ingestFinishAction: IngestFinishAction? { items.first?.ingestFinishAction }
+    public var autoIngestRuleID: UUID? { items.first?.autoIngestRuleID }
+
+    public var copyDestinations: CopyDestinations {
+        guard kind == .copy else { return .empty }
+        var waitingGroups: [FileJobRole: Set<Int>] = [:]
+        var total: [FileJobRole: Int] = [:]
+        var completed: [FileJobRole: Int] = [:]
+        for item in items {
+            total[item.role, default: 0] += 1
+            if item.status == .complete { completed[item.role, default: 0] += 1 }
+            else { waitingGroups[item.role, default: []].insert(item.group) }
+        }
+        var waitingCaptureIDs: Set<String> = []
+        var verifiedPrimaryDirectory: URL?
+        for item in items {
+            if waitingGroups[item.role]?.contains(item.group) == true {
+                waitingCaptureIDs.insert(CopyDestinations.captureID(for: item.destination))
+            } else if item.role == .primary, verifiedPrimaryDirectory == nil {
+                verifiedPrimaryDirectory = item.destination.deletingLastPathComponent()
+            }
+        }
+        return CopyDestinations(waitingCaptureIDs: waitingCaptureIDs, verifiedPrimaryDirectory: verifiedPrimaryDirectory,
+                                primary: TransferFileProgress(completed: completed[.primary, default: 0], total: total[.primary, default: 0]),
+                                backup: TransferFileProgress(completed: completed[.backup, default: 0], total: total[.backup, default: 0]))
+    }
+
+    public var renameReservations: Set<String> {
+        guard kind == .rename else { return [] }
+        let incompleteGroups = Set(items.lazy.filter { $0.status != .complete }.map(\.group))
+        guard !incompleteGroups.isEmpty else { return [] }
+        var captureIDs: Set<String> = []
+        for item in items where incompleteGroups.contains(item.group) {
+            captureIDs.insert(CopyDestinations.captureID(for: item.source))
+            captureIDs.insert(CopyDestinations.captureID(for: item.destination))
+        }
+        return captureIDs
+    }
+}
+
+public struct CopyDestinations: Sendable {
+    public let waitingCaptureIDs: Set<String>
+    public let verifiedPrimaryDirectory: URL?
+    public let primary: TransferFileProgress
+    public let backup: TransferFileProgress
+    public var hasVerifiedPrimaryCapture: Bool { verifiedPrimaryDirectory != nil }
+
+    fileprivate static let empty = Self(waitingCaptureIDs: [], verifiedPrimaryDirectory: nil, primary: .empty, backup: .empty)
+
+    /// Mutations use a conservative match across case aliases. Supply a path with a resolved parent directory.
+    public static func captureID(for file: URL) -> String {
+        PhotoLibrary.captureID(for: file, caseSensitive: false)
+    }
+}
+
+public struct TransferFileProgress: Sendable {
+    public let completed: Int
+    public let total: Int
+
+    fileprivate static let empty = Self(completed: 0, total: 0)
+}
+
+/// An absolute progress summary and the changes published since the previous update.
+public struct TransferProgressUpdate: Sendable {
+    public let jobID: UUID
+    public let primary: TransferFileProgress
+    public let backup: TransferFileProgress
+    public let completedCount: Int
+    public let failedCount: Int
+    public let totalCount: Int
+    public let verifiedPrimaryDirectory: URL?
+
+    /// The copy job's waiting reservations at the start of this run. Nil on subsequent updates and for renames.
+    public let initialWaitingCaptureIDs: Set<String>?
+    /// Reservations whose last waiting group verified since the previous update.
+    public let releasedCaptureIDs: Set<String>
+    /// The latest durable status for each item that changed since the previous update.
+    public let updatedItems: [FileJobItem]
+}
+
+public struct PhotoCopyGroup: Sendable {
+    public let files: [URL]
+    public let outputStem: String?
+    public let metadata: PhotoCopyMetadata?
+    public let expectedNoSidecar: URL?
+
+    public init(files: [URL], outputStem: String? = nil, metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil) {
+        self.files = files
+        self.outputStem = outputStem
+        self.metadata = metadata
+        self.expectedNoSidecar = expectedNoSidecar
+    }
+}
+
+public enum PhotoCopyFinishAction: String, Codable, Sendable {
+    case open, reveal
+}
+
+public enum PhotoCopyCollisionPolicy: Sendable {
+    case fail, skip, unique
+}
+
+public struct PhotoCopyItem: Identifiable, Sendable {
+    public let id: UUID
+    public let group: Int
+    public let source: URL
+    public let destination: URL
+}
+
+public struct PhotoCopyPreview: Sendable {
+    public let items: [PhotoCopyItem]
+    public let destination: URL
+    public let skippedGroups: [Int]
+
+    fileprivate let job: FileJob
+    fileprivate let root: URL
+    fileprivate let rootIdentity: FileIdentity
+    fileprivate let volumeUUID: String?
+    fileprivate let subfolder: String?
+    fileprivate let destinationIdentity: FileIdentity?
+    fileprivate let absentSidecars: [URL]
+}
+
+public struct IngestGroup: Sendable {
+    public let copy: PhotoCopyGroup
+    public let relativeDirectory: [String]
+    public let sourceRoot: URL?
+
+    public init(
+        files: [URL], relativeDirectory: [String] = [], outputStem: String? = nil,
+        metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil, sourceRoot: URL? = nil
+    ) {
+        copy = PhotoCopyGroup(files: files, outputStem: outputStem, metadata: metadata, expectedNoSidecar: expectedNoSidecar)
+        self.relativeDirectory = relativeDirectory
+        self.sourceRoot = sourceRoot
+    }
+}
+
+public enum IngestFinishAction: String, Codable, Sendable {
+    case openFirst, openAtCompletion, openFirstInBackground, openAtCompletionInBackground
+}
+
+public struct IngestPreviewItem: Identifiable, Sendable {
+    public let id: UUID
+    public let group: Int
+    public let role: FileJobRole
+    public let source: URL
+    public let destination: URL
+    public let bytes: Int64
+}
+
+public struct IngestPreview: Sendable {
+    public let items: [IngestPreviewItem]
+    public let primary: URL
+    public let backup: URL?
+    public let captureCount: Int
+    public let skippedCaptureCount: Int
+
+    fileprivate let job: FileJob
+    fileprivate let targets: [IngestTargetTree]
+    fileprivate let absentSidecars: [URL]
+    fileprivate let proofs: [IngestCaptureProof]
+}
+
+public enum FileOperationCheckpoint: Sendable {
+    case afterStageSync, beforePublish, afterPublish
+}
+
+public enum FileOperationError: LocalizedError, Sendable {
+    case noFiles
+    case invalidRecipe
+    case unavailable(URL, String)
+    case requiresAPFS(URL)
+    case dirtyCaptureOneFolder(URL)
+    case duplicateDestination(URL)
+    case companionDestinationConflict(destination: URL, existing: URL)
+    case unplannedSourceCompanion(source: URL, existing: URL)
+    case duplicateSource(URL)
+    case overlappingDestinations
+    case ingestDestinationWithinSource(destination: URL, source: URL)
+    case changed(URL)
+    case originalSourceRequired(URL)
+    case unverified(URL)
+    case unknownJob(UUID)
+    case journal(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .noFiles: "Choose at least one file."
+        case .invalidRecipe: "The naming prefix, sequence or resulting filename is invalid."
+        case let .unavailable(url, why): "\(url.lastPathComponent): \(why)"
+        case let .requiresAPFS(url): "Choose a writable APFS folder. \(url.lastPathComponent) cannot publish files safely."
+        case let .dirtyCaptureOneFolder(url): "Capture One adjustments may depend on names in \(url.lastPathComponent). Copy the files to a new folder to rename them."
+        case let .duplicateDestination(url): "A destination named \(url.lastPathComponent) already exists or was planned twice."
+        case let .companionDestinationConflict(destination, existing): "\(destination.lastPathComponent) would share a capture name with \(existing.lastPathComponent). Choose a different name or destination, or move the conflicting file before resuming."
+        case let .unplannedSourceCompanion(source, existing): "\(existing.lastPathComponent) is outside the rename plan for \(source.deletingPathExtension().lastPathComponent). Move it to a safe location before continuing."
+        case let .duplicateSource(url): "The selection contains \(url.lastPathComponent) more than once."
+        case .overlappingDestinations: "Choose a backup on a different volume from the primary destination."
+        case let .ingestDestinationWithinSource(destination, source):
+            "The destination “\(destination.lastPathComponent)” is inside the ingest source “\(source.lastPathComponent)”. Choose a different destination."
+        case let .changed(url): "\(url.lastPathComponent) changed since the operation was planned. Review the files and make a new plan."
+        case let .originalSourceRequired(url): "Reconnect the original source for \(url.lastPathComponent), then resume. The verified copy’s contents have changed."
+        case let .unverified(url): "The contents of \(url.lastPathComponent) could not be verified."
+        case let .unknownJob(id): "File operation \(id.uuidString) could not be found."
+        case let .journal(why): "The file-operation journal could not be saved or read. \(why)"
+        }
+    }
+}
+
+public actor FileOperations {
+    public typealias FaultInjection = @Sendable (FileJobItem, FileOperationCheckpoint) throws -> Void
+
+    private nonisolated let queue = DispatchSerialQueue(label: "FrameReview.FileOperations", qos: .utility)
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    private let journal: OperationJournal
+    private let fault: FaultInjection
+    private let templateClock: @Sendable () -> (Date, TimeZone)
+
+    public init(journalURL: URL, fault: @escaping FaultInjection = { _, _ in }) throws {
+        try self.init(journalURL: journalURL, templateClock: { (Date(), .current) }, fault: fault)
+    }
+
+    init(
+        journalURL: URL, templateClock: @escaping @Sendable () -> (Date, TimeZone),
+        fault: @escaping FaultInjection = { _, _ in }
+    ) throws {
+        journal = try OperationJournal(url: journalURL)
+        self.fault = fault
+        self.templateClock = templateClock
+    }
+
+    public func previewCopy(
+        groups: [[URL]], primary: URL, backup: URL? = nil, rename: RenameRecipe? = nil
+    ) throws -> FileJob {
+        let first = try JobDirectory(url: primary, writable: true)
+        let second = try backup.map { try JobDirectory(url: $0, writable: true) }
+        if let second, first.device == second.device || first.volumeUUID == second.volumeUUID {
+            throw FileOperationError.overlappingDestinations
+        }
+        var destinations: [(FileJobRole, JobDirectory)] = [(.primary, first)]
+        if let second { destinations.append((.backup, second)) }
+        return try makePlan(groups: groups, kind: .copy, destinationFolders: destinations, recipe: rename)
+    }
+
+    public func previewPhotoCopy(
+        groups: [PhotoCopyGroup], destination: URL, subfolder: String? = nil, conflicts: PhotoCopyCollisionPolicy
+    ) throws -> PhotoCopyPreview {
+        let templateDate = copyTemplateDate()
+        let root = try JobDirectory(url: destination, writable: true)
+        let output: JobDirectory?
+        let target: URL
+        if let subfolder {
+            guard validCopyLeaf(subfolder) else { throw FileOperationError.invalidRecipe }
+            output = try root.openSubfolderIfPresent(subfolder)
+            target = output?.url ?? root.url.appendingPathComponent(subfolder, isDirectory: true)
+        } else {
+            output = root
+            target = root.url
+        }
+        let (job, skipped) = try preparePhotoCopy(
+            groups, at: target, in: output, on: root, conflicts: conflicts, templateDate: templateDate
+        )
+        let included = Set(job.items.map(\.group))
+        let absentSidecars = try groups.enumerated().compactMap { index, group -> URL? in
+            guard included.contains(index), let sidecar = group.expectedNoSidecar else { return nil }
+            try requireMissingCopySidecar(sidecar)
+            return sidecar
+        }
+        return PhotoCopyPreview(
+            items: job.items.map {
+                PhotoCopyItem(id: $0.id, group: $0.group, source: $0.source, destination: $0.destination)
+            },
+            destination: target, skippedGroups: skipped, job: job, root: root.url, rootIdentity: root.identity,
+            volumeUUID: root.volumeUUID, subfolder: subfolder, destinationIdentity: output?.identity,
+            absentSidecars: absentSidecars
+        )
+    }
+
+    /// Binds the reviewed paths to an actual directory at commit. Persist and run the returned job normally.
+    public func materializePhotoCopy(_ preview: PhotoCopyPreview) throws -> FileJob {
+        var job = preview.job
+        guard !job.items.isEmpty else { throw FileOperationError.noFiles }
+        let root = try JobDirectory(url: preview.root, writable: true)
+        guard root.url.path == preview.root.path,
+              root.identity == preview.rootIdentity, root.volumeUUID == preview.volumeUUID else {
+            throw FileOperationError.changed(preview.root)
+        }
+        for item in job.items {
+            try Task.checkCancellation()
+            try item.checkPhotoCopySourceVersion()
+        }
+        for sidecar in preview.absentSidecars {
+            try Task.checkCancellation()
+            try requireMissingCopySidecar(sidecar)
+        }
+        try Task.checkCancellation()
+        let output: JobDirectory
+        if let subfolder = preview.subfolder {
+            if let identity = preview.destinationIdentity {
+                guard let opened = try root.openSubfolderIfPresent(subfolder), opened.identity == identity else {
+                    throw FileOperationError.changed(preview.destination)
+                }
+                output = opened
+            } else {
+                output = try root.createSubfolder(subfolder)
+            }
+        } else {
+            output = root
+        }
+        guard output.url.path == preview.destination.path,
+              output.volumeUUID == preview.volumeUUID else { throw FileOperationError.changed(preview.destination) }
+        for index in job.items.indices {
+            let destination = job.items[index].destination
+            if try output.contains(destination.lastPathComponent) { throw FileOperationError.duplicateDestination(destination) }
+            job.items[index].folderIdentity = output.identity
+            job.items[index].volumeUUID = output.volumeUUID
+        }
+        var captures = DestinationCaptureIndex(items: job.items)
+        try captures.checkPlan(in: output, kind: .copy, items: job.items)
+        try output.checkPathIdentity()
+        return job
+    }
+
+    public func confirmPhotoCopy(_ preview: PhotoCopyPreview, after finish: PhotoCopyFinishAction?) throws -> FileJob {
+        var job = try materializePhotoCopy(preview)
+        job.items[0].copyFinishAction = finish
+        try persist(job)
+        return job
+    }
+
+    /// Plans one resumable job across all selected sources and both destination volumes.
+    public func previewIngest(
+        groups: [IngestGroup], primary: URL, backup: URL? = nil, incremental: Bool = false
+    ) throws -> IngestPreview {
+        let templateDate = copyTemplateDate()
+        let first = try JobDirectory(url: primary, writable: true)
+        var targets = [IngestTargetTree(role: .primary, root: first)]
+        if let backup {
+            let second = try JobDirectory(url: backup, writable: true)
+            guard first.device != second.device, first.volumeUUID != second.volumeUUID else {
+                throw FileOperationError.overlappingDestinations
+            }
+            targets.append(IngestTargetTree(role: .backup, root: second))
+        }
+        let rootURLs = Set(groups.compactMap { $0.sourceRoot ?? $0.copy.files.first?.deletingLastPathComponent() })
+        let sourceRoots = try rootURLs.map { source in
+            guard source.isFileURL else { throw FileOperationError.unavailable(source, "Choose a local folder.") }
+            let resolved = source.resolvingSymlinksInPath()
+            return (resolved, PhotoLibrary.identifierComponent(resolved.path, caseSensitive: false))
+        }
+        let receipts = incremental ? IngestVerificationIndex(jobs: try jobs()) : nil
+        let needsUnifiedStems = targets.contains(where: \.caseSensitive)
+        var seen = Set<URL>()
+        var absentSidecars: [URL] = []
+        var items: [FileJobItem] = []
+        var proofs: [IngestCaptureProof] = []
+        var checkedFolders = Set<URL>()
+        var plannedCaptures = 0
+        for (index, group) in groups.enumerated() {
+            try Task.checkCancellation()
+            guard let input = try prepareCopyCapture(group.copy, seen: &seen, templateDate: templateDate) else { continue }
+            guard group.relativeDirectory.allSatisfy(validCopyLeaf) else { throw FileOperationError.invalidRecipe }
+            let names = try copyNames(for: input.members, stem: input.stem(for: group.copy.outputStem, caseSensitive: needsUnifiedStems))
+            let metadata = try input.metadata?.plannedOutput()
+            var capture: [FileJobItem] = []
+            for roleIndex in targets.indices {
+                let output = try targets[roleIndex].resolve(group.relativeDirectory)
+                if checkedFolders.insert(output.url).inserted {
+                    let targetPath = PhotoLibrary.identifierComponent(output.url.path, caseSensitive: false)
+                    if let source = sourceRoots.first(where: { ingestPath(targetPath, liesWithin: $0.1) }) {
+                        throw FileOperationError.ingestDestinationWithinSource(destination: output.url, source: source.0)
+                    }
+                }
+                appendCopyFiles(
+                    input, names: names, group: index, role: targets[roleIndex].role, at: output.url,
+                    identity: output.identity ?? targets[roleIndex].rootIdentity, volumeUUID: targets[roleIndex].volumeUUID,
+                    metadata: metadata, items: &capture
+                )
+            }
+            if let sidecar = group.copy.expectedNoSidecar {
+                try requireMissingCopySidecar(sidecar)
+                absentSidecars.append(sidecar)
+            }
+            if let proof = try receipts?.prove(capture) {
+                proofs.append(proof)
+            } else {
+                items.append(contentsOf: capture)
+                plannedCaptures += 1
+            }
+        }
+        guard !items.isEmpty || !proofs.isEmpty else { throw FileOperationError.noFiles }
+        try checkIngestDestinations(items: items, targets: targets)
+        let job = FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items)
+        return IngestPreview(
+            items: items.map {
+                IngestPreviewItem(id: $0.id, group: $0.group, role: $0.role, source: $0.source,
+                                  destination: $0.destination, bytes: $0.copyMetadata?.plannedByteCount ?? $0.sourceVersion.byteCount)
+            },
+            primary: first.url, backup: targets.dropFirst().first?.root, captureCount: plannedCaptures,
+            skippedCaptureCount: proofs.count, job: job, targets: targets, absentSidecars: absentSidecars, proofs: proofs
+        )
+    }
+
+    public func confirmIngest(
+        _ preview: IngestPreview, after finish: IngestFinishAction? = nil, autoIngestRuleID: UUID? = nil
+    ) throws -> FileJob {
+        var job = preview.job
+        for proof in preview.proofs { try proof.revalidate() }
+        for sidecar in preview.absentSidecars {
+            try Task.checkCancellation()
+            try requireMissingCopySidecar(sidecar)
+        }
+        guard !job.items.isEmpty else { throw FileOperationError.noFiles }
+        for item in job.items {
+            try Task.checkCancellation()
+            try item.checkPhotoCopySourceVersion()
+        }
+        // Validate both trees first so a stale source or destination cannot create any folders.
+        for target in preview.targets { try target.revalidate() }
+        try checkIngestDestinations(items: job.items, targets: preview.targets)
+        var created: [CreatedIngestFolder] = []
+        do {
+            var folders: [String: FileIdentity] = [:]
+            for target in preview.targets {
+                try target.materialize(in: &folders, created: &created)
+            }
+            for index in job.items.indices {
+                let parent = job.items[index].destination.deletingLastPathComponent()
+                guard let identity = folders[parent.path] else { throw FileOperationError.changed(parent) }
+                job.items[index].folderIdentity = identity
+            }
+            job.items[0].ingestFinishAction = finish
+            job.items[0].autoIngestRuleID = autoIngestRuleID
+            try persist(job)
+            return job
+        } catch {
+            for folder in created.reversed() { folder.removeIfEmpty() }
+            throw error
+        }
+    }
+
+    private func ingestPath(_ destination: String, liesWithin source: String) -> Bool {
+        destination == source || destination.hasPrefix(source.hasSuffix("/") ? source : source + "/")
+    }
+
+    private func checkIngestDestinations(items: [FileJobItem], targets: [IngestTargetTree]) throws {
+        let byFolder = Dictionary(grouping: items.indices) { items[$0].destination.deletingLastPathComponent().path }
+        var reservedFolders: [String: Set<String>] = [:]
+        for tree in targets {
+            for node in tree.nodes.dropFirst() {
+                let parent = node.url.deletingLastPathComponent().path
+                let name = PhotoLibrary.identifierComponent(node.url.lastPathComponent, caseSensitive: false)
+                    .precomposedStringWithCanonicalMapping
+                reservedFolders[parent, default: []].insert(name)
+            }
+        }
+        for tree in targets {
+            for node in tree.nodes {
+                try Task.checkCancellation()
+                guard let indexes = byFolder[node.url.path] else { continue }
+                let folder = try tree.openIfPlanned(node)
+                var names = try PhotoCopyNameIndex(output: folder, destination: node.url, caseSensitive: tree.caseSensitive)
+                let folders = reservedFolders[node.url.path] ?? []
+                // The per-folder indexes preserve capture order because preview appends one group at a time.
+                var start = 0
+                while start < indexes.count {
+                    let capture = items[indexes[start]].group
+                    var end = start + 1
+                    while end < indexes.count, items[indexes[end]].group == capture { end += 1 }
+                    let leaves = indexes[start..<end].map { items[$0].destination.lastPathComponent }
+                    if !folders.isEmpty {
+                        for leaf in leaves {
+                            let folded = PhotoLibrary.identifierComponent(leaf, caseSensitive: false).precomposedStringWithCanonicalMapping
+                            guard !folders.contains(folded) else {
+                                throw FileOperationError.duplicateDestination(node.url.appendingPathComponent(leaf))
+                            }
+                        }
+                    }
+                    if let conflict = try names.conflict(leaves) { throw conflict }
+                    names.reserve(leaves)
+                    start = end
+                }
+            }
+        }
+    }
+
+    public func previewRename(groups: [[URL]], recipe: RenameRecipe) throws -> FileJob {
+        try makePlan(groups: groups, kind: .rename, destinationFolders: [], recipe: recipe)
+    }
+
+    public func persist(_ plan: FileJob) throws {
+        try journal.insert(plan)
+    }
+
+    public func planCopy(
+        groups: [[URL]], primary: URL, backup: URL? = nil, rename: RenameRecipe? = nil
+    ) throws -> FileJob {
+        let job = try previewCopy(groups: groups, primary: primary, backup: backup, rename: rename)
+        try persist(job)
+        return job
+    }
+
+    public func planRename(groups: [[URL]], recipe: RenameRecipe) throws -> FileJob {
+        let job = try previewRename(groups: groups, recipe: recipe)
+        try persist(job)
+        return job
+    }
+
+    public func jobs() throws -> [FileJob] { try journal.list() }
+
+    public func job(id: UUID) throws -> FileJob? { try journal.load(id) }
+
+    public func run(jobID: UUID, progress: @escaping @Sendable (FileJob) -> Void = { _ in }) throws -> FileJob {
+        try run(jobID: jobID, callback: .job(progress)).job
+    }
+
+    public func runReportingDestinations(
+        jobID: UUID, progress: @escaping @Sendable (FileJob, CopyDestinations) -> Void
+    ) throws -> (job: FileJob, destinations: CopyDestinations) {
+        try run(jobID: jobID, callback: .destinations(progress))
+    }
+
+    /// Delivers the starting summary, coalesced item changes, and a final summary on successful return.
+    /// Reports updates without retaining the full job between callbacks.
+    public func runReportingProgress(
+        jobID: UUID, progress: @escaping @Sendable (TransferProgressUpdate) -> Void
+    ) throws -> (job: FileJob, destinations: CopyDestinations) {
+        try run(jobID: jobID, callback: .updates(progress))
+    }
+
+    private func run(
+        jobID: UUID, callback: ProgressReporter.Callback
+    ) throws -> (job: FileJob, destinations: CopyDestinations) {
+        let lease = try journal.acquireExecutionLease()
+        defer { withExtendedLifetime(lease) {} }
+        guard var job = try journal.load(jobID) else { throw FileOperationError.unknownJob(jobID) }
+        var reporter = ProgressReporter(job: job, callback: callback)
+        reporter.report(job, force: true)
+        var captures = DestinationCaptureIndex(items: job.items)
+
+        switch job.kind {
+        case .copy:
+            // Each source, including a transformed sidecar, is consumed once for the missing copies.
+            func copyInput(_ item: FileJobItem) -> CopyInputKey {
+                item.copyMetadata == nil ? .original(item.source) : .templated(item.group)
+            }
+            let bySource = Dictionary(grouping: job.items.indices) { copyInput(job.items[$0]) }
+            var seenSources = Set<CopyInputKey>()
+            for index in job.items.indices {
+                try Task.checkCancellation()
+                let input = copyInput(job.items[index])
+                guard seenSources.insert(input).inserted, let indexes = bySource[input] else { continue }
+                try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter)
+            }
+        case .rename:
+            let groups = Dictionary(grouping: job.items.indices, by: { job.items[$0].group })
+            for key in groups.keys.sorted() {
+                try Task.checkCancellation()
+                guard let indexes = groups[key] else { continue }
+                try runRenames(indexes, in: &job, captures: &captures, reporter: &reporter)
+            }
+        }
+        return (job, reporter.finish(job))
+    }
+
+    private func makePlan(
+        groups: [[URL]], kind: FileJobKind, destinationFolders: [(FileJobRole, JobDirectory)], recipe: RenameRecipe?
+    ) throws -> FileJob {
+        var items: [FileJobItem] = []
+        var sources = Set<URL>()
+        var destinationNames = Set<DestinationName>()
+        var openedRenameFolders: [URL: JobDirectory] = [:]
+
+        for (group, files) in groups.enumerated() {
+            for original in files {
+                let (source, version) = try readPlannedSource(original, seen: &sources)
+                let parent = source.deletingLastPathComponent()
+                let name = try recipe?.filename(groupOffset: group, extension: source.pathExtension)
+                    ?? source.lastPathComponent
+                let folders: [(FileJobRole, JobDirectory)]
+                if kind == .rename {
+                    if let folder = openedRenameFolders[parent] {
+                        folders = [(.rename, folder)]
+                    } else {
+                        let folder = try JobDirectory(url: parent, writable: true)
+                        try folder.checkCaptureOne()
+                        if openedRenameFolders.count >= 64 { openedRenameFolders.removeAll(keepingCapacity: true) }
+                        openedRenameFolders[parent] = folder
+                        folders = [(.rename, folder)]
+                    }
+                } else {
+                    folders = destinationFolders
+                }
+
+                for (role, folder) in folders {
+                    let destination = folder.url.appendingPathComponent(name, isDirectory: false)
+                    let folded = PhotoLibrary.identifierComponent(name, caseSensitive: false)
+                    let unique = DestinationName(directory: folder.url, foldedLeaf: folded.precomposedStringWithCanonicalMapping)
+                    guard destinationNames.insert(unique).inserted else {
+                        throw FileOperationError.duplicateDestination(destination)
+                    }
+                    let unchanged = kind == .rename && source.path == destination.path
+                    if !unchanged, try folder.contains(name) {
+                        throw FileOperationError.duplicateDestination(destination)
+                    }
+                    items.append(FileJobItem(
+                        id: UUID(), group: group, source: source, destination: destination, role: role,
+                        sourceVersion: version, folderIdentity: folder.identity, volumeUUID: folder.volumeUUID
+                    ))
+                }
+            }
+        }
+
+        guard !items.isEmpty else { throw FileOperationError.noFiles }
+        var captures = DestinationCaptureIndex(items: items)
+        for directory in captures.directories {
+            let folder = destinationFolders.first { $0.1.url.path == directory }?.1
+            let url = URL(filePath: directory, directoryHint: .isDirectory)
+            let opened = try folder ?? openedRenameFolders[url] ?? JobDirectory(url: url, writable: true)
+            try captures.checkPlan(in: opened, kind: kind, items: items)
+        }
+        return FileJob(id: UUID(), kind: kind, createdAt: Date(), items: items)
+    }
+
+    private func readPlannedSource(_ original: URL, seen: inout Set<URL>) throws -> (URL, FileVersion) {
+        guard original.isFileURL, !original.lastPathComponent.isEmpty,
+              !original.lastPathComponent.utf8.contains(0) else {
+            throw FileOperationError.unavailable(original, "Choose a local file.")
+        }
+        let parent = original.deletingLastPathComponent().resolvingSymlinksInPath()
+        let source = parent.appendingPathComponent(original.lastPathComponent, isDirectory: false)
+        guard seen.insert(source).inserted else { throw FileOperationError.duplicateSource(source) }
+        return (source, try FileVersion.read(source))
+    }
+
+    private func preparePhotoCopy(
+        _ groups: [PhotoCopyGroup], at destination: URL, in output: JobDirectory?,
+        on root: JobDirectory, conflicts: PhotoCopyCollisionPolicy, templateDate: CopyTemplateDate
+    ) throws -> (FileJob, [Int]) {
+        let identity = output?.identity ?? root.identity
+        var names = try PhotoCopyNameIndex(output: output, destination: destination, caseSensitive: root.caseSensitive)
+        var seen = Set<URL>()
+        var skipped: [Int] = []
+        var items: [FileJobItem] = []
+
+        for (index, group) in groups.enumerated() {
+            try Task.checkCancellation()
+            guard let input = try prepareCopyCapture(group, seen: &seen, templateDate: templateDate) else { continue }
+            let targetNames = try copyNames(
+                for: input.members, stem: input.stem(for: group.outputStem, caseSensitive: output?.caseSensitive ?? root.caseSensitive)
+            )
+            let destinations: [String]
+            if let conflict = try names.conflict(targetNames) {
+                switch conflicts {
+                case .fail: throw conflict
+                case .skip:
+                    skipped.append(index)
+                    continue
+                case .unique:
+                    let stem = group.outputStem ?? input.imageStem
+                    destinations = try uniqueCopyNames(for: input.members, stem: stem, checking: names)
+                }
+            } else {
+                destinations = targetNames
+            }
+            names.reserve(destinations)
+            let metadata = try input.metadata?.plannedOutput()
+            appendCopyFiles(input, names: destinations, group: index, role: .primary, at: destination,
+                            identity: identity, volumeUUID: root.volumeUUID, metadata: metadata, items: &items)
+        }
+
+        guard !items.isEmpty || !skipped.isEmpty else { throw FileOperationError.noFiles }
+        return (FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items), skipped)
+    }
+
+    private struct CopyTemplateDate {
+        let timeZone: TimeZone
+        let today: String
+    }
+
+    private func copyTemplateDate() -> CopyTemplateDate {
+        let (instant, timeZone) = templateClock()
+        return CopyTemplateDate(timeZone: timeZone, today: XMPDateCreatedSource.localDay(instant, in: timeZone))
+    }
+
+    private func prepareCopyCapture(
+        _ group: PhotoCopyGroup, seen: inout Set<URL>, templateDate: CopyTemplateDate
+    ) throws -> CopyCaptureInput? {
+        if group.metadata == nil, group.files.count == 1, let image = group.files.first,
+           PhotoFile.Kind.from(extension: image.pathExtension)?.isImage == true {
+            let source = try readPlannedSource(image, seen: &seen)
+            return CopyCaptureInput(sources: [source], members: [source.0],
+                                    imageStem: source.0.deletingPathExtension().lastPathComponent,
+                                    metadata: nil, expectedNoSidecar: nil)
+        }
+        let originalFiles = group.files.filter {
+            group.metadata == nil || PhotoFile.Kind.from(extension: $0.pathExtension) != .xmp
+        }
+        guard !originalFiles.isEmpty else { return nil }
+        let sources = try originalFiles.map { try readPlannedSource($0, seen: &seen) }
+        let files = sources.map(\.0)
+        guard let image = files.first(where: { PhotoFile.Kind.from(extension: $0.pathExtension)?.isImage == true }) else {
+            throw FileOperationError.noFiles
+        }
+        var members = files
+        var preparedMetadata: PreparedCopyMetadata?
+        var expectedNoSidecar: URL?
+        if let metadata = group.metadata {
+            let metadataImage = resolveCopyPath(metadata.image)
+            let sidecar = resolveCopyPath(metadata.sidecar)
+            guard metadata.image.isFileURL, metadata.sidecar.isFileURL,
+                  let metadataSource = sources.first(where: { $0.0 == metadataImage }),
+                  PhotoFile.Kind.from(extension: sidecar.pathExtension) == .xmp,
+                  sidecar.deletingLastPathComponent() == image.deletingLastPathComponent(),
+                  CopyDestinations.captureID(for: sidecar) == CopyDestinations.captureID(for: metadataImage) else {
+                throw FileOperationError.invalidRecipe
+            }
+            var patch = metadata.patch
+            if patch.dateCreatedSource == .today {
+                patch.dateCreatedSource = .fixedDay(templateDate.today)
+            }
+            let birth = metadataSource.1.identity.created
+            let fixedDateBirthClock: String?
+            if case .fixedDay? = patch.dateCreatedSource {
+                fixedDateBirthClock = XMPDateCreatedSource.birthClock(
+                    seconds: birth.seconds, nanoseconds: birth.nanoseconds, in: templateDate.timeZone
+                )
+            } else {
+                fixedDateBirthClock = nil
+            }
+            let dateNeeds = patch.templateVariableDateNeeds
+            let variableCaptureDayFallback: String?
+            if dateNeeds.fallbackDay {
+                variableCaptureDayFallback = XMPDateCreatedSource.birthDay(
+                    seconds: birth.seconds, nanoseconds: birth.nanoseconds, in: templateDate.timeZone
+                )
+            } else {
+                variableCaptureDayFallback = nil
+            }
+            let variableCaptureShortDate: String?
+            if dateNeeds.shortDate {
+                let captureDay = PhotoLibrary.captureDateCreatedText(for: metadataImage).map { String($0.prefix(10)) }
+                variableCaptureShortDate = XMPDateCreatedSource.shortCaptureDay(captureDay ?? variableCaptureDayFallback) ?? ""
+            } else {
+                variableCaptureShortDate = nil
+            }
+            let candidate = PreparedCopyMetadata(
+                image: metadataImage, imageVersion: metadataSource.1, sidecar: sidecar,
+                sidecarVersion: try FileVersion.readIfPresent(sidecar), patch: patch,
+                fixedDateBirthClock: fixedDateBirthClock, variableCaptureDayFallback: variableCaptureDayFallback,
+                variableCaptureShortDate: variableCaptureShortDate,
+                readsContainerMetadata: true, metadataReaderVersion: .current
+            )
+            // Existing sidecars always contribute a destination. Resolve absent candidates to know whether to add one.
+            preparedMetadata = try candidate.sidecarVersion == nil ? candidate.plannedOutput() : candidate
+            if preparedMetadata == nil { expectedNoSidecar = sidecar }
+            else { members.append(sidecar) }
+        }
+        var kinds = Set<PhotoFile.Kind>()
+        let capture = CopyDestinations.captureID(for: image)
+        let sourceFolder = image.deletingLastPathComponent()
+        for member in members {
+            guard let kind = PhotoFile.Kind.from(extension: member.pathExtension), kinds.insert(kind).inserted,
+                  member.deletingLastPathComponent() == sourceFolder,
+                  CopyDestinations.captureID(for: member) == capture else {
+                throw FileOperationError.invalidRecipe
+            }
+        }
+        return CopyCaptureInput(sources: sources, members: members, imageStem: image.deletingPathExtension().lastPathComponent,
+                                metadata: preparedMetadata, expectedNoSidecar: expectedNoSidecar)
+    }
+
+    private func appendCopyFiles(
+        _ input: CopyCaptureInput, names: [String], group: Int, role: FileJobRole, at destination: URL,
+        identity: FileIdentity, volumeUUID: String?, metadata: PreparedCopyMetadata?, items: inout [FileJobItem]
+    ) {
+        for ((source, version), leaf) in zip(input.sources, names) {
+            items.append(FileJobItem(
+                id: UUID(), group: group, source: source,
+                destination: destination.appendingPathComponent(leaf, isDirectory: false), role: role,
+                sourceVersion: version, folderIdentity: identity, volumeUUID: volumeUUID,
+                expectedNoSidecar: input.expectedNoSidecar
+            ))
+        }
+        if let metadata, let leaf = names.last {
+            items.append(FileJobItem(
+                id: UUID(), group: group, source: metadata.sidecarVersion == nil ? metadata.image : metadata.sidecar,
+                destination: destination.appendingPathComponent(leaf, isDirectory: false), role: role,
+                sourceVersion: metadata.sidecarVersion ?? metadata.imageVersion,
+                folderIdentity: identity, volumeUUID: volumeUUID, copyMetadata: metadata
+            ))
+        }
+    }
+
+    private func copyNames(for members: [URL], stem: String?) throws -> [String] {
+        guard let stem else { return members.map(\.lastPathComponent) }
+        guard validCopyLeaf(stem) else { throw FileOperationError.invalidRecipe }
+        return try members.map { file in
+            let leaf = stem + "." + file.pathExtension
+            guard validCopyLeaf(leaf) else { throw FileOperationError.invalidRecipe }
+            return leaf
+        }
+    }
+
+    private func uniqueCopyNames(
+        for members: [URL], stem: String, checking names: PhotoCopyNameIndex
+    ) throws -> [String] {
+        let extensionBytes = members.map { $0.pathExtension.utf8.count }.max() ?? 0
+        var number = 2
+        while true {
+            try Task.checkCancellation()
+            let suffix = "_\(number)"
+            let available = Int(NAME_MAX) - extensionBytes - 1 - suffix.utf8.count
+            var prefix = stem
+            while prefix.utf8.count > available, !prefix.isEmpty { prefix.removeLast() }
+            let candidate = try copyNames(for: members, stem: prefix + suffix)
+            if try names.conflict(candidate) == nil { return candidate }
+            number += 1
+        }
+    }
+
+    private func validCopyLeaf(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":")
+            && !name.utf8.contains(0) && name.utf8.count <= Int(NAME_MAX)
+    }
+
+    private func resolveCopyPath(_ url: URL) -> URL {
+        url.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent, isDirectory: false)
+    }
+
+    private func runCopies(
+        _ indexes: [Int], in job: inout FileJob, captures: inout DestinationCaptureIndex,
+        reporter: inout ProgressReporter
+    ) throws {
+        var writers: [Int: CopyWriter] = [:]
+        for index in indexes where job.items[index].status != .complete {
+            do {
+                let folder = try validatedDirectory(for: job.items[index])
+                if try reconcileCopy(index, in: &job, folder: folder, captures: &captures, reporter: &reporter) { continue }
+                try job.items[index].checkExpectedSidecarAbsence()
+
+                if job.items[index].stageIdentity == nil, try folder.contains(job.items[index].stageName) {
+                    // A previous process may have stopped before recording the file it created.
+                    // Leave the unowned path untouched and reserve a different staging name.
+                    job.items[index].stageToken = UUID()
+                    try journal.update(job.items[index], jobID: job.id)
+                }
+                let item = job.items[index]
+                let writer = try CopyWriter(folder: folder, item: item)
+                job.items[index].stageIdentity = writer.identity
+                job.items[index].stageVerified = false
+                job.items[index].status = .pending
+                job.items[index].error = nil
+                try journal.update(job.items[index], jobID: job.id)
+                if item.status == .failed {
+                    reporter.record(job, at: index, previousStatus: item.status, reportLegacy: false)
+                }
+                writers[index] = writer
+            } catch {
+                try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+            }
+        }
+        guard let firstIndex = indexes.first, !writers.isEmpty else { return }
+
+        let sourceItem = job.items[firstIndex]
+        let digest: String
+        do {
+            let sibling = indexes.first(where: {
+                job.items[$0].status == .complete && job.items[$0].verifiedSHA256 != nil
+            }).map { job.items[$0] }
+            let bytes: Data?
+            if let copyMetadata = sourceItem.copyMetadata {
+                do { bytes = try copyMetadata.render() }
+                catch {
+                    if error is CancellationError || sibling == nil { throw error }
+                    bytes = nil
+                }
+            } else {
+                bytes = nil
+            }
+            if let bytes {
+                for index in indexes {
+                    guard let writer = writers[index] else { continue }
+                    do {
+                        try bytes.withUnsafeBytes { try writer.write($0) }
+                    } catch {
+                        writers[index] = nil
+                        try recordFailure(error, at: index, in: &job, reporter: &reporter)
+                    }
+                }
+                digest = sourceItem.copyMetadata?.plannedDigest ?? PreparedCopyMetadata.digest(bytes)
+            } else {
+                let source: ReadFile
+                let requiredDigest: String?
+                if sourceItem.copyMetadata == nil, let original = try? ReadFile(url: sourceItem.source),
+                   original.version == sourceItem.sourceVersion {
+                    source = original
+                    requiredDigest = indexes.compactMap { job.items[$0].verifiedSHA256 }.first
+                } else if let existing = sibling {
+                    source = try ReadFile(url: existing.destination)
+                    requiredDigest = existing.verifiedSHA256
+                } else {
+                    throw FileOperationError.changed(sourceItem.source)
+                }
+                var failures: [Int: FileOperationError] = [:]
+                digest = try source.consume(writers: writers, failures: &failures)
+                if let requiredDigest, digest != requiredDigest {
+                    if source.url != sourceItem.source { throw FileOperationError.originalSourceRequired(sourceItem.source) }
+                    throw FileOperationError.changed(source.url)
+                }
+                if source.url == sourceItem.source, try FileVersion.read(source.url) != sourceItem.sourceVersion {
+                    throw FileOperationError.changed(source.url)
+                }
+                for (index, failure) in failures {
+                    writers[index] = nil
+                    try recordFailure(failure, at: index, in: &job, reporter: &reporter)
+                }
+            }
+        } catch {
+            if error is CancellationError { throw error }
+            for index in writers.keys {
+                try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+            }
+            reporter.report(job)
+            return
+        }
+
+        for index in indexes {
+            guard let writer = writers[index] else { continue }
+            try Task.checkCancellation()
+            do {
+                let synchronized = try writer.sync(modified: sourceItem.sourceVersion.modified)
+                try fault(job.items[index], .afterStageSync)
+                let staged = try ReadFile(folder: writer.folder, name: job.items[index].stageName)
+                guard staged.version == synchronized, try staged.consume() == digest else {
+                    throw FileOperationError.unverified(job.items[index].destination)
+                }
+                job.items[index].stageIdentity = synchronized.identity
+                job.items[index].verifiedSHA256 = digest
+                if sourceItem.copyMetadata != nil { job.items[index].verifiedOutputByteCount = synchronized.byteCount }
+                job.items[index].stageVerified = true
+                try journal.update(job.items[index], jobID: job.id)
+                try publishCopy(index, in: &job, folder: writer.folder, verifiedVersion: staged.version,
+                                captures: &captures, reporter: &reporter)
+            } catch {
+                try recordFailure(error, at: index, in: &job, reporter: &reporter)
+            }
+        }
+    }
+
+    private func reconcileCopy(
+        _ index: Int, in job: inout FileJob, folder: JobDirectory, captures: inout DestinationCaptureIndex,
+        reporter: inout ProgressReporter
+    ) throws -> Bool {
+        let item = job.items[index]
+        let outputName = item.destination.lastPathComponent
+        if try folder.contains(outputName) {
+            guard item.stageVerified != false, let digest = item.verifiedSHA256, let identity = item.stageIdentity else {
+                throw FileOperationError.duplicateDestination(item.destination)
+            }
+            let output = try ReadFile(folder: folder, name: outputName)
+            guard output.version.identity == identity, try output.consume() == digest else {
+                throw FileOperationError.duplicateDestination(item.destination)
+            }
+            try folder.sync()
+            try captures.check(index, in: folder, job: job)
+            guard try folder.version(outputName) == output.version else {
+                throw FileOperationError.duplicateDestination(item.destination)
+            }
+            try markComplete(index, in: &job, reporter: &reporter)
+            return true
+        }
+
+        if item.stageVerified != false, let digest = item.verifiedSHA256,
+           let identity = item.stageIdentity, try folder.contains(item.stageName) {
+            let staged = try ReadFile(folder: folder, name: item.stageName)
+            guard staged.version.identity == identity, try staged.consume() == digest else {
+                throw FileOperationError.unverified(item.destination)
+            }
+            try publishCopy(index, in: &job, folder: folder, verifiedVersion: staged.version,
+                            captures: &captures, reporter: &reporter)
+            return true
+        }
+        return false
+    }
+
+    private func publishCopy(
+        _ index: Int, in job: inout FileJob, folder: JobDirectory, verifiedVersion: FileVersion,
+        captures: inout DestinationCaptureIndex, reporter: inout ProgressReporter
+    ) throws {
+        let item = job.items[index]
+        try fault(item, .beforePublish)
+        guard try folder.version(item.stageName) == verifiedVersion else {
+            throw FileOperationError.unverified(item.destination)
+        }
+        let outputName = item.destination.lastPathComponent
+        try captures.check(index, in: folder, job: job)
+        try item.checkExpectedSidecarAbsence()
+        try folder.move(item.stageName, to: outputName)
+        try folder.sync()
+        try fault(item, .afterPublish)
+        try captures.check(index, in: folder, job: job)
+        guard try folder.version(outputName)?.matchesAfterRename(verifiedVersion) == true else {
+            throw FileOperationError.unverified(item.destination)
+        }
+        try markComplete(index, in: &job, reporter: &reporter)
+    }
+
+    private func runRenames(
+        _ indexes: [Int], in job: inout FileJob, captures: inout DestinationCaptureIndex,
+        reporter: inout ProgressReporter
+    ) throws {
+        // Validate every remaining companion before moving any member of its group.
+        let pending = indexes.filter { job.items[$0].status != .complete }
+        var work: [(Int, JobDirectory)] = []
+        var checkedSourceStems: Set<String> = []
+        var checkedStems: Set<String> = []
+        do {
+            for index in pending {
+                let item = job.items[index]
+                let folder = try validatedDirectory(for: item)
+                try folder.checkCaptureOne()
+                let from = item.source.lastPathComponent
+                let to = item.destination.lastPathComponent
+                let stem = PhotoLibrary.captureID(for: item.destination, caseSensitive: folder.caseSensitive)
+                let old = try folder.version(from)
+                let new = from == to ? old : try folder.version(to)
+                if from != to, checkedSourceStems.insert(
+                    PhotoLibrary.captureID(for: item.source, caseSensitive: folder.caseSensitive)
+                ).inserted {
+                    try checkRenameSource(item, indexes: indexes, in: job, folder: folder)
+                }
+                if old == nil, let new, new.matchesAfterRename(item.sourceVersion) {
+                    try folder.sync()
+                    try captures.check(index, in: folder, job: job)
+                    guard try folder.version(to) == new else { throw FileOperationError.changed(item.destination) }
+                    checkedStems.insert(stem)
+                    try markComplete(index, in: &job, reporter: &reporter, reportLegacy: false)
+                    continue
+                }
+                if checkedStems.insert(stem).inserted {
+                    try captures.check(index, in: folder, job: job)
+                }
+                guard old == item.sourceVersion else { throw FileOperationError.changed(item.source) }
+                if from == to {
+                    guard try folder.version(from) == old else { throw FileOperationError.changed(item.source) }
+                    try markComplete(index, in: &job, reporter: &reporter, reportLegacy: false)
+                    continue
+                }
+                guard new == nil else { throw FileOperationError.duplicateDestination(item.destination) }
+                work.append((index, folder))
+            }
+        } catch {
+            for index in pending where job.items[index].status != .complete {
+                try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+            }
+            return
+        }
+
+        for (index, folder) in work {
+            try Task.checkCancellation()
+            let item = job.items[index]
+            do {
+                try fault(item, .beforePublish)
+                let from = item.source.lastPathComponent
+                let to = item.destination.lastPathComponent
+                guard try folder.version(from) == item.sourceVersion else {
+                    throw FileOperationError.changed(item.source)
+                }
+                try checkRenameSource(item, indexes: indexes, in: job, folder: folder)
+                try captures.check(index, in: folder, job: job)
+                try folder.move(from, to: to)
+                try folder.sync()
+                try fault(item, .afterPublish)
+                try checkRenameSource(item, indexes: indexes, in: job, folder: folder)
+                try captures.check(index, in: folder, job: job)
+                guard try folder.version(to)?.matchesAfterRename(item.sourceVersion) == true else {
+                    throw FileOperationError.unverified(item.destination)
+                }
+                try markComplete(index, in: &job, reporter: &reporter)
+            } catch {
+                try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                // A partial group remains visible in the journal. Retry resumes the remainder.
+                break
+            }
+        }
+    }
+
+    private func checkRenameSource(_ item: FileJobItem, indexes: [Int], in job: FileJob, folder: JobDirectory) throws {
+        let leaf = item.source.lastPathComponent
+        guard let stem = folder.captureStem(leaf) else { return }
+
+        func checkCandidate(_ candidate: String) throws {
+            guard let state = try folder.regularState(candidate) else { return }
+            let url = folder.url.appendingPathComponent(candidate)
+            guard let planned = indexes.lazy.map({ job.items[$0] }).first(where: {
+                $0.source.deletingLastPathComponent().path == folder.url.path &&
+                    folder.matches(candidate, $0.source.lastPathComponent)
+            }) else {
+                throw FileOperationError.unplannedSourceCompanion(source: item.source, existing: url)
+            }
+            if try FileVersion(state: state, url: url) == planned.sourceVersion { return }
+            if planned.source != planned.destination,
+               let published = try folder.regularState(planned.destination.lastPathComponent),
+               try FileVersion(state: published, url: planned.destination).matchesAfterRename(planned.sourceVersion) {
+                throw FileOperationError.unplannedSourceCompanion(source: item.source, existing: url)
+            }
+            throw FileOperationError.changed(planned.source)
+        }
+
+        try checkCandidate(leaf)
+        try folder.forEachOtherCompanion(of: leaf, stem: stem, checkCandidate)
+    }
+
+    private func validatedDirectory(for item: FileJobItem) throws -> JobDirectory {
+        let url = item.destination.deletingLastPathComponent()
+        let folder = try JobDirectory(url: url, writable: true)
+        guard folder.identity == item.folderIdentity, folder.volumeUUID == item.volumeUUID else {
+            throw FileOperationError.changed(url)
+        }
+        return folder
+    }
+
+    private func markComplete(
+        _ index: Int, in job: inout FileJob, reporter: inout ProgressReporter, reportLegacy: Bool = true
+    ) throws {
+        let previousStatus = job.items[index].status
+        job.items[index].status = .complete
+        job.items[index].error = nil
+        try journal.update(job.items[index], jobID: job.id)
+        reporter.record(job, at: index, previousStatus: previousStatus, reportLegacy: reportLegacy)
+    }
+
+    private func recordFailure(
+        _ error: any Error, at index: Int, in job: inout FileJob, reporter: inout ProgressReporter,
+        reportLegacy: Bool = true
+    ) throws {
+        if error is CancellationError { throw error }
+        if let operationError = error as? FileOperationError, case .journal = operationError { throw error }
+        let previousStatus = job.items[index].status
+        job.items[index].status = .failed
+        job.items[index].error = error.localizedDescription
+        try journal.update(job.items[index], jobID: job.id)
+        reporter.record(job, at: index, previousStatus: previousStatus, reportLegacy: reportLegacy)
+    }
+}
+
+private struct DestinationName: Hashable {
+    let directory: URL
+    let foldedLeaf: String
+}
+
+private struct CopyCaptureInput {
+    let sources: [(URL, FileVersion)]
+    let members: [URL]
+    let imageStem: String
+    let metadata: PreparedCopyMetadata?
+    let expectedNoSidecar: URL?
+
+    func stem(for requested: String?, caseSensitive: Bool) -> String? {
+        if let requested { return requested }
+        // Keep a pair together when output distinguishes source stem case aliases.
+        if caseSensitive, members.contains(where: { $0.deletingPathExtension().lastPathComponent != imageStem }) {
+            return imageStem
+        }
+        return nil
+    }
+}
+
+private enum CopyInputKey: Hashable {
+    case original(URL)
+    case templated(Int)
+}
+
+fileprivate struct IngestTargetTree: Sendable {
+    struct Node: Sendable {
+        let url: URL
+        let identity: FileIdentity?
+        let parent: Int?
+    }
+
+    private struct Child: Hashable, Sendable {
+        let parent: Int
+        let name: String
+    }
+
+    let role: FileJobRole
+    let root: URL
+    let rootIdentity: FileIdentity
+    let volumeUUID: String?
+    let caseSensitive: Bool
+    private(set) var nodes: [Node]
+    private var requestedChildren: [Child: Int] = [:]
+    private var destinationChildren: [Child: Int] = [:]
+
+    init(role: FileJobRole, root: JobDirectory) {
+        self.role = role
+        self.root = root.url
+        rootIdentity = root.identity
+        volumeUUID = root.volumeUUID
+        caseSensitive = root.caseSensitive
+        nodes = [Node(url: root.url, identity: root.identity, parent: nil)]
+    }
+
+    mutating func resolve(_ components: [String]) throws -> Node {
+        var index = 0
+        for name in components {
+            let request = Child(parent: index, name: name)
+            if let existing = requestedChildren[request] {
+                index = existing
+                continue
+            }
+            let parent = nodes[index]
+            let folder = try openIfPlanned(parent)?.openSubfolderIfPresent(name)
+            let url = folder?.url ?? parent.url.appendingPathComponent(name, isDirectory: true)
+            let destination = Child(
+                parent: index,
+                name: PhotoLibrary.identifierComponent(url.lastPathComponent, caseSensitive: caseSensitive)
+            )
+            if let existing = destinationChildren[destination] {
+                let planned = nodes[existing]
+                guard let folder, planned.identity == folder.identity, planned.url.path == folder.url.path else {
+                    throw FileOperationError.duplicateDestination(url)
+                }
+                // Different requested spellings may share an existing, verified APFS directory.
+                requestedChildren[request] = existing
+                index = existing
+                continue
+            }
+            requestedChildren[request] = nodes.count
+            destinationChildren[destination] = nodes.count
+            nodes.append(Node(url: url, identity: folder?.identity, parent: index))
+            index = nodes.count - 1
+        }
+        return nodes[index]
+    }
+
+    func openIfPlanned(_ node: Node) throws -> JobDirectory? {
+        guard let identity = node.identity else { return nil }
+        return try open(node.url, expected: identity)
+    }
+
+    func revalidate() throws {
+        for node in nodes {
+            try Task.checkCancellation()
+            guard let parent = node.parent else {
+                _ = try open(root, expected: rootIdentity)
+                continue
+            }
+            guard let folder = try openIfPlanned(nodes[parent]) else { continue }
+            let child = try folder.openSubfolderIfPresent(node.url.lastPathComponent)
+            guard child?.identity == node.identity, child == nil || child?.url.path == node.url.path else {
+                throw FileOperationError.changed(node.url)
+            }
+        }
+    }
+
+    func materialize(in folders: inout [String: FileIdentity], created: inout [CreatedIngestFolder]) throws {
+        for node in nodes {
+            try Task.checkCancellation()
+            guard let parent = node.parent else {
+                folders[root.path] = try open(root, expected: rootIdentity).identity
+                continue
+            }
+            let parentURL = nodes[parent].url
+            guard let expected = folders[parentURL.path] else { throw FileOperationError.changed(parentURL) }
+            let folder = try open(parentURL, expected: expected)
+            let name = node.url.lastPathComponent
+            if let identity = node.identity {
+                guard let existing = try folder.openSubfolderIfPresent(name),
+                      existing.identity == identity, existing.url.path == node.url.path else {
+                    throw FileOperationError.changed(node.url)
+                }
+                folders[node.url.path] = existing.identity
+            } else {
+                let new = try folder.createSubfolder(name)
+                folders[node.url.path] = new.identity
+                created.append(CreatedIngestFolder(parent: parentURL, parentIdentity: expected, name: name, identity: new.identity))
+            }
+        }
+    }
+
+    private func open(_ url: URL, expected: FileIdentity) throws -> JobDirectory {
+        let folder = try JobDirectory(url: url, writable: true)
+        guard folder.url.path == url.path, folder.identity == expected, folder.volumeUUID == volumeUUID else {
+            throw FileOperationError.changed(url)
+        }
+        return folder
+    }
+}
+
+private struct CreatedIngestFolder {
+    let parent: URL
+    let parentIdentity: FileIdentity
+    let name: String
+    let identity: FileIdentity
+
+    func removeIfEmpty() {
+        guard let folder = try? JobDirectory(url: parent, writable: true), folder.url.path == parent.path,
+              folder.identity == parentIdentity else { return }
+        folder.removeEmptySubfolder(name, identity: identity)
+    }
+}
+
+private struct PhotoCopyNameIndex {
+    private let output: JobDirectory?
+    private let destination: URL
+    private let caseSensitive: Bool
+    private var existingCompanions: [String: [String]] = [:]
+    private var reservedLeaves: Set<String> = []
+    private var reservedCompanions: [String: URL] = [:]
+
+    init(output: JobDirectory?, destination: URL, caseSensitive: Bool) throws {
+        self.output = output
+        self.destination = destination
+        self.caseSensitive = output?.caseSensitive ?? caseSensitive
+        if let output {
+            try output.forEachLeaf { name in
+                try Task.checkCancellation()
+                if let stem = output.captureStem(name) { existingCompanions[stem, default: []].append(name) }
+            }
+        }
+    }
+
+    func conflict(_ leaves: [String]) throws -> FileOperationError? {
+        for leaf in leaves {
+            let target = destination.appendingPathComponent(leaf)
+            if reservedLeaves.contains(folded(leaf)) { return .duplicateDestination(target) }
+            if let output, try output.contains(leaf) { return .duplicateDestination(target) }
+            guard let stem = stem(for: leaf) else { continue }
+            if let existing = reservedCompanions[stem] {
+                return .companionDestinationConflict(destination: target, existing: existing)
+            }
+            if let output, let candidates = existingCompanions[stem] {
+                for candidate in candidates where try output.regularState(candidate) != nil {
+                    return .companionDestinationConflict(
+                        destination: target, existing: output.url.appendingPathComponent(candidate)
+                    )
+                }
+            }
+        }
+        return nil
+    }
+
+    mutating func reserve(_ leaves: [String]) {
+        for leaf in leaves {
+            reservedLeaves.insert(folded(leaf))
+            if let stem = stem(for: leaf) { reservedCompanions[stem] = destination.appendingPathComponent(leaf) }
+        }
+    }
+
+    private func folded(_ leaf: String) -> String {
+        PhotoLibrary.identifierComponent(leaf, caseSensitive: false).precomposedStringWithCanonicalMapping
+    }
+
+    private func stem(for leaf: String) -> String? {
+        JobDirectory.captureStem(leaf, caseSensitive: caseSensitive)
+    }
+}
+
+private struct DestinationCaptureIndex {
+    private let byDirectory: [String: [Int]]
+    private var byStem: [String: [String: [Int]]] = [:]
+    private var checkedGroups: Set<Int> = []
+
+    var directories: Dictionary<String, [Int]>.Keys { byDirectory.keys }
+
+    init(items: [FileJobItem]) {
+        byDirectory = Dictionary(grouping: items.indices) { items[$0].destination.deletingLastPathComponent().path }
+    }
+
+    private mutating func groups(at path: String, in folder: JobDirectory, items: [FileJobItem]) -> [String: [Int]] {
+        if let groups = byStem[path] { return groups }
+        var groups: [String: [Int]] = [:]
+        for index in byDirectory[path, default: []] {
+            if let stem = folder.captureStem(items[index].destination.lastPathComponent) {
+                groups[stem, default: []].append(index)
+            }
+        }
+        byStem[path] = groups
+        return groups
+    }
+
+    mutating func checkPlan(in folder: JobDirectory, kind: FileJobKind, items: [FileJobItem]) throws {
+        let groups = groups(at: folder.url.path, in: folder, items: items)
+        let sourceGroups = kind == .rename ? renameSources(in: folder, items: items) : [:]
+        guard !groups.isEmpty || !sourceGroups.isEmpty else { return }
+        for group in groups.values { try checkGroup(group, items: items) }
+        try folder.forEachLeaf { leaf in
+            guard let stem = folder.captureStem(leaf), groups[stem] != nil || sourceGroups[stem] != nil,
+                  try folder.regularState(leaf) != nil else { return }
+            if let source = sourceGroups[stem], !source.leaves.contains(folder.normalizedName(leaf)) {
+                throw FileOperationError.unplannedSourceCompanion(
+                    source: source.representative, existing: folder.url.appendingPathComponent(leaf)
+                )
+            }
+            guard let group = groups[stem], let first = group.first else { return }
+            if kind == .rename, isUnchanged(group, items: items) || group.contains(where: {
+                let item = items[$0]
+                return item.source.path == item.destination.path && folder.matches(leaf, item.destination.lastPathComponent)
+            }) { return }
+            throw FileOperationError.companionDestinationConflict(
+                destination: items[first].destination, existing: folder.url.appendingPathComponent(leaf)
+            )
+        }
+    }
+
+    private func renameSources(in folder: JobDirectory, items: [FileJobItem])
+        -> [String: (representative: URL, leaves: Set<String>)] {
+        var byStem: [String: [FileJobItem]] = [:]
+        for index in byDirectory[folder.url.path, default: []] {
+            let item = items[index]
+            if let stem = folder.captureStem(item.source.lastPathComponent) { byStem[stem, default: []].append(item) }
+        }
+        return byStem.compactMapValues { members in
+            guard let moving = members.first(where: { $0.source != $0.destination }) else { return nil }
+            let leaves = members.lazy.filter { $0.group == moving.group }.map {
+                folder.normalizedName($0.source.lastPathComponent)
+            }
+            return (moving.source, Set(leaves))
+        }
+    }
+
+    mutating func check(_ index: Int, in folder: JobDirectory, job: FileJob) throws {
+        let item = job.items[index]
+        let leaf = item.destination.lastPathComponent
+        guard let stem = folder.captureStem(leaf) else { return }
+        let path = item.destination.deletingLastPathComponent().path
+        guard let group = groups(at: path, in: folder, items: job.items)[stem] else {
+            throw FileOperationError.changed(folder.url)
+        }
+        try checkGroup(group, items: job.items)
+        if job.kind == .rename, isUnchanged(group, items: job.items) { return }
+        func checkCandidate(_ candidate: String) throws {
+            guard let state = try folder.regularState(candidate) else { return }
+            if let owner = group.first(where: { folder.matches(candidate, job.items[$0].destination.lastPathComponent) }) {
+                let expected = job.items[owner]
+                if job.kind == .rename {
+                    let version = try FileVersion(state: state, url: expected.destination)
+                    if version.matchesAfterRename(expected.sourceVersion) { return }
+                } else if expected.stageVerified != false, expected.verifiedSHA256 != nil,
+                          FileIdentity(state) == expected.stageIdentity,
+                          state.st_size == (expected.verifiedOutputByteCount ?? expected.sourceVersion.byteCount),
+                          FileTimestamp(state.st_mtimespec) == expected.sourceVersion.modified {
+                    return
+                }
+            }
+            throw FileOperationError.companionDestinationConflict(
+                destination: item.destination, existing: folder.url.appendingPathComponent(candidate)
+            )
+        }
+
+        try folder.forEachOtherCompanion(of: leaf, stem: stem, checkCandidate)
+    }
+
+    private func isUnchanged(_ group: [Int], items: [FileJobItem]) -> Bool {
+        group.allSatisfy { items[$0].source.path == items[$0].destination.path }
+    }
+
+    private mutating func checkGroup(_ group: [Int], items: [FileJobItem]) throws {
+        guard group.count > 1, let first = group.first, !checkedGroups.contains(first) else { return }
+        var kinds: [PhotoFile.Kind: URL] = [:]
+        for index in group {
+            let item = items[index]
+            guard item.group == items[first].group,
+                  let kind = PhotoFile.Kind.from(extension: item.destination.pathExtension) else {
+                throw FileOperationError.companionDestinationConflict(
+                    destination: item.destination, existing: items[first].destination
+                )
+            }
+            if let existing = kinds.updateValue(item.destination, forKey: kind) {
+                throw FileOperationError.companionDestinationConflict(destination: item.destination, existing: existing)
+            }
+        }
+        checkedGroups.insert(first)
+    }
+}
+
+private struct CopyDestinationIndex {
+    private struct Key: Hashable {
+        let role: FileJobRole
+        let group: Int
+    }
+
+    private struct Group {
+        let role: FileJobRole
+        let directory: URL
+        var remaining = 0
+        var captureIDs: Set<String> = []
+    }
+
+    private let itemGroups: [Int]
+    private var groups: [Group]
+    private var waitingReferences: [String: Int] = [:]
+    private var firstVerifiedPrimaryGroup: Int?
+    private let primaryTotal: Int
+    private let backupTotal: Int
+    private var primaryCompleted = 0
+    private var backupCompleted = 0
+
+    init(job: FileJob, tracksReservations: Bool) {
+        var groupIndexes: [Key: Int] = [:]
+        var itemGroups: [Int] = []
+        var groups: [Group] = []
+        var primaryTotal = 0
+        var backupTotal = 0
+        itemGroups.reserveCapacity(job.items.count)
+        for item in job.items {
+            let key = Key(role: item.role, group: item.group)
+            let index = groupIndexes[key] ?? groups.count
+            if index == groups.count {
+                groupIndexes[key] = index
+                groups.append(Group(role: item.role, directory: item.destination.deletingLastPathComponent()))
+            }
+            if item.role == .primary { primaryTotal += 1 }
+            if item.role == .backup { backupTotal += 1 }
+            itemGroups.append(index)
+            if item.status == .complete {
+                if item.role == .primary { primaryCompleted += 1 }
+                if item.role == .backup { backupCompleted += 1 }
+            } else {
+                groups[index].remaining += 1
+            }
+        }
+        if tracksReservations {
+            for (index, item) in job.items.enumerated() where groups[itemGroups[index]].remaining > 0 {
+                // A completed companion is still protected by its waiting group.
+                groups[itemGroups[index]].captureIDs.insert(CopyDestinations.captureID(for: item.destination))
+            }
+            for group in groups {
+                for captureID in group.captureIDs { waitingReferences[captureID, default: 0] += 1 }
+            }
+        }
+        self.itemGroups = itemGroups
+        self.groups = groups
+        firstVerifiedPrimaryGroup = groups.firstIndex { $0.role == .primary && $0.remaining == 0 }
+        self.primaryTotal = primaryTotal
+        self.backupTotal = backupTotal
+    }
+
+    var waitingCaptureIDs: Set<String> { Set(waitingReferences.keys) }
+    var verifiedPrimaryDirectory: URL? { firstVerifiedPrimaryGroup.map { groups[$0].directory } }
+    var primary: TransferFileProgress { .init(completed: primaryCompleted, total: primaryTotal) }
+    var backup: TransferFileProgress { .init(completed: backupCompleted, total: backupTotal) }
+
+    var destinations: CopyDestinations {
+        CopyDestinations(waitingCaptureIDs: waitingCaptureIDs, verifiedPrimaryDirectory: verifiedPrimaryDirectory,
+                         primary: primary, backup: backup)
+    }
+
+    /// Returns whether this item verified the first primary group of the run.
+    mutating func complete(_ itemIndex: Int, releases: inout Set<String>?) -> Bool {
+        let groupIndex = itemGroups[itemIndex]
+        let role = groups[groupIndex].role
+        if role == .primary { primaryCompleted += 1 }
+        if role == .backup { backupCompleted += 1 }
+        groups[groupIndex].remaining -= 1
+        guard groups[groupIndex].remaining == 0 else { return false }
+
+        for captureID in groups[groupIndex].captureIDs {
+            let references = waitingReferences[captureID, default: 0]
+            if references == 1 {
+                waitingReferences[captureID] = nil
+                releases?.insert(captureID)
+            } else {
+                waitingReferences[captureID] = references - 1
+            }
+        }
+        groups[groupIndex].captureIDs = []
+        guard role == .primary else { return false }
+        let previous = firstVerifiedPrimaryGroup
+        firstVerifiedPrimaryGroup = min(previous ?? groupIndex, groupIndex)
+        return previous == nil
+    }
+}
+
+private struct ProgressReporter {
+    enum Callback {
+        case job(@Sendable (FileJob) -> Void)
+        case destinations(@Sendable (FileJob, CopyDestinations) -> Void)
+        case updates(@Sendable (TransferProgressUpdate) -> Void)
+    }
+
+    private static let itemLimit = 256
+    private let callback: Callback
+    private var destinationIndex: CopyDestinationIndex?
+    private var lastReport: ContinuousClock.Instant?
+    private var reportedDestinations: CopyDestinations = .empty
+    private var completedCount = 0
+    private var failedCount = 0
+    private var releasedCaptureIDs: Set<String>?
+    private var updatedItems: [Int: FileJobItem] = [:]
+
+    init(job: FileJob, callback: Callback) {
+        self.callback = callback
+        if job.kind == .copy {
+            let tracksReservations: Bool
+            if case .job = callback { tracksReservations = false }
+            else { tracksReservations = true }
+            destinationIndex = CopyDestinationIndex(job: job, tracksReservations: tracksReservations)
+        }
+        if case .updates = callback {
+            releasedCaptureIDs = []
+            for item in job.items {
+                if item.status == .complete { completedCount += 1 }
+                if item.status == .failed { failedCount += 1 }
+            }
+        }
+    }
+
+    mutating func report(_ job: FileJob, force: Bool = false) {
+        let now = ContinuousClock().now
+        let initial = lastReport == nil
+        guard force || (lastReport?.duration(to: now) ?? .zero) >= .milliseconds(150) else { return }
+        switch callback {
+        case let .job(receive):
+            receive(job)
+        case let .destinations(receive):
+            reportedDestinations = destinationIndex?.destinations ?? .empty
+            receive(job, reportedDestinations)
+        case let .updates(receive):
+            guard force || !updatedItems.isEmpty else { return }
+            receive(TransferProgressUpdate(
+                jobID: job.id,
+                primary: destinationIndex?.primary ?? .empty,
+                backup: destinationIndex?.backup ?? .empty,
+                completedCount: completedCount,
+                failedCount: failedCount,
+                totalCount: job.items.count,
+                verifiedPrimaryDirectory: destinationIndex?.verifiedPrimaryDirectory,
+                initialWaitingCaptureIDs: initial ? destinationIndex?.waitingCaptureIDs : nil,
+                releasedCaptureIDs: releasedCaptureIDs ?? [],
+                updatedItems: Array(updatedItems.values)
+            ))
+            updatedItems.removeAll(keepingCapacity: true)
+            releasedCaptureIDs = []
+        }
+        lastReport = now
+    }
+
+    mutating func record(_ job: FileJob, at index: Int, previousStatus: FileJobStatus, reportLegacy: Bool) {
+        let item = job.items[index]
+        let justCompleted = item.status == .complete && previousStatus != .complete
+        let firstPrimary = justCompleted && destinationIndex?.complete(index, releases: &releasedCaptureIDs) == true
+
+        if case .updates = callback {
+            guard item.status != previousStatus || item.status == .failed else { return }
+            if justCompleted { completedCount += 1 }
+            if item.status != previousStatus {
+                if item.status == .failed { failedCount += 1 }
+                if previousStatus == .failed { failedCount -= 1 }
+            }
+            updatedItems[index] = item
+            report(job, force: firstPrimary || updatedItems.count >= Self.itemLimit)
+        } else if reportLegacy {
+            report(job, force: firstPrimary)
+        }
+    }
+
+    mutating func finish(_ job: FileJob) -> CopyDestinations {
+        report(job, force: true)
+        if case .updates = callback { return destinationIndex?.destinations ?? .empty }
+        return reportedDestinations
+    }
+}
+
+private struct FileTimestamp: Codable, Equatable {
+    let seconds: Int
+    let nanoseconds: Int
+
+    init(_ time: timespec) {
+        seconds = time.tv_sec
+        nanoseconds = time.tv_nsec
+    }
+
+    var raw: timespec { timespec(tv_sec: seconds, tv_nsec: nanoseconds) }
+}
+
+private struct FileIdentity: Codable, Equatable {
+    let inode: UInt64
+    let created: FileTimestamp
+
+    init(_ state: stat) {
+        inode = state.st_ino
+        created = FileTimestamp(state.st_birthtimespec)
+    }
+
+    func matchesStage(_ stage: FileIdentity, restoredModification: FileTimestamp) -> Bool {
+        // APFS can also move birth time back when restoring an earlier modification time.
+        inode == stage.inode && (created == stage.created || created == restoredModification)
+    }
+}
+
+private struct FileVersion: Codable, Equatable {
+    let identity: FileIdentity
+    let byteCount: Int64
+    let modified: FileTimestamp
+    let changed: FileTimestamp
+
+    init(state: stat, url: URL) throws {
+        guard state.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+            throw FileOperationError.unavailable(url, "The selection is not a regular file.")
+        }
+        identity = FileIdentity(state)
+        byteCount = state.st_size
+        modified = FileTimestamp(state.st_mtimespec)
+        changed = FileTimestamp(state.st_ctimespec)
+    }
+
+    static func read(_ url: URL) throws -> FileVersion {
+        var state = stat()
+        guard lstat(url.path, &state) == 0 else { throw ioError(url) }
+        return try FileVersion(state: state, url: url)
+    }
+
+    static func readIfPresent(_ url: URL) throws -> FileVersion? {
+        var state = stat()
+        if lstat(url.path, &state) == 0 { return try FileVersion(state: state, url: url) }
+        let code = errno
+        if code == ENOENT { return nil }
+        throw ioError(url, code)
+    }
+
+    func matchesAfterRename(_ original: FileVersion) -> Bool {
+        identity == original.identity && byteCount == original.byteCount && modified == original.modified
+    }
+}
+
+private final class JobDirectory {
+    let url: URL
+    let descriptor: Int32
+    let identity: FileIdentity
+    let device: Int32
+    let volumeUUID: String?
+    let caseSensitive: Bool
+
+    static let maximumCompanionSuffixUnits = PhotoFile.Kind.extensions.map { $0.utf16.count }.max() ?? 0
+
+    private static let caseSensitiveExtensions = PhotoFile.Kind.extensions.flatMap { suffix in
+        suffix.reduce([""]) { prefixes, character in
+            let lower = String(character)
+            let upper = lower.uppercased()
+            if upper == lower { return prefixes.map { $0 + lower } }
+            return prefixes.flatMap { [$0 + lower, $0 + upper] }
+        }
+    }
+
+    var companionExtensions: [String] {
+        caseSensitive ? Self.caseSensitiveExtensions : PhotoFile.Kind.extensions
+    }
+
+    convenience init(url: URL, writable: Bool) throws {
+        guard url.isFileURL else { throw FileOperationError.unavailable(url, "Choose a local folder.") }
+        let resolved = url.resolvingSymlinksInPath()
+        let descriptor = open(resolved.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        try self.init(resolvedURL: resolved, descriptor: descriptor, writable: writable)
+    }
+
+    private init(resolvedURL resolved: URL, descriptor: Int32, writable: Bool) throws {
+        guard descriptor >= 0 else { throw ioError(resolved) }
+        do {
+            var status = stat()
+            guard fstat(descriptor, &status) == 0 else { throw ioError(resolved) }
+            var fs = statfs()
+            guard fstatfs(descriptor, &fs) == 0 else { throw ioError(resolved) }
+            let fileSystem = withUnsafeBytes(of: fs.f_fstypename) { bytes in
+                String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            let values = try resolved.resourceValues(forKeys: [
+                .volumeUUIDStringKey, .volumeSupportsExclusiveRenamingKey, .volumeSupportsCaseSensitiveNamesKey,
+            ])
+            if writable {
+                guard fileSystem == "apfs", fs.f_flags & UInt32(MNT_RDONLY) == 0,
+                      values.volumeSupportsExclusiveRenaming == true else {
+                    throw FileOperationError.requiresAPFS(resolved)
+                }
+            }
+            self.url = resolved
+            self.descriptor = descriptor
+            identity = FileIdentity(status)
+            device = status.st_dev
+            volumeUUID = values.volumeUUIDString
+            caseSensitive = values.volumeSupportsCaseSensitiveNames ?? true
+        } catch {
+            _ = close(descriptor)
+            throw error
+        }
+    }
+
+    deinit { _ = close(descriptor) }
+
+    func openSubfolderIfPresent(_ name: String) throws -> JobDirectory? {
+        try checkPathIdentity()
+        let child = url.appendingPathComponent(name, isDirectory: true)
+        let descriptor = openat(self.descriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        if descriptor < 0, errno == ENOENT { return nil }
+        guard descriptor >= 0 else { throw ioError(child) }
+        let actualChild: URL
+        do {
+            let physicalParent = try Self.descriptorURL(self.descriptor, directory: url)
+            let physicalChild = try Self.descriptorURL(descriptor, directory: child)
+            guard physicalChild.deletingLastPathComponent().path == physicalParent.path else {
+                throw FileOperationError.changed(child)
+            }
+            // Anchor the kernel's actual leaf spelling under the pinned parent's reviewed path.
+            actualChild = url.appendingPathComponent(physicalChild.lastPathComponent, isDirectory: true)
+        } catch {
+            _ = close(descriptor)
+            throw error
+        }
+        let folder = try JobDirectory(resolvedURL: actualChild, descriptor: descriptor, writable: true)
+        guard folder.device == device, let current = try state(name), FileIdentity(current) == folder.identity else {
+            throw FileOperationError.changed(child)
+        }
+        try checkPathIdentity()
+        try folder.checkPathIdentity()
+        return folder
+    }
+
+    private static func descriptorURL(_ descriptor: Int32, directory: URL) throws -> URL {
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard fcntl(descriptor, F_GETPATH, &path) == 0 else { throw ioError(directory) }
+        return path.withUnsafeBufferPointer {
+            URL(fileURLWithFileSystemRepresentation: $0.baseAddress!, isDirectory: true, relativeTo: nil)
+        }
+    }
+
+    func createSubfolder(_ name: String) throws -> JobDirectory {
+        let destination = url.appendingPathComponent(name, isDirectory: true)
+        if try contains(name) { throw FileOperationError.duplicateDestination(destination) }
+        let staging = ".frame-review-folder-\(UUID().uuidString)"
+        guard mkdirat(descriptor, staging, 0o777) == 0 else { throw ioError(destination) }
+        var cleanup: (String, FileIdentity)?
+        defer {
+            if let (leaf, identity) = cleanup { removeEmptySubfolder(leaf, identity: identity) }
+        }
+        guard let stagedState = try state(staging), stagedState.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else {
+            throw FileOperationError.changed(destination)
+        }
+        let created = FileIdentity(stagedState)
+        cleanup = (staging, created)
+        guard let staged = try openSubfolderIfPresent(staging), staged.identity == created else {
+            throw FileOperationError.changed(destination)
+        }
+        try move(staging, to: name, expectedSource: staged.identity)
+        cleanup = (name, created)
+        guard let opened = try openSubfolderIfPresent(name), opened.identity == created,
+              opened.url.path == destination.path else {
+            throw FileOperationError.changed(destination)
+        }
+        try sync()
+        try opened.checkPathIdentity()
+        cleanup = nil
+        return opened
+    }
+
+    func removeEmptySubfolder(_ name: String, identity: FileIdentity) {
+        // Cleanup stays relative to the pinned parent, even if a lookup by its old path would fail.
+        guard let current = try? state(name), current.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
+              FileIdentity(current) == identity else { return }
+        if unlinkat(descriptor, name, AT_REMOVEDIR) == 0 { try? sync() }
+    }
+
+    func contains(_ name: String) throws -> Bool {
+        try state(name) != nil
+    }
+
+    func version(_ name: String) throws -> FileVersion? {
+        guard let state = try state(name) else { return nil }
+        return try FileVersion(state: state, url: url.appendingPathComponent(name))
+    }
+
+    func regularState(_ name: String) throws -> stat? {
+        guard let state = try state(name), state.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { return nil }
+        return state
+    }
+
+    func forEachLeaf(_ visit: (String) throws -> Void) throws {
+        // Open an independent cursor without following a possibly changed path to this directory.
+        let listing = openat(descriptor, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard listing >= 0 else { throw ioError(url) }
+        guard let entries = fdopendir(listing) else {
+            let code = errno
+            _ = close(listing)
+            throw ioError(url, code)
+        }
+        defer { _ = closedir(entries) }
+        while true {
+            errno = 0
+            guard let entry = readdir(entries) else {
+                if errno != 0 { throw ioError(url) }
+                break
+            }
+            let nameLength = Int(entry.pointee.d_namlen)
+            let leaf = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
+                String(bytes: bytes.prefix(nameLength), encoding: .utf8)
+            }
+            if let leaf { try visit(leaf) }
+        }
+    }
+
+    func captureStem(_ leaf: String) -> String? {
+        Self.captureStem(leaf, caseSensitive: caseSensitive)
+    }
+
+    static func captureStem(_ leaf: String, caseSensitive: Bool) -> String? {
+        let name = leaf as NSString
+        guard !leaf.hasPrefix("."), PhotoFile.Kind.from(extension: name.pathExtension) != nil else { return nil }
+        return PhotoLibrary.identifierComponent(name.deletingPathExtension, caseSensitive: caseSensitive)
+    }
+
+    func forEachOtherCompanion(of leaf: String, stem: String, _ visit: (String) throws -> Void) throws {
+        let name = leaf as NSString
+        let basename = name.deletingPathExtension.precomposedStringWithCanonicalMapping
+        // A shorter folded alias can fit when appending a suffix would exceed APFS's name limit.
+        let stemUnits = max(basename.utf16.count, stem.utf16.count)
+        if stemUnits + 1 + Self.maximumCompanionSuffixUnits > Int(NAME_MAX) {
+            try forEachLeaf { candidate in
+                if captureStem(candidate) == stem, !matches(candidate, leaf) {
+                    try visit(candidate)
+                }
+            }
+        } else {
+            let ownSuffix = caseSensitive ? name.pathExtension : name.pathExtension.lowercased()
+            let prefix = basename + "."
+            for suffix in companionExtensions {
+                let candidate = prefix + suffix
+                if suffix == ownSuffix, matches(candidate, leaf) { continue }
+                try visit(candidate)
+            }
+        }
+    }
+
+    func matches(_ lhs: String, _ rhs: String) -> Bool {
+        normalizedName(lhs) == normalizedName(rhs)
+    }
+
+    func normalizedName(_ name: String) -> String {
+        PhotoLibrary.identifierComponent(name, caseSensitive: caseSensitive)
+    }
+
+    private func state(_ name: String) throws -> stat? {
+        var state = stat()
+        if fstatat(descriptor, name, &state, AT_SYMLINK_NOFOLLOW) == 0 { return state }
+        let code = errno
+        if code == ENOENT { return nil }
+        throw ioError(url.appendingPathComponent(name), code)
+    }
+
+    func move(_ source: String, to destination: String, expectedSource: FileIdentity? = nil) throws {
+        try checkPathIdentity()
+        if let expectedSource {
+            guard let sourceState = try state(source), FileIdentity(sourceState) == expectedSource else {
+                throw FileOperationError.changed(url.appendingPathComponent(source))
+            }
+        }
+        guard renameatx_np(descriptor, source, descriptor, destination, UInt32(RENAME_EXCL)) == 0 else {
+            let code = errno
+            let target = url.appendingPathComponent(destination)
+            if code == EEXIST { throw FileOperationError.duplicateDestination(target) }
+            throw ioError(target, code)
+        }
+    }
+
+    func checkPathIdentity() throws {
+        var live = stat()
+        guard lstat(url.path, &live) == 0, FileIdentity(live) == identity, live.st_dev == device else {
+            throw FileOperationError.changed(url)
+        }
+    }
+
+    func sync() throws {
+        guard fsync(descriptor) == 0 else { throw ioError(url) }
+    }
+
+    func checkCaptureOne() throws {
+        if try contains("CaptureOne") {
+            throw FileOperationError.dirtyCaptureOneFolder(url)
+        }
+    }
+}
+
+private final class ReadFile {
+    let url: URL
+    let descriptor: Int32
+    let version: FileVersion
+
+    convenience init(url: URL) throws {
+        try self.init(url: url, descriptor: open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK))
+    }
+
+    convenience init(folder: JobDirectory, name: String) throws {
+        let descriptor = openat(folder.descriptor, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        try self.init(url: folder.url.appendingPathComponent(name), descriptor: descriptor)
+    }
+
+    private init(url: URL, descriptor: Int32) throws {
+        guard descriptor >= 0 else { throw ioError(url) }
+        do {
+            var state = stat()
+            guard fstat(descriptor, &state) == 0 else { throw ioError(url) }
+            self.version = try FileVersion(state: state, url: url)
+            self.descriptor = descriptor
+            self.url = url
+        } catch {
+            _ = close(descriptor)
+            throw error
+        }
+    }
+
+    deinit { _ = close(descriptor) }
+
+    func consume() throws -> String {
+        var failures: [Int: FileOperationError] = [:]
+        return try consume(writers: [:], failures: &failures)
+    }
+
+    func consume(writers: [Int: CopyWriter], failures: inout [Int: FileOperationError]) throws -> String {
+        var buffer = [UInt8](repeating: 0, count: 1_048_576)
+        var hash = SHA256()
+        var total: Int64 = 0
+        while true {
+            try Task.checkCancellation()
+            let count = buffer.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw ioError(url)
+            }
+            if count == 0 { break }
+            buffer.withUnsafeBytes { bytes in
+                let chunk = UnsafeRawBufferPointer(rebasing: bytes.prefix(count))
+                hash.update(bufferPointer: chunk)
+                for (index, writer) in writers where failures[index] == nil {
+                    do throws(FileOperationError) {
+                        try writer.write(chunk)
+                    } catch {
+                        failures[index] = error
+                    }
+                }
+            }
+            total += Int64(count)
+        }
+
+        var state = stat()
+        guard fstat(descriptor, &state) == 0 else { throw ioError(url) }
+        guard total == version.byteCount, try FileVersion(state: state, url: url) == version else {
+            throw FileOperationError.changed(url)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private final class CopyWriter {
+    let folder: JobDirectory
+    let identity: FileIdentity
+    let url: URL
+    let descriptor: Int32
+
+    init(folder: JobDirectory, item: FileJobItem) throws {
+        self.folder = folder
+        url = folder.url.appendingPathComponent(item.stageName)
+        let flags = O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
+        let created = openat(folder.descriptor, item.stageName, flags | O_CREAT | O_EXCL, mode_t(S_IRUSR | S_IWUSR))
+        let isNew = created >= 0
+        let descriptor: Int32
+        if isNew {
+            descriptor = created
+        } else {
+            let code = errno
+            guard code == EEXIST, item.stageIdentity != nil else { throw ioError(url, code) }
+            descriptor = openat(folder.descriptor, item.stageName, flags)
+            guard descriptor >= 0 else { throw ioError(url) }
+        }
+        do {
+            var state = stat()
+            guard fstat(descriptor, &state) == 0 else { throw ioError(url) }
+            let version = try FileVersion(state: state, url: url)
+            if !isNew {
+                guard let recorded = item.stageIdentity,
+                      version.identity.matchesStage(recorded, restoredModification: item.sourceVersion.modified),
+                      state.st_nlink == 1 else {
+                    throw FileOperationError.changed(url)
+                }
+                guard ftruncate(descriptor, 0) == 0 else { throw ioError(url) }
+            }
+            self.identity = version.identity
+            self.descriptor = descriptor
+        } catch {
+            _ = close(descriptor)
+            throw error
+        }
+    }
+
+    deinit { _ = close(descriptor) }
+
+    func write(_ bytes: UnsafeRawBufferPointer) throws(FileOperationError) {
+        guard let start = bytes.baseAddress else { return }
+        var index = 0
+        while index < bytes.count {
+            let count = Darwin.write(descriptor, start.advanced(by: index), bytes.count - index)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw ioError(url) }
+            index += count
+        }
+    }
+
+    func sync(modified: FileTimestamp) throws -> FileVersion {
+        let timestamps = [modified.raw, modified.raw]
+        guard futimens(descriptor, timestamps) == 0, fsync(descriptor) == 0 else { throw ioError(url) }
+        var state = stat()
+        guard fstat(descriptor, &state) == 0 else { throw ioError(url) }
+        return try FileVersion(state: state, url: url)
+    }
+}
+
+private func ioError(_ url: URL, _ code: Int32 = errno) -> FileOperationError {
+    .unavailable(url, String(cString: strerror(code)))
+}
+
+private final class OperationJournal {
+    let connection: OpaquePointer
+    let leaseURL: URL
+
+    init(url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var pointer: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(url.path, &pointer, flags, nil) == SQLITE_OK, let pointer else {
+            if let pointer { sqlite3_close(pointer) }
+            throw FileOperationError.journal("Could not open the database.")
+        }
+        connection = pointer
+        leaseURL = url.appendingPathExtension("lock")
+        do {
+            try execute("PRAGMA busy_timeout = 5000")
+            try execute("PRAGMA journal_mode = DELETE")
+            try execute("PRAGMA synchronous = FULL")
+            try execute("PRAGMA fullfsync = ON")
+            try execute("PRAGMA foreign_keys = ON")
+            try execute("""
+                CREATE TABLE IF NOT EXISTS file_jobs (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    created REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS file_job_items (
+                    id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL REFERENCES file_jobs(id),
+                    ordinal INTEGER NOT NULL,
+                    payload BLOB NOT NULL,
+                    UNIQUE (job_id, ordinal)
+                );
+                """)
+        } catch {
+            sqlite3_close(pointer)
+            throw error
+        }
+    }
+
+    deinit { sqlite3_close(connection) }
+
+    func acquireExecutionLease() throws -> JournalExecutionLease {
+        try JournalExecutionLease(url: leaseURL)
+    }
+
+    func list() throws -> [FileJob] {
+        try statement("SELECT id, kind, created FROM file_jobs ORDER BY created DESC") { stmt in
+            var results: [FileJob] = []
+            while try next(stmt) {
+                results.append(try job(stmt))
+            }
+            return results
+        }
+    }
+
+    func load(_ id: UUID) throws -> FileJob? {
+        try statement("SELECT id, kind, created FROM file_jobs WHERE id = ?") { stmt in
+            try bind(id.uuidString, to: stmt, at: 1)
+            return try next(stmt) ? job(stmt) : nil
+        }
+    }
+
+    func insert(_ job: FileJob) throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try statement("INSERT INTO file_jobs(id, kind, created) VALUES (?, ?, ?)") { stmt in
+                try bind(job.id.uuidString, to: stmt, at: 1)
+                try bind(job.kind.rawValue, to: stmt, at: 2)
+                try check(sqlite3_bind_double(stmt, 3, job.createdAt.timeIntervalSince1970))
+                try done(stmt)
+            }
+            try statement("INSERT INTO file_job_items(id, job_id, ordinal, payload) VALUES (?, ?, ?, ?)") { stmt in
+                for (ordinal, item) in job.items.enumerated() {
+                    try bind(item.id.uuidString, to: stmt, at: 1)
+                    try bind(job.id.uuidString, to: stmt, at: 2)
+                    try check(sqlite3_bind_int64(stmt, 3, Int64(ordinal)))
+                    try bind(item, to: stmt, at: 4)
+                    try done(stmt)
+                    try check(sqlite3_reset(stmt))
+                    try check(sqlite3_clear_bindings(stmt))
+                }
+            }
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    func update(_ item: FileJobItem, jobID: UUID) throws {
+        try statement("UPDATE file_job_items SET payload = ? WHERE id = ? AND job_id = ?") { stmt in
+            try bind(item, to: stmt, at: 1)
+            try bind(item.id.uuidString, to: stmt, at: 2)
+            try bind(jobID.uuidString, to: stmt, at: 3)
+            try done(stmt)
+            guard sqlite3_changes(connection) == 1 else { throw FileOperationError.journal("Missing job item.") }
+        }
+    }
+
+    private func job(_ stmt: OpaquePointer) throws -> FileJob {
+        guard let rawID = sqlite3_column_text(stmt, 0), let id = UUID(uuidString: String(cString: rawID)),
+              let rawKind = sqlite3_column_text(stmt, 1), let kind = FileJobKind(rawValue: String(cString: rawKind)) else {
+            throw FileOperationError.journal("Invalid job record.")
+        }
+        let date = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
+        let items = try statement("SELECT payload FROM file_job_items WHERE job_id = ? ORDER BY ordinal") { itemStmt in
+            try bind(id.uuidString, to: itemStmt, at: 1)
+            var items: [FileJobItem] = []
+            while try next(itemStmt) {
+                guard let bytes = sqlite3_column_blob(itemStmt, 0) else {
+                    throw FileOperationError.journal("Invalid job item.")
+                }
+                let size = Int(sqlite3_column_bytes(itemStmt, 0))
+                let item = try JSONDecoder().decode(FileJobItem.self, from: Data(bytes: bytes, count: size))
+                items.append(item)
+            }
+            return items
+        }
+        return FileJob(id: id, kind: kind, createdAt: date, items: items)
+    }
+
+    private func statement<T>(_ sql: String, _ body: (OpaquePointer) throws -> T) throws -> T {
+        var stmt: OpaquePointer?
+        try check(sqlite3_prepare_v2(connection, sql, -1, &stmt, nil))
+        guard let stmt else { throw FileOperationError.journal("Could not prepare a statement.") }
+        defer { sqlite3_finalize(stmt) }
+        return try body(stmt)
+    }
+
+    private func execute(_ sql: String) throws {
+        try check(sqlite3_exec(connection, sql, nil, nil, nil))
+    }
+
+    private func bind(_ text: String, to stmt: OpaquePointer, at index: Int32) throws {
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        try check(sqlite3_bind_text(stmt, index, text, -1, transient))
+    }
+
+    private func bind(_ item: FileJobItem, to stmt: OpaquePointer, at index: Int32) throws {
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let payload = try JSONEncoder().encode(item)
+        try payload.withUnsafeBytes { bytes in
+            try check(sqlite3_bind_blob(stmt, index, bytes.baseAddress, Int32(bytes.count), transient))
+        }
+    }
+
+    private func next(_ stmt: OpaquePointer) throws -> Bool {
+        let status = sqlite3_step(stmt)
+        if status == SQLITE_ROW { return true }
+        try check(status, expected: SQLITE_DONE)
+        return false
+    }
+
+    private func done(_ stmt: OpaquePointer) throws {
+        try check(sqlite3_step(stmt), expected: SQLITE_DONE)
+    }
+
+    private func check(_ status: Int32, expected: Int32 = SQLITE_OK) throws {
+        guard status == expected else {
+            throw FileOperationError.journal(String(cString: sqlite3_errmsg(connection)))
+        }
+    }
+}
+
+private final class JournalExecutionLease {
+    let descriptor: Int32
+
+    init(url: URL) throws {
+        let descriptor = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, mode_t(S_IRUSR | S_IWUSR))
+        guard descriptor >= 0 else { throw ioError(url) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            _ = close(descriptor)
+            throw FileOperationError.journal("A file operation is already running in another window or process.")
+        }
+        self.descriptor = descriptor
+    }
+
+    deinit { _ = close(descriptor) }
+}

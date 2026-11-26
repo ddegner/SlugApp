@@ -1,0 +1,696 @@
+import CoreGraphics
+import CryptoKit
+import Foundation
+import ImageIO
+import os
+import SQLite3
+import Testing
+import UniformTypeIdentifiers
+@testable import FrameReviewCore
+
+struct PhotoCopyMetadataTests {
+    @Test func generatedSidecarRecoversAfterPublicationAndKeepsOriginals() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReviewCopyTemplate-\(UUID())")
+        let source = root.appendingPathComponent("source")
+        let destination = root.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = source.appendingPathComponent("Frame.jpg")
+        let sidecar = source.appendingPathComponent("Frame.xmp")
+        let bytes = Data("Source photo".utf8)
+        try bytes.write(to: photo)
+        let store = XMPStore()
+        let before = try await store.read(sidecar)
+        _ = try await store.apply(XMPPatch(label: .set("Green"), keywords: .replace(["travel"])),
+                                  to: sidecar, expected: before.version)
+        let originalSidecar = try Data(contentsOf: sidecar)
+        let outputXMP = destination.appendingPathComponent("Deliver.xmp")
+        let journal = root.appendingPathComponent("jobs.sqlite")
+        let interrupted = try FileOperations(journalURL: journal) { item, checkpoint in
+            if item.destination.lastPathComponent == "Deliver.xmp", checkpoint == .afterPublish {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        let template = PhotoCopyMetadata(image: photo, sidecar: sidecar,
+                                         patch: XMPPatch(caption: .set("For release"), keywords: .append(["press"])))
+        let preview = try await interrupted.previewPhotoCopy(
+            groups: [PhotoCopyGroup(files: [photo, sidecar], outputStem: "Deliver", metadata: template)],
+            destination: destination, conflicts: .fail
+        )
+        #expect(!FileManager.default.fileExists(atPath: outputXMP.path))
+        let job = try await interrupted.confirmPhotoCopy(preview, after: .open)
+        let partial = try await interrupted.run(jobID: job.id)
+        #expect(partial.completedCount == 1)
+        #expect(partial.failedCount == 1)
+        let alreadyPublished = try Data(contentsOf: outputXMP)
+        #expect(alreadyPublished != originalSidecar)
+
+        let recovered = try await FileOperations(journalURL: journal).run(jobID: job.id)
+        #expect(recovered.isComplete)
+        #expect(recovered.copyFinishAction == .open)
+        #expect(try Data(contentsOf: outputXMP) == alreadyPublished)
+        #expect(try Data(contentsOf: sidecar) == originalSidecar)
+        #expect(try Data(contentsOf: destination.appendingPathComponent("Deliver.jpg")) == bytes)
+        let copied = try await store.read(outputXMP)
+        #expect(copied.metadata.caption == "For release")
+        #expect(copied.metadata.keywords == ["travel", "press"])
+        #expect(copied.metadata.label == "Green")
+    }
+
+    @Test func aSidecarAppearingAfterReviewLeavesTheNewDestinationUncreated() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReviewLateCopyXMP-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = root.appendingPathComponent("Frame.jpg")
+        let sidecar = root.appendingPathComponent("Frame.xmp")
+        try Data([1]).write(to: photo)
+        let operations = try FileOperations(journalURL: root.appendingPathComponent("jobs.sqlite"))
+        let preview = try await operations.previewPhotoCopy(
+            groups: [PhotoCopyGroup(files: [photo], expectedNoSidecar: sidecar)],
+            destination: root, subfolder: "Copies", conflicts: .fail
+        )
+        try Data([2]).write(to: sidecar)
+        await #expect(throws: FileOperationError.self) {
+            _ = try await operations.confirmPhotoCopy(preview, after: nil)
+        }
+        #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
+        #expect(try await operations.jobs().isEmpty)
+        #expect(try Data(contentsOf: sidecar) == Data([2]))
+    }
+
+    @Test(arguments: Transfer.allCases)
+    func captureTimeTemplateResolvesEachSourceThroughTheJournal(_ transfer: Transfer) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCaptureTime-\(UUID())")
+        let source = root.appending(path: "source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "destination", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let clocked = source.appending(path: "East.jpg")
+        let noOffset = source.appending(path: "West.jpg")
+        let undated = source.appending(path: "Undated.jpg")
+        try writeJPEG(clocked, date: "2026:11:15 13:09:21", offset: "-05:00", subsecond: "084")
+        try writeJPEG(noOffset, date: "2026:11:16 05:14:25")
+        try writeJPEG(undated, date: nil)
+        let originals = [clocked, noOffset, undated]
+        let originalImages = try originals.map { try Data(contentsOf: $0) }
+
+        let store = XMPStore()
+        let existing = undated.deletingPathExtension().appendingPathExtension("xmp")
+        let previous = try await store.read(existing)
+        let editorialDate = "2019-04-02"
+        _ = try await store.apply(XMPPatch(iptc: [.dateCreated: .set(.text(editorialDate))]),
+                                  to: existing, expected: previous.version)
+        let originalSidecar = try Data(contentsOf: existing)
+
+        let template = XMPPatch(headline: .set("Transferred"), dateCreatedSource: .captureTime)
+        let metadata = originals.map { image in
+            PhotoCopyMetadata(image: image, sidecar: image.deletingPathExtension().appendingPathExtension("xmp"), patch: template)
+        }
+        let journal = root.appending(path: "jobs.sqlite")
+        let operations = try FileOperations(journalURL: journal)
+        let job: FileJob
+        switch transfer {
+        case .copy:
+            let reviewed = try await operations.previewPhotoCopy(groups: metadata.map {
+                PhotoCopyGroup(files: [$0.image], metadata: $0)
+            }, destination: destination, conflicts: .fail)
+            job = try await operations.confirmPhotoCopy(reviewed, after: nil)
+        case .ingest:
+            let reviewed = try await operations.previewIngest(groups: metadata.map {
+                IngestGroup(files: [$0.image], metadata: $0, sourceRoot: source)
+            }, primary: destination)
+            job = try await operations.confirmIngest(reviewed)
+        }
+        let restored = try FileOperations(journalURL: journal)
+        let result = try await restored.run(jobID: job.id)
+        #expect(result.isComplete)
+        #expect(result.completedCount == 6)
+
+        let dates = ["2026-11-15T13:09:21.084-05:00", "2026-11-16T05:14:25", editorialDate]
+        for (index, image) in originals.enumerated() {
+            let copiedImage = destination.appending(path: image.lastPathComponent)
+            let copiedSidecar = copiedImage.deletingPathExtension().appendingPathExtension("xmp")
+            let saved = try await store.read(copiedSidecar)
+            #expect(saved.metadata.iptc[.dateCreated] == .text(dates[index]))
+            #expect(saved.metadata.headline == "Transferred")
+            #expect(try Data(contentsOf: copiedImage) == originalImages[index])
+            #expect(try Data(contentsOf: image) == originalImages[index])
+        }
+        #expect(try Data(contentsOf: existing) == originalSidecar)
+    }
+
+    @Test(arguments: Transfer.allCases)
+    func fixedDateUsesTheEditorialOrCameraClockAndPersistsBirthFallback(_ transfer: Transfer) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewFixedDate-\(UUID())")
+        let source = root.appending(path: "Source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let editorial = source.appending(path: "Editorial.jpg")
+        let camera = source.appending(path: "Camera.jpg")
+        let birth = source.appending(path: "Birth.jpg")
+        try writeJPEG(editorial, date: "2026:11:15 13:09:21", offset: "-05:00", subsecond: "084")
+        try writeJPEG(camera, date: "2026:11:16 05:14:25", subsecond: "0023")
+        try writeJPEG(birth, date: nil)
+        let birthDate = Date(timeIntervalSince1970: 978_422_645)
+        try FileManager.default.setAttributes([.creationDate: birthDate], ofItemAtPath: birth.path)
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX")
+        clock.timeZone = .current
+        clock.dateFormat = "HH:mm:ssxxx"
+        let expectedBirthClock = clock.string(from: birthDate)
+
+        let store = XMPStore()
+        let editorialSidecar = editorial.deletingPathExtension().appendingPathExtension("xmp")
+        let prior = try await store.read(editorialSidecar)
+        _ = try await store.apply(
+            XMPPatch(iptc: [.dateCreated: .set(.text("2019-04-02T23:59:58.016-03:30"))]),
+            to: editorialSidecar, expected: prior.version
+        )
+        let originals = [editorial, camera, birth, editorialSidecar]
+        let originalBytes = try originals.map { try Data(contentsOf: $0) }
+
+        let day = "2032-07-08"
+        let journalURL = root.appending(path: "jobs.sqlite")
+        let operations = try FileOperations(journalURL: journalURL)
+        let reviewed = try await previewTemplatedTransfer(
+            transfer, images: [editorial, camera, birth], from: source, to: destination, using: operations,
+            patch: XMPPatch(dateCreatedSource: .fixedDay(day))
+        )
+        #expect(reviewed.names == ["Editorial.jpg", "Editorial.xmp", "Camera.jpg", "Camera.xmp", "Birth.jpg", "Birth.xmp"])
+        let job = try await reviewed.confirm()
+
+        let reopened = try FileOperations(journalURL: journalURL)
+        let persisted = try #require(try await reopened.jobs().first { $0.id == job.id })
+        let birthItem = try #require(persisted.items.first { $0.destination.lastPathComponent == "Birth.xmp" })
+        let payload = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(birthItem)) as? [String: Any])
+        let prepared = try #require(payload["copyMetadata"] as? [String: Any])
+        #expect(prepared["fixedDateBirthClock"] as? String == expectedBirthClock)
+
+        let copied = try await reopened.run(jobID: job.id)
+        #expect(copied.isComplete)
+        #expect(copied.completedCount == 6)
+        let dates = [
+            "Editorial.xmp": "\(day)T23:59:58.016-03:30",
+            "Camera.xmp": "\(day)T05:14:25.0023",
+            "Birth.xmp": "\(day)T\(expectedBirthClock)",
+        ]
+        for (name, expected) in dates {
+            let saved = try await store.read(destination.appending(path: name))
+            #expect(saved.metadata.iptc[.dateCreated] == .text(expected))
+        }
+        for (file, bytes) in zip(originals, originalBytes) {
+            #expect(try Data(contentsOf: file) == bytes)
+            if file.pathExtension == "jpg" {
+                #expect(try Data(contentsOf: destination.appending(path: file.lastPathComponent)) == bytes)
+            }
+        }
+    }
+
+    @Test(arguments: Transfer.allCases)
+    func todayKeepsOneLocalDayFromPreviewThroughResumedTransfer(_ transfer: Transfer) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewToday-\(UUID())")
+        let source = root.appending(path: "Source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
+        let newDestination = root.appending(path: "New Destination", directoryHint: .isDirectory)
+        for folder in [source, destination, newDestination] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let editorial = source.appending(path: "Editorial.jpg")
+        let camera = source.appending(path: "Camera.jpg")
+        let birth = source.appending(path: "Birth.jpg")
+        try writeJPEG(editorial, date: "2026:11:15 13:09:21", offset: "-05:00")
+        try writeJPEG(camera, date: "2026:11:16 05:14:25", subsecond: "0023")
+        try writeJPEG(birth, date: nil)
+        try FileManager.default.setAttributes(
+            [.creationDate: Date(timeIntervalSince1970: 978_422_645)], ofItemAtPath: birth.path
+        )
+        let store = XMPStore()
+        let existingSidecar = editorial.deletingPathExtension().appendingPathExtension("xmp")
+        let before = try await store.read(existingSidecar)
+        _ = try await store.apply(
+            XMPPatch(iptc: [.dateCreated: .set(.text("2019-04-02T23:59:58.016-03:30"))]),
+            to: existingSidecar, expected: before.version
+        )
+        let images = [editorial, camera, birth]
+        let originalFiles = images + [existingSidecar]
+        let originalBytes = try originalFiles.map { try Data(contentsOf: $0) }
+
+        let newYork = try #require(TimeZone(identifier: "America/New_York"))
+        let kathmandu = try #require(TimeZone(identifier: "Asia/Kathmandu"))
+        let beforeMidnight = try Date.ISO8601FormatStyle().parse("2031-11-26T04:59:58Z")
+        let afterMidnight = try Date.ISO8601FormatStyle().parse("2031-11-26T05:00:02Z")
+        let clockReads = OSAllocatedUnfairLock(initialState: 0)
+        let templateClock: @Sendable () -> (Date, TimeZone) = {
+            clockReads.withLock { reads in
+                reads += 1
+                return reads == 1 ? (beforeMidnight, newYork) : (afterMidnight, kathmandu)
+            }
+        }
+        let patch = XMPPatch(headline: .set("Daily delivery"), dateCreatedSource: .today)
+        let journal = root.appending(path: "jobs.sqlite")
+        let firstProcess = try FileOperations(journalURL: journal, templateClock: templateClock) { item, checkpoint in
+            if item.destination.lastPathComponent == "Birth.xmp", checkpoint == .afterStageSync {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        let preview = try await previewTemplatedTransfer(
+            transfer, images: images, from: source, to: destination, using: firstProcess, patch: patch
+        )
+        #expect(preview.names == ["Editorial.jpg", "Editorial.xmp", "Camera.jpg", "Camera.xmp", "Birth.jpg", "Birth.xmp"])
+        let job = try await preview.confirm()
+        let interrupted = try await firstProcess.run(jobID: job.id)
+        #expect(interrupted.completedCount == 5)
+        #expect(interrupted.failedCount == 1)
+        let pending = try #require(interrupted.items.first { $0.destination.lastPathComponent == "Birth.xmp" })
+        #expect(pending.verifiedSHA256 == nil)
+
+        let reopened = try FileOperations(journalURL: journal, templateClock: templateClock)
+        let recovered = try await reopened.run(jobID: job.id)
+        #expect(recovered.isComplete)
+        #expect(clockReads.withLock { $0 } == 1)
+        let frozenDates = [
+            "Editorial.xmp": "2031-11-25T23:59:58.016-03:30",
+            "Camera.xmp": "2031-11-25T05:14:25.0023",
+            "Birth.xmp": "2031-11-25T03:04:05-05:00",
+        ]
+        for (name, date) in frozenDates {
+            let saved = try await store.read(destination.appending(path: name))
+            #expect(saved.metadata.iptc[.dateCreated] == .text(date))
+            #expect(saved.metadata.headline == "Daily delivery")
+        }
+
+        let next = try await previewTemplatedTransfer(
+            transfer, images: images, from: source, to: newDestination, using: reopened, patch: patch
+        ).confirm()
+        #expect(try await reopened.run(jobID: next.id).isComplete)
+        #expect(clockReads.withLock { $0 } == 2)
+        let nextBirth = try await store.read(newDestination.appending(path: "Birth.xmp"))
+        #expect(nextBirth.metadata.iptc[.dateCreated] == .text("2031-11-26T13:49:05+05:45"))
+        #expect(patch.dateCreatedSource == .today)
+        #expect(try originalFiles.map { try Data(contentsOf: $0) } == originalBytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: source.path).sorted() ==
+                originalFiles.map(\.lastPathComponent).sorted())
+    }
+
+    @Test(arguments: Transfer.allCases)
+    func templateVariablesUseEachSourceAndKeepThePreviewCreationDayOnResume(_ transfer: Transfer) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewVariables-\(UUID())")
+        let source = root.appending(path: "Source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
+        let newDestination = root.appending(path: "New Destination", directoryHint: .isDirectory)
+        for folder in [source, destination, newDestination] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let camera = source.appending(path: "Camera.jpg")
+        let birth = source.appending(path: "Birth.jpg")
+        try writeJPEG(camera, date: "2027:03:04 05:14:25", offset: "+05:45")
+        try writeJPEG(birth, date: nil)
+        let creationTime = try Date.ISO8601FormatStyle().parse("2024-01-02T02:31:00Z")
+        try FileManager.default.setAttributes([.creationDate: creationTime], ofItemAtPath: birth.path)
+
+        let store = XMPStore()
+        let images = [camera, birth]
+        let sidecars = images.map { $0.deletingPathExtension().appendingPathExtension("xmp") }
+        for (sidecar, country) in zip(sidecars, ["Canada", "France"]) {
+            let prior = try await store.read(sidecar)
+            _ = try await store.apply(
+                XMPPatch(iptc: [
+                    .city: .set(.text("Previous city")),
+                    .country: .set(.text(country)),
+                    .dateCreated: .set(.text("2019-04-02T23:59:58-03:30")),
+                ]), to: sidecar, expected: prior.version
+            )
+        }
+        let originalFiles = images + sidecars
+        let originalBytes = try originalFiles.map { try Data(contentsOf: $0) }
+
+        let kathmandu = try #require(TimeZone(identifier: "Asia/Kathmandu"))
+        let newYork = try #require(TimeZone(identifier: "America/New_York"))
+        let clockReads = OSAllocatedUnfairLock(initialState: 0)
+        let templateClock: @Sendable () -> (Date, TimeZone) = {
+            clockReads.withLock { reads in
+                reads += 1
+                return (creationTime, reads == 1 ? kathmandu : newYork)
+            }
+        }
+        let patch = XMPPatch(
+            caption: .set("{city}, {country} ({loc})"),
+            headline: .set("{yr4}{mn0}{day0} {evnt}"),
+            copyright: .set("©{year4} Example"),
+            iptc: [
+                .city: .set(.text("Template city")),
+                .sublocation: .set(.text("North stand")),
+                .event: .set(.text("Soccer")),
+            ],
+            dateCreatedSource: .fixedDay("2031-12-31"),
+            templateVariableStyle: .photoMechanic
+        )
+        let journal = root.appending(path: "jobs.sqlite")
+        let firstProcess = try FileOperations(journalURL: journal, templateClock: templateClock) { item, checkpoint in
+            if item.destination.lastPathComponent == "Birth.xmp", checkpoint == .afterStageSync {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        let preview = try await previewTemplatedTransfer(
+            transfer, images: images, from: source, to: destination, using: firstProcess, patch: patch
+        )
+        #expect(preview.names == ["Camera.jpg", "Camera.xmp", "Birth.jpg", "Birth.xmp"])
+        let job = try await preview.confirm()
+        let interrupted = try await firstProcess.run(jobID: job.id)
+        #expect(interrupted.completedCount == 3)
+        #expect(interrupted.failedCount == 1)
+        let failed = try #require(interrupted.items.first { $0.destination.lastPathComponent == "Birth.xmp" })
+        #expect(failed.verifiedSHA256 == nil)
+
+        let reopened = try FileOperations(journalURL: journal, templateClock: templateClock)
+        let persisted = try #require(try await reopened.jobs().first { $0.id == job.id })
+        let savedPlan = try #require(persisted.items.first { $0.destination.lastPathComponent == "Birth.xmp" })
+        let payload = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(savedPlan)) as? [String: Any])
+        let prepared = try #require(payload["copyMetadata"] as? [String: Any])
+        #expect(prepared["variableCaptureDayFallback"] as? String == "2024-01-02")
+        #expect(try await reopened.run(jobID: job.id).isComplete)
+        #expect(clockReads.withLock { $0 } == 1)
+
+        let cameraXMP = try await store.read(destination.appending(path: "Camera.xmp"))
+        #expect(cameraXMP.metadata.headline == "20270304 Soccer")
+        #expect(cameraXMP.metadata.caption == "Template city, Canada (North stand)")
+        #expect(cameraXMP.metadata.copyright == "©2027 Example")
+        let birthXMP = try await store.read(destination.appending(path: "Birth.xmp"))
+        #expect(birthXMP.metadata.headline == "20240102 Soccer")
+        #expect(birthXMP.metadata.caption == "Template city, France (North stand)")
+        #expect(birthXMP.metadata.copyright == "©2024 Example")
+        #expect(birthXMP.metadata.iptc[.dateCreated] == .text("2031-12-31T23:59:58-03:30"))
+
+        let next = try await previewTemplatedTransfer(
+            transfer, images: [birth], from: source, to: newDestination, using: reopened, patch: patch
+        ).confirm()
+        #expect(try await reopened.run(jobID: next.id).isComplete)
+        #expect(clockReads.withLock { $0 } == 2)
+        let nextBirth = try await store.read(newDestination.appending(path: "Birth.xmp"))
+        #expect(nextBirth.metadata.headline == "20240101 Soccer")
+        #expect(try originalFiles.map { try Data(contentsOf: $0) } == originalBytes)
+        for (image, bytes) in zip(images, originalBytes) {
+            #expect(try Data(contentsOf: destination.appending(path: image.lastPathComponent)) == bytes)
+        }
+    }
+
+    @Test(arguments: Transfer.allCases)
+    func containerCaptureClockAppliesToNewTransfersAndPreservesAcceptedLegacyOutput(_ transfer: Transfer) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewContainerClock-\(UUID())")
+        let source = root.appending(path: "Source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
+        let legacyDestination = root.appending(path: "Legacy Destination", directoryHint: .isDirectory)
+        for folder in [source, destination, legacyDestination] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let image = source.appending(path: "Camera.heic")
+        let sourceSidecar = source.appending(path: "Camera.xmp")
+        try writeImage(image, format: .heic, date: "2024:02:29 23:02:57", offset: "+05:45", subsecond: "0070")
+        let creationTime = try Date.ISO8601FormatStyle().parse("2001-01-02T02:31:00Z")
+        try FileManager.default.setAttributes([.creationDate: creationTime], ofItemAtPath: image.path)
+        let originalImage = try Data(contentsOf: image)
+        let patch = XMPPatch(headline: .set("{year4}{month0}{day0}"), dateCreatedSource: .captureTime,
+                             templateVariableStyle: .photoMechanic)
+        let journal = root.appending(path: "jobs.sqlite")
+        let operations = try FileOperations(journalURL: journal, templateClock: { (creationTime, .gmt) })
+
+        let preview = try await previewTemplatedTransfer(
+            transfer, images: [image], from: source, to: destination, using: operations, patch: patch
+        )
+        #expect(preview.names == ["Camera.heic", "Camera.xmp"])
+        let job = try await preview.confirm()
+        let legacyJob = try await previewTemplatedTransfer(
+            transfer, images: [image], from: source, to: legacyDestination, using: operations, patch: patch
+        ).confirm()
+        let legacyItem = try #require(legacyJob.items.first { $0.destination.pathExtension == "xmp" })
+        let legacyOutput = try XMPStore.renderCopySidecar(
+            patch, sourceSidecar: sourceSidecar, sourceImage: image, variableCaptureDayFallback: "2001-01-02",
+            metadataReaderVersion: .original
+        )
+        let legacyBytes = try #require(legacyOutput)
+        try restoreLegacyRecipe(legacyItem.id, output: legacyBytes, in: journal)
+
+        let reopened = try FileOperations(journalURL: journal, templateClock: { (creationTime, .gmt) })
+        #expect(try await reopened.run(jobID: job.id).isComplete)
+        #expect(try await reopened.run(jobID: legacyJob.id).isComplete)
+        let store = XMPStore()
+        let saved = try await store.read(destination.appending(path: "Camera.xmp"))
+        #expect(saved.metadata.headline == "20240229")
+        #expect(saved.metadata.iptc[.dateCreated] == .text("2024-02-29T23:02:57.0070+05:45"))
+        let legacySidecar = legacyDestination.appending(path: "Camera.xmp")
+        #expect(try Data(contentsOf: legacySidecar) == legacyBytes)
+        let previous = try await store.read(legacySidecar)
+        #expect(previous.metadata.headline == "20010102")
+        #expect(previous.metadata.iptc[.dateCreated] == nil)
+        #expect(!FileManager.default.fileExists(atPath: sourceSidecar.path))
+        for folder in [source, destination, legacyDestination] {
+            #expect(try Data(contentsOf: folder.appending(path: "Camera.heic")) == originalImage)
+        }
+    }
+
+    @Test(arguments: Transfer.allCases)
+    func captureOnlyWithoutCameraTimeCopiesOnlyExistingFiles(_ transfer: Transfer) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCaptureOnly-\(UUID())")
+        let source = root.appending(path: "source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "destination", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let unpaired = source.appending(path: "Unpaired.jpg")
+        let paired = source.appending(path: "Paired.jpg")
+        let dated = source.appending(path: "Dated.jpg")
+        try writeJPEG(unpaired, date: nil)
+        try writeJPEG(paired, date: nil)
+        try writeJPEG(dated, date: "2026:11:15 13:09:21", offset: "-05:00")
+        let store = XMPStore()
+        let existing = paired.deletingPathExtension().appendingPathExtension("xmp")
+        let initial = try await store.read(existing)
+        _ = try await store.apply(XMPPatch(headline: .set("Keep this")), to: existing, expected: initial.version)
+        let inputFiles = [unpaired, paired, existing, dated]
+        let originals = try inputFiles.map { try Data(contentsOf: $0) }
+        let operations = try FileOperations(journalURL: root.appending(path: "jobs.sqlite"))
+        let preview = try await previewTemplatedTransfer(
+            transfer, images: [unpaired, paired, dated], from: source, to: destination, using: operations
+        )
+
+        #expect(preview.names == ["Unpaired.jpg", "Paired.jpg", "Paired.xmp", "Dated.jpg", "Dated.xmp"])
+        let job = try await preview.confirm()
+        let copied = try await operations.run(jobID: job.id)
+        #expect(copied.isComplete)
+        #expect(copied.completedCount == 5)
+        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Unpaired.xmp").path))
+        let date = try await store.read(destination.appending(path: "Dated.xmp"))
+        #expect(date.metadata.iptc[.dateCreated] == .text("2026-11-15T13:09:21-05:00"))
+        for (file, bytes) in zip(inputFiles, originals) {
+            #expect(try Data(contentsOf: file) == bytes)
+            #expect(try Data(contentsOf: destination.appending(path: file.lastPathComponent)) == bytes)
+        }
+    }
+
+    @Test(arguments: Transfer.allCases)
+    func captureOnlyGuardsAgainstASidecarAppearingAfterPreviewAndAfterReopen(_ transfer: Transfer) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCaptureOnlyLateXMP-\(UUID())")
+        let source = root.appending(path: "source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "destination", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = source.appending(path: "Frame.jpg")
+        let sidecar = source.appending(path: "Frame.xmp")
+        try writeJPEG(photo, date: nil)
+        let journal = root.appending(path: "jobs.sqlite")
+        let operations = try FileOperations(journalURL: journal)
+        let reviewed = try await previewTemplatedTransfer(transfer, images: [photo], from: source, to: destination,
+                                                     using: operations, subfolder: "Copies")
+        try Data("late sidecar".utf8).write(to: sidecar)
+        let previewError = await #expect(throws: FileOperationError.self) { _ = try await reviewed.confirm() }
+        guard case .changed(let changed) = previewError else { Issue.record("Expected source-sidecar conflict"); return }
+        #expect(changed.resolvingSymlinksInPath() == sidecar.resolvingSymlinksInPath())
+        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Copies").path))
+        #expect(try await operations.jobs().isEmpty)
+
+        try FileManager.default.removeItem(at: sidecar)
+        let ready = try await previewTemplatedTransfer(transfer, images: [photo], from: source, to: destination,
+                                                  using: operations)
+        let job = try await ready.confirm()
+        let lateBytes = Data("later sidecar".utf8)
+        try lateBytes.write(to: sidecar)
+
+        let reopened = try FileOperations(journalURL: journal)
+        let blocked = try await reopened.run(jobID: job.id)
+        #expect(blocked.failedCount == 1)
+        #expect(blocked.completedCount == 0)
+        #expect(blocked.items.first?.error == FileOperationError.changed(sidecar).localizedDescription)
+        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Frame.jpg").path))
+        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Frame.xmp").path))
+        #expect(try Data(contentsOf: sidecar) == lateBytes)
+
+        try FileManager.default.removeItem(at: sidecar)
+        let interrupted = try FileOperations(journalURL: journal) { _, checkpoint in
+            if checkpoint == .beforePublish { try lateBytes.write(to: sidecar) }
+        }
+        let staged = try await interrupted.run(jobID: job.id)
+        #expect(staged.failedCount == 1)
+        #expect(staged.items.first?.verifiedSHA256 != nil)
+        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Frame.jpg").path))
+
+        try FileManager.default.removeItem(at: sidecar)
+        let resumed = try await reopened.run(jobID: job.id)
+        #expect(resumed.isComplete)
+        #expect(resumed.completedCount == 1)
+        #expect(try Data(contentsOf: destination.appending(path: "Frame.jpg")) == Data(contentsOf: photo))
+    }
+
+    @Test(arguments: Transfer.allCases)
+    func editorialAndShortDatesKeepReviewedFallbacksWhenTransferReopens(_ transfer: Transfer) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewEditorialVariables-\(UUID())")
+        let source = root.appending(path: "Source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let desk = source.appending(path: "Desk.jpg")
+        let exif = source.appending(path: "EXIF.jpg")
+        let birth = source.appending(path: "Birth.jpg")
+        try writeJPEG(desk, date: "2026:11:25 20:30:00")
+        try writeJPEG(exif, date: "2026:11:25 20:30:00")
+        try writeJPEG(birth, date: nil)
+        let instant = try Date.ISO8601FormatStyle().parse("2003-07-04T23:15:17Z")
+        try FileManager.default.setAttributes([.creationDate: instant], ofItemAtPath: birth.path)
+
+        let deskXMP = desk.deletingPathExtension().appendingPathExtension("xmp")
+        let store = XMPStore()
+        _ = try await store.apply(
+            XMPPatch(iptc: [.city: .set(.text("Cambridge")), .stateOrProvince: .set(.text("Massachusetts")),
+                            .dateCreated: .set(.text("2022-02-13T08:04:05-08:00"))]),
+            to: deskXMP, expected: try await store.read(deskXMP).version
+        )
+        let originals = try [desk, exif, birth, deskXMP].map { try Data(contentsOf: $0) }
+        let patch = XMPPatch(
+            caption: .set("{city:UC}/{city:0:UC}/{province:0:lc} | {iptcmonthname} {iptcday0} {iptcyear4} | {date}"),
+            iptc: [.instructions: .set(.text("File: {filenamebase}; date: {iptcdate}"))],
+            templateVariableStyle: .photoMechanic
+        )
+        let newYork = try #require(TimeZone(identifier: "America/New_York"))
+        let kathmandu = try #require(TimeZone(identifier: "Asia/Kathmandu"))
+        let journal = root.appending(path: "jobs.sqlite")
+        let planning = try FileOperations(journalURL: journal, templateClock: { (instant, newYork) })
+        let preview = try await previewTemplatedTransfer(transfer, images: [desk, exif, birth], from: source,
+                                                        to: destination, using: planning, patch: patch)
+        let accepted = try await preview.confirm()
+        let reopened = try FileOperations(journalURL: journal, templateClock: { (instant, kathmandu) })
+        let complete = try await reopened.run(jobID: accepted.id)
+        try #require(complete.isComplete)
+        let exifShort = try #require(XMPDateCreatedSource.shortCaptureDay("2026-11-25"))
+        let birthShort = try #require(XMPDateCreatedSource.shortCaptureDay("2003-07-04"))
+        let expected = [
+            ("Desk", "Cambridge/CAMBRIDGE/massachusetts | February 13 2022 | " + exifShort, "20220213"),
+            ("EXIF", "// | November 25 2026 | " + exifShort, "20261125"),
+            ("Birth", "// | July 04 2003 | " + birthShort, "20030704"),
+        ]
+        for (name, caption, date) in expected {
+            let written = try await store.read(destination.appending(path: name + ".xmp")).metadata
+            #expect(written.caption == caption)
+            #expect(written.iptc[.instructions] == .text("File: \(name); date: \(date)"))
+        }
+        #expect(try [desk, exif, birth, deskXMP].map { try Data(contentsOf: $0) } == originals)
+    }
+
+    @Test func editorialVariablesUseTheDateSetByTheTemplateAndPreserveTheCaptureDay() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewFixedVariables-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appending(path: "Desk.jpg")
+        let sidecar = root.appending(path: "Desk.xmp")
+        let written = root.appending(path: "Rendered.xmp")
+        try writeJPEG(image, date: "2026:11:25 20:30:00")
+        let patch = XMPPatch(
+            caption: .set("{state:0:PC} {iptcmonthname:0:UC} {iptcmonthname3} {iptcday} {iptcyear2}/{iptcyear4}; {day0}"),
+            iptc: [.stateOrProvince: .set(.text("rhode ISLAND"))], dateCreatedSource: .fixedDay("2041-05-01"),
+            templateVariableStyle: .photoMechanic
+        )
+        let result = try #require(try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image))
+        try result.write(to: written)
+        let metadata = try await XMPStore().read(written).metadata
+        #expect(metadata.caption == "Rhode Island MAY May 1 41/2041; 25")
+        #expect(metadata.iptc[.dateCreated] == .text("2041-05-01T20:30:00"))
+    }
+
+    private func previewTemplatedTransfer(
+        _ transfer: Transfer, images: [URL], from source: URL, to destination: URL,
+        using operations: FileOperations, subfolder: String? = nil,
+        patch: XMPPatch = XMPPatch(dateCreatedSource: .captureTime)
+    ) async throws -> (names: [String], confirm: () async throws -> FileJob) {
+        let metadata = images.map { image in
+            PhotoCopyMetadata(image: image, sidecar: image.deletingPathExtension().appendingPathExtension("xmp"), patch: patch)
+        }
+        switch transfer {
+        case .copy:
+            let preview = try await operations.previewPhotoCopy(
+                groups: metadata.map { PhotoCopyGroup(files: [$0.image], metadata: $0) },
+                destination: destination, subfolder: subfolder, conflicts: .fail
+            )
+            return (preview.items.map(\.destination.lastPathComponent), {
+                try await operations.confirmPhotoCopy(preview, after: nil)
+            })
+        case .ingest:
+            let preview = try await operations.previewIngest(groups: metadata.map {
+                IngestGroup(files: [$0.image], relativeDirectory: subfolder.map { [$0] } ?? [],
+                            metadata: $0, sourceRoot: source)
+            }, primary: destination)
+            return (preview.items.map(\.destination.lastPathComponent), { try await operations.confirmIngest(preview) })
+        }
+    }
+
+    private func restoreLegacyRecipe(_ itemID: UUID, output: Data, in journal: URL) throws {
+        var connection: OpaquePointer?
+        let status = sqlite3_open_v2(journal.path, &connection, SQLITE_OPEN_READWRITE, nil)
+        defer { sqlite3_close(connection) }
+        try #require(status == SQLITE_OK)
+        let digest = SHA256.hash(data: output).map { String(format: "%02x", $0) }.joined()
+        let sql = """
+            UPDATE file_job_items
+            SET payload = CAST(json_remove(json_set(CAST(payload AS TEXT),
+                    '$.copyMetadata.plannedDigest', '\(digest)', '$.copyMetadata.plannedByteCount', \(output.count)),
+                    '$.copyMetadata.readsContainerMetadata', '$.copyMetadata.metadataReaderVersion') AS BLOB)
+            WHERE id = '\(itemID.uuidString)'
+            """
+        try #require(sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK)
+        try #require(sqlite3_changes(connection) == 1)
+    }
+
+    private func writeJPEG(_ url: URL, date: String?, offset: String? = nil, subsecond: String? = nil) throws {
+        try writeImage(url, format: .jpeg, date: date, offset: offset, subsecond: subsecond)
+    }
+
+    private func writeImage(_ url: URL, format: UTType, date: String?, offset: String?, subsecond: String?) throws {
+        let dimension = format == .heic ? 32 : 8
+        let context = try #require(CGContext(data: nil, width: dimension, height: dimension, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try #require(context.makeImage())
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, format.identifier as CFString, 1, nil))
+        var exif: [String: String] = [:]
+        exif[kCGImagePropertyExifDateTimeOriginal as String] = date
+        exif[kCGImagePropertyExifOffsetTimeOriginal as String] = offset
+        exif[kCGImagePropertyExifSubsecTimeOriginal as String] = subsecond
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyExifDictionary as String: exif] as CFDictionary)
+        try #require(CGImageDestinationFinalize(destination))
+    }
+
+    enum Transfer: CaseIterable {
+        case copy, ingest
+    }
+}

@@ -1,0 +1,623 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import FrameReviewCore
+import os
+
+struct PhotoLibraryTests {
+    @Test func batchCaptureDatesPreserveOffsetsLocalTimeAndModificationFallback() async throws {
+        try await withLibrary { root in
+            let cases: [(date: String?, offset: String?, fraction: String?)] = [
+                ("2024:01:15 12:55:07", "+05:30", "0070"), ("2024:11:03 01:15:00", "-04:00", nil),
+                ("2024:11:03 01:15:00", "-05:00", nil), ("2024:01:15 12:55:07", nil, nil),
+                ("2023:02:29 09:15:00", nil, nil), (nil, nil, nil),
+                ("2024:01:15 12:55:07", "+05:30", "0071"), ("2024:01:15 12:55:07", "+14:30", "24"),
+                ("2024:01:15 12:55:07", "+05:30", "invalid")
+            ]
+            let context = try #require(CGContext(
+                data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            let image = try #require(context.makeImage())
+            let modified = Date(timeIntervalSince1970: 1_500_000_000)
+            for (index, item) in cases.enumerated() {
+                let url = root.appendingPathComponent("Frame_\(index).JPG")
+                let encoder = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+                var exif: [String: String] = [:]
+                exif[kCGImagePropertyExifDateTimeOriginal as String] = item.date
+                exif[kCGImagePropertyExifOffsetTimeOriginal as String] = item.offset
+                exif[kCGImagePropertyExifSubsecTimeOriginal as String] = item.fraction
+                CGImageDestinationAddImage(encoder, image, [kCGImagePropertyExifDictionary as String: exif] as CFDictionary)
+                try #require(CGImageDestinationFinalize(encoder))
+                try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+            }
+            let captures = try await readAll(root, recursive: false)
+            try #require(captures.count == cases.count)
+            let dates = PhotoLibrary.captureDates(for: captures)
+            let utc = ISO8601DateFormatter()
+            let local = try #require(Calendar(identifier: .gregorian).date(from: DateComponents(
+                timeZone: .current, year: 2024, month: 1, day: 15, hour: 12, minute: 55, second: 7
+            )))
+            let early = try #require(utc.date(from: "2024-01-15T07:25:07Z"))
+            #expect(captures.map { dates[$0.id] } == [
+                early.addingTimeInterval(0.0070), utc.date(from: "2024-11-03T05:15:00Z"),
+                utc.date(from: "2024-11-03T06:15:00Z"), local, modified, modified,
+                early.addingTimeInterval(0.0071), local.addingTimeInterval(0.24), early
+            ])
+            #expect(captures.map { dates[$0.id] } == captures.map { PhotoLibrary.captureDate(for: $0) })
+        }
+    }
+
+    @Test func editorialCaptureTimeUsesOnlyTheOriginalClockAndItsPrecision() async throws {
+        try await withLibrary { root in
+            let cases: [(original: String?, subseconds: String?, offset: String?, result: String?)] = [
+                ("2024:02:29 23:02:57", "0070", "+05:45", "2024-02-29T23:02:57.0070+05:45"),
+                ("2024:11:03 01:15:00", "12", "-03:30", "2024-11-03T01:15:00.12-03:30"),
+                ("2024:11:03 01:15:00", nil, "+00:00", "2024-11-03T01:15:00+00:00"),
+                ("2024:03:10 02:15:00", "001", nil, "2024-03-10T02:15:00.001"),
+                ("2024:01:15 12:55:07", "oops", "+14:30", "2024-01-15T12:55:07"),
+                ("2024:01:15 12:55:07", nil, "+14:00", "2024-01-15T12:55:07+14:00"),
+                ("2023:02:29 09:15:00", nil, nil, nil),
+                ("2024:01:15 24:00:00", nil, nil, nil),
+                ("    :  :     :  :  ", nil, nil, nil),
+                (nil, nil, nil, nil),
+            ]
+            let context = try #require(CGContext(
+                data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            let image = try #require(context.makeImage())
+            let modified = Date(timeIntervalSince1970: 1_500_000_000)
+            for (index, item) in cases.enumerated() {
+                let url = root.appendingPathComponent("Capture_\(index).jpg")
+                let encoder = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+                var exif: [CFString: String] = [
+                    kCGImagePropertyExifDateTimeDigitized: "2007:06:05 04:03:02",
+                    kCGImagePropertyExifOffsetTimeDigitized: "-07:00",
+                    kCGImagePropertyExifSubsecTimeDigitized: "89",
+                ]
+                exif[kCGImagePropertyExifDateTimeOriginal] = item.original
+                exif[kCGImagePropertyExifSubsecTimeOriginal] = item.subseconds
+                exif[kCGImagePropertyExifOffsetTimeOriginal] = item.offset
+                let tiff = [kCGImagePropertyTIFFDateTime: "2008:06:05 04:03:02"]
+                let properties = [kCGImagePropertyExifDictionary: exif, kCGImagePropertyTIFFDictionary: tiff] as CFDictionary
+                CGImageDestinationAddImage(encoder, image, properties)
+                try #require(CGImageDestinationFinalize(encoder))
+                try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+                #expect(PhotoLibrary.captureDateCreatedText(for: url) == item.result, "Fixture \(index)")
+            }
+
+            let editorialOnly = root.appendingPathComponent("EditorialOnly.jpg")
+            let encoder = try #require(CGImageDestinationCreateWithURL(editorialOnly as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(encoder, image, nil)
+            try #require(CGImageDestinationFinalize(encoder))
+            let packet = Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+                      photoshop:DateCreated="2021-02-03T04:05:06+09:00"/>
+                </rdf:RDF>
+                """.utf8)
+            let baseJPEG = try Data(contentsOf: editorialOnly)
+            let editorialSegment = try JPEGTestFixture.xmpSegment(packet)
+            try JPEGTestFixture.inserting([editorialSegment], in: baseJPEG).write(to: editorialOnly)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: editorialOnly.path)
+            #expect(PhotoLibrary.captureDateCreatedText(for: editorialOnly) == nil)
+            let editorialCapture = try #require(try await readAll(root, recursive: false).first { $0.filename == "EditorialOnly.jpg" })
+            #expect(PhotoLibrary.captureDate(for: editorialCapture) == modified)
+            #expect(PhotoLibrary.captureDateCreatedText(for: root.appendingPathComponent("Missing.jpg")) == nil)
+
+            let capture = root.appendingPathComponent("Capture_0.jpg")
+            let physicalExif = try Data(contentsOf: capture)
+            try JPEGTestFixture.inserting([editorialSegment, editorialSegment], in: physicalExif).write(to: capture)
+            #expect(PhotoLibrary.captureDateCreatedText(for: capture) == cases[0].result)
+            #expect(throws: XMPStoreError.unsupportedJPEG) { try JPEGXMPLayout.readHeaderPacket(capture) }
+        }
+    }
+
+    @Test(arguments: [TIFFByteOrder.little, .big])
+    func editorialCaptureTimeReadsBoundedClassicTIFFFields(_ order: TIFFByteOrder) async throws {
+        try await withLibrary { root in
+            func entry(_ tag: UInt16, type: UInt16, count: UInt32, value: [UInt8]) -> [UInt8] {
+                order.bytes(tag) + order.bytes(type) + order.bytes(count) + value
+            }
+            var bytes = Data(order == .little ? [0x49, 0x49] : [0x4d, 0x4d])
+            bytes.append(contentsOf: order.bytes(UInt16(42)) + order.bytes(UInt32(8)))
+            bytes.append(contentsOf: order.bytes(UInt16(1)))
+            bytes.append(contentsOf: entry(34665, type: 4, count: 1, value: order.bytes(UInt32(26))))
+            bytes.append(contentsOf: order.bytes(UInt32(0)))
+            bytes.append(contentsOf: order.bytes(UInt16(3)))
+            bytes.append(contentsOf: entry(36867, type: 2, count: 20, value: order.bytes(UInt32(68))))
+            bytes.append(contentsOf: entry(36881, type: 2, count: 7, value: order.bytes(UInt32(88))))
+            bytes.append(contentsOf: entry(37521, type: 2, count: 3, value: [48, 50, 0, 0]))
+            bytes.append(contentsOf: order.bytes(UInt32(0)))
+            bytes.append(contentsOf: "2031:08:15 17:45:19\0-02:30\0".utf8)
+
+            let raw = root.appendingPathComponent("Clock.NEF")
+            try bytes.write(to: raw)
+            #expect(PhotoLibrary.captureDateCreatedText(for: raw) == "2031-08-15T17:45:19.02-02:30")
+            let capture = try #require(try await readAll(root, recursive: false).first)
+            let expected = try #require(ISO8601DateFormatter().date(from: "2031-08-15T20:15:19Z"))
+            #expect(PhotoLibrary.captureDates(for: [capture])[capture.id] == expected.addingTimeInterval(0.02))
+
+            bytes.replaceSubrange(36..<40, with: order.bytes(UInt32.max))
+            try bytes.write(to: raw)
+            #expect(PhotoLibrary.captureDateCreatedText(for: raw) == nil)
+        }
+    }
+
+    @Test(arguments: [TIFFByteOrder.little, .big])
+    func editorialCaptureTimeRejectsAmbiguousPhysicalClocks(_ order: TIFFByteOrder) async throws {
+        try await withLibrary { root in
+            let original = "2031:08:15 17:45:19"
+            let different = "2031:08:15 18:45:19"
+            let offset = (UInt16(36881), "+01:00")
+            let fraction = (UInt16(37521), "68")
+            let date = (UInt16(36867), original)
+            let cases: [(name: String, root: [String], exif: [(UInt16, String)], expected: String?)] = [
+                ("IdenticalNikon", [original], [date, offset, fraction], "2031-08-15T17:45:19.68+01:00"),
+                ("ConflictingRoot", [different], [date, offset, fraction], nil),
+                ("DuplicateRoot", [original, original], [date, offset, fraction], nil),
+                ("DuplicateEXIFDate", [], [date, date], nil),
+                ("DuplicateOffset", [], [date, offset, (offset.0, "-03:00")], nil),
+                ("DuplicateFraction", [], [date, fraction, fraction], nil),
+                ("DuplicateOffsetWithMalformedValue", [], [date, offset, (offset.0, "")], nil),
+                ("RootOnly", [original], [offset, fraction], nil),
+            ]
+            for item in cases {
+                let raw = root.appendingPathComponent("\(item.name).NEF")
+                try captureClockTIFF(order, rootDates: item.root, exifFields: item.exif).write(to: raw)
+                #expect(PhotoLibrary.captureDateCreatedText(for: raw) == item.expected, "\(item.name)")
+            }
+        }
+    }
+
+    @Test(arguments: [TIFFByteOrder.little, .big])
+    func editorialCaptureTimeRetainsDigitsBeforeSubsecondPadding(_ order: TIFFByteOrder) async throws {
+        try await withLibrary { root in
+            let cases: [(subseconds: String, fraction: String)] = [
+                ("02\0", ".02"),
+                ("0070\0\0", ".0070"),
+                ("0070   ", ".0070"),
+                ("0070 \0\0", ".0070"),
+                ("  ", ""),
+                (" 07", ""),
+                ("0 7", ""),
+                ("07\t", ""),
+                ("07\0x\0", ""),
+            ]
+            for (index, item) in cases.enumerated() {
+                let raw = root.appendingPathComponent("Padded_\(index).NEF")
+                try captureClockTIFF(order, exifFields: [
+                    (36867, "2031:08:15 17:45:19"), (36881, "-02:30"), (37521, item.subseconds)
+                ]).write(to: raw)
+                #expect(PhotoLibrary.captureDateCreatedText(for: raw) == "2031-08-15T17:45:19\(item.fraction)-02:30",
+                        "Padding fixture \(index)")
+            }
+        }
+    }
+
+    @Test(arguments: [TIFFByteOrder.little, .big])
+    func canonCaptureTimeUsesOnlyThePhysicalCMT2Directory(_ order: TIFFByteOrder) async throws {
+        try await withLibrary { root in
+            let fileType = containerBox("ftyp", Data("crx \0\0\0\u{01}crx isom".utf8))
+            let canonID = Data([0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0,
+                                0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48])
+            let xmpID = Data([0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8,
+                               0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac])
+            let physical = captureClockTIFF(order, exifFields: [
+                (36867, "2021:05:10 16:58:14"), (36881, "+01:00"), (37521, "0030")
+            ], standaloneEXIF: true)
+            let editorial = Data("""
+                <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                        <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+                            photoshop:DateCreated="2000-02-29T01:23:45-05:00"/>
+                    </rdf:RDF>
+                </x:xmpmeta>
+                """.utf8)
+            let clockBox = containerBox("CMT2", physical)
+            let movie = containerBox("moov", containerBox("uuid", canonID + clockBox, extended: true))
+            let packet = containerBox("uuid", xmpID + editorial)
+            let media = containerBox("mdat", clockBox)
+            let image = root.appendingPathComponent("Physical.CR3")
+            let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+            try (fileType + movie + packet + media).write(to: image)
+            #expect(PhotoLibrary.captureDateCreatedText(for: image) == "2021-05-10T16:58:14.0030+01:00")
+            #expect(PhotoLibrary.captureDateCreatedText(for: image, version: .original) == nil)
+
+            let fixed = XMPPatch(dateCreatedSource: .fixedDay("2010-06-17"))
+            let fixedResult = try XMPStore.renderCopySidecar(fixed, sourceSidecar: sidecar, sourceImage: image)
+            let output = root.appendingPathComponent("Applied.xmp")
+            try #require(fixedResult).write(to: output)
+            let snapshot = try await XMPStore().read(output)
+            #expect(snapshot.metadata.iptc[.dateCreated] == .text("2010-06-17T01:23:45-05:00"))
+
+            let malformedBoxes = [
+                containerBox("uuid", canonID + clockBox + clockBox),
+                containerBox("uuid", xmpID + clockBox),
+                containerBox("uuid", canonID + containerBox("CMT2", physical.dropLast(20))),
+                containerBox("uuid", canonID + Data([0, 0, 0, 1]) + Data("CMT2".utf8)),
+                Data()
+            ]
+            for boxes in malformedBoxes {
+                try (fileType + containerBox("moov", boxes) + packet + media).write(to: image)
+                #expect(PhotoLibrary.captureDateCreatedText(for: image) == nil)
+            }
+        }
+    }
+
+    @Test func canonicalCaptureClockMatchesPublicCanonCameraFixtures() throws {
+        let fixtures = [
+            ("FRAME_REVIEW_TEST_CANON_CR3", "2021-05-10T16:58:14.40+01:00"),
+            ("FRAME_REVIEW_TEST_CANON_CRAW", "2026-01-22T15:41:52.26-08:00")
+        ]
+        for (environment, expected) in fixtures {
+            guard let path = ProcessInfo.processInfo.environment[environment] else { continue }
+            #expect(PhotoLibrary.captureDateCreatedText(for: URL(fileURLWithPath: path)) == expected)
+        }
+    }
+
+    @Test func containerReviewMarksPreserveAnEmbeddedLabelClear() async throws {
+        try await withLibrary { root in
+            let image = root.appendingPathComponent("Physical.CR3")
+            let fileType = containerBox("ftyp", Data("crx \0\0\0\u{01}crx isom".utf8))
+            let xmpID = Data([0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8,
+                              0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac])
+            let packet = Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                        xmp:Rating="3.50" xmp:Label=""/>
+                </rdf:RDF>
+                """.utf8)
+            try (fileType + containerBox("uuid", xmpID + packet)).write(to: image)
+            let store = XMPStore()
+            let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+            let marks = try await store.readReviewMarks(sidecar: sidecar, embedded: image)
+            #expect(marks.rating == nil)
+            #expect(marks.label == "")
+            #expect(try await store.readEmbeddedLabel(image) == "")
+            let embedded = try await store.readEmbedded(image)
+            #expect(embedded.hasExplicitRating)
+            #expect(embedded.label == "")
+
+            let local = try await store.read(sidecar)
+            _ = try await store.apply(XMPPatch(rating: .set(5), label: .set("Blue")), to: sidecar, expected: local.version)
+            let overridden = try await store.readReviewMarks(sidecar: sidecar, embedded: image)
+            #expect(overridden.rating == 5)
+            #expect(overridden.label == "Blue")
+        }
+    }
+
+    private func containerBox(_ type: String, _ payload: Data, extended: Bool = false) -> Data {
+        let order = TIFFByteOrder.big
+        if extended {
+            return Data(order.bytes(UInt32(1)) + Array(type.utf8) + order.bytes(UInt32(0))
+                        + order.bytes(UInt32(payload.count + 16))) + payload
+        }
+        return Data(order.bytes(UInt32(payload.count + 8)) + Array(type.utf8)) + payload
+    }
+
+    private func captureClockTIFF(
+        _ order: TIFFByteOrder, rootDates: [String] = [], exifFields: [(UInt16, String)], standaloneEXIF: Bool = false
+    ) -> Data {
+        let rootCount = rootDates.count + 1
+        let exifStart = UInt32(8 + (standaloneEXIF ? 0 : 6 + 12 * rootCount))
+        let valueStart = exifStart + UInt32(6 + 12 * exifFields.count)
+        var payload = Data()
+        func entry(_ tag: UInt16, type: UInt16, count: UInt32, value: [UInt8]) -> [UInt8] {
+            order.bytes(tag) + order.bytes(type) + order.bytes(count) + value
+        }
+        func ascii(_ tag: UInt16, _ text: String) -> [UInt8] {
+            let bytes = Array(text.utf8) + [0]
+            let value: [UInt8]
+            if bytes.count <= 4 {
+                value = bytes + Array(repeating: 0, count: 4 - bytes.count)
+            } else {
+                if !payload.count.isMultiple(of: 2) { payload.append(0) }
+                value = order.bytes(valueStart + UInt32(payload.count))
+                payload.append(contentsOf: bytes)
+            }
+            return entry(tag, type: 2, count: UInt32(bytes.count), value: value)
+        }
+        let lastIFD = order.bytes(UInt32(0))
+        var data = Data(order == .little ? [0x49, 0x49] : [0x4d, 0x4d])
+        data.append(contentsOf: order.bytes(UInt16(42)) + order.bytes(UInt32(8)))
+        if !standaloneEXIF {
+            data.append(contentsOf: order.bytes(UInt16(rootCount)))
+            data.append(contentsOf: entry(34665, type: 4, count: 1, value: order.bytes(exifStart)))
+            for date in rootDates { data.append(contentsOf: ascii(36867, date)) }
+            data.append(contentsOf: lastIFD)
+        }
+        data.append(contentsOf: order.bytes(UInt16(exifFields.count)))
+        for (tag, text) in exifFields { data.append(contentsOf: ascii(tag, text)) }
+        data.append(contentsOf: lastIFD)
+        data.append(payload)
+        return data
+    }
+
+    @Test func emitsAnActionableBatchBeforeFinishing() async throws {
+        try await withLibrary { root in
+            for index in 1...130 {
+                try Data().write(to: root.appendingPathComponent("Frame_\(index).JPG"))
+            }
+            let milestones = OSAllocatedUnfairLock(initialState: [FolderScanMilestone]())
+            var batches: [FolderScan] = []
+            for try await result in PhotoLibrary.scan(root, observe: { milestone in
+                milestones.withLock { $0.append(milestone) }
+            }) {
+                #expect(milestones.withLock { $0.count } == 2)
+                batches.append(result)
+            }
+            #expect(batches.count == 2)
+            #expect(batches.first?.isComplete == false)
+            #expect(batches.first?.captures.count == 64)
+            #expect(batches.last?.isComplete == true)
+            #expect(batches.last?.captures.count == 130)
+            #expect(batches.last?.captures[9].filename == "Frame_10.JPG")
+
+            let observed = milestones.withLock { $0 }
+            #expect(observed.count == 2)
+            guard let first = observed.first, case .workerStarted = first,
+                  let last = observed.last, case let .firstBatchProduced(count) = last else {
+                Issue.record("Expected worker start followed by first batch production.")
+                return
+            }
+            #expect(count == 64)
+        }
+    }
+
+    @Test func refreshPublishesOnlyACompleteSnapshotAndSeesCompanionRevisions() async throws {
+        try await withLibrary { root in
+            for index in 1...300 {
+                try Data([0]).write(to: root.appendingPathComponent("Frame_\(index).JPG"))
+            }
+            let raw = root.appendingPathComponent("Frame_30.ARW")
+            let jpeg = root.appendingPathComponent("Frame_30.JPG")
+            try Data([0]).write(to: raw)
+            let previous = try await readAll(root, recursive: false)
+
+            func refresh() async throws -> FolderScan {
+                var batches: [FolderScan] = []
+                for try await batch in PhotoLibrary.scan(root, previousCaptures: previous) {
+                    batches.append(batch)
+                }
+                try #require(batches.count == 1)
+                #expect(batches[0].isComplete)
+                return batches[0]
+            }
+
+            let unchanged = try await refresh()
+            #expect(unchanged.isUnchanged)
+            #expect(unchanged.captures == previous)
+
+            try Data([1, 2]).write(to: jpeg, options: .atomic)
+            let changed = try await refresh()
+            let oldPair = try #require(previous.first { $0.primary.url == raw })
+            let newPair = try #require(changed.captures.first { $0.id == oldPair.id })
+            #expect(!changed.isUnchanged)
+            #expect(changed.captures.map(\.id) == previous.map(\.id))
+            #expect(newPair.primary == oldPair.primary)
+            #expect(newPair.raster?.revision != oldPair.raster?.revision)
+        }
+    }
+
+    @Test func pairsMediaAndKeepsCompanionsWithinEachFolder() async throws {
+        try await withLibrary { root in
+            let subfolder = root.appendingPathComponent("DCIM")
+            try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
+            let raw = root.appendingPathComponent("Frame01.ARW")
+            for name in ["Frame01.ARW", "Frame01.JPG", "Frame01.xmp", "Frame01.acr", "Frame01.WAV", "Notes.txt"] {
+                try Data([0]).write(to: root.appendingPathComponent(name))
+            }
+            try Data([0]).write(to: subfolder.appendingPathComponent("Frame01.JPG"))
+            try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Other.JPG"), withDestinationURL: raw)
+            for folder in ["CaptureOne", ".Private", "Example.app"] {
+                let excluded = root.appendingPathComponent(folder, isDirectory: true)
+                try FileManager.default.createDirectory(at: excluded, withIntermediateDirectories: false)
+                try Data([0]).write(to: excluded.appendingPathComponent("Excluded.JPG"))
+            }
+
+            let flat = try await readAll(root, recursive: false)
+            #expect(flat.count == 1)
+            let capture = try #require(flat.first)
+            #expect(capture.isPair)
+            #expect(capture.primary.url.lastPathComponent == "Frame01.ARW")
+            #expect(capture.files.count == 5)
+            #expect(capture.sidecar.lastPathComponent == "Frame01.xmp")
+            #expect(capture.primary.isCurrent())
+            try Data([1, 2]).write(to: raw, options: .atomic)
+            #expect(!capture.primary.isCurrent())
+
+            let recursive = try await readAll(root, recursive: true)
+            #expect(recursive.count == 2)
+            #expect(recursive.filter(\.isPair).count == 1)
+        }
+    }
+
+    @Test func recursiveScansReportInvalidRootsWithoutPublishingCaptures() async throws {
+        try await withLibrary { root in
+            let missing = root.appendingPathComponent("Missing")
+            let file = root.appendingPathComponent("Ordinary.JPG")
+            try Data([0]).write(to: file)
+            for (path, code) in [(missing, CocoaError.fileReadNoSuchFile), (file, CocoaError.fileReadUnknown)] {
+                do {
+                    for try await _ in PhotoLibrary.scan(path, recursive: true) {
+                        Issue.record("An invalid root should never publish a capture batch.")
+                    }
+                    Issue.record("The scan should report the invalid root.")
+                } catch let error as CocoaError {
+                    #expect(error.code == code)
+                }
+            }
+        }
+    }
+
+    @Test func flatScanPreservesStablePathIDsAndNaturalOrdering() async throws {
+        try await withLibrary { library in
+            let root = library.appendingPathComponent("Épreuves 12", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            let filenames = [
+                "Shot.10.JPG", "Shot.2.ARW", "SHOT.2.JPG", "Shot.2.XMP", "Shot.1.JPG",
+                "Café 11.JPG", "Cafe\u{0301} 2.ARW", "Café 2.JPG", "Café 2.xmp",
+                ".Private.JPG", "Unsupported.txt",
+            ]
+            for name in filenames { try Data([0]).write(to: root.appendingPathComponent(name)) }
+
+            let flat = try await readAll(root, recursive: false)
+            let recursive = try await readAll(root, recursive: true)
+            #expect(flat == recursive)
+            #expect(flat.flatMap(\.files).count == filenames.count - 2)
+            let first = try #require(flat.firstIndex { $0.filename == "Shot.2.ARW" })
+            let later = try #require(flat.firstIndex { $0.filename == "Shot.10.JPG" })
+            #expect(first < later)
+
+            let caseSensitive = PhotoLibrary.caseSensitiveNames(at: root)
+            for capture in flat {
+                let previousKey = capture.primary.url.deletingPathExtension().path.precomposedStringWithCanonicalMapping
+                let expected = caseSensitive
+                    ? previousKey
+                    : previousKey.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+                #expect(capture.id == expected)
+            }
+        }
+    }
+
+    @Test func marksCollidingMediaSeparatelyAndNeverSharesASidecar() async throws {
+        try await withLibrary { root in
+            for name in ["Frame.ARW", "Frame.JPG", "Frame.HEIC", "Frame.xmp"] {
+                try Data().write(to: root.appendingPathComponent(name))
+            }
+            let result = try await readAll(root, recursive: false)
+            #expect(result.count == 3)
+            #expect(result.allSatisfy { $0.hasAmbiguousCompanions })
+            #expect(result.allSatisfy { $0.files.count == 1 })
+            #expect(result.allSatisfy { $0.reviewSidecar == nil })
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func ambiguousFileIDsStayDistinctFromNestedStem(recursive: Bool) async throws {
+        try await withLibrary { root in
+            let jpeg = root.appendingPathComponent("shot.jpg")
+            let otherJPEG = root.appendingPathComponent("shot.jpeg")
+            let raw = root.appendingPathComponent("shot.jpg.arw")
+            for file in [jpeg, otherJPEG, raw] { try Data().write(to: file) }
+
+            let normalID = PhotoLibrary.captureID(for: raw, caseSensitive: PhotoLibrary.caseSensitiveNames(at: root))
+            #expect(normalID == jpeg.path)
+            let ambiguousIDs = Set(["ambiguous-file:\(jpeg.path)", "ambiguous-file:\(otherJPEG.path)"])
+            let expectedIDs = ambiguousIDs.union([normalID])
+
+            let initial = try await readAll(root, recursive: recursive)
+            #expect(initial.count == 3)
+            #expect(Set(initial.map(\.id)) == expectedIDs)
+            let ambiguous = initial.filter(\.hasAmbiguousCompanions)
+            #expect(Set(ambiguous.map(\.id)) == ambiguousIDs)
+            #expect(ambiguous.allSatisfy { $0.files.count == 1 })
+            #expect(ambiguous.allSatisfy { $0.reviewSidecar == nil })
+            #expect(initial.first { $0.id == normalID }?.primary.url == raw)
+            #expect(initial.first { $0.id == normalID }?.reviewSidecar == root.appendingPathComponent("shot.jpg.xmp"))
+
+            try FileManager.default.removeItem(at: raw)
+            let withoutRAW = try await readAll(root, recursive: recursive)
+            #expect(Set(withoutRAW.map(\.id)) == ambiguousIDs)
+
+            try Data().write(to: raw)
+            let restored = try await readAll(root, recursive: recursive)
+            #expect(Set(restored.map(\.id)) == expectedIDs)
+        }
+    }
+
+    @Test func sourceReplacementPreventsStaleMetadataWrite() async throws {
+        try await withLibrary { root in
+            let original = root.appendingPathComponent("Frame.ARW")
+            try Data([0]).write(to: original)
+            let capture = try #require(try await readAll(root, recursive: false).first)
+            let store = XMPStore()
+            let snapshot = try await store.read(capture.sidecar)
+            try Data([1, 2]).write(to: original, options: .atomic)
+            await #expect(throws: XMPStoreError.sourceChanged) {
+                try await store.apply(
+                    XMPPatch(rating: .set(5)), to: capture.sidecar, expected: snapshot.version,
+                    sourceFiles: [capture.primary]
+                )
+            }
+            #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func exactEarlyPrefixAndIntermediateBatchesWithMixedEntries(skippedEarlyImages: Bool) async throws {
+        try await withLibrary { root in
+            for number in (1...330).reversed() {
+                try Data([0]).write(to: root.appendingPathComponent("Frame_\(number).JPG"))
+            }
+            for name in [
+                "Frame_2.ARW", "Frame_2.XMP", "Frame_2.ACR", "Frame_2.WAV",
+                "Frame_5.ARW", "Frame_5.HEIC", "Frame_5.XMP", ".Hidden.JPG",
+                "Frame_260.ARW", "Frame_260.XMP",
+            ] {
+                try Data([0]).write(to: root.appendingPathComponent(name))
+            }
+            for number in 1...80 {
+                try Data([0]).write(to: root.appendingPathComponent("AAA_Orphan_\(number).xmp"))
+            }
+            if skippedEarlyImages {
+                for number in 1...7 {
+                    try FileManager.default.createSymbolicLink(
+                        at: root.appendingPathComponent("AAA_Link_\(number).JPG"),
+                        withDestinationURL: root.appendingPathComponent("Frame_1.JPG")
+                    )
+                }
+                try FileManager.default.createDirectory(
+                    at: root.appendingPathComponent("AAA_Directory.ARW"), withIntermediateDirectories: false
+                )
+            } else {
+                try FileManager.default.createSymbolicLink(
+                    at: root.appendingPathComponent("Z_Link.JPG"),
+                    withDestinationURL: root.appendingPathComponent("Frame_1.JPG")
+                )
+            }
+
+            var progress: [FolderScan] = []
+            for try await batch in PhotoLibrary.scan(root) { progress.append(batch) }
+            let completed = try #require(progress.last)
+            #expect(completed.isComplete)
+            let recursive = try await readAll(root, recursive: true)
+            #expect(completed.captures == recursive)
+            #expect(completed.captures.count == 332)
+            let early = try #require(progress.first { !$0.isComplete })
+            // The stream may drop the oldest buffered batch if the consumer is delayed.
+            #expect([64, 256].contains(early.captures.count))
+            #expect(progress.contains { !$0.isComplete && $0.captures.count == 256 })
+            for batch in progress {
+                #expect(batch.captures == Array(completed.captures.prefix(batch.captures.count)))
+            }
+            let pair = try #require(early.captures.first { $0.filename == "Frame_2.ARW" })
+            #expect(pair.isPair)
+            #expect(pair.files.count == 5)
+            let collisions = early.captures.filter { $0.storageStem == "Frame_5" }
+            #expect(collisions.count == 3)
+            #expect(collisions.allSatisfy { $0.hasAmbiguousCompanions && $0.files.count == 1 })
+            let laterPair = try #require(completed.captures.first { $0.filename == "Frame_260.ARW" })
+            #expect(laterPair.isPair)
+            #expect(laterPair.files.count == 3)
+        }
+    }
+
+    private func readAll(_ root: URL, recursive: Bool) async throws -> [PhotoCapture] {
+        for try await result in PhotoLibrary.scan(root, recursive: recursive) where result.isComplete {
+            return result.captures
+        }
+        return []
+    }
+
+    private func withLibrary(_ work: (URL) async throws -> Void) async throws {
+        let root = URL(filePath: "/private/tmp").appendingPathComponent("framereview-scan-\(UUID().uuidString.lowercased())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await work(root)
+    }
+}

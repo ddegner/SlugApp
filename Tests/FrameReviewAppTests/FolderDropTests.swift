@@ -1,0 +1,222 @@
+import Foundation
+import FrameReviewCore
+import Observation
+import Testing
+import UniformTypeIdentifiers
+import os
+@testable import FrameReviewApp
+
+@MainActor
+struct FolderDropTests {
+    @Test func acceptsOnlyAnExistingOrdinaryFolder() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folder = try makeFolder("Photos", in: root)
+        let file = root.appendingPathComponent("Photo.jpg")
+        try Data([0]).write(to: file)
+        let package = try makeFolder("Helper.app", in: root)
+        let contents = try makeFolder("Contents", in: package)
+        let info = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": "com.frame-review.drop-fixture"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+
+        #expect(FolderLease.droppedFolder(folder)?.url.path == folder.path)
+        #expect(FolderLease.droppedFolder(file) == nil)
+        #expect(FolderLease.droppedFolder(package) == nil)
+        #expect(FolderLease.droppedFolder(root.appendingPathComponent("Missing", isDirectory: true)) == nil)
+        let nonFile = try #require(URL(string: "https://example.com/photos"))
+        #expect(FolderLease.droppedFolder(nonFile) == nil)
+    }
+
+    @Test func modalDropDoesNotOpenOrRememberFolders() async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("Photos", in: root)
+            let lease = try #require(FolderLease.droppedFolder(folder))
+            workspace.showTransferHistory = true
+
+            workspace.openDroppedFolders([lease])
+
+            #expect(workspace.tabs.isEmpty)
+            #expect(workspace.activeID == nil)
+            #expect(workspace.recents.isEmpty)
+
+            workspace.showTransferHistory = false
+            workspace.openDroppedFolders([lease])
+            let tab = try #require(workspace.activeTab)
+            await tab.scanTask?.value
+            #expect(tab.lease.url.path == folder.path)
+            #expect(workspace.recents.map(\.path) == [folder.path])
+        }
+    }
+
+    @Test func multipleFoldersOpenOnceInOrderAndADuplicateDropRenewsTheTab() async throws {
+        try await withWorkspace { workspace, root in
+            let first = try makeFolder("First", in: root)
+            let second = try makeFolder("Second", in: root)
+            for filename in ["Keep.jpg", "Reference.jpg"] {
+                try Data([0]).write(to: second.appendingPathComponent(filename))
+            }
+            let firstLease = try #require(FolderLease.droppedFolder(first))
+            let extraFirstLease = try #require(FolderLease.droppedFolder(first))
+            let secondLease = try #require(FolderLease.droppedFolder(second))
+
+            workspace.openDroppedFolders([firstLease, extraFirstLease, secondLease])
+
+            #expect(workspace.tabs.map { $0.lease.url.path } == [first.path, second.path])
+            #expect(workspace.tabs.first?.lease === firstLease)
+            #expect(workspace.recents.map(\.path) == [second.path, first.path])
+            let tab = try #require(workspace.activeTab)
+            #expect(tab.lease === secondLease)
+            for item in workspace.tabs { await item.scanTask?.value }
+            let keep = try #require(tab.captures.first { $0.filename == "Keep.jpg" })
+            let pinned = try #require(tab.captures.first { $0.filename == "Reference.jpg" })
+            tab.selection = [keep.id, pinned.id]
+            tab.focus = keep.id
+            tab.anchor = keep.id
+            tab.reference = pinned.id
+            tab.mode = .compare
+            tab.reverse = true
+            workspace.setFilenameQuery("Keep", in: tab)
+            let updatedLease = try #require(FolderLease.droppedFolder(second))
+            let extraUpdatedLease = try #require(FolderLease.droppedFolder(second))
+
+            workspace.openDroppedFolders([updatedLease, extraUpdatedLease])
+            await tab.scanTask?.value
+
+            #expect(workspace.tabs.count == 2)
+            #expect(workspace.activeTab === tab)
+            #expect(tab.lease === updatedLease)
+            #expect(tab.focused == keep)
+            #expect(tab.anchor == keep.id)
+            #expect(tab.pinned == pinned)
+            #expect(tab.selection == [keep.id, pinned.id])
+            #expect(tab.filenameQuery == "Keep")
+            #expect(tab.reverse)
+        }
+    }
+
+    @Test func folderProvidersOpenInInputOrderAfterAsynchronousDelivery() async throws {
+        try await withWorkspace { workspace, root in
+            let first = try makeFolder("First", in: root)
+            let second = try makeFolder("Second", in: root)
+            let typed = try makeFolder("Typed", in: root)
+            let photo = root.appendingPathComponent("Photo.jpg")
+            try Data([0]).write(to: photo)
+            let firstProvider = DeferredFileURLProvider()
+            let secondProvider = DeferredFileURLProvider()
+            let photoProvider = NSItemProvider(object: photo as NSURL)
+            let typedProvider = NSItemProvider(object: typed as NSURL)
+            try #require(typedProvider.canLoadObject(ofClass: NSURL.self))
+
+            try #require(workspace.receiveFolderDrop([firstProvider.provider, photoProvider, secondProvider.provider, typedProvider]))
+            try #require(await eventually { firstProvider.isWaiting && secondProvider.isWaiting })
+            try #require(secondProvider.deliver(second))
+            #expect(workspace.tabs.isEmpty)
+            try #require(firstProvider.deliver(first))
+
+            try #require(await eventually { workspace.tabs.count == 3 })
+            #expect(workspace.tabs.map { $0.lease.url.path } == [first.path, second.path, typed.path])
+            #expect(workspace.activeTab?.lease.url.path == typed.path)
+            #expect(workspace.recents.map(\.path) == [typed.path, second.path, first.path])
+            for tab in workspace.tabs { await tab.scanTask?.value }
+        }
+    }
+
+    @Test func providerCompletionDoesNotOpenAFolderWhenAModalHasAppeared() async throws {
+        try await withFixture { access, root in
+            let folder = try makeFolder("Photos", in: root)
+            var workspace: Workspace? = makeWorkspace(access: access, root: root)
+            weak let pendingDrop = workspace
+            let provider = DeferredFileURLProvider()
+            let tabsChanged = OSAllocatedUnfairLock(initialState: false)
+            withObservationTracking {
+                _ = workspace?.tabs
+            } onChange: {
+                tabsChanged.withLock { $0 = true }
+            }
+
+            try #require(workspace?.receiveFolderDrop([provider.provider]) == true)
+            workspace?.showTransferHistory = true
+            try #require(await eventually { provider.isWaiting })
+            try #require(provider.deliver(folder))
+            workspace = nil
+
+            // The drop consumer holds the workspace until it handles the delivered item.
+            try #require(await eventually { pendingDrop == nil })
+            #expect(!tabsChanged.withLock { $0 })
+            #expect(access.recent.isEmpty)
+        }
+    }
+
+    private func withWorkspace(_ test: (Workspace, URL) async throws -> Void) async throws {
+        try await withFixture { access, root in
+            let workspace = makeWorkspace(access: access, root: root)
+            defer { for tab in workspace.tabs { workspace.close(tab) } }
+            try await test(workspace, root)
+            await workspace.focusedMetadataTask?.value
+            await workspace.historyTask?.value
+        }
+    }
+
+    private func withFixture(_ test: (FolderAccess, URL) async throws -> Void) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "FrameReview.FolderDropTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try await test(FolderAccess(defaults: defaults), root)
+    }
+
+    private func makeWorkspace(access: FolderAccess, root: URL) -> Workspace {
+        Workspace(
+            supportDirectory: root.appendingPathComponent("Support", isDirectory: true),
+            folderAccess: access
+        )
+    }
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
+    private func makeRoot() throws -> URL {
+        try makeFolder("frame-review-drop-test-\(UUID())", in: FileManager.default.temporaryDirectory)
+    }
+
+    private func makeFolder(_ name: String, in parent: URL) throws -> URL {
+        let folder = parent.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        return folder
+    }
+}
+
+private final class DeferredFileURLProvider {
+    private typealias Completion = @Sendable (Data?, (any Error)?) -> Void
+    private let completion = OSAllocatedUnfairLock<Completion?>(initialState: nil)
+    let provider = NSItemProvider()
+
+    init() {
+        provider.registerDataRepresentation(
+            forTypeIdentifier: UTType.fileURL.identifier, visibility: .all
+        ) { [completion] handler in
+            completion.withLock { $0 = handler }
+            return nil
+        }
+    }
+
+    var isWaiting: Bool { completion.withLock { $0 != nil } }
+
+    func deliver(_ url: URL) -> Bool {
+        let handler = completion.withLock { callback in
+            let handler = callback
+            callback = nil
+            return handler
+        }
+        handler?(url.dataRepresentation, nil)
+        return handler != nil
+    }
+}
