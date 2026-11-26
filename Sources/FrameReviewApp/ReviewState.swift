@@ -1637,8 +1637,9 @@ final class ReviewTab: Identifiable {
         case .arrangement:
             filtered = Self.orderCaptures(filtered, by: arrangementIDs)
         case .custom:
-            if let ids = customSortResult?.orderedIDs {
-                filtered = Self.orderCaptures(filtered, by: ids)
+            if let result = customSortResult, result.preset.slot == customSortSlot,
+               customSortRequest.map({ result.preset.hasSameOrdering(as: $0.preset) }) ?? true {
+                filtered = Self.orderCaptures(filtered, by: result.orderedIDs)
             }
         }
         if reverse { filtered.reverse() }

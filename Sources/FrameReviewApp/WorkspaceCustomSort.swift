@@ -79,7 +79,12 @@ extension Workspace {
         let marks = sort.needsMarks ? saved.marks : [:]
         let writeGenerations = metadataWriteGeneration
         let pending = metadataPending
-        let previous = tab.customSortResult?.preset == preset ? tab.customSortResult?.entries ?? [:] : [:]
+        let cached = tab.customSortResult
+        let previous = cached?.preset == preset ? cached?.entries ?? [:] : [:]
+        if let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
+            // An edited preset can start here without going through changeFilters().
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+        }
         tab.customSortTask = Task { [weak self, weak tab] in
             let worker = Task.detached(priority: .utility) {
                 try await Self.resolveCustomSort(

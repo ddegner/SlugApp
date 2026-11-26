@@ -24,6 +24,11 @@ struct ReviewCustomSortPreset: Codable, Equatable, Identifiable, Sendable {
         Self(slot: 10, name: "ISO", primary: "{iso}")
     ]
 
+    func hasSameOrdering(as other: Self) -> Bool {
+        slot == other.slot && primary == other.primary && secondary == other.secondary &&
+            reverseSecondary == other.reverseSecondary
+    }
+
     func compiled() throws -> ReviewCustomSort {
         guard (1...Self.defaults.count).contains(slot) else { throw ReviewCustomSortError.invalidSlot }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

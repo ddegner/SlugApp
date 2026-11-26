@@ -80,6 +80,72 @@ struct CustomSortWorkflowTests {
         #expect(tab.focused?.id == target.id)
     }
 
+    @Test func aPendingCustomSortUsesOnlyAnOrderForItsOwnPreset() async throws {
+        let (root, photos, support) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = Workspace(supportDirectory: support)
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+
+        let filenameOrder = ["take A.jpg", "take B.jpg", "take C.jpg"]
+        let sizeOrder = ["take B.jpg", "take C.jpg", "take A.jpg"]
+        let reverseTieOrder = ["take C.jpg", "take B.jpg", "take A.jpg"]
+        var presets = workspace.saved.reviewSortPresets
+        let fileSize = presets[3]
+        let customSlot = 4
+        presets[customSlot].name = "Size with Reversed Ties"
+        presets[customSlot].primary = "{filesize}"
+        presets[customSlot].secondary = "{filename}"
+        presets[customSlot].reverseSecondary = true
+        let reversedTies = presets[customSlot]
+        try workspace.saveCustomSorts(presets)
+        workspace.selectCustomSort(fileSize, in: tab)
+        await tab.customSortTask?.value
+        #expect(tab.visible.map(\.filename) == sizeOrder)
+        let target = try #require(tab.visible.last)
+        workspace.select(target.id)
+
+        tab.sort = .filename
+        workspace.changeFilters()
+        #expect(tab.visible.map(\.filename) == filenameOrder)
+        // These checks hold the MainActor until both requests are in place.
+        workspace.selectCustomSort(fileSize, in: tab)
+        let earlier = try #require(tab.customSortTask)
+        #expect(tab.customSortPending)
+        #expect(tab.visible.map(\.filename) == sizeOrder)
+        workspace.selectCustomSort(reversedTies, in: tab)
+        let selected = try #require(tab.customSortTask)
+        #expect(tab.customSortResult?.preset == fileSize)
+        #expect(tab.customSortPending)
+        #expect(tab.visible.map(\.filename) == filenameOrder)
+
+        await earlier.value
+        await selected.value
+        #expect(!tab.customSortPending)
+        #expect(tab.visible.map(\.filename) == reverseTieOrder)
+
+        presets[customSlot].reverseSecondary = false
+        try workspace.saveCustomSorts(presets)
+        let edited = try #require(tab.customSortTask)
+        #expect(tab.customSortResult?.preset == reversedTies)
+        #expect(tab.customSortPending)
+        #expect(tab.visible.map(\.filename) == filenameOrder)
+        await edited.value
+        #expect(!tab.customSortPending)
+        #expect(tab.visible.map(\.filename) == sizeOrder)
+        presets[customSlot].name = "Size with Normal Ties"
+        try workspace.saveCustomSorts(presets)
+        let renamed = try #require(tab.customSortTask)
+        #expect(tab.customSortPending)
+        #expect(tab.visible.map(\.filename) == sizeOrder)
+        await renamed.value
+        #expect(workspace.reviewSortTitle(for: tab) == "Size with Normal Ties")
+        #expect(tab.focused?.id == target.id)
+        #expect(workspace.currentSelection.map(\.id) == [target.id])
+    }
+
     private func fixture() throws -> (root: URL, photos: URL, support: URL) {
         let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
             .appending(path: "frame-review-custom-sort-\(UUID())", directoryHint: .isDirectory)
