@@ -72,8 +72,9 @@ struct CopyPhotosTests {
         let outputTab = try #require(workspace.activeTab)
         await outputTab.scanTask?.value
         workspace.selectAll()
-        let incomplete = try #require(workspace.currentSelection.first)
-        #expect(incomplete.primary.url.resolvingSymlinksInPath().path == outputRAW.resolvingSymlinksInPath().path)
+        #expect(outputTab.withheldIngestCaptureIDs == [outputID])
+        #expect(outputTab.visible.isEmpty)
+        #expect(workspace.currentSelection.isEmpty)
         #expect(!workspace.canHandoff)
         workspace.beginCopyPhotos()
         #expect(workspace.dialog == nil)
