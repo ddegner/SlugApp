@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FrameReviewCore
 import Testing
@@ -136,6 +137,57 @@ struct ArrangementWorkflowTests {
         workspace.makeArrangement(in: tab)
         #expect(!tab.reverse)
         #expect(names(tab) == ["10.jpg", "2.jpg", "1.jpg"])
+    }
+
+    @Test func contactSheetReordersOnPointerReleaseWithoutANativeDragSession() async throws {
+        let fixture = try makeFixture(names: ["A", "B", "C"])
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let workspace = Workspace(supportDirectory: fixture.support)
+        workspace.addTab(FolderLease(fixture.photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await settle(tab)
+        workspace.makeArrangement(in: tab)
+        let source = try #require(tab.visible.first)
+
+        let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
+        let scroll = try #require(controller.view as? NSScrollView)
+        let grid = try #require(scroll.documentView as? GridSurface)
+        let layout = try #require(grid.collectionViewLayout)
+        let window = ArrangementTestWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 880, height: 580),
+            styleMask: [.titled], backing: .buffered, defer: true
+        )
+        window.contentView = scroll
+        defer {
+            controller.cancelPrefetch()
+            window.contentView = nil
+        }
+        controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+        scroll.layoutSubtreeIfNeeded()
+        await Task.yield()
+
+        let first = try #require(layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))).frame
+        let last = try #require(layout.layoutAttributesForItem(at: IndexPath(item: 2, section: 0))).frame
+        let start = grid.convert(CGPoint(x: first.midX, y: first.midY), to: nil)
+        let end = grid.convert(CGPoint(x: last.maxX - 2, y: last.midY), to: nil)
+        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 0, pressure: 1
+            ))
+        }
+
+        grid.mouseDown(with: try event(.leftMouseDown, at: start))
+        grid.mouseDragged(with: try event(.leftMouseDragged, at: end))
+        #expect(names(tab) == ["A.jpg", "B.jpg", "C.jpg"])
+        grid.mouseUp(with: try event(.leftMouseUp, at: end))
+        #expect(names(tab) == ["B.jpg", "C.jpg", "A.jpg"])
+        #expect(tab.selection == [source.id])
+    }
+
+    private final class ArrangementTestWindow: NSWindow {
+        override var isVisible: Bool { true }
     }
 
     private func makeFixture(names: [String]) throws -> (root: URL, photos: URL, support: URL) {

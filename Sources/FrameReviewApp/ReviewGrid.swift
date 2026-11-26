@@ -117,26 +117,21 @@ final class GridSurface: NSCollectionView {
         let generation: Int
         let lease: FolderLease
         let deferredSelection: Bool
+        var draggedIDs: Set<String>?
+        var pointerLocation: NSPoint?
     }
 
-    private static let arrangementType = NSPasteboard.PasteboardType("com.degner.framereview.arrangement")
     private var arrangementPress: ArrangementPress?
-    private var arrangementDrag: (press: ArrangementPress, ids: Set<String>)?
+    private var arrangementPointerMonitor: Any?
+    private var arrangementAutoscroll: Timer?
     private var arrangementIndicator: ArrangementInsertionIndicator?
     weak var owner: GridController?
     override var acceptsFirstResponder: Bool { true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil {
-            arrangementPress = nil
-            showArrangementIndicator(nil)
-        }
+        if window == nil { cancelArrangementPointer() }
         owner?.contactSheetWindowDidChange(to: window)
-    }
-
-    func registerArrangementDrops() {
-        registerForDraggedTypes([Self.arrangementType])
     }
 
     static func find(in view: NSView?, for tab: ReviewTab, filmstrip: Bool = false) -> GridSurface? {
@@ -149,7 +144,7 @@ final class GridSurface: NSCollectionView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        arrangementPress = nil
+        cancelArrangementPointer()
         guard let owner, !owner.workspace.hasReviewModal else { return }
         let location = convert(event.locationInWindow, from: nil)
         guard let index = indexPathForItem(at: location) else {
@@ -157,14 +152,15 @@ final class GridSurface: NSCollectionView {
             return
         }
         let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
-        if event.clickCount == 1, event.modifierFlags.intersection(modifiers).isEmpty,
-           let id = owner.arrangementItem(at: index) {
+        if event.clickCount < 2, event.modifierFlags.intersection(modifiers).isEmpty,
+           window != nil, let id = owner.arrangementItem(at: index) {
             let selected = owner.tab.selection
             let deferSelection = selected.count > 1 && selected.contains(id)
             if !deferSelection { owner.choose(at: index, modifiers: event.modifierFlags) }
             arrangementPress = ArrangementPress(id: id, location: event.locationInWindow,
                                                 generation: owner.tab.layoutGeneration, lease: owner.tab.lease,
                                                 deferredSelection: deferSelection)
+            monitorArrangementPointer()
             return
         }
         owner.choose(at: index, modifiers: event.modifierFlags)
@@ -172,90 +168,110 @@ final class GridSurface: NSCollectionView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard let press = arrangementPress else { super.mouseUp(with: event); return }
-        arrangementPress = nil
-        if press.deferredSelection, let owner, arrangementIsCurrent(press, owner: owner) {
+        if !routeArrangementPointer(event) { super.mouseUp(with: event) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if !routeArrangementPointer(event) { super.mouseDragged(with: event) }
+    }
+
+    private func monitorArrangementPointer() {
+        // The press can start in a thumbnail subview. Track its drag and release
+        // before the collection or scroll view interprets the same mouse sequence.
+        arrangementPointerMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDragged, .leftMouseUp, .keyDown]
+        ) { [weak self] event in
+            self?.routeArrangementPointer(event) == true ? nil : event
+        }
+    }
+
+    private func routeArrangementPointer(_ event: NSEvent) -> Bool {
+        guard let press = arrangementPress else { return false }
+        guard let window, event.window === window || event.windowNumber == window.windowNumber else {
+            if event.type == .leftMouseUp { cancelArrangementPointer() }
+            return false
+        }
+        switch event.type {
+        case .leftMouseDragged:
+            updateArrangementPointer(at: event.locationInWindow)
+        case .leftMouseUp:
+            finishArrangementPointer(press, at: event.locationInWindow)
+        case .keyDown where event.keyCode == 53 && press.draggedIDs != nil:
+            cancelArrangementPointer()
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func updateArrangementPointer(at location: NSPoint) {
+        guard let owner, var press = arrangementPress, arrangementIsCurrent(press, owner: owner) else {
+            cancelArrangementPointer()
+            return
+        }
+        guard let ids = arrangementIDs(for: press, at: location, owner: owner) else { return }
+        press.draggedIDs = ids
+        press.pointerLocation = location
+        arrangementPress = press
+        updateArrangementFeedback()
+    }
+
+    private func finishArrangementPointer(_ press: ArrangementPress, at location: NSPoint) {
+        cancelArrangementPointer()
+        guard let owner, arrangementIsCurrent(press, owner: owner) else { return }
+        if let ids = arrangementIDs(for: press, at: location, owner: owner) {
+            let point = convert(location, from: nil)
+            if let target = owner.arrangementTarget(at: point) {
+                owner.workspace.moveArrangement(ids, to: target.boundary, in: owner.tab)
+            }
+        } else if press.deferredSelection {
             owner.workspace.select(press.id, surfaceMode: owner.surfaceMode)
         }
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        guard let press = arrangementPress else { super.mouseDragged(with: event); return }
-        let point = event.locationInWindow
-        guard hypot(point.x - press.location.x, point.y - press.location.y) >= 4 else { return }
-        arrangementPress = nil
-        guard let owner, arrangementIsCurrent(press, owner: owner),
-              let index = owner.tab.position[press.id] else { return }
+    private func arrangementIDs(for press: ArrangementPress, at location: NSPoint, owner: GridController) -> Set<String>? {
+        if let draggedIDs = press.draggedIDs { return draggedIDs }
+        guard hypot(location.x - press.location.x, location.y - press.location.y) >= 4,
+              owner.tab.position[press.id] != nil else { return nil }
         let selected = owner.tab.selection
-        let moved: Set<String> = selected.contains(press.id)
-            ? selected.filter { owner.tab.position[$0] != nil } : [press.id]
-        let destination = NSPasteboardItem()
-        destination.setString("Move", forType: Self.arrangementType)
-        let item = NSDraggingItem(pasteboardWriter: destination)
-        let cursor = convert(point, from: nil)
-        let image = (self.item(at: IndexPath(item: index, section: 0)) as? PhotoTile)?.arrangementDragImage()
-            ?? NSImage(systemSymbolName: "photo.on.rectangle", accessibilityDescription: nil)
-        let naturalSize = image?.size ?? CGSize(width: 46, height: 34)
-        let scale = min(1, 110 / max(1, naturalSize.width, naturalSize.height))
-        let size = CGSize(width: naturalSize.width * scale, height: naturalSize.height * scale)
-        let frame = CGRect(x: cursor.x - size.width / 2, y: cursor.y - size.height / 2,
-                           width: size.width, height: size.height)
-        item.setDraggingFrame(frame, contents: image)
-        arrangementDrag = (press, moved)
-        _ = beginDraggingSession(with: [item], event: event, source: self)
+        return selected.contains(press.id) ? selected.filter { owner.tab.position[$0] != nil } : [press.id]
     }
 
-    override func draggingSession(_ session: NSDraggingSession,
-                                  sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        guard arrangementDrag != nil else { return super.draggingSession(session, sourceOperationMaskFor: context) }
-        return context == .withinApplication ? .move : []
-    }
-
-    override func ignoreModifierKeys(for session: NSDraggingSession) -> Bool {
-        arrangementDrag != nil || super.ignoreModifierKeys(for: session)
-    }
-
-    override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        guard arrangementDrag != nil else { super.draggingSession(session, endedAt: screenPoint, operation: operation); return }
-        arrangementDrag = nil
-        showArrangementIndicator(nil)
-    }
-
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard Self.isArrangementDrag(sender) else { return super.draggingEntered(sender) }
-        return updateArrangementDrop(sender, scroll: false)
-    }
-
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard Self.isArrangementDrag(sender) else { return super.draggingUpdated(sender) }
-        return updateArrangementDrop(sender, scroll: true)
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        if arrangementDrag != nil || sender.map(Self.isArrangementDrag) == true {
-            showArrangementIndicator(nil)
+    private func updateArrangementFeedback() {
+        guard let owner, let press = arrangementPress, let location = press.pointerLocation,
+              arrangementIsCurrent(press, owner: owner) else {
+            cancelArrangementPointer()
+            return
+        }
+        let scrolling = owner.scrollArrangement(toward: convert(location, from: nil))
+        showArrangementIndicator(owner.arrangementTarget(at: convert(location, from: nil))?.indicator)
+        if scrolling {
+            guard arrangementAutoscroll == nil else { return }
+            let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                MainActor.assumeIsolated { self.updateArrangementFeedback() }
+            }
+            arrangementAutoscroll = timer
+            RunLoop.main.add(timer, forMode: .common)
         } else {
-            super.draggingExited(sender)
+            stopArrangementAutoscroll()
         }
     }
 
-    override func wantsPeriodicDraggingUpdates() -> Bool {
-        arrangementDrag != nil || super.wantsPeriodicDraggingUpdates()
+    fileprivate func cancelArrangementPointer() {
+        arrangementPress = nil
+        if let monitor = arrangementPointerMonitor { NSEvent.removeMonitor(monitor) }
+        arrangementPointerMonitor = nil
+        stopArrangementAutoscroll()
+        showArrangementIndicator(nil)
     }
 
-    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard Self.isArrangementDrag(sender) else { return super.prepareForDragOperation(sender) }
-        return arrangementDrop(sender, scroll: false) != nil
+    private func stopArrangementAutoscroll() {
+        arrangementAutoscroll?.invalidate()
+        arrangementAutoscroll = nil
     }
 
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard Self.isArrangementDrag(sender) else { return super.performDragOperation(sender) }
-        defer { showArrangementIndicator(nil) }
-        guard let owner, let drag = arrangementDrag, let target = arrangementDrop(sender, scroll: false) else { return false }
-        return owner.workspace.moveArrangement(drag.ids, to: target.boundary, in: owner.tab)
-    }
-
-    fileprivate func showArrangementIndicator(_ frame: CGRect?) {
+    private func showArrangementIndicator(_ frame: CGRect?) {
         guard let frame else {
             arrangementIndicator?.isHidden = true
             return
@@ -270,26 +286,9 @@ final class GridSurface: NSCollectionView {
         indicator.isHidden = false
     }
 
-    private static func isArrangementDrag(_ sender: any NSDraggingInfo) -> Bool {
-        sender.draggingPasteboard.availableType(from: [arrangementType]) != nil
-    }
-
     private func arrangementIsCurrent(_ press: ArrangementPress, owner: GridController) -> Bool {
         owner.canReorderArrangement && owner.tab.lease === press.lease &&
             owner.tab.layoutGeneration == press.generation
-    }
-
-    private func arrangementDrop(_ sender: any NSDraggingInfo, scroll: Bool) -> ArrangementDropTarget? {
-        guard sender.draggingSource as? GridSurface === self, let owner, let drag = arrangementDrag,
-              arrangementIsCurrent(drag.press, owner: owner) else { return nil }
-        if scroll { owner.scrollArrangement(toward: convert(sender.draggingLocation, from: nil)) }
-        return owner.arrangementTarget(at: convert(sender.draggingLocation, from: nil))
-    }
-
-    private func updateArrangementDrop(_ sender: any NSDraggingInfo, scroll: Bool) -> NSDragOperation {
-        let target = arrangementDrop(sender, scroll: scroll)
-        showArrangementIndicator(target?.indicator)
-        return target == nil ? [] : .move
     }
 
     override func keyDown(with event: NSEvent) {
@@ -425,7 +424,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         sheet.prefetchDataSource = self
         sheet.collectionViewLayout = layout
         sheet.register(PhotoTile.self, forItemWithIdentifier: itemName)
-        if !filmstrip { sheet.registerArrangementDrops() }
         sheet.setAccessibilityLabel(filmstrip ? "Preview filmstrip" : "Photo review grid")
         layout.aspectRatioAtIndex = { [weak self] index in
             guard let self, !aspects.isEmpty, layoutOrder.indices.contains(index) else { return nil }
@@ -461,7 +459,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
-        sheet.showArrangementIndicator(nil)
+        sheet.cancelArrangementPointer()
         resetThumbnailPinch()
         cancelViewportRatings()
     }
@@ -481,6 +479,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             }
             notifications.addObserver(self, selector: #selector(contactSheetWillClose),
                                       name: NSWindow.willCloseNotification, object: window)
+            notifications.addObserver(self, selector: #selector(contactSheetResignedKey),
+                                      name: NSWindow.didResignKeyNotification, object: window)
         }
         refreshContactSheetVisibility()
     }
@@ -491,6 +491,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     @objc private func contactSheetWillClose(_ notification: Notification) {
         setContactSheetThumbnailWorkAllowed(false)
+    }
+
+    @objc private func contactSheetResignedKey(_ notification: Notification) {
+        sheet.cancelArrangementPointer()
     }
 
     private func refreshContactSheetVisibility() {
@@ -511,6 +515,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
             scheduleViewportRatings()
         } else {
+            sheet.cancelArrangementPointer()
             resetThumbnailPinch()
             cancelPrefetch()
             for case let tile as PhotoTile in sheet.visibleItems() { tile.cancelVisible() }
@@ -569,7 +574,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             }
             #endif
             cancelImagePrefetch()
-            sheet.showArrangementIndicator(nil)
+            sheet.cancelArrangementPointer()
             layoutGeneration = generation
             let ids = tab.visible.map(\.id)
             var snapshot = data.snapshot()
@@ -841,15 +846,16 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         return ArrangementDropTarget(point: point, tiles: nearbyTiles)
     }
 
-    fileprivate func scrollArrangement(toward point: NSPoint) {
+    fileprivate func scrollArrangement(toward point: NSPoint) -> Bool {
         let viewport = scroll.documentVisibleRect
-        guard viewport.contains(point) else { return }
+        guard viewport.contains(point) else { return false }
         let edge = min(32, viewport.height / 4)
         let top = point.y - viewport.minY
         let bottom = viewport.maxY - point.y
         let offset = top < edge ? top - edge : bottom < edge ? edge - bottom : 0
-        guard offset != 0 else { return }
+        guard offset != 0 else { return false }
         moveViewport(to: CGPoint(x: viewport.minX, y: viewport.minY + offset))
+        return scroll.documentVisibleRect.origin != viewport.origin
     }
 
     func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath) {
@@ -1196,14 +1202,6 @@ final class PhotoTile: NSCollectionViewItem {
     func cancelVisible() {
         load?.cancel()
         load = nil
-    }
-
-    fileprivate func arrangementDragImage() -> NSImage? {
-        guard let bitmap = surface.bitmapImageRepForCachingDisplay(in: surface.bounds) else { return nil }
-        surface.cacheDisplay(in: surface.bounds, to: bitmap)
-        let image = NSImage(size: surface.bounds.size)
-        image.addRepresentation(bitmap)
-        return image
     }
 
     override func prepareForReuse() {
