@@ -19,6 +19,10 @@ The first two preflight issues were checked in the alpha source and addressed on
 
 Neon's second pass reviewed the separate transfer windows and preflight changes. The workflow now checks that an active folder picker belongs to the current draft before it accepts a selection. A pinned culling destination has a dedicated security-scoped bookmark and returns without an unrelated one-off backup. Resolving a copy conflict from the review applies only to that plan. Regression tests cover stale picker completion, authorization-list eviction, relaunch after a one-off ingest, and a second copy preserving its configured conflict policy.
 
+### Assignment First template review
+
+Orchestrator with Gemini 4 Neon Extra High completed a read-only review of `d4aed26` in **Frame Review Alpha Code Review** (conversation `b44e4e2d-7580-4c58-8c21-57c7b1e309ce`). The reviewer recommended independent apply state, one form backed by the typed field catalog, and separate save and apply actions. It called out legacy empty replacements, zero-star ratings, unchecked invalid fixed dates, controlled vocabulary and record limits, and checking the effective patch when showing counts. The template implementation covers these paths. Freezing sidecar versions for reviewed before-and-after values and retrying only verified unwritten targets are part of the next [Batch change review](implementation-plan.md#batch-change-review).
+
 ## Neon Orchestrator
 
 Orchestrator Gemini 4 Neon Extra High completed **Frame Review Complexity Review** in the local PhotoMechanicSwiftUI project. It reviewed the preview, grid, media cache, and metadata paths. Its two recommendations focused on the interface.

@@ -238,7 +238,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(restored.template.xmpPatch == patch)
         #expect(restored.ingestPresets?.first?.options.jobTemplate.xmpPatch == patch)
         let summary = CaptionTemplateSummary(restored.template.xmpPatch)
-        #expect(summary.moreIPTCCount == 1)
+        #expect(restored.template.appliedFields == [.iptc(.dateCreated)])
         #expect(summary.confirmationDetails == [
             "Set the Date Created day to \(day) and keep each frame’s available time of day."
         ])
@@ -265,7 +265,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(restored.template.xmpPatch == patch)
         #expect(restored.ingestPresets?.first?.options.jobTemplate.xmpPatch == patch)
         let summary = CaptionTemplateSummary(restored.template.xmpPatch)
-        #expect(summary.moreIPTCCount == 1)
+        #expect(restored.template.appliedFields == [.iptc(.dateCreated)])
         #expect(summary.confirmationDetails == [
             "Use today’s local date for Date Created and keep each frame’s available time of day."
         ])
@@ -295,7 +295,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(reopened.ingestPresets?.first?.options.metadata == .job)
 
         let summary = CaptionTemplateSummary(reopened.template.xmpPatch)
-        #expect(summary.moreIPTCCount == 1)
+        #expect(reopened.template.appliedFields == [.iptc(.dateCreated)])
         #expect(summary.clearedFields.isEmpty)
         #expect(summary.confirmationDetails == [
             "Set Date Created from each frame’s capture time. Frames without a capture time keep their Date Created."
@@ -369,7 +369,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(saved.ingestPresets?.first?.options.jobTemplate.xmpPatch == wire)
 
         let summary = CaptionTemplateSummary(saved.template.xmpPatch)
-        #expect(summary.moreIPTCCount == 1)
+        #expect(saved.template.appliedFields == [.iptc(.licensors)])
         #expect(summary.clearedFields.isEmpty)
     }
 
@@ -398,7 +398,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(template.interchangePatch.iptc[field] == .clear)
         #expect(template.interchangePatch.iptcAppends.isEmpty)
         let summary = CaptionTemplateSummary(template.xmpPatch)
-        #expect(summary.moreIPTCCount == 1)
+        #expect(template.appliedFields == [.iptc(field)])
         #expect(summary.confirmationDetails == ["Clear Licensors."])
     }
 
@@ -441,7 +441,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(template.interchangePatch.rating == .set(4))
     }
 
-    @Test func applicationSummaryCountsHiddenActionsAndNamesExactMarksAndClears() {
+    @Test func applicationSummaryNamesExactMarksAndClears() {
         let patch = XMPPatch(
             rating: .set(0), label: .set("Night desk"), caption: .set(""), headline: .clear,
             keywords: .replace([]), iptc: [
@@ -454,8 +454,6 @@ struct CaptionTemplateInterchangeTests {
             ], iptcAppends: [.captionWriter: .text("Desk editor")]
         )
         let summary = CaptionTemplateSummary(patch)
-        #expect(summary.reviewMarkCount == 4)
-        #expect(summary.moreIPTCCount == 4)
         #expect(summary.reviewMarkValues == [
             "rating to Unrated", "color class to Unclassified", "tag to Untagged", "XMP Label to Night desk"
         ])
@@ -467,8 +465,7 @@ struct CaptionTemplateInterchangeTests {
         var template = CaptionTemplate()
         template.setIPTCAction(.append, for: .captionWriter)
         let noOp = CaptionTemplateSummary(template.xmpPatch)
-        #expect(noOp.reviewMarkCount == 0)
-        #expect(noOp.moreIPTCCount == 0)
+        #expect(template.appliedFields.isEmpty)
         #expect(noOp.confirmationDetails.isEmpty)
     }
 

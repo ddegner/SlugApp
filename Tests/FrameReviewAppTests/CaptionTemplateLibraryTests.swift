@@ -87,4 +87,24 @@ struct CaptionTemplateLibraryTests {
         #expect(workspace.saved.namedCaptionTemplates.isEmpty)
         #expect(workspace.writeTask == nil)
     }
+
+    @Test func namedTemplateKeepsValuesWhenEveryFieldIsUnchecked() async throws {
+        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let workspace = Workspace(supportDirectory: support)
+        let field = MetadataTemplateField.iptc(.contactAddress)
+        var template = CaptionTemplate()
+        template.editExtendedValue(.text("123 Sample Street"), for: .contactAddress)
+        template.setApplied(false, for: field)
+        let named = try workspace.saveNamedCaptionTemplate(template, named: "Desk Contact")
+        let save = try #require(workspace.flushPendingSaves())
+        #expect(await save.value)
+
+        let reopened = Workspace(supportDirectory: support)
+        var saved = try reopened.saved.resolveCaptionTemplate(id: named.id)
+        #expect(saved.appliedFields.isEmpty)
+        #expect(saved.iptcValue(for: .contactAddress) == .text("123 Sample Street"))
+        saved.setApplied(true, for: field)
+        #expect(saved.xmpPatch.iptc[.contactAddress] == .set(.text("123 Sample Street")))
+    }
 }

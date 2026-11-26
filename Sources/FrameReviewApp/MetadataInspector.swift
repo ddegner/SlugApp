@@ -657,25 +657,21 @@ struct TemplateEditor: View {
         let tabID: UUID
         let captureIDs: Set<String>
         let template: CaptionTemplate
-        let updateCurrentTemplate: Bool
     }
 
     private enum DraftOrigin {
-        case current, named(UUID), detached
-
-        var updatesCurrentTemplate: Bool {
-            if case .current = self { return true }
-            return false
-        }
+        case current, named(UUID), detached(String)
     }
 
     private enum TemplateToLoad {
+        case blank
         case current(CaptionTemplate)
         case named(CaptionTemplatePreset)
         case file(CaptionTemplate, filename: String)
 
         var template: CaptionTemplate {
             switch self {
+            case .blank: CaptionTemplate()
             case .current(let template), .file(let template, _): template
             case .named(let preset): preset.template
             }
@@ -683,6 +679,7 @@ struct TemplateEditor: View {
 
         var name: String {
             switch self {
+            case .blank: "Blank Template"
             case .current: "Current Template"
             case .named(let preset): preset.name
             case .file(_, let filename): filename
@@ -720,6 +717,7 @@ struct TemplateEditor: View {
     @State private var filePanel: NSSavePanel?
     @State private var fileStatus: String?
     @State private var templateFieldsID = UUID()
+    @MetadataTemplateLayoutPreference private var fieldLayout
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -730,25 +728,27 @@ struct TemplateEditor: View {
         let selected = workspace.currentSelection.count
         let hidden = (workspace.activeTab?.selection.count ?? selected) - selected
         let patch = editing.draft.xmpPatch
-        let summary = CaptionTemplateSummary(patch)
         let validationError = editing.draft.validationError
         let valid = validationError == nil
         VStack(alignment: .leading, spacing: 12) {
-            Text("Batch Template").font(.title2.bold())
-            Text("Choose what to change on the selected frames in view.")
-                .foregroundStyle(.secondary)
+            MetadataTemplateHeader(title: "Batch Template", layout: $fieldLayout)
             if hidden > 0 {
                 Text("\(hidden) selected outside view")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            MetadataTemplateForm(template: $editing.draft, layout: fieldLayout, showsPhotoMechanicExportRules: true)
+                .id(templateFieldsID)
+            if let validationError {
+                Text(validationError.localizedDescription)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            Divider()
             HStack {
                 savedTemplatesMenu
-                Button("Open XMP…", systemImage: "folder", action: openTemplateFile)
-                    .help("Load a Photo Mechanic XMP template into the form")
-                Button("Export XMP…", systemImage: "square.and.arrow.up", action: exportTemplateFile)
-                    .help("Export the form as a Photo Mechanic XMP template")
-                    .disabled(!valid)
+                MetadataTemplateApplySummary(template: editing.draft, layout: fieldLayout)
+                Spacer(minLength: 0)
                 if filePanel != nil {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel("Template file operation")
@@ -760,42 +760,20 @@ struct TemplateEditor: View {
                         .truncationMode(.middle)
                         .help(fileStatus)
                 }
-                Spacer()
-            }
-            Form {
-                Group {
-                    CaptionTemplateFields(template: $editing.draft, showsPhotoMechanicExportRules: true)
-                    TemplateReviewMarks(template: $editing.draft, activeOperations: summary.reviewMarkCount)
-                    IPTCTemplateFields(template: $editing.draft, activeOperations: summary.moreIPTCCount)
-                }
-                .id(templateFieldsID)
-            }
-            if case .invalidTemplateVariables(let message)? = validationError {
-                Text(verbatim: message)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-            Divider()
-            HStack {
                 Button("Close", action: close)
                     .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Save as Current", action: saveCurrentTemplate)
-                    .help("Save the template used by default in Batch Template, Copy Photos, and Ingest")
-                    .disabled(!editing.differs(from: workspace.saved.template) || !valid)
                 Button("Apply to \(selected) \(selected == 1 ? "Frame" : "Frames")") {
                     guard let tab = workspace.activeTab else { return }
                     let captureIDs = Set(workspace.currentSelection.map(\.id))
                     guard !captureIDs.isEmpty else { return }
-                    confirmation = ApplicationScope(tabID: tab.id, captureIDs: captureIDs, template: editing.draft,
-                                                    updateCurrentTemplate: draftOrigin.updatesCurrentTemplate)
+                    confirmation = ApplicationScope(tabID: tab.id, captureIDs: captureIDs, template: editing.draft)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!valid || patch == XMPPatch() || selected == 0)
             }
         }
         .padding(20)
-        .frame(width: 490)
+        .frame(width: 570)
         .disabled(filePanel != nil)
         .interactiveDismissDisabled(editing.hasChanges || filePanel != nil)
         .confirmationDialog(
@@ -859,12 +837,17 @@ struct TemplateEditor: View {
 
     private var savedTemplatesMenu: some View {
         let presets = workspace.saved.namedCaptionTemplates
-        return Menu("Saved Templates") {
-            Button("Load Current Template") { requestLoad(.current(workspace.saved.template)) }
+        let valid = editing.draft.validationError == nil
+        return MetadataTemplateSelector(name: draftName, edited: editing.hasChanges) {
+            Button("Blank Template") { requestLoad(.blank) }
+            Button("Current Template") { requestLoad(.current(workspace.saved.template)) }
             ForEach(presets, id: \.id) { preset in
                 Button(preset.name) { requestLoad(.named(preset)) }
             }
             Divider()
+            Button("Save as Current", action: saveCurrentTemplate)
+                .help("Save the default used by Batch Template, Copy Photos, and Ingest")
+                .disabled(!editing.differs(from: workspace.saved.template) || !valid)
             Button("Save As…") {
                 if case .named(let id) = draftOrigin {
                     templateName = presets.first { $0.id == id }?.name ?? ""
@@ -873,7 +856,7 @@ struct TemplateEditor: View {
                 }
                 prompt = .saveNamed
             }
-            .disabled(editing.draft.validationError != nil || !editing.draft.hasContent)
+            .disabled(!valid || !editing.draft.hasStoredValues)
             if !presets.isEmpty {
                 Menu("Rename Template") {
                     ForEach(presets, id: \.id) { preset in
@@ -889,6 +872,20 @@ struct TemplateEditor: View {
                     }
                 }
             }
+            Divider()
+            Button("Open XMP…", systemImage: "folder", action: openTemplateFile)
+                .help("Load a Photo Mechanic XMP template")
+            Button("Export XMP…", systemImage: "square.and.arrow.up", action: exportTemplateFile)
+                .help("Export a Photo Mechanic XMP template")
+                .disabled(!valid)
+        }
+    }
+
+    private var draftName: String {
+        switch draftOrigin {
+        case .current: "Current Template"
+        case .named(let id): workspace.saved.captionTemplateName(id: id)
+        case .detached(let name): name
         }
     }
 
@@ -937,7 +934,7 @@ struct TemplateEditor: View {
     private func deleteTemplate(_ preset: CaptionTemplatePreset) {
         do {
             try workspace.deleteNamedCaptionTemplate(preset.id)
-            if case .named(let id) = draftOrigin, id == preset.id { draftOrigin = .detached }
+            if case .named(let id) = draftOrigin, id == preset.id { draftOrigin = .detached(preset.name) }
             fileStatus = "Deleted \(preset.name)"
         } catch {
             reportNamedTemplateError("Could Not Delete Template", error)
@@ -952,7 +949,7 @@ struct TemplateEditor: View {
     private func applyTemplate(in scope: ApplicationScope) {
         let previousNotice = workspace.notice
         guard workspace.applyTemplate(expectedTabID: scope.tabID, expectedCaptureIDs: scope.captureIDs,
-                                      stagedTemplate: scope.template, updateCurrentTemplate: scope.updateCurrentTemplate) else {
+                                      stagedTemplate: scope.template, updateCurrentTemplate: false) else {
             let message = workspace.notice == previousNotice ? nil : workspace.notice
             if message != nil { workspace.notice = previousNotice }
             prompt = .error(title: "Could Not Apply Template",
@@ -1018,6 +1015,9 @@ struct TemplateEditor: View {
 
     private func stage(_ target: TemplateToLoad) {
         switch target {
+        case .blank:
+            editing = CaptionTemplateEditSession(saved: CaptionTemplate())
+            draftOrigin = .detached(target.name)
         case .current(let template):
             editing = CaptionTemplateEditSession(saved: template)
             draftOrigin = .current
@@ -1025,12 +1025,11 @@ struct TemplateEditor: View {
             editing = CaptionTemplateEditSession(saved: preset.template)
             draftOrigin = .named(preset.id)
         case .file(let template, _):
-            editing = CaptionTemplateEditSession(saved: workspace.saved.template)
-            editing.draft = template
-            draftOrigin = .current
+            editing = CaptionTemplateEditSession(saved: template)
+            draftOrigin = .detached(target.name)
         }
         templateFieldsID = UUID()
-        fileStatus = "Loaded \(target.name)"
+        fileStatus = nil
     }
 
     private func chooseFile(_ panel: NSSavePanel, onChoice: @escaping @MainActor (URL) async -> Void) {
@@ -1055,94 +1054,5 @@ struct TemplateEditor: View {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         return try operation()
-    }
-}
-
-struct CaptionTemplateFields: View {
-    @Binding var template: CaptionTemplate
-    var showsPhotoMechanicExportRules = false
-
-    var body: some View {
-        ForEach(CaptionTemplateField.allCases) { field in
-            let action = template.action(for: field)
-            if field == .keywords {
-                keywordFields(action: action)
-                hierarchyFields
-                if showsPhotoMechanicExportRules, needsBothKeywordActions(flat: action) {
-                    Text("Photo Mechanic XMP export needs Replace or Clear for both keyword fields.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline) {
-                    TextField(field.title, text: $template[dynamicMember: field.text], axis: field == .caption ? .vertical : .horizontal)
-                        .lineLimit(field == .caption ? 2...4 : 1...1)
-                        .disabled(action == .clear)
-                        .accessibilityLabel(field.title)
-                    actionMenu(field, action: action)
-                }
-            }
-            if field == .caption, action == .prefix || action == .append {
-                Text("Include any spaces or line breaks you want between the captions.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func actionMenu(_ field: CaptionTemplateField, action: CaptionTemplateAction) -> some View {
-        Menu {
-            ForEach(field.actions, id: \.self) { choice in
-                Button(choice.rawValue) { template.setAction(choice, for: field) }
-            }
-        } label: {
-            Text(action.rawValue)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .accessibilityLabel("Template action for \(field.title)")
-        .accessibilityValue(action.rawValue)
-    }
-
-    private func keywordFields(action: CaptionTemplateAction) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text("Keywords")
-                Spacer()
-                actionMenu(.keywords, action: action)
-            }
-            if action != .clear {
-                IPTCListRows(entryName: "Keyword", values: Binding(
-                    get: { template.keywords }, set: { template.setKeywords($0) }
-                ), splitsKeywordsOnComma: true)
-            }
-        }
-    }
-
-    private var hierarchyFields: some View {
-        let field = IPTCField.hierarchicalKeywords
-        let action = template.iptcAction(for: field)
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(field.title)
-                Spacer()
-                IPTCTemplateActionMenu(field: field, operation: action) {
-                    template.setIPTCAction($0, for: field)
-                }
-            }
-            if action != .clear {
-                IPTCListRows(entryName: "Keyword Path", prompt: "Parent|Child", values: Binding(get: {
-                    if case .list(let paths) = template.iptcValue(for: field) { return paths }
-                    return []
-                }, set: { template.editIPTC(field, value: .list($0)) }))
-            }
-        }
-    }
-
-    private func needsBothKeywordActions(flat: CaptionTemplateAction) -> Bool {
-        let hierarchy = template.iptcAction(for: .hierarchicalKeywords)
-        let flatReplaces = flat == .replace || flat == .clear
-        let hierarchyReplaces = hierarchy == .set || hierarchy == .clear
-        return flatReplaces != hierarchyReplaces
     }
 }

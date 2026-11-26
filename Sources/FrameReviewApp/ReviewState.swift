@@ -136,7 +136,7 @@ enum CaptionTemplateLibraryError: LocalizedError, Equatable {
         switch self {
         case .invalidName: "Enter a template name without line breaks or control characters."
         case .duplicateName: "A saved template already has that name."
-        case .emptyTemplate: "Add at least one metadata change before saving a named template."
+        case .emptyTemplate: "Add a metadata value or choose Clear before saving a named template."
         case .missing: "This saved caption template is unavailable. Choose another template."
         }
     }
@@ -230,7 +230,95 @@ enum FlatKeywordInput {
     }
 }
 
+enum MetadataTemplateSection: String, CaseIterable, Codable, Identifiable {
+    case assignment, savedDefaults
+
+    var id: Self { self }
+    var title: String { self == .assignment ? "Assignment" : "Saved Defaults" }
+}
+
+enum MetadataTemplateField: Hashable, Codable, Identifiable, CaseIterable {
+    case common(CaptionTemplateField)
+    case iptc(IPTCField)
+    case rating, xmpLabel
+
+    static let allCases = CaptionTemplateField.allCases.map(Self.common)
+        + IPTCField.allCases.map(Self.iptc) + [.rating, .xmpLabel]
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .common(let field): field.title
+        case .iptc(let field) where field.group == .creatorContact: "Creator \(field.title)"
+        case .iptc(let field): field.title
+        case .rating: "Rating"
+        case .xmpLabel: "XMP Label"
+        }
+    }
+}
+
+struct MetadataTemplateLayout: Codable, Equatable {
+    static let standard = Self(
+        assignment: [.common(.caption), .common(.headline), .iptc(.objectTitle), .common(.keywords), .iptc(.event)],
+        savedDefaults: [.common(.creator), .common(.credit), .common(.copyright), .iptc(.contactAddress),
+                        .iptc(.contactCity), .iptc(.contactStateOrProvince), .iptc(.contactPostalCode), .iptc(.contactEmail)]
+    )
+
+    private(set) var assignment: [MetadataTemplateField]
+    private(set) var savedDefaults: [MetadataTemplateField]
+
+    init(assignment: [MetadataTemplateField], savedDefaults: [MetadataTemplateField]) {
+        var seen = Set<MetadataTemplateField>()
+        self.assignment = assignment.filter { seen.insert($0).inserted }
+        self.savedDefaults = savedDefaults.filter { seen.insert($0).inserted }
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        // Preserve known rows when a newer version adds a field this version cannot decode.
+        func decodeFields(_ key: CodingKeys) throws -> [MetadataTemplateField] {
+            var entries = try values.nestedUnkeyedContainer(forKey: key)
+            var fields: [MetadataTemplateField] = []
+            while !entries.isAtEnd {
+                if let field = try? MetadataTemplateField(from: entries.superDecoder()) { fields.append(field) }
+            }
+            return fields
+        }
+        self.init(
+            assignment: try values.contains(.assignment) ? decodeFields(.assignment) : Self.standard.assignment,
+            savedDefaults: try values.contains(.savedDefaults) ? decodeFields(.savedDefaults) : Self.standard.savedDefaults
+        )
+    }
+
+    func fields(in section: MetadataTemplateSection) -> [MetadataTemplateField] {
+        self[keyPath: Self.fieldsKeyPath(for: section)]
+    }
+
+    func section(for field: MetadataTemplateField) -> MetadataTemplateSection? {
+        MetadataTemplateSection.allCases.first { fields(in: $0).contains(field) }
+    }
+
+    mutating func setSection(_ section: MetadataTemplateSection?, for field: MetadataTemplateField) {
+        guard self.section(for: field) != section else { return }
+        assignment.removeAll { $0 == field }
+        savedDefaults.removeAll { $0 == field }
+        if let section { self[keyPath: Self.fieldsKeyPath(for: section)].append(field) }
+    }
+
+    private static func fieldsKeyPath(for section: MetadataTemplateSection) -> WritableKeyPath<Self, [MetadataTemplateField]> {
+        section == .assignment ? \.assignment : \.savedDefaults
+    }
+}
+
 struct CaptionTemplate: Codable, Equatable {
+    private struct FieldApplication: Codable, Equatable {
+        // Keep authored values and actions when their checkbox is off.
+        var isExcluded = false
+        // Only new editing uses a blank value as leave-as-is. Older templates may have an explicit empty write.
+        var requiresValue = false
+    }
+
     var caption: String
     var headline: String
     var keywordText: String {
@@ -248,6 +336,7 @@ struct CaptionTemplate: Codable, Equatable {
     private var storedIPTCAppends: [IPTCField: IPTCValue]?
     private var dateCreatedSource: XMPDateCreatedSource?
     private var templateVariableStyle: XMPTemplateVariableStyle?
+    private var storedFieldApplication: [MetadataTemplateField: FieldApplication]?
 
     var iptc: [IPTCField: XMPChange<IPTCValue>] {
         get { storedIPTC ?? [:] }
@@ -322,6 +411,166 @@ struct CaptionTemplate: Codable, Equatable {
         storedActions?[field] = action
     }
 
+    var appliedFields: [MetadataTemplateField] { MetadataTemplateField.allCases.filter(isApplied) }
+
+    var hasStoredValues: Bool { MetadataTemplateField.allCases.contains(where: canApply) }
+
+    func isApplied(_ field: MetadataTemplateField) -> Bool {
+        allowsOperation(field) && hasConfiguredOperation(field)
+    }
+
+    func canApply(_ field: MetadataTemplateField) -> Bool {
+        if hasApplicableContent(field) { return true }
+        // Existing templates can carry explicitly active empty values, which were clears on disk.
+        return storedFieldApplication?[field]?.requiresValue != true && hasConfiguredOperation(field)
+    }
+
+    mutating func setApplied(_ applied: Bool, for field: MetadataTemplateField) {
+        if applied {
+            guard canApply(field) else { return }
+            if case .common(let common) = field, action(for: common) == .leaveAsIs {
+                setAction(common == .keywords && appendKeywords ? .append : .replace, for: common)
+            }
+        }
+        var state = storedFieldApplication?[field] ?? FieldApplication()
+        state.isExcluded = !applied
+        setFieldApplication(state, for: field)
+    }
+
+    mutating func chooseTextAction(_ action: CaptionTemplateAction, for field: CaptionTemplateField) {
+        guard field.actions.contains(action) else { return }
+        let id = MetadataTemplateField.common(field)
+        if action == .leaveAsIs {
+            setApplied(false, for: id)
+            return
+        }
+        markAuthored(id)
+        setAction(action, for: field)
+        if action == .clear { setApplied(true, for: id) }
+    }
+
+    mutating func chooseExtendedAction(_ action: IPTCTemplateAction, for field: IPTCField) {
+        guard IPTCTemplateAction.choices(for: field).contains(action) else { return }
+        let id = MetadataTemplateField.iptc(field)
+        if action == .leaveAsIs {
+            setApplied(false, for: id)
+            return
+        }
+        markAuthored(id)
+        setIPTCAction(action, for: field)
+        if action == .clear { setApplied(true, for: id) }
+    }
+
+    mutating func editText(_ value: String, for field: CaptionTemplateField) {
+        if field == .keywords {
+            editKeywords(FlatKeywordInput.split(value))
+            return
+        }
+        markAuthored(.common(field))
+        if action(for: field) == .leaveAsIs || action(for: field) == .clear { setAction(.replace, for: field) }
+        self[keyPath: field.text] = value
+    }
+
+    mutating func editKeywords(_ values: [String]) {
+        markAuthored(.common(.keywords))
+        if action(for: .keywords) == .leaveAsIs || action(for: .keywords) == .clear {
+            setAction(appendKeywords ? .append : .replace, for: .keywords)
+        }
+        setKeywords(values)
+    }
+
+    mutating func editExtendedValue(_ value: IPTCValue, for field: IPTCField) {
+        markAuthored(.iptc(field))
+        editIPTC(field, value: value)
+    }
+
+    mutating func editRating(_ value: Int?) {
+        markAuthored(.rating)
+        rating = value
+    }
+
+    mutating func editXMPLabel(_ value: String) {
+        markAuthored(.xmpLabel)
+        xmpLabel = .set(value)
+    }
+
+    mutating func clearXMPLabel() {
+        markAuthored(.xmpLabel)
+        xmpLabel = .clear
+        setApplied(true, for: .xmpLabel)
+    }
+
+    func isExplicitClear(_ field: MetadataTemplateField) -> Bool {
+        switch field {
+        case .common(let common): action(for: common) == .clear
+        case .iptc(let iptc): iptcAction(for: iptc) == .clear
+        case .rating: false
+        case .xmpLabel: xmpLabel == .clear
+        }
+    }
+
+    private mutating func markAuthored(_ field: MetadataTemplateField) {
+        var state = storedFieldApplication?[field] ?? FieldApplication()
+        if storedFieldApplication?[field] == nil, case .common(let common) = field,
+           storedActions?[common] == .leaveAsIs {
+            state.isExcluded = true
+        }
+        state.requiresValue = true
+        setFieldApplication(state, for: field)
+    }
+
+    private mutating func setFieldApplication(_ state: FieldApplication, for field: MetadataTemplateField) {
+        var states = storedFieldApplication ?? [:]
+        states[field] = state == FieldApplication() ? nil : state
+        storedFieldApplication = states.isEmpty ? nil : states
+    }
+
+    private func allowsOperation(_ field: MetadataTemplateField) -> Bool {
+        let state = storedFieldApplication?[field]
+        return state?.isExcluded != true && (state?.requiresValue != true || hasApplicableContent(field))
+    }
+
+    private func hasConfiguredOperation(_ field: MetadataTemplateField) -> Bool {
+        switch field {
+        case .common(let common):
+            switch action(for: common) {
+            case .leaveAsIs: false
+            case .prefix, .append:
+                common == .keywords ? normalizedKeywords.contains { !$0.isEmpty } : !self[keyPath: common.text].isEmpty
+            case .replace, .clear: true
+            }
+        case .iptc(let iptc):
+            switch iptcAction(for: iptc) {
+            case .leaveAsIs: false
+            case .append: iptcAppends[iptc].flatMap { Self.populatedIPTCAppend($0, for: iptc) } != nil
+            default: true
+            }
+        case .rating: rating != nil
+        case .xmpLabel: xmpLabel != nil && xmpLabel != .unchanged
+        }
+    }
+
+    private func hasApplicableContent(_ field: MetadataTemplateField) -> Bool {
+        if isExplicitClear(field) { return true }
+        switch field {
+        case .common(.keywords): return normalizedKeywords.contains(where: Self.hasIPTCText)
+        case .common(let common): return Self.hasIPTCText(self[keyPath: common.text])
+        case .iptc(let iptc):
+            if iptc == .dateCreated, iptcAction(for: iptc) == .today || iptcAction(for: iptc) == .captureTime {
+                return true
+            }
+            guard let value = iptcValue(for: iptc) else { return false }
+            switch value {
+            case .text(let text): return Self.hasIPTCText(text)
+            case .list, .records: return value.removingBlankTemplateEntries() != iptc.kind.emptyValue
+            }
+        case .rating: return rating != nil
+        case .xmpLabel:
+            guard case .set(let label) = xmpLabel else { return false }
+            return Self.hasIPTCText(label)
+        }
+    }
+
     func iptcAction(for field: IPTCField) -> IPTCTemplateAction {
         if iptcAppends[field] != nil { return .append }
         switch iptc[field] {
@@ -354,7 +603,7 @@ struct CaptionTemplate: Codable, Equatable {
         case .clear:
             iptc[field] = .clear
         case .set:
-            let value = field == .dateCreated && validationError == .invalidFixedDay ? nil : iptcValue(for: field)
+            let value = field == .dateCreated && invalidFixedDay ? nil : iptcValue(for: field)
             iptc[field] = .set(value ?? field.kind.emptyValue)
         case .fixedDay:
             guard field == .dateCreated, iptcAction(for: field) != .fixedDay else { return }
@@ -396,10 +645,13 @@ struct CaptionTemplate: Codable, Equatable {
         }
     }
 
+    private var invalidFixedDay: Bool {
+        if case .fixedDay(let day) = dateCreatedSource { return !XMPDateCreatedSource.isValidFixedDay(day) }
+        return false
+    }
+
     var validationError: ValidationError? {
-        if case .fixedDay(let day) = dateCreatedSource, !XMPDateCreatedSource.isValidFixedDay(day) {
-            return .invalidFixedDay
-        }
+        if invalidFixedDay && isApplied(.iptc(.dateCreated)) { return .invalidFixedDay }
         if templateVariableStyle != nil {
             do { try xmpPatch.validateTemplateVariables() }
             catch { return .invalidTemplateVariables(error.localizedDescription) }
@@ -490,30 +742,22 @@ struct CaptionTemplate: Codable, Equatable {
         clearText: XMPChange<String>, clearKeywords: XMPKeywordsChange, keywordEntries: [String]
     ) -> XMPPatch {
         var patch = XMPPatch(
-            rating: rating.map(XMPChange.set) ?? .unchanged,
-            label: xmpLabel ?? .unchanged,
+            rating: isApplied(.rating) ? rating.map(XMPChange.set) ?? .unchanged : .unchanged,
+            label: isApplied(.xmpLabel) ? xmpLabel ?? .unchanged : .unchanged,
             caption: textChange(for: .caption, clear: clearText),
             headline: textChange(for: .headline, clear: clearText),
             creator: textChange(for: .creator, clear: clearText),
             credit: textChange(for: .credit, clear: clearText),
             copyright: textChange(for: .copyright, clear: clearText),
-            iptc: iptc.mapValues { change in
+            iptc: iptc.filter { isApplied(.iptc($0.key)) }.mapValues { change in
                 guard case .set(let value) = change else { return change }
                 return .set(value.removingBlankTemplateEntries())
             },
-            dateCreatedSource: dateCreatedSource
+            dateCreatedSource: isApplied(.iptc(.dateCreated)) ? dateCreatedSource : nil
         )
         var appends: [IPTCField: IPTCValue] = [:]
-        for (field, value) in iptcAppends {
-            switch (field, value) {
-            case (.captionWriter, .text(let names)) where Self.hasIPTCText(names):
-                appends[field] = value
-            case (.personsShown, .list), (.hierarchicalKeywords, .list), (.licensors, .records):
-                let populated = value.removingBlankTemplateEntries()
-                if populated != field.kind.emptyValue { appends[field] = populated }
-            default:
-                break
-            }
+        for (field, value) in iptcAppends where isApplied(.iptc(field)) {
+            appends[field] = Self.populatedIPTCAppend(value, for: field)
         }
         patch.iptcAppends = appends
         if case .set(let value) = patch.caption, !value.isEmpty {
@@ -523,7 +767,8 @@ struct CaptionTemplate: Codable, Equatable {
             default: break
             }
         }
-        switch action(for: .keywords) {
+        // Imports validate the original keyword spelling before the application path splits comma-delimited entries.
+        switch allowsOperation(.common(.keywords)) ? action(for: .keywords) : .leaveAsIs {
         case .replace: patch.keywords = .replace(keywordEntries.filter { !$0.isEmpty })
         case .append:
             let words = keywordEntries.filter { !$0.isEmpty }
@@ -537,11 +782,24 @@ struct CaptionTemplate: Codable, Equatable {
         return patch
     }
 
+    private static func populatedIPTCAppend(_ value: IPTCValue, for field: IPTCField) -> IPTCValue? {
+        switch (field, value) {
+        case (.captionWriter, .text(let names)) where hasIPTCText(names):
+            return value
+        case (.personsShown, .list), (.hierarchicalKeywords, .list), (.licensors, .records):
+            let populated = value.removingBlankTemplateEntries()
+            return populated != field.kind.emptyValue ? populated : nil
+        default:
+            return nil
+        }
+    }
+
     private static func hasIPTCText(_ value: String) -> Bool {
         !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func textChange(for field: CaptionTemplateField, clear: XMPChange<String>) -> XMPChange<String> {
+        guard isApplied(.common(field)) else { return .unchanged }
         let value = self[keyPath: field.text]
         switch action(for: field) {
         case .leaveAsIs: return .unchanged

@@ -564,7 +564,7 @@ extension Workspace {
     func saveNamedCaptionTemplate(_ template: CaptionTemplate, named name: String) throws -> CaptionTemplatePreset {
         let name = try checkedCaptionTemplateName(name)
         if let invalid = template.validationError { throw invalid }
-        guard template.hasContent else { throw CaptionTemplateLibraryError.emptyTemplate }
+        guard template.hasStoredValues else { throw CaptionTemplateLibraryError.emptyTemplate }
 
         var templates = saved.namedCaptionTemplates
         let existing = templates.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame }

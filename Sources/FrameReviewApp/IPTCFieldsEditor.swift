@@ -217,58 +217,32 @@ private struct IPTCControlledValueEditor: View {
 struct IPTCFieldsEditor: View {
     var value: (IPTCField) -> IPTCValue?
     var edit: (IPTCField, IPTCValue) -> Void
-    var templateOperation: ((IPTCField) -> IPTCTemplateAction)? = nil
-    var changeOperation: ((IPTCField, IPTCTemplateAction) -> Void)? = nil
-    var activeTemplateOperations = 0
+    var templateOperation: IPTCTemplateAction? = nil
     var focus: FocusState<IPTCEditTarget?>.Binding? = nil
     var captureID: String? = nil
     var labelInset: CGFloat = 0
-    var visibleField: IPTCField? = nil
-    @State private var group: IPTCFieldGroup = .editorial
-    @State private var recordRows: [IPTCField: IPTCEditableRows<IPTCRecord>] = [:]
+    let visibleField: IPTCField
+    var showsFieldTitle = true
+    @State private var recordRows = IPTCEditableRows<IPTCRecord>()
 
     var body: some View {
-        Group {
-            if let visibleField {
-                fieldEditor(visibleField, title: InspectorField.iptc(visibleField).title)
-            } else {
-                IPTCDisclosureGroup("More IPTC Fields", activeOperations: activeTemplateOperations) {
-                    Picker("Field Group", selection: $group) {
-                        ForEach(IPTCFieldGroup.allCases.filter { templateOperation == nil || $0 != .review }, id: \.self) { group in
-                            Text(group.title).tag(group)
-                        }
-                    }
-                    .padding(.horizontal, labelInset)
-                    ForEach(IPTCField.fields(in: group).filter { templateOperation == nil || $0 != .hierarchicalKeywords },
-                            id: \.self) { field in
-                        fieldEditor(field, title: field.title)
-                    }
-                }
-            }
-        }
-        .onChange(of: captureID) { _, _ in recordRows.removeAll() }
+        fieldEditor(visibleField, title: InspectorField.iptc(visibleField).title)
+            .onChange(of: captureID) { _, _ in recordRows = IPTCEditableRows() }
     }
 
     private func fieldEditor(_ field: IPTCField, title: String) -> some View {
-        let operation = templateOperation?(field)
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
+        VStack(alignment: .leading, spacing: 4) {
+            if showsFieldTitle {
                 Text(title).font(.caption.weight(.semibold))
-                Spacer(minLength: 4)
-                if let operation, let changeOperation {
-                    IPTCTemplateActionMenu(field: field, operation: operation) {
-                        changeOperation(field, $0)
-                    }
-                }
+                    .padding(.horizontal, labelInset)
             }
-            .padding(.horizontal, labelInset)
-            if operation == .captureTime {
+            if templateOperation == .captureTime {
                 Text("Frames without a capture time keep their Date Created.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if operation == .fixedDay {
+            } else if templateOperation == .fixedDay {
                 fixedDayInput(field)
-            } else if operation == .today {
+            } else if templateOperation == .today {
                 Text("Uses today’s local date and keeps each frame’s available time of day.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -276,13 +250,11 @@ struct IPTCFieldsEditor: View {
                 switch field.kind {
                 case .orderedRecords, .unorderedRecords:
                     recordEditor(field)
-                case .unorderedList where field == .personsShown && operation != nil:
-                    if operation != .clear {
-                        IPTCListRows(entryName: "Person", prompt: "Name", values: Binding(get: {
-                            if case .list(let entries) = value(field) { return entries }
-                            return []
-                        }, set: { edit(field, .list($0)) }))
-                    }
+                case .unorderedList where field == .personsShown && templateOperation != nil:
+                    IPTCListRows(entryName: "Person", values: Binding(get: {
+                        if case .list(let entries) = value(field) { return entries }
+                        return []
+                    }, set: { edit(field, .list($0)) }), showsEmptyEntry: true)
                 default:
                     input(title, kind: field.kind, target: IPTCEditTarget(field: field),
                           get: { value(field) }, set: { edit(field, $0) })
@@ -317,23 +289,20 @@ struct IPTCFieldsEditor: View {
     }
 
     private func recordEditor(_ field: IPTCField) -> some View {
-        let rows = recordRows[field, default: IPTCEditableRows()]
-        let count = records(field).count + (rows.placeholder == nil ? 0 : 1)
+        let count = records(field).count + (recordRows.placeholder == nil ? 0 : 1)
         return VStack(alignment: .leading, spacing: 5) {
             ForEach(0..<count, id: \.self) { index in
                 IPTCDisclosureGroup("Entry \(index + 1)") {
                     ForEach(field.recordFields, id: \.self) { member in
                         VStack(alignment: .leading, spacing: 3) {
-                            if visibleField != nil {
-                                Text(member.title)
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, labelInset)
-                            }
+                            Text(member.title)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, labelInset)
                             input(member.title, kind: member.kind, target: IPTCEditTarget(field: field, row: index, member: member), get: {
-                                recordRows[field, default: IPTCEditableRows()].entry(at: index, in: records(field))?.fields[member]
+                                recordRows.entry(at: index, in: records(field))?.fields[member]
                             }, set: { replacement in
                                 let entries = records(field)
-                                if let updated = recordRows[field, default: IPTCEditableRows()].editMember(
+                                if let updated = recordRows.editMember(
                                     member, to: replacement, in: entries, at: index
                                 ) {
                                     edit(field, .records(updated))
@@ -343,7 +312,7 @@ struct IPTCFieldsEditor: View {
                     }
                     Button("Remove Entry", role: .destructive) {
                         let entries = records(field)
-                        if let updated = recordRows[field, default: IPTCEditableRows()].remove(at: index, from: entries) {
+                        if let updated = recordRows.remove(at: index, from: entries) {
                             edit(field, .records(updated))
                         }
                     }
@@ -352,11 +321,11 @@ struct IPTCFieldsEditor: View {
                 }
             }
             Button("Add Entry", systemImage: "plus") {
-                recordRows[field, default: IPTCEditableRows()].addPlaceholder(IPTCRecord())
+                recordRows.addPlaceholder(IPTCRecord())
             }
             .buttonStyle(.borderless)
             .padding(.horizontal, labelInset)
-            .disabled(rows.placeholder != nil || count >= (field.maximumRecordCount ?? Int.max))
+            .disabled(recordRows.placeholder != nil || count >= (field.maximumRecordCount ?? Int.max))
             .accessibilityLabel("Add entry to \(field.title)")
         }
     }
@@ -367,7 +336,8 @@ struct IPTCFieldsEditor: View {
         get: @escaping () -> IPTCValue?, set: @escaping (IPTCValue) -> Void
     ) -> some View {
         let isList = kind == .orderedList || kind == .unorderedList
-        let lines = isList || kind == .multilineText || kind == .localizedText
+        let lines = isList || kind == .multilineText
+            || (kind == .localizedText && (showsFieldTitle || ![.objectTitle, .event].contains(target.field)))
         let text = Binding<String>(get: {
             switch get() {
             case .text(let text): text
@@ -404,7 +374,7 @@ struct IPTCFieldsEditor: View {
             let prompt: Text? = switch (isList, target.field) {
             case (true, _): Text("One entry per line")
             case (_, .captionWriter): Text("Separate names with semicolons")
-            default: visibleField == nil ? nil : Text("")
+            default: Text("")
             }
             let editor = TextField(title, text: text, prompt: prompt, axis: lines ? .vertical : .horizontal)
                 .lineLimit(lines ? 2...5 : 1...1)
@@ -416,30 +386,6 @@ struct IPTCFieldsEditor: View {
         }
     }
 
-}
-
-struct IPTCTemplateActionMenu: View {
-    let field: IPTCField
-    let operation: IPTCTemplateAction
-    let change: (IPTCTemplateAction) -> Void
-
-    var body: some View {
-        Menu {
-            ForEach(IPTCTemplateAction.choices(for: field), id: \.self) { action in
-                Button(title(for: action)) { change(action) }
-            }
-        } label: {
-            Text(title(for: operation))
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .accessibilityLabel("Template action for \(field.title)")
-        .accessibilityValue(title(for: operation))
-    }
-
-    private func title(for action: IPTCTemplateAction) -> String {
-        field == .hierarchicalKeywords && action == .set ? "Replace" : action.rawValue
-    }
 }
 
 struct IPTCListRows: View {
@@ -461,7 +407,7 @@ struct IPTCListRows: View {
             ForEach((0..<count).filter { input?.hidesRow($0) != true }, id: \.self) { index in
                 HStack(alignment: .firstTextBaseline) {
                     TextField("\(entryName) \(index + 1)", text: entry(at: index),
-                              prompt: Text(prompt ?? entryName), axis: .vertical)
+                              prompt: Text(prompt ?? ""), axis: .vertical)
                         .lineLimit(1...3)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -537,114 +483,13 @@ struct IPTCListRows: View {
     }
 }
 
-struct IPTCTemplateFields: View {
-    @Binding var template: CaptionTemplate
-    var activeOperations: Int? = nil
-
-    var body: some View {
-        IPTCFieldsEditor(
-            value: { field in
-                template.iptcValue(for: field)
-            }, edit: { field, value in
-                template.editIPTC(field, value: value)
-            }, templateOperation: { template.iptcAction(for: $0) }, changeOperation: { field, action in
-                template.setIPTCAction(action, for: field)
-            }, activeTemplateOperations: activeOperations ?? CaptionTemplateSummary(template.xmpPatch).moreIPTCCount
-        )
-    }
-}
-
-struct TemplateReviewMarks: View {
-    private enum MarkSelection: Hashable {
-        case leaveAsIs
-        case clear
-        case unsupported
-        case value(String)
-    }
-
-    @Binding var template: CaptionTemplate
-    var activeOperations = 0
-
-    var body: some View {
-        IPTCDisclosureGroup("Review Marks", activeOperations: activeOperations) {
-            Picker("Rating", selection: $template.rating) {
-                Text("Leave As Is").tag(nil as Int?)
-                Text("Unrated").tag(0 as Int?)
-                ForEach(1...5, id: \.self) { number in
-                    Text("\(number) \(number == 1 ? "star" : "stars")").tag(number as Int?)
-                }
-            }
-            photoMechanicMark(.photoMechanicColorClass, choices: PhotoMechanicMarkChoice.colorClasses)
-            photoMechanicMark(.photoMechanicTag, choices: PhotoMechanicMarkChoice.tags)
-            HStack {
-                TextField("XMP Label", text: Binding(get: {
-                    if case .set(let value) = template.xmpLabel { return value }
-                    return ""
-                }, set: { text in
-                    template.xmpLabel = text.isEmpty ? .clear : .set(text)
-                }))
-                Menu {
-                    Button("Leave As Is") { template.xmpLabel = nil }
-                    Button("Clear") { template.xmpLabel = .clear }
-                } label: {
-                    let status = switch template.xmpLabel {
-                    case .clear: "Clear"
-                    case .set: "Set"
-                    default: "Leave As Is"
-                    }
-                    Text(status)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .accessibilityLabel("Template action for XMP Label")
-            }
-        }
-    }
-
-    private func photoMechanicMark(_ field: IPTCField, choices: [PhotoMechanicMarkChoice]) -> some View {
-        let selection = Binding<MarkSelection>(get: {
-            switch template.iptc[field] {
-            case .set(.text(let value)): .value(value)
-            case .set: .unsupported
-            case .clear: .clear
-            default: .leaveAsIs
-            }
-        }, set: { selection in
-            switch selection {
-            case .leaveAsIs: template.setIPTCAction(.leaveAsIs, for: field)
-            case .value(let value): template.editIPTC(field, value: .text(value))
-            case .clear, .unsupported: break
-            }
-        })
-        return Picker(field.title, selection: selection) {
-            Text("Leave As Is").tag(MarkSelection.leaveAsIs)
-            ForEach(choices) { choice in
-                Text(choice.label).tag(MarkSelection.value(choice.value))
-            }
-            switch selection.wrappedValue {
-            case .clear:
-                Text("Clear").tag(MarkSelection.clear)
-            case .unsupported:
-                Text("Unsupported Value").tag(MarkSelection.unsupported)
-            case .value(let value) where !choices.contains(where: { $0.value == value }):
-                Text(verbatim: value.isEmpty ? "Empty Value" : value).tag(MarkSelection.value(value))
-            default:
-                EmptyView()
-            }
-        }
-    }
-}
-
 struct CaptionTemplateSummary {
-    let reviewMarkCount: Int
-    let moreIPTCCount: Int
     let reviewMarkValues: [String]
     let clearedFields: [String]
     let dateCreatedSource: XMPDateCreatedSource?
     let hasTemplateVariables: Bool
 
     init(_ patch: XMPPatch) {
-        var markCount = 0
         var values: [String] = []
         var clears: [String] = []
         for (field, change) in [
@@ -655,7 +500,6 @@ struct CaptionTemplateSummary {
         }
         if patch.keywords == .clear || patch.keywords == .replace([]) { clears.append("Keywords") }
 
-        if patch.rating != .unchanged { markCount += 1 }
         switch patch.rating {
         case .set(let rating):
             let value = rating == 0 ? "Unrated" : "\(rating) \(rating == 1 ? "star" : "stars")"
@@ -670,13 +514,11 @@ struct CaptionTemplateSummary {
             (.photoMechanicTag, "tag", PhotoMechanicMarkChoice.tags)
         ] {
             guard let change = patch.iptc[field], change != .unchanged else { continue }
-            markCount += 1
             if case .set(.text(let value)) = change, !value.isEmpty {
                 let label = choices.first(where: { $0.value == value })?.label ?? Self.shortValue(value)
                 values.append("\(name) to \(label)")
             }
         }
-        if patch.label != .unchanged { markCount += 1 }
         if Self.clearsText(patch.label) { clears.append("XMP Label") }
         else if case .set(let label) = patch.label { values.append("XMP Label to \(Self.shortValue(label))") }
 
@@ -684,16 +526,10 @@ struct CaptionTemplateSummary {
         for field in IPTCField.allCases {
             if let change = iptc[field], Self.clearsIPTC(change) { clears.append(field.title) }
         }
-        reviewMarkCount = markCount
         reviewMarkValues = values
         clearedFields = clears
         dateCreatedSource = patch.dateCreatedSource
         hasTemplateVariables = patch.hasTemplateVariables
-        var activeFields = Set(iptc.keys).union(patch.iptcAppends.keys)
-        if dateCreatedSource != nil { activeFields.insert(.dateCreated) }
-        moreIPTCCount = activeFields.filter {
-            $0.group != .review && $0 != .hierarchicalKeywords
-        }.count
     }
 
     var confirmationDetails: [String] {
@@ -747,24 +583,17 @@ struct CaptionTemplateSummary {
 
 private struct IPTCDisclosureGroup<Content: View>: View {
     let title: String
-    let activeOperations: Int
     let content: () -> Content
     @State private var expanded = false
 
-    init(_ title: String, activeOperations: Int = 0, @ViewBuilder content: @escaping () -> Content) {
+    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
-        self.activeOperations = activeOperations
         self.content = content
     }
 
     var body: some View {
-        DisclosureGroup(disclosureTitle, isExpanded: $expanded) {
+        DisclosureGroup(title, isExpanded: $expanded) {
             if expanded { content() }
         }
-    }
-
-    private var disclosureTitle: String {
-        guard !expanded, activeOperations > 0 else { return title }
-        return "\(title) (\(activeOperations) \(activeOperations == 1 ? "change" : "changes"))"
     }
 }

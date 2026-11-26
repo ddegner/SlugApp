@@ -71,7 +71,10 @@ struct IngestOptionsView: View {
             }
         }
         .sheet(isPresented: $editingTemplate) {
-            TransferMetadataTemplateEditor(title: "Ingest Metadata Template", template: templateForEditing) { template in
+            TransferMetadataTemplateEditor(
+                selection: templateSelection.wrappedValue, current: currentTemplate,
+                named: captionTemplates, job: options.jobTemplate
+            ) { template in
                 var updated = options
                 updated.metadata = .job
                 updated.captionTemplateID = nil
@@ -230,15 +233,6 @@ struct IngestOptionsView: View {
         }
         if let invalid = jobTemplateError {
             Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
-        }
-    }
-
-    private var templateForEditing: CaptionTemplate {
-        switch templateSelection.wrappedValue {
-        case .none: CaptionTemplate()
-        case .current: currentTemplate
-        case .named(let id): captionTemplates.first { $0.id == id }?.template ?? CaptionTemplate()
-        case .job: options.jobTemplate
         }
     }
 
@@ -410,42 +404,63 @@ struct IngestOptionsView: View {
 }
 
 struct TransferMetadataTemplateEditor: View {
-    let title: String
+    private struct TemplateChoice: Identifiable {
+        let id: TransferCaptionTemplateChoice
+        let name: String
+        let template: CaptionTemplate
+    }
+
+    private let choices: [TemplateChoice]
     let onUse: (CaptionTemplate) -> Void
-    @State private var draft: CaptionTemplate
+    @State private var source: TemplateChoice
+    @State private var replacement: TemplateChoice?
+    @State private var editing: CaptionTemplateEditSession
+    @MetadataTemplateLayoutPreference private var fieldLayout
     @Environment(\.dismiss) private var dismiss
 
-    init(title: String, template: CaptionTemplate, onUse: @escaping (CaptionTemplate) -> Void) {
-        self.title = title
+    init(selection: TransferCaptionTemplateChoice, current: CaptionTemplate, named: [CaptionTemplatePreset],
+         job: CaptionTemplate, onUse: @escaping (CaptionTemplate) -> Void) {
+        let blank = TemplateChoice(id: .none, name: "Blank Template", template: CaptionTemplate())
+        var choices = [blank, TemplateChoice(id: .current, name: "Current Template", template: current)]
+        choices += named.map { TemplateChoice(id: .named($0.id), name: $0.name, template: $0.template) }
+        if selection == .job || job.hasStoredValues {
+            choices.append(TemplateChoice(id: .job, name: "This Ingest", template: job))
+        }
+        let initial = choices.first { $0.id == selection } ?? blank
+        self.choices = choices
         self.onUse = onUse
-        _draft = State(initialValue: template)
+        _source = State(initialValue: initial)
+        _editing = State(initialValue: CaptionTemplateEditSession(saved: initial.template))
     }
 
     var body: some View {
+        let draft = editing.draft
         let patch = draft.xmpPatch
-        let summary = CaptionTemplateSummary(patch)
         let invalid = draft.validationError
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title2.bold())
-            Form {
-                Section {
-                    CaptionTemplateFields(template: $draft)
-                }
-                Section {
-                    TemplateReviewMarks(template: $draft, activeOperations: summary.reviewMarkCount)
-                    IPTCTemplateFields(template: $draft, activeOperations: summary.moreIPTCCount)
-                }
-            }
-            .formStyle(.grouped)
-            .frame(height: 440)
+            MetadataTemplateHeader(title: "Ingest Metadata Template", layout: $fieldLayout)
+            MetadataTemplateForm(template: $editing.draft, layout: fieldLayout)
+                .id(source.id)
             if let invalid {
                 Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
             }
             Divider()
             HStack {
+                MetadataTemplateSelector(name: source.name, edited: editing.hasChanges) {
+                    ForEach(choices) { choice in
+                        Button(choice.name) {
+                            if editing.hasChanges && editing.differs(from: choice.template) {
+                                replacement = choice
+                            } else {
+                                load(choice)
+                            }
+                        }
+                    }
+                }
+                MetadataTemplateApplySummary(template: draft, layout: fieldLayout)
+                Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Spacer()
                 Button("Use Template") {
                     onUse(draft)
                     dismiss()
@@ -457,5 +472,19 @@ struct TransferMetadataTemplateEditor: View {
         }
         .padding(20)
         .frame(width: 570)
+        .alert("Replace Template Draft?", isPresented: Binding(
+            get: { replacement != nil },
+            set: { if !$0 { replacement = nil } }
+        ), presenting: replacement) { choice in
+            Button("Keep Editing", role: .cancel) {}
+            Button("Load Template", role: .destructive) { load(choice) }
+        } message: { choice in
+            Text("Loading \(choice.name) will replace the unsaved changes in this form.")
+        }
+    }
+
+    private func load(_ choice: TemplateChoice) {
+        source = choice
+        editing = CaptionTemplateEditSession(saved: choice.template)
     }
 }
