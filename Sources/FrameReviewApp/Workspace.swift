@@ -400,7 +400,7 @@ final class Workspace {
             }
             quitPhase = .stopping
             stopTransfer()
-            await exports.stop()
+            await exports.stopForQuit()
             // An accepted job may still be committing. Its worker starts cancelled while quitting.
             await transferCommitTask?.value
             await transferTask?.value

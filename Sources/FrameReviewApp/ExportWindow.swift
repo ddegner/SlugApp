@@ -10,6 +10,10 @@ struct ExportWindowView: View {
     @State private var folderPickerPluginID: String?
 
     private var workflow: ExportWorkflow { workspace.exports }
+    private var sendingJobID: UUID? {
+        if case let .sending(id, _) = workflow.activity { return id }
+        return nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -162,6 +166,11 @@ struct ExportWindowView: View {
                         .lineLimit(1).truncationMode(.middle).help(record.manifest.destination)
                     Text("\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending")
                         .font(.headline).monospacedDigit()
+                    if record.hasUnconfirmedExporterExit(activeJobID: sendingJobID) {
+                        Text("Exporter exit unconfirmed")
+                            .foregroundStyle(.orange).font(.callout)
+                            .help("Check Result for a newer receipt.")
+                    }
                     if let message = record.message { Text(verbatim: message).foregroundStyle(.orange).font(.callout) }
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 6) {

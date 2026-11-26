@@ -28,6 +28,10 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
             accepted < manifest.captures.count && retryReceiptValid == true
     }
 
+    func hasUnconfirmedExporterExit(activeJobID: UUID?) -> Bool {
+        !runnerReturned && !stoppedBeforeLaunch && activeJobID != id
+    }
+
     fileprivate mutating func merge(_ result: ExportJobResult) {
         var byID = Dictionary(uniqueKeysWithValues: outcomes.map { ($0.id, $0) })
         for entry in result.captures where byID[entry.id]?.status != .accepted {

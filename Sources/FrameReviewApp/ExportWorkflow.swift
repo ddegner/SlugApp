@@ -146,6 +146,8 @@ final class ExportDraft: Identifiable {
 
 @MainActor @Observable
 final class ExportWorkflow {
+    typealias PluginLauncher = @Sendable (InstalledExportPlugin, URL, URL, @Sendable () throws -> Void) async throws -> Void
+
     enum Activity: Equatable {
         case preparing(UUID, completed: Int, total: Int)
         case checkingRetry
@@ -220,7 +222,10 @@ final class ExportWorkflow {
         }
     }
 
-    func start(_ draft: ExportDraft, onSettled: @escaping @MainActor () -> Void) {
+    func start(
+        _ draft: ExportDraft, runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
+        onSettled: @escaping @MainActor () -> Void
+    ) {
         guard !isWorking, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
         let jobID = UUID()
         let destination = draft.destination
@@ -276,7 +281,7 @@ final class ExportWorkflow {
                 self.draft = nil
                 activity = .sending(jobID, stopRequested: false)
                 do {
-                    try await launch(plugin, jobID: jobID) {
+                    try await launch(plugin, jobID: jobID, runPlugin: runPlugin) {
                         try staged.revalidate()
                         if let destinationFolder, IngestDirectorySnapshot(destinationFolder.url) != destinationSnapshot {
                             throw ExportProtocolError.invalidManifest("The destination changed. Choose it again before exporting.")
@@ -342,13 +347,14 @@ final class ExportWorkflow {
     }
 
     private func launch(
-        _ plugin: InstalledExportPlugin, jobID: UUID, verifyStage: @Sendable () throws -> Void
+        _ plugin: InstalledExportPlugin, jobID: UUID, runPlugin: PluginLauncher = ExportPluginRunner.launch,
+        verifyStage: @escaping @Sendable () throws -> Void
     ) async throws {
         let directory = store.jobDirectory(jobID)
         let issue: String?
         do {
-            try await ExportPluginRunner.launch(plugin, manifestURL: directory.appending(path: "manifest.json"),
-                                                resultURL: directory.appending(path: "result.json"), verifyStage: verifyStage)
+            try await runPlugin(plugin, directory.appending(path: "manifest.json"),
+                                directory.appending(path: "result.json"), verifyStage)
             issue = nil
         } catch let error as ExportPluginRunner.BeforeLaunch {
             throw error
@@ -388,6 +394,16 @@ final class ExportWorkflow {
             }
         case .sending, nil:
             break
+        }
+    }
+
+    func stopForQuit() async {
+        await stop()
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        // Keep the workflow alive long enough to save a cooperative helper's actual return.
+        while case .sending = activity, clock.now < deadline, !Task.isCancelled {
+            try? await clock.sleep(until: min(clock.now + .milliseconds(25), deadline))
         }
     }
 
