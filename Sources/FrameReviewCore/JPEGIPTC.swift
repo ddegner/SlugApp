@@ -30,6 +30,10 @@ enum JPEGIPTC {
     private static let asciiDesignation = Data([0x1b, 0x28, 0x42])
 
     static func editorialFields(in payloads: [Data]) throws -> [IPTCField: IPTCValue] {
+        try metadata(in: payloads, includesAllMappedFields: false).iptc
+    }
+
+    static func metadata(in payloads: [Data], includesAllMappedFields: Bool) throws -> XMPMetadata {
         var iim: Data?
         for (segmentIndex, payload) in payloads.enumerated() {
             for resource in try readResources(payload, segmentIndex: segmentIndex)
@@ -38,11 +42,17 @@ enum JPEGIPTC {
                 iim = payload.subdata(in: resource.value)
             }
         }
-        guard let iim else { return [:] }
-        return try editorialFields(inIIM: iim)
+        guard let iim else { return XMPMetadata() }
+        return try metadata(inIIM: iim, includesAllMappedFields: includesAllMappedFields)
     }
 
     static func editorialFields(inIIM iim: Data, wordPadding: Bool = false) throws -> [IPTCField: IPTCValue] {
+        try metadata(inIIM: iim, includesAllMappedFields: false, wordPadding: wordPadding).iptc
+    }
+
+    private static func metadata(
+        inIIM iim: Data, includesAllMappedFields: Bool, wordPadding: Bool = false
+    ) throws -> XMPMetadata {
         let datasets = try readDatasets(iim, wordPadding: wordPadding)
         let application = Dictionary(grouping: datasets.filter { $0.record == 2 }, by: \.id)
         let charsets = datasets.filter(\.designatesCharset)
@@ -50,6 +60,11 @@ enum JPEGIPTC {
         func values(_ id: UInt8) -> [Data] { (application[id] ?? []).map { iim[$0.value] } }
         func compatibleText(_ bytes: Data) -> Bool {
             charset == utf8Designation || ((charsets.isEmpty || charset == asciiDesignation) && isUnmarkedASCII(bytes))
+        }
+        func decodedValues(_ id: UInt8) -> [String] {
+            let stored = values(id)
+            let decoded = stored.filter(compatibleText).compactMap { String(data: $0, encoding: .utf8) }
+            return decoded.count == stored.count ? decoded : []
         }
 
         var fields: [IPTCField: IPTCValue] = [:]
@@ -65,12 +80,24 @@ enum JPEGIPTC {
         let compatibleGenres = values(4).filter(compatibleText)
         let genres = Set(compatibleGenres.compactMap { String(data: $0, encoding: .utf8) }.compactMap(intellectualGenre(from:)))
         if genres.count == 1, let value = genres.first { fields[.intellectualGenre] = .text(value) }
-        let writers = values(122)
-        let decodedWriters = writers.filter(compatibleText).compactMap { String(data: $0, encoding: .utf8) }
-        if !writers.isEmpty, decodedWriters.count == writers.count {
-            fields[.captionWriter] = .text(decodedWriters.joined(separator: "; "))
+        let writers = decodedValues(122)
+        if !writers.isEmpty { fields[.captionWriter] = .text(writers.joined(separator: "; ")) }
+        guard includesAllMappedFields else { return XMPMetadata(iptc: fields) }
+
+        for field in IPTCField.allCases where fields[field] == nil && field != .captionWriter {
+            guard let dataset = field.descriptor.legacyDataset, dataset.format == .text else { continue }
+            let strings = decodedValues(dataset.dataset)
+            guard let first = strings.first else { continue }
+            switch field.kind {
+            case .orderedList, .unorderedList: fields[field] = .list(strings)
+            default: fields[field] = .text(first)
+            }
         }
-        return fields
+        return XMPMetadata(
+            caption: decodedValues(120).first, headline: decodedValues(105).first,
+            keywords: decodedValues(25).filter { !$0.isEmpty }, creator: decodedValues(80).first,
+            credit: decodedValues(110).first, copyright: decodedValues(116).first, iptc: fields
+        )
     }
 
     private static func uniqueText(_ values: [Data]) -> String? {
