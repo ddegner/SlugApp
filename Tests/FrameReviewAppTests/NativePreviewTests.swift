@@ -183,6 +183,84 @@ struct NativePreviewTests {
         #expect(reference.contentView.bounds.origin == updatedReferenceOrigin)
     }
 
+    @Test(arguments: [true, false])
+    func pinchKeepsThePointInPlaceThroughProvisionalAndOriginalPixels(linked: Bool) throws {
+        let candidate = makePreview()
+        let reference = makePreview()
+        let link = PreviewPanLink()
+        link.attach(candidate, isReference: false)
+        link.attach(reference, isReference: true)
+        link.setLinked(linked)
+        let draft = try makeImage(width: 200, height: 150)
+        let original = try makeImage(width: 1200, height: 900)
+        candidate.display(draft, magnification: .fit, captureID: "candidate", estimatedLongSide: original.width)
+        reference.display(draft, magnification: .fit, captureID: "reference", estimatedLongSide: original.width)
+        let candidatePhoto = try #require(candidate.documentView?.subviews.first)
+        let referencePhoto = try #require(reference.documentView?.subviews.first)
+        var zoom = PreviewMagnification.fit
+        candidate.onZoom = { mode in
+            zoom = mode
+            candidate.display(draft, magnification: mode, isProvisional: true,
+                              captureID: "candidate", estimatedLongSide: original.width)
+            if linked {
+                reference.display(draft, magnification: mode, isProvisional: true,
+                                  captureID: "reference", estimatedLongSide: original.width)
+            }
+        }
+        defer {
+            candidate.onZoom = nil
+            withExtendedLifetime(link) {}
+        }
+
+        let pointer = CGPoint(x: 260, y: 104)
+        candidate.pinch(by: 0.5, at: pointer)
+
+        #expect(zoom == .towardPixels(0.25))
+        #expect(candidatePhoto.frame.width == 600)
+        #expect(candidate.contentView.bounds.origin == CGPoint(x: 130, y: 52))
+        #expect(referencePhoto.frame.width == (linked ? 600 : 400))
+        #expect(reference.anchor == (linked ? candidate.anchor : .center))
+        let origin = candidate.contentView.bounds.origin
+        let anchor = candidate.anchor
+
+        candidate.display(original, magnification: zoom, captureID: "candidate", estimatedLongSide: original.width)
+
+        #expect(candidatePhoto.frame.width == 600)
+        #expect(candidate.contentView.bounds.origin == origin)
+        #expect(candidate.anchor == anchor)
+
+        candidate.display(draft, magnification: zoom, isProvisional: true,
+                          captureID: "next candidate", estimatedLongSide: original.width)
+
+        #expect(candidatePhoto.frame.width == 400)
+        #expect(candidate.contentView.bounds.origin == .zero)
+        #expect(candidate.anchor == anchor)
+    }
+
+    @Test func pinchAccumulatesBeforeDisplayUpdatesAndKeepsTheDraftVisibleWhileReadingTheHeader() throws {
+        let preview = makePreview()
+        let draft = try makeImage(width: 200, height: 150)
+        preview.display(draft, magnification: .fit)
+        let photo = try #require(preview.documentView?.subviews.first)
+        var reported: [PreviewMagnification] = []
+        preview.onZoom = { reported.append($0) }
+
+        let center = CGPoint(x: 200, y: 150)
+        preview.pinch(by: 0.25, at: center)
+        preview.pinch(by: 0.2, at: center)
+
+        #expect(reported == [.towardPixels(0.125), .towardPixels(0.25)])
+        let zoom = try #require(reported.last)
+        preview.display(draft, magnification: zoom, isProvisional: true)
+        #expect(photo.frame.width == 400)
+        #expect(photo.layer?.contents != nil)
+
+        preview.display(draft, magnification: zoom, isProvisional: true, estimatedLongSide: 1200)
+        #expect(photo.frame.width == 600)
+        #expect(preview.contentView.bounds.origin == CGPoint(x: 100, y: 75))
+        #expect(photo.layer?.contents != nil)
+    }
+
     private func makePreview() -> PreviewScroll {
         let preview = PreviewScroll(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
         preview.scrollerStyle = .overlay
