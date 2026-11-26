@@ -117,6 +117,77 @@ struct CopyPhotosTests {
         #expect(log.entries.allSatisfy { $0.workflow == .copyPhotos })
     }
 
+    @Test(arguments: ["dirty", "pending", "history", "reservation"])
+    func copyRechecksAdmissionWhileWaitingForTheFileOperationsActor(_ change: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Frame.JPG": try jpeg(.green)])
+        let holderSource = fixture.root.appending(path: "Journal Gate.JPG")
+        let holderDestination = fixture.root.appending(path: "Journal Gate Output", directoryHint: .isDirectory)
+        try Data("independent photo".utf8).write(to: holderSource)
+        try FileManager.default.createDirectory(at: holderDestination, withIntermediateDirectories: false)
+        let holderEntered = OSAllocatedUnfairLock(initialState: false)
+        let releaseHolder = DispatchSemaphore(value: 0)
+        let (workspace, tab) = try await fixture.open { item, checkpoint in
+            guard item.source.lastPathComponent == "Journal Gate.JPG", case .beforePublish = checkpoint else { return }
+            holderEntered.withLock { $0 = true }
+            guard releaseHolder.wait(timeout: .now() + .seconds(15)) == .success else {
+                throw FileOperationError.journal("The Copy admission test did not release the journal gate.")
+            }
+        }
+        defer { workspace.close(tab) }
+        let capture = try #require(tab.visible.first)
+        workspace.select(capture.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        let operations = try #require(workspace.operations)
+        let holder = try await operations.planCopy(groups: [[holderSource]], primary: holderDestination)
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        workspace.setCopyPhotoOptions(CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Proofs"), for: draft)
+        try await #require(workspace.previewTransfer(draft)).value
+        let preview = try #require(draft.copyPreview)
+
+        let holding = Task { try await operations.run(jobID: holder.id) }
+        defer { releaseHolder.signal() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !holderEntered.withLock({ $0 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(holderEntered.withLock { $0 })
+        let commit = try #require(workspace.commitTransfer(draft))
+        await Task.yield()
+        let error: String
+        switch change {
+        case "dirty":
+            workspace.updateMetadata(capture) { $0.caption = "A new caption draft" }
+            try #require(workspace.drafts[capture.id]?.isDirty == true)
+            error = "Save the metadata draft for Frame.JPG"
+        case "pending":
+            workspace.metadataPending.insert(capture.id)
+            error = "Wait for the metadata save for Frame.JPG"
+        case "history":
+            workspace.transferReservations = nil
+            error = "Checking transfer history."
+        default:
+            let output = try #require(preview.items.first?.destination)
+            workspace.transferReservations?[UUID()] = TransferReservation(
+                captureIDs: [CopyDestinations.captureID(for: output)], kind: .rename, holdsIngestReview: false
+            )
+            error = "companion files"
+        }
+        releaseHolder.signal()
+        try #require(try await holding.value.isComplete)
+        await commit.value
+        await workspace.transferTask?.value
+        await workspace.historyTask?.value
+        #expect(workspace.dialog === draft)
+        #expect(draft.error?.contains(error) == true)
+        #expect(try await operations.jobs().map(\.id) == [holder.id])
+        #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
+        workspace.metadataPending.remove(capture.id)
+        _ = await workspace.flushPendingSaves()?.value
+    }
+
     @Test(arguments: [true, false])
     func copyRejectsChangesToTheFrozenFiles(validateAtStart: Bool) async throws {
         let fixture = try Fixture()

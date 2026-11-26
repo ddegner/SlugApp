@@ -644,7 +644,13 @@ public actor FileOperations {
         return job
     }
 
-    public func confirmPhotoCopy(_ preview: PhotoCopyPreview, after finish: PhotoCopyFinishAction?) throws -> FileJob {
+    public func confirmPhotoCopy(
+        _ preview: PhotoCopyPreview, after finish: PhotoCopyFinishAction?,
+        beforeCommit: (@Sendable () async throws -> Void)? = nil
+    ) async throws -> FileJob {
+        // The caller can check in-memory state after waiting for the file actor and before any irreversible work.
+        try Task.checkCancellation()
+        if let beforeCommit { try await beforeCommit() }
         var job = try materializePhotoCopy(preview)
         job.items[0].manualPhotoCopy = true
         job.items[0].copyFinishAction = finish

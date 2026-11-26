@@ -512,6 +512,73 @@ struct ExportWorkflowTests {
     }
 
     @Test(arguments: [true, false])
+    func exportRechecksMetadataAdmissionBeforeRegisteringTheJob(_ dirty: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        let capture = tab.captures[0]
+        workspace.select(capture.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false)]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "/chosen/output"
+        workspace.exports.windowVisible = true
+        workspace.dismissExportWindow = { Issue.record("A rejected export closed setup.") }
+
+        workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("A rejected export launched its exporter.") })
+        guard case .preparing(let jobID, _, _) = workspace.exports.activity else {
+            Issue.record("Export was not preparing.")
+            return
+        }
+        if dirty {
+            workspace.updateMetadata(capture) { $0.caption = "A new caption draft" }
+            try #require(workspace.drafts[capture.id]?.isDirty == true)
+        } else {
+            workspace.metadataPending.insert(capture.id)
+        }
+        try await waitForExport(workspace)
+
+        #expect(workspace.exports.draft === draft)
+        #expect(draft.error?.contains(dirty ? "Save the metadata draft for First.JPG" : "Wait for the metadata save for First.JPG") == true)
+        #expect(try await workspace.exports.store.recent().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: workspace.exports.store.jobDirectory(jobID).path))
+        workspace.metadataPending.remove(capture.id)
+        _ = await workspace.flushPendingSaves()?.value
+    }
+
+    @Test func handoffAdmissionGatesMetadataOnlyForItsFrozenCaptures() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        let frozen = tab.captures[0]
+        let other = tab.captures[1]
+        workspace.select(frozen.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        try #require(workspace.drafts[frozen.id] != nil)
+        workspace.select(other.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        try #require(workspace.drafts[other.id] != nil)
+        try workspace.admitHandoff([frozen])
+
+        #expect(workspace.transferBlock(for: frozen) != nil)
+        #expect(workspace.transferBlock(for: other) == nil)
+        workspace.updateMetadata(frozen) { $0.caption = "Edit during acceptance" }
+        workspace.updateMetadata(other) { $0.caption = "Unrelated edit" }
+        workspace.togglePick(surfaceMode: .grid)
+        #expect(workspace.drafts[frozen.id]?.isDirty == false)
+        #expect(workspace.drafts[other.id]?.isDirty == true)
+        #expect(workspace.saved.marks[other.id]?.picked == true)
+        workspace.releaseHandoffAdmission()
+        workspace.updateMetadata(frozen) { $0.caption = "Edit after acceptance" }
+        #expect(workspace.drafts[frozen.id]?.isDirty == true)
+        _ = await workspace.flushPendingSaves()?.value
+    }
+
+    @Test(arguments: [true, false])
     func exportKeepsSetupOpenForChangedFilesOrDestination(replaceDestination: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

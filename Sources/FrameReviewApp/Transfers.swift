@@ -519,7 +519,8 @@ extension Workspace {
     }
 
     func refreshHistory() {
-        guard !runningTransfer else { return }
+        // Copy has already admitted the reviewed paths against this projection and is persisting the job.
+        guard !runningTransfer, dialog?.purpose != .copyPhotos || handoffAdmissionCaptureIDs.isEmpty else { return }
         guard let operations else {
             operationMessage = operationsError
             return
@@ -555,6 +556,9 @@ extension Workspace {
     }
 
     func transferBlock(for capture: PhotoCapture) -> String? {
+        if handoffAdmissionCaptureIDs.contains(capture.id) {
+            return "Wait for Copy or Export to finish preparing this photo."
+        }
         guard let transferReservations else { return transferHistoryBlock }
         guard !transferReservations.isEmpty else { return nil }
         let file = capture.directory.resolvingSymlinksInPath().appendingPathComponent(capture.filename)

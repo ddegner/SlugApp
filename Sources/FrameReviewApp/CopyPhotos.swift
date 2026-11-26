@@ -139,7 +139,8 @@ extension Workspace {
     func commitCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, let preview = draft.copyPreview, preview.nameConflicts.isEmpty,
               !preview.items.isEmpty, let root = draft.copyDestinationRoot else { return nil }
-        if let block = draft.copyCaptures.lazy.compactMap({ self.handoffBlock(for: $0) }).first
+        let captures = draft.copyCaptures
+        if let block = captures.lazy.compactMap({ self.handoffBlock(for: $0) }).first
             ?? copyPlanBlock(for: preview) {
             draft.error = block
             return nil
@@ -153,11 +154,20 @@ extension Workspace {
         }
         let task = Task {
             defer {
+                let admitted = !handoffAdmissionCaptureIDs.isEmpty
+                releaseHandoffAdmission()
                 draft.committing = false
                 transferCommitTask = nil
+                if admitted && transferTask == nil { refreshHistory() }
             }
             do {
-                let job = try await operations.confirmPhotoCopy(preview, after: action)
+                let job = try await operations.confirmPhotoCopy(preview, after: action) { @MainActor in
+                    // Consume an in-flight history refresh before freezing the projection through launch.
+                    while let refresh = self.historyTask { await refresh.value }
+                    try Task.checkCancellation()
+                    guard self.dialog === draft else { throw CancellationError() }
+                    try self.admitHandoff(captures, copyPlan: preview)
+                }
                 let destination = FolderLease.reusing(root, for: preview.destination)
                 guard startConfirmedTransfer(draft, job: job, copyDestination: destination) != nil else { return }
                 saved.copyPhotoOptions = draft.copyOptions

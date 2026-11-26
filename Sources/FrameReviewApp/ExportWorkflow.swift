@@ -229,6 +229,7 @@ final class ExportWorkflow {
 
     func start(
         _ draft: ExportDraft, runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
+        admitRegistration: @escaping @MainActor () throws -> (@MainActor () -> Void) = { {} },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onOutcome: @escaping @MainActor (ExportJobRecord, Bool) -> Void = { _, _ in },
         onSettled: @escaping @MainActor () -> Void
@@ -281,6 +282,9 @@ final class ExportWorkflow {
                     let retry = await Task.detached(priority: .utility) {
                         ExportRetryRegistration(staged: staged, plugin: plugin, folder: destinationFolder, snapshot: destinationSnapshot)
                     }.value
+                    try Task.checkCancellation()
+                    let releaseAdmission = try admitRegistration()
+                    defer { releaseAdmission() }
                     record = try await store.register(staged.manifest, exporterName: plugin.descriptor.displayName,
                                                       expectedStagingIdentity: staged.directoryIdentity, retry: retry)
                 } catch {
@@ -492,7 +496,12 @@ extension Workspace {
             draft.error = block
             return
         }
-        exports.start(draft, runPlugin: runPlugin, onAccepted: { [weak self] record in
+        let captures = draft.captures
+        exports.start(draft, runPlugin: runPlugin, admitRegistration: { [weak self] in
+            guard let self else { throw CancellationError() }
+            try admitHandoff(captures)
+            return { [weak self] in self?.releaseHandoffAdmission() }
+        }, onAccepted: { [weak self] record in
             guard let self else { return }
             recordJobLog(jobID: record.id, workflow: .export, step: "Start",
                          message: "Prepared \(record.manifest.captures.count) photos for \(record.exporterName).",

@@ -49,6 +49,11 @@ struct MetadataDraft: Codable, Equatable, Sendable {
     }
 }
 
+private struct HandoffAdmissionError: LocalizedError {
+    let reason: String
+    var errorDescription: String? { reason }
+}
+
 @MainActor @Observable
 final class Workspace {
     typealias FolderScanner = (URL, [PhotoCapture]?, (@Sendable (FolderScanMilestone) -> Void)?)
@@ -88,6 +93,7 @@ final class Workspace {
     var portableLabels: [String: String] = [:]
     var drafts: [String: MetadataDraft] = [:]
     var metadataErrors: [String: String] = [:]
+    private(set) var handoffAdmissionCaptureIDs: Set<String> = []
     var sidecarWriteProblems: [String: (revision: String, message: String)] = [:]
     private(set) var draftCheckpointError: String?
     var metadataPending: Set<String> = [] {
@@ -324,6 +330,21 @@ final class Workspace {
         if let error = metadataErrors[capture.id] { return "\(capture.filename). \(error)" }
         return transferBlock(for: capture)
     }
+
+    func admitHandoff(_ captures: [PhotoCapture], copyPlan: PhotoCopyPreview? = nil) throws {
+        if let copyPlan, let block = copyPlanBlock(for: copyPlan) {
+            throw HandoffAdmissionError(reason: block)
+        }
+        if let block = captures.lazy.compactMap({ self.handoffBlock(for: $0) }).first {
+            throw HandoffAdmissionError(reason: block)
+        }
+        handoffAdmissionCaptureIDs = Set(captures.map(\.id))
+    }
+
+    func releaseHandoffAdmission() {
+        handoffAdmissionCaptureIDs.removeAll()
+    }
+
     var canRename: Bool {
         canHandoff && activeTab?.canWrite == true
     }
