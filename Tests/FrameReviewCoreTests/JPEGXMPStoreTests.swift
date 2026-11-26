@@ -370,7 +370,7 @@ final class JPEGXMPStoreTests: XCTestCase {
             XCTAssertEqual(metadata.iptc[.objectTitle], .text("Old title"))
             XCTAssertEqual(metadata.iptc[.editStatus], .text("Filed"))
             XCTAssertEqual(metadata.iptc[.urgency], .text("4"))
-            XCTAssertEqual(metadata.iptc[.creatorJobTitle], .text("Staff; Contributor"))
+            XCTAssertEqual(metadata.iptc[.creatorJobTitle], .text("Staff"))
             XCTAssertEqual(metadata.iptc[.city], .text("Zürich"))
             XCTAssertEqual(metadata.iptc[.instructions], .text("Leave room\nFor crop"))
             XCTAssertEqual(metadata.iptc[.supplementalCategories], .list(["Desk", "Feature"]))
@@ -398,10 +398,10 @@ final class JPEGXMPStoreTests: XCTestCase {
     }
 
     func testStoredJPEGXMPFieldsAndExplicitClearsTakePrecedenceOverExtendedIIM() async throws {
-        let xmp = Data("""
+        let xmp = """
         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
           <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
-            xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Headline="New headline">
+            xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Headline="New headline"%RATING%>
             <dc:description><rdf:Alt><rdf:li xml:lang="x-default"></rdf:li></rdf:Alt></dc:description>
             <dc:title><rdf:Alt><rdf:li xml:lang="x-default"></rdf:li></rdf:Alt></dc:title>
             <dc:subject><rdf:Bag/></dc:subject>
@@ -409,20 +409,61 @@ final class JPEGXMPStoreTests: XCTestCase {
             <photoshop:SupplementalCategories><rdf:Bag/></photoshop:SupplementalCategories>
           </rdf:Description>
         </rdf:RDF>
-        """.utf8)
+        """
         let legacy = extendedDataset(5, "Old title") + extendedDataset(20, "Desk")
             + extendedDataset(25, "Old keyword") + extendedDataset(80, "Old author")
             + extendedDataset(90, "Cambridge") + extendedDataset(105, "Old headline")
             + extendedDataset(120, "Old caption")
-        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(xmp)], resources: resource(0x0404, data: legacy)) { image in
-            let metadata = try await XMPStore().readEmbedded(image.url)
-            XCTAssertEqual(metadata.caption, "")
-            XCTAssertEqual(metadata.headline, "New headline")
-            XCTAssertTrue(metadata.keywords.isEmpty)
-            XCTAssertNil(metadata.creator)
-            XCTAssertEqual(metadata.iptc[.objectTitle], .text(""))
-            XCTAssertEqual(metadata.iptc[.supplementalCategories], .list([]))
-            XCTAssertEqual(metadata.iptc[.city], .text("Cambridge"))
+        let invalidRating = #" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="not a rating""#
+        for rating in ["", invalidRating] {
+            let packet = Data(xmp.replacingOccurrences(of: "%RATING%", with: rating).utf8)
+            try await withJPEG(segments: [JPEGTestFixture.xmpSegment(packet)], resources: resource(0x0404, data: legacy)) { image in
+                let metadata = try await XMPStore().readEmbedded(image.url)
+                XCTAssertEqual(metadata.caption, "")
+                XCTAssertEqual(metadata.headline, "New headline")
+                XCTAssertTrue(metadata.keywords.isEmpty)
+                XCTAssertNil(metadata.creator)
+                XCTAssertEqual(metadata.iptc[.objectTitle], .text(""))
+                XCTAssertEqual(metadata.iptc[.supplementalCategories], .list([]))
+                XCTAssertEqual(metadata.iptc[.city], .text("Cambridge"))
+            }
+        }
+    }
+
+    func testMixedIIMUsesCompletePhysicalFieldsBeforeImageIODerivatives() async throws {
+        var legacy = dataset(0, "\u{0}\u{4}") + dataset(90, "\u{1b}%G", record: 1)
+        let shortRecords: [(UInt8, String)] = [(20, "Desk"), (25, "First"), (80, "First Author"), (85, "Staff")]
+        for (id, value) in shortRecords { legacy.append(dataset(id, value)) }
+        let extendedRecords: [(UInt8, String)] = [
+            (20, "Archives"), (25, "Second"), (80, "Second Author"), (85, "Contributor"), (120, "Press caption")
+        ]
+        for (id, value) in extendedRecords { legacy.append(extendedDataset(id, value)) }
+        try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+            let store = XMPStore()
+            let embedded = try await store.readEmbedded(image.url)
+            XCTAssertEqual(embedded.keywords, ["First", "Second"])
+            XCTAssertEqual(embedded.creator, "First Author")
+            XCTAssertEqual(embedded.iptc[.creatorJobTitle], .text("Staff"))
+            XCTAssertEqual(embedded.iptc[.supplementalCategories], .list(["Desk", "Archives"]))
+            XCTAssertEqual(embedded.caption, "Press caption")
+
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let patch = XMPPatch(keywords: .append(["New"]), iptcAppends: [.supplementalCategories: .list(["Edited"])])
+            let updated = try XCTUnwrap(XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image.url))
+            let metadata = try XMPPacket(updated).metadata()
+            XCTAssertEqual(metadata.keywords, ["First", "Second", "New"])
+            XCTAssertEqual(metadata.iptc[.supplementalCategories], .list(["Desk", "Archives", "Edited"]))
+
+            let before = try await store.readJPEG(image)
+            let saved = try await store.embedJPEG(XMPPatch(iptc: [.creatorJobTitle: .set(.text("Lead"))]),
+                                                  in: image, expected: before.version)
+            XCTAssertEqual(saved.snapshot.metadata.iptc[.creatorJobTitle], .text("Lead"))
+            var expected = legacy
+            let firstTitle = try XCTUnwrap(expected.range(of: dataset(85, "Staff")))
+            expected.replaceSubrange(firstTitle, with: dataset(85, "Lead"))
+            let savedBytes = try Data(contentsOf: image.url)
+            let savedLegacy = try splitLegacy(from: savedBytes)
+            XCTAssertEqual(savedLegacy.payload, Self.photoshopIdentifier + resource(0x0404, data: expected))
         }
     }
 

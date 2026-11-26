@@ -90,9 +90,7 @@ enum JPEGIPTC {
             guard let first = strings.first else { continue }
             switch field.kind {
             case .orderedList, .unorderedList: fields[field] = .list(strings)
-            default:
-                let value = field == .creatorJobTitle ? strings.joined(separator: "; ") : first
-                fields[field] = .text(value)
+            default: fields[field] = .text(first)
             }
         }
         return XMPMetadata(
