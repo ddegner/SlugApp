@@ -87,6 +87,115 @@ struct MetadataDraftRecoveryTests {
         #expect(reopened.drafts[restoredCapture.id]?.value.keywords == expected)
     }
 
+    @Test(arguments: ["<rdf:li xml:lang=\"fr\">Légende</rdf:li>", "", "<rdf:li xml:lang=\"x-default\"/>"])
+    func focusedMetadataAndBatchPreviewRespectSidecarFieldPresence(captionAlternative: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (original, capture) = try await fixture.open()
+        original.close(try #require(original.activeTab))
+
+        let store = XMPStore()
+        let existing = try await store.readJPEG(capture.primary)
+        _ = try await store.embedJPEG(XMPPatch(
+            caption: .set("Embedded caption"), headline: .set("Embedded headline"),
+            iptc: [.objectTitle: .set(.text("Embedded title")), .city: .set(.text("Boston"))]
+        ), in: capture.primary, expected: existing.version)
+        try Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+            <dc:description><rdf:Alt>\(captionAlternative)</rdf:Alt></dc:description>
+            <dc:title><rdf:Seq><rdf:li>Malformed title</rdf:li></rdf:Seq></dc:title>
+            <photoshop:Headline>Sidecar headline</photoshop:Headline>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8).write(to: capture.sidecar)
+
+        let (workspace, focused) = try await fixture.open()
+        defer { if let tab = workspace.activeTab { workspace.close(tab) } }
+        let draft = try #require(workspace.drafts[focused.id])
+        #expect((draft.value.caption ?? "").isEmpty)
+        #expect(draft.value.iptc[.objectTitle] == nil)
+        #expect(draft.value.headline == "Sidecar headline")
+        #expect(draft.value.iptc[.city] == .text("Boston"))
+        #expect(!draft.isDirty)
+
+        let plan = try await store.planSidecarWrite(
+            XMPPatch(caption: .set("New caption"), captionPlacement: .append), to: focused.sidecar,
+            sourceFiles: [focused.primary], inheritingKeywordsFrom: focused.primary, includePreview: true
+        )
+        let preview = try #require(plan.preview)
+        #expect(preview.before == draft.value)
+        #expect(preview.after.caption == "New caption")
+        #expect(preview.after.iptc[.objectTitle] == nil)
+        #expect(preview.after.iptc[.city] == .text("Boston"))
+
+        let saved = try await store.apply(plan)
+        #expect(saved.metadata.caption == "New caption")
+        let xml = try XMLDocument(contentsOf: focused.sidecar, options: [.nodeLoadExternalEntitiesNever])
+        let french = try xml.nodes(forXPath: "//*[local-name()='description']/*[local-name()='Alt']/*[@xml:lang='fr']")
+        #expect(french.compactMap(\.stringValue) == (captionAlternative.contains("xml:lang=\"fr\"") ? ["Légende"] : []))
+        let title = try xml.nodes(forXPath: "//*[local-name()='title']/*[local-name()='Seq']/*[local-name()='li']")
+        #expect(title.compactMap(\.stringValue) == ["Malformed title"])
+    }
+
+    @Test func focusedMetadataShowsReadableFieldsFromASidecarThatCannotBeWritten() async throws {
+        let fixture = try Fixture(includeNextFrame: true)
+        defer { fixture.remove() }
+        let (original, capture) = try await fixture.open()
+        original.close(try #require(original.activeTab))
+
+        let store = XMPStore()
+        let existing = try await store.readJPEG(capture.primary)
+        _ = try await store.embedJPEG(XMPPatch(rating: .set(4), label: .set("Red"), caption: .set("Embedded caption")),
+                                      in: capture.primary, expected: existing.version)
+        let sidecar = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+            xmp:Rating="bad rating" xmp:Label="Blue" photoshop:Headline="Readable headline">
+            <dc:description><rdf:Bag><rdf:li>Malformed caption</rdf:li></rdf:Bag></dc:description>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+        try sidecar.write(to: capture.sidecar)
+
+        let (workspace, focused) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        let draft = try #require(workspace.drafts[focused.id])
+        #expect(draft.value.headline == "Readable headline")
+        #expect(draft.value.caption == nil)
+        #expect(draft.value.rating == nil)
+        #expect(draft.value.label == "Blue")
+        let strictError = XMPStoreError.unsupportedProperty("xmp:Rating")
+        #expect(draft.sidecarWriteProblem == strictError.localizedDescription)
+        #expect(!workspace.canWriteMetadata(for: focused, in: tab))
+
+        let fastMarks = try await store.readReviewMarks(for: [focused])
+        let fastMark = try #require(fastMarks.first ?? nil)
+        #expect(fastMark.rating == draft.value.rating)
+        #expect(fastMark.label == draft.value.label)
+        await #expect(throws: strictError) {
+            try await store.planSidecarWrite(XMPPatch(headline: .set("Replacement headline")), to: focused.sidecar,
+                                             sourceFiles: [focused.primary], includePreview: true)
+        }
+        #expect(try Data(contentsOf: focused.sidecar) == sidecar)
+
+        let next = try #require(tab.visible.first { $0.filename == "B.jpg" })
+        workspace.select(next.id)
+        let repair = String(decoding: sidecar, as: UTF8.self)
+            .replacingOccurrences(of: "bad rating", with: "2")
+            .replacingOccurrences(of: "<rdf:Bag><rdf:li>Malformed caption</rdf:li></rdf:Bag>", with: "Repaired caption")
+        try Data(repair.utf8).write(to: focused.sidecar, options: .atomic)
+        workspace.refresh()
+        try await waitUntil { tab.byID[focused.id] != focused }
+        let repaired = try #require(tab.byID[focused.id])
+        #expect(workspace.focusedCapture?.id == next.id)
+        #expect(workspace.drafts[focused.id]?.sidecarWriteProblem == strictError.localizedDescription)
+        #expect(workspace.canWriteMetadata(for: repaired, in: tab))
+    }
+
     @Test func saveAndNextWritesTheCurrentKeywordInputOnlyToItsOriginalFrame() async throws {
         let fixture = try Fixture(includeNextFrame: true)
         defer { fixture.remove() }

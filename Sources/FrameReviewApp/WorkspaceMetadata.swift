@@ -68,16 +68,18 @@ extension Workspace {
                 return current
             }
             do {
-                let snapshot = try await metadata.readReviewSidecar(for: capture)
-                let embedded = try await embeddedMetadata(for: capture, snapshot: snapshot)
+                let review = try await metadata.readReviewMetadata(for: capture)
                 guard let current = currentCapture() else { return }
-                let values = overlay(snapshot, on: embedded)
+                let snapshot = review.snapshot
+                let values = review.values
+                let writeProblem = review.sidecarWriteError?.localizedDescription
                 let id = capture.id
                 if let draft = drafts[id], draft.isDirty {
                     guard recoveredDraftIDs.remove(id) != nil, draft.source == current.primary else { return }
                     if draft.snapshot.version != snapshot.version {
                         let recovered = MetadataDraft(source: draft.source, snapshot: snapshot, baseline: values,
-                                                      value: overlayEdits(from: draft, onto: values))
+                                                      value: overlayEdits(from: draft, onto: values),
+                                                      sidecarWriteProblem: writeProblem)
                         if recovered.isDirty {
                             metadataErrors[id] = XMPStoreError.conflict.localizedDescription
                         } else {
@@ -91,14 +93,15 @@ extension Workspace {
                         metadataErrors.removeValue(forKey: id)
                     }
                 } else {
-                    drafts[id] = MetadataDraft(source: capture.primary, snapshot: snapshot, baseline: values, value: values)
+                    drafts[id] = MetadataDraft(source: capture.primary, snapshot: snapshot, baseline: values,
+                                               value: values, sidecarWriteProblem: writeProblem)
                     draftVersions[id] = version
                     metadataErrors.removeValue(forKey: id)
                 }
                 let rating = values.rating ?? 0
                 let previousRating = ratings[id] ?? 0
                 if ratings[id] != rating { ratings[id] = rating }
-                let label = portableLabel(in: snapshot, embedded: embedded)
+                let label = review.portableLabel
                 let changedLabel = portableLabels[id] != label
                 if changedLabel { portableLabels[id] = label }
                 ratingVersions[id] = version
@@ -460,26 +463,26 @@ extension Workspace {
                     && tab.lease === lease && tabs.contains { $0 === tab }
             }
             do {
-                let latest = try await metadata.read(capture.sidecar)
-                let embedded = try await embeddedMetadata(for: capture, snapshot: latest)
+                let review = try await metadata.readReviewMetadata(for: capture, requiresExistingSidecar: false)
                 guard isCurrentRecheck(), let draft = drafts[id] else { return }
-                guard let current = tab.byID[id], current.primary == source,
-                      current.sidecar == capture.sidecar, source.isCurrent() else {
+                guard let current = tab.byID[id], !current.hasAmbiguousCompanions,
+                      current.primary == source, current.sidecar == capture.sidecar, source.isCurrent() else {
                     metadataErrors[id] = XMPStoreError.sourceChanged.localizedDescription
                     return
                 }
-                let newBaseline = overlay(latest, on: embedded)
+                let newBaseline = review.values
                 let rebased = overlayEdits(from: draft, onto: newBaseline)
                 recoveredDraftIDs.remove(id)
                 setMetadataDraft(
-                    MetadataDraft(source: source, snapshot: latest, baseline: newBaseline, value: rebased), for: id
+                    MetadataDraft(source: source, snapshot: review.snapshot, baseline: newBaseline, value: rebased,
+                                  sidecarWriteProblem: review.sidecarWriteError?.localizedDescription), for: id
                 )
                 let version = metadataSignature(current)
                 draftVersions[id] = version
                 ratingVersions[id] = version
                 metadataErrors.removeValue(forKey: id)
                 let rating = newBaseline.rating ?? 0
-                let label = portableLabel(in: latest, embedded: embedded)
+                let label = review.portableLabel
                 let ratingChanged = ratings[id] != rating
                 let labelChanged = portableLabels[id] != label
                 if ratingChanged { ratings[id] = rating }
@@ -818,32 +821,10 @@ extension Workspace {
         return capture.primary.revision + ":" + paired + ":" + (capture.files.first { $0.kind == .xmp }?.revision ?? "")
     }
 
-    private func embeddedMetadata(for capture: PhotoCapture, snapshot: XMPSnapshot) async throws -> XMPMetadata {
-        var result = try await metadata.readEmbedded(capture.primary.url)
-        if !snapshot.hasExplicitLabel, result.label == nil, capture.isPair, let raster = capture.raster {
-            result.label = try await metadata.readEmbeddedLabel(raster.url)
-        }
-        return result
-    }
-
-    private func portableLabel(in snapshot: XMPSnapshot, embedded: XMPMetadata) -> String? {
-        snapshot.hasExplicitLabel ? snapshot.metadata.label ?? "" : embedded.label
-    }
-
-    private func overlay(_ snapshot: XMPSnapshot, on embedded: XMPMetadata) -> XMPMetadata {
-        let sidecar = snapshot.metadata
-        let iptc = embedded.iptc.merging(sidecar.iptc) { _, saved in saved }
-        return XMPMetadata(
-            rating: sidecar.hasExplicitRating ? sidecar.rating : embedded.rating,
-            label: portableLabel(in: snapshot, embedded: embedded).flatMap { $0.isEmpty ? nil : $0 },
-            caption: sidecar.caption ?? embedded.caption,
-            headline: sidecar.headline ?? embedded.headline,
-            keywords: snapshot.hasExplicitKeywords ? sidecar.keywords : embedded.keywords,
-            creator: sidecar.creator ?? embedded.creator,
-            credit: sidecar.credit ?? embedded.credit,
-            copyright: sidecar.copyright ?? embedded.copyright,
-            iptc: iptc.filter { !$0.value.isEmptyForEditing }
-        )
+    func sidecarWriteProblem(for capture: PhotoCapture) -> String? {
+        guard let problem = drafts[capture.id]?.sidecarWriteProblem,
+              draftVersions[capture.id] == metadataSignature(capture) else { return nil }
+        return problem
     }
 
     private func overlayEdits(from draft: MetadataDraft, onto current: XMPMetadata) -> XMPMetadata {

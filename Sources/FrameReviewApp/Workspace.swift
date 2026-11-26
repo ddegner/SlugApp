@@ -33,6 +33,7 @@ struct MetadataDraft: Codable, Equatable, Sendable {
     var snapshot: XMPSnapshot
     var baseline: XMPMetadata
     var value: XMPMetadata
+    var sidecarWriteProblem: String? = nil
 
     var changedKeywords: [String]? {
         func nonblank(_ values: [String]) -> [String] {

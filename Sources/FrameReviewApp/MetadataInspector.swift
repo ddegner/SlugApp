@@ -151,7 +151,9 @@ struct MetadataInspector: View {
         let pending = workspace.metadataPending.contains(id)
         let draft = workspace.drafts[id]
         let transferBlock = workspace.transferBlock(for: capture)
+        let writeProblem = workspace.sidecarWriteProblem(for: capture)
         let writable = tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock == nil
+            && writeProblem == nil
         let camera = captureInfo?.request.source == capture.primary ? captureInfo?.info ?? .empty : .empty
 
         return VStack(spacing: 0) {
@@ -163,7 +165,7 @@ struct MetadataInspector: View {
                         reorderRows
                     } else {
                         frameWarnings(capture, transferBlock: transferBlock)
-                        metadataErrors(capture, draft: draft, pending: pending)
+                        metadataErrors(capture, draft: draft, pending: pending, writeProblem: writeProblem)
                         InspectorHistogramProvider(
                             capture: capture, media: workspace.media, lease: tab.lease,
                             preferPairedJPEG: workspace.preferences.preferPairedJPEG
@@ -182,7 +184,7 @@ struct MetadataInspector: View {
                                             markingControls(capture, mark: mark, label: label, rating: rating,
                                                             writable: writable, pending: pending)
                                         case .metadata:
-                                            metadataFields(capture, camera: camera, draft: draft,
+                                            metadataFields(capture, camera: camera, draft: draft, readOnly: writeProblem != nil,
                                                            writable: writable, pending: pending)
                                         case .histogram:
                                             InspectorHistogramGraph(state: histogram, compact: false)
@@ -246,8 +248,10 @@ struct MetadataInspector: View {
     }
 
     @ViewBuilder
-    private func metadataErrors(_ capture: PhotoCapture, draft: MetadataDraft?, pending: Bool) -> some View {
-        if let error = workspace.metadataErrors[capture.id] {
+    private func metadataErrors(
+        _ capture: PhotoCapture, draft: MetadataDraft?, pending: Bool, writeProblem: String?
+    ) -> some View {
+        if let error = workspace.metadataErrors[capture.id] ?? writeProblem {
             VStack(alignment: .leading, spacing: 4) {
                 Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
                 HStack {
@@ -421,12 +425,15 @@ struct MetadataInspector: View {
 
     @ViewBuilder
     private func metadataFields(
-        _ capture: PhotoCapture, camera: CaptureInfo, draft: MetadataDraft?, writable: Bool, pending: Bool
+        _ capture: PhotoCapture, camera: CaptureInfo, draft: MetadataDraft?, readOnly: Bool, writable: Bool, pending: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(layout.metadataFields) { field in
                 if case .capture = field {
                     readout(field, camera: camera, metadata: nil)
+                        .padding(.horizontal, Self.chromeInset)
+                } else if readOnly, let draft {
+                    readout(field, camera: camera, metadata: draft.value)
                         .padding(.horizontal, Self.chromeInset)
                 } else if draft != nil {
                     metadataEditor(field, in: capture)

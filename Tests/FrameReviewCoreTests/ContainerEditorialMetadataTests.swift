@@ -91,6 +91,74 @@ struct ContainerEditorialMetadataTests {
                                               metadataReaderVersion: .physicalEditorialDates) == previousBytes)
     }
 
+    @Test func freshCR3TransfersKeepTheSidecarCaptionLanguageWhilePriorReadersReplayTheirCaption() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Camera.CR3")
+        let sidecar = root.appendingPathComponent("Camera.xmp")
+        try canonRAW(xmp: Self.editorial).write(to: image)
+        let source = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:description><rdf:Alt><rdf:li xml:lang="fr">Légende</rdf:li></rdf:Alt></dc:description>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+        try source.write(to: sidecar)
+
+        let patch = XMPPatch(caption: .set("Desk caption"), captionPlacement: .append, keywords: .append(["Desk"]))
+        let previousReader = try #require(ImageMetadataReaderVersion(rawValue: 9))
+        let previous = try #require(try XMPStore.renderCopySidecar(
+            patch, sourceSidecar: sidecar, sourceImage: image, metadataReaderVersion: previousReader
+        ))
+        #expect(try XMPPacket(previous).metadata().caption == "Camera captionDesk caption")
+
+        let fresh = try #require(try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image))
+        let packet = try XMPPacket(fresh)
+        let metadata = try packet.metadata()
+        #expect(metadata.caption == "Desk caption")
+        #expect(metadata.keywords == ["Cambridge", "MA", "Desk"])
+        let french = try packet.document.nodes(forXPath: "//*[local-name()='description']/*[local-name()='Alt']/*[@xml:lang='fr']")
+        #expect(french.compactMap(\.stringValue) == ["Légende"])
+        #expect(try Data(contentsOf: sidecar) == source)
+    }
+
+    @Test func malformedSidecarDateCannotReviveTheEmbeddedEditorialDateInFreshCR3Transfers() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Camera.CR3")
+        let sidecar = root.appendingPathComponent("Camera.xmp")
+        try canonRAW(xmp: Self.editorial).write(to: image)
+        let source = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+            <photoshop:DateCreated><rdf:Bag><rdf:li>Malformed date</rdf:li></rdf:Bag></photoshop:DateCreated>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+        try source.write(to: sidecar)
+
+        let patch = XMPPatch(headline: .set("Editorial year {iptcyear4}"), templateVariableStyle: .photoMechanic)
+        let previousReader = try #require(ImageMetadataReaderVersion(rawValue: 9))
+        let previous = try #require(try XMPStore.renderCopySidecar(
+            patch, sourceSidecar: sidecar, sourceImage: image, variableCaptureDayFallback: "2001-01-02",
+            metadataReaderVersion: previousReader
+        ))
+        let previousHeadline = try XMPPacket(previous).metadata().headline
+        #expect(previousHeadline == "Editorial year 2010")
+
+        let fresh = try #require(try XMPStore.renderCopySidecar(
+            patch, sourceSidecar: sidecar, sourceImage: image, variableCaptureDayFallback: "2001-01-02"
+        ))
+        let freshHeadline = try XMPPacket(fresh).metadata().headline
+        #expect(freshHeadline == "Editorial year 2001")
+        #expect(throws: XMPStoreError.unsupportedProperty("photoshop:DateCreated")) {
+            try XMPStore.renderCopySidecar(XMPPatch(dateCreatedSource: .fixedDay("2040-01-02")),
+                                          sourceSidecar: sidecar, sourceImage: image)
+        }
+        #expect(try Data(contentsOf: sidecar) == source)
+    }
+
     private func assertNoImageIOMetadata(_ image: URL) {
         let source = CGImageSourceCreateWithURL(image as CFURL, nil)
         let index = source.map(CGImageSourceGetPrimaryImageIndex) ?? 0
