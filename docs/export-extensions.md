@@ -12,7 +12,7 @@ For an exporter that supports retry, **Retry Unfinished** runs the same job agai
 
 Put each exporter in its own folder under `~/Library/Application Scripts/com.degner.framereview/Frame Review Exporters`. Use `extension.json` for its declaration and an executable file named `export` as the entry point. The signed app reads that folder. Install helpers from sources you trust, since macOS runs user-installed Unix scripts under your account outside Frame Review’s App Sandbox. [Apple’s NSUserUnixTask documentation](https://developer.apple.com/documentation/foundation/nsuserunixtask)
 
-The independently runnable Local Folder example includes installation commands and tests. It writes to an existing folder with hard-link support. [Local Folder exporter](../Examples/ExportExtensions/LocalFolder/README.md)
+The independently runnable Local Folder example includes installation commands and tests. It writes to an existing folder with hard-link support. macOS may ask for access when an installed helper opens a protected destination such as Documents. [Local Folder exporter](../Examples/ExportExtensions/LocalFolder/README.md)
 
 ## Version 1 declaration and files
 
