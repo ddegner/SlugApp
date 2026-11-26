@@ -8,6 +8,8 @@ The Contact Sheet tests route magnification phases through the native collection
 
 Warm row packing at thumbnail size detents measured 0.14 ms at p95 for 2,000 captures, 0.83 ms for 10,000, and 4.10 ms for 38,000. These timings include a capture-ID aspect lookup for each image and exclude AppKit tile updates, decoding, and display. [Geometry measurements](../Build/Benchmarks/pinch-zoom-2026-11-26/geometry/README.md)
 
+The integrated build at `7c43e58` passed all 597 fixture-enabled tests and strict code-signature verification. In the signed app, changing the Contact Sheet slider resized the fixture tiles. In Compare, both photos displayed their 4,000 × 3,000 originals at 100% and returned to their Fit renditions together. [Full test log](../Build/Benchmarks/pinch-zoom-2026-11-26/merged-swift-test.log) · [Contact Sheet screenshot](../Build/Benchmarks/pinch-zoom-2026-11-26/signed-contact-sheet.png) · [Compare screenshot](../Build/Benchmarks/pinch-zoom-2026-11-26/signed-compare-100.png)
+
 In the signed baseline, the synthetic target was 100 × 100 backing pixels at 100%. Linked panning moved both targets by 40 × 30 backing pixels. Stepping to a 192 × 144 photo and back restored both positions. With Link Zoom off, the reference stayed fixed while the candidate moved 34 pixels left and 29 pixels up. An earlier pointer replay carried an offset that matched the difference between the two windows’ origins. Reopening Preview reproduced the intended zoom in the same signed process without source changes. [Signed Compare screenshot](../Build/Benchmarks/main-focus-inspection-2026-11-26/signed-recreated-zoom.png)
 
 ## Progressive ratings and filename Find
