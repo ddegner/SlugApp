@@ -256,7 +256,7 @@ struct MetadataInspector: View {
                 Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
                 HStack {
                     Button(draft?.isDirty == true ? "Discard Draft & Reload" : "Reload") { workspace.reloadMetadata(capture) }
-                    if let draft, draft.isDirty, draft.source == capture.primary {
+                    if writeProblem == nil, let draft, draft.isDirty, draft.source == capture.primary {
                         Button("Keep Draft") { workspace.recheckMetadataVersion(capture) }
                             .help("Reload the sidecar and retain only your edits as a new draft")
                     }

@@ -72,14 +72,15 @@ extension Workspace {
                 guard let current = currentCapture() else { return }
                 let snapshot = review.snapshot
                 let values = review.values
-                let writeProblem = review.sidecarWriteError?.localizedDescription
                 let id = capture.id
+                let writeProblem = recordSidecarWriteProblem(from: review, for: id)
                 if let draft = drafts[id], draft.isDirty {
                     guard recoveredDraftIDs.remove(id) != nil, draft.source == current.primary else { return }
-                    if draft.snapshot.version != snapshot.version {
+                    if let writeProblem {
+                        metadataErrors[id] = writeProblem
+                    } else if draft.snapshot.version != snapshot.version {
                         let recovered = MetadataDraft(source: draft.source, snapshot: snapshot, baseline: values,
-                                                      value: overlayEdits(from: draft, onto: values),
-                                                      sidecarWriteProblem: writeProblem)
+                                                      value: overlayEdits(from: draft, onto: values))
                         if recovered.isDirty {
                             metadataErrors[id] = XMPStoreError.conflict.localizedDescription
                         } else {
@@ -93,8 +94,7 @@ extension Workspace {
                         metadataErrors.removeValue(forKey: id)
                     }
                 } else {
-                    drafts[id] = MetadataDraft(source: capture.primary, snapshot: snapshot, baseline: values,
-                                               value: values, sidecarWriteProblem: writeProblem)
+                    drafts[id] = MetadataDraft(source: capture.primary, snapshot: snapshot, baseline: values, value: values)
                     draftVersions[id] = version
                     metadataErrors.removeValue(forKey: id)
                 }
@@ -298,6 +298,10 @@ extension Workspace {
             notice = block
             return nil
         }
+        if let problem = sidecarWriteProblem(for: capture) {
+            notice = problem
+            return nil
+        }
         return writeLabel(label, for: capture, in: tab, surfaceMode: surfaceMode ?? tab.mode)
     }
 
@@ -470,12 +474,15 @@ extension Workspace {
                     metadataErrors[id] = XMPStoreError.sourceChanged.localizedDescription
                     return
                 }
+                if let problem = recordSidecarWriteProblem(from: review, for: id) {
+                    metadataErrors[id] = problem
+                    return
+                }
                 let newBaseline = review.values
                 let rebased = overlayEdits(from: draft, onto: newBaseline)
                 recoveredDraftIDs.remove(id)
                 setMetadataDraft(
-                    MetadataDraft(source: source, snapshot: review.snapshot, baseline: newBaseline, value: rebased,
-                                  sidecarWriteProblem: review.sidecarWriteError?.localizedDescription), for: id
+                    MetadataDraft(source: source, snapshot: review.snapshot, baseline: newBaseline, value: rebased), for: id
                 )
                 let version = metadataSignature(current)
                 draftVersions[id] = version
@@ -582,6 +589,10 @@ extension Workspace {
         }
         if let block = transferBlock(for: capture) {
             notice = block
+            return
+        }
+        if let problem = sidecarWriteProblem(for: capture) {
+            notice = problem
             return
         }
         let id = capture.id
@@ -822,9 +833,21 @@ extension Workspace {
     }
 
     func sidecarWriteProblem(for capture: PhotoCapture) -> String? {
-        guard let problem = drafts[capture.id]?.sidecarWriteProblem,
-              draftVersions[capture.id] == metadataSignature(capture) else { return nil }
-        return problem
+        guard capture.reviewSidecar != nil, let problem = sidecarWriteProblems[capture.id],
+              capture.files.first(where: { $0.kind == .xmp })?.revision == problem.revision else { return nil }
+        return problem.message
+    }
+
+    private func recordSidecarWriteProblem(from review: XMPReviewMetadata, for id: String) -> String? {
+        guard let error = review.sidecarWriteError, let revision = review.blockedSidecarRevision else {
+            if sidecarWriteProblems[id] != nil { sidecarWriteProblems.removeValue(forKey: id) }
+            return nil
+        }
+        let message = error.localizedDescription
+        if sidecarWriteProblems[id]?.revision != revision || sidecarWriteProblems[id]?.message != message {
+            sidecarWriteProblems[id] = (revision, message)
+        }
+        return message
     }
 
     private func overlayEdits(from draft: MetadataDraft, onto current: XMPMetadata) -> XMPMetadata {

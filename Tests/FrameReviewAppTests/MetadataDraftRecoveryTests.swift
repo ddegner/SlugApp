@@ -169,8 +169,25 @@ struct MetadataDraftRecoveryTests {
         #expect(draft.value.rating == nil)
         #expect(draft.value.label == "Blue")
         let strictError = XMPStoreError.unsupportedProperty("xmp:Rating")
-        #expect(draft.sidecarWriteProblem == strictError.localizedDescription)
+        #expect(workspace.sidecarWriteProblem(for: focused) == strictError.localizedDescription)
         #expect(!workspace.canWriteMetadata(for: focused, in: tab))
+
+        let generation = workspace.metadataWriteGeneration[focused.id]
+        workspace.notice = nil
+        workspace.rate(4)
+        #expect(workspace.notice?.contains(strictError.localizedDescription) == true)
+        #expect(workspace.requestedRatings[focused.id] == nil)
+        #expect(!workspace.metadataPending.contains(focused.id))
+        #expect(workspace.focusedMetadataWrites[focused.id] == nil)
+        #expect(workspace.metadataWriteGeneration[focused.id] == generation)
+
+        workspace.notice = nil
+        #expect(workspace.setLabel(.red) == nil)
+        #expect(workspace.notice?.contains(strictError.localizedDescription) == true)
+        #expect(workspace.requestedRatings[focused.id] == nil)
+        #expect(!workspace.metadataPending.contains(focused.id))
+        #expect(workspace.focusedMetadataWrites[focused.id] == nil)
+        #expect(workspace.metadataWriteGeneration[focused.id] == generation)
 
         let fastMarks = try await store.readReviewMarks(for: [focused])
         let fastMark = try #require(fastMarks.first ?? nil)
@@ -192,7 +209,7 @@ struct MetadataDraftRecoveryTests {
         try await waitUntil { tab.byID[focused.id] != focused }
         let repaired = try #require(tab.byID[focused.id])
         #expect(workspace.focusedCapture?.id == next.id)
-        #expect(workspace.drafts[focused.id]?.sidecarWriteProblem == strictError.localizedDescription)
+        #expect(workspace.sidecarWriteProblem(for: repaired) == nil)
         #expect(workspace.canWriteMetadata(for: repaired, in: tab))
     }
 
@@ -311,6 +328,80 @@ struct MetadataDraftRecoveryTests {
             .city: .text("Local city"), .jobIdentifier: .text("Outside job")
         ])
         #expect(rebased.drafts[rebasedCapture.id]?.snapshot.version == external.version)
+    }
+
+    @Test func keepDraftPreservesTheLastWritableBaselineUntilTheOutsideSidecarIsRepaired() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (initial, unmodified) = try await fixture.open()
+        initial.close(try #require(initial.activeTab))
+
+        let store = XMPStore()
+        let empty = try await store.read(unmodified.sidecar)
+        let initialSnapshot = try await store.apply(
+            XMPPatch(rating: .set(2), caption: .set("Initial caption"), credit: .set("Initial credit"),
+                     iptc: [.city: .set(.text("Initial city"))]),
+            to: unmodified.sidecar, expected: empty.version, sourceFiles: [unmodified.primary]
+        )
+        let (workspace, capture) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        workspace.updateMetadata(capture) {
+            $0.caption = "Local caption"
+            $0.iptc[.city] = .text("Local city")
+        }
+        let originalDraft = try #require(workspace.drafts[capture.id])
+        #expect(originalDraft.snapshot == initialSnapshot)
+        #expect(originalDraft.isDirty)
+
+        let outside = """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+            xmp:Rating="bad rating" photoshop:Credit="Outside credit" photoshop:City="Outside city">
+            <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Outside caption</rdf:li></rdf:Alt></dc:description>
+          </rdf:Description>
+        </rdf:RDF>
+        """
+        let malformed = Data(outside.utf8)
+        try malformed.write(to: capture.sidecar, options: .atomic)
+        workspace.refresh()
+        try await waitUntil { tab.byID[capture.id] != capture }
+        let malformedCapture = try #require(tab.byID[capture.id])
+
+        workspace.saveMetadata(malformedCapture)
+        await workspace.focusedMetadataWrites[capture.id]?.value
+        #expect(workspace.metadataErrors[capture.id] == XMPStoreError.conflict.localizedDescription)
+        let keepDraft = try #require(workspace.recheckMetadataVersion(malformedCapture))
+        await keepDraft.value
+
+        let strictError = XMPStoreError.unsupportedProperty("xmp:Rating")
+        #expect(workspace.metadataErrors[capture.id] == strictError.localizedDescription)
+        #expect(workspace.drafts[capture.id] == originalDraft)
+        #expect(!workspace.canWriteMetadata(for: malformedCapture, in: tab))
+        #expect(try Data(contentsOf: capture.sidecar) == malformed)
+
+        let repairedBytes = Data(outside.replacingOccurrences(of: "bad rating", with: "3").utf8)
+        try repairedBytes.write(to: capture.sidecar, options: .atomic)
+        workspace.refresh()
+        try await waitUntil { tab.byID[capture.id] != malformedCapture }
+        let repairedCapture = try #require(tab.byID[capture.id])
+        let repairedSnapshot = try await store.read(capture.sidecar)
+        let recheck = try #require(workspace.recheckMetadataVersion(repairedCapture))
+        await recheck.value
+
+        let rebased = try #require(workspace.drafts[capture.id])
+        #expect(workspace.metadataErrors[capture.id] == nil)
+        #expect(workspace.canWriteMetadata(for: repairedCapture, in: tab))
+        #expect(rebased.snapshot == repairedSnapshot)
+        #expect(rebased.baseline.caption == "Outside caption")
+        #expect(rebased.baseline.iptc[.city] == .text("Outside city"))
+        #expect(rebased.value.caption == "Local caption")
+        #expect(rebased.value.iptc[.city] == .text("Local city"))
+        #expect(rebased.value.credit == "Outside credit")
+        #expect(rebased.value.rating == 3)
+        #expect(rebased.isDirty)
+        #expect(try Data(contentsOf: capture.sidecar) == repairedBytes)
     }
 
     @Test func clearingAnInheritedEditorialFieldStaysClearedAfterReopening() async throws {

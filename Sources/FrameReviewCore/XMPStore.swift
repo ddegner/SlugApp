@@ -382,6 +382,7 @@ public struct XMPReviewMetadata: Sendable {
     /// An empty label suppresses a legacy local color. Nil leaves that color available.
     public let portableLabel: String?
     public let sidecarWriteError: XMPStoreError?
+    public let blockedSidecarRevision: String?
 }
 
 public enum XMPStoreError: LocalizedError, Equatable, Sendable {
@@ -573,10 +574,16 @@ public actor XMPStore {
             embedded.label = try readEmbeddedLabel(raster.url)
         }
         try Task.checkCancellation()
+        let blockedSidecarRevision: String?
+        if sidecarWriteError != nil, let url = capture.reviewSidecar, let state = current.state {
+            blockedSidecarRevision = PhotoFile(url: url, kind: .xmp, fileState: state).revision
+        } else {
+            blockedSidecarRevision = nil
+        }
         return XMPReviewMetadata(
             snapshot: snapshot, values: packet.overlay(snapshot, on: embedded),
             portableLabel: snapshot.hasExplicitLabel ? snapshot.metadata.label ?? "" : embedded.label,
-            sidecarWriteError: sidecarWriteError
+            sidecarWriteError: sidecarWriteError, blockedSidecarRevision: blockedSidecarRevision
         )
     }
 
@@ -1468,6 +1475,7 @@ public actor XMPStore {
             )
             let after = write.replacement?.snapshot ?? before
             preview = XMPSidecarWritePreview(
+                // The prepared write has updated the parsed packet used to project the after state.
                 before: beforeValues, after: packet.overlay(after, on: base),
                 sidecarBefore: before, sidecarAfter: after, embedded: embedded, willWrite: write.replacement != nil
             )
