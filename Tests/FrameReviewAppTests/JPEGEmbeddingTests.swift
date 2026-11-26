@@ -234,7 +234,7 @@ struct JPEGEmbeddingTests {
         try await fixture.writeSidecar(XMPPatch(iptc: [.dateCreated: .set(oldDate)]), for: missing)
         let sources = [dated, missing, fixture.sidecar(for: missing)]
         let original = try sources.map { try Data(contentsOf: $0) }
-        let (workspace, _) = try await fixture.open()
+        let (workspace, sourceTab) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         var template = CaptionTemplate()
         template.setIPTCAction(dateAction, for: .dateCreated)
@@ -272,6 +272,7 @@ struct JPEGEmbeddingTests {
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
 
+        workspace.activate(sourceTab)
         workspace.saved.template = template
         workspace.selectAll()
         workspace.beginCopyPhotos()
