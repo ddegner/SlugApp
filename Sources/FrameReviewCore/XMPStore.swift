@@ -1226,9 +1226,12 @@ public actor XMPStore {
             patch.resolvingToday(in: fixedDateTimeZone), packet: packet, before: before,
             image: image, timeZone: fixedDateTimeZone
         )
+        let creators = try Self.inheritedJPEGCreators(
+            for: effectivePatch.creator, into: packet, sidecar: sidecar, sources: sources
+        )
         return try write(
             effectivePatch, packet: packet, before: before, directory: directory, current: current,
-            sourceFiles: sources
+            sourceFiles: sources, creatorSequence: creators
         )
     }
 
@@ -1338,6 +1341,39 @@ public actor XMPStore {
     private static func sidecarSources(_ files: [PhotoFile], including image: PhotoFile?) -> [PhotoFile] {
         guard let image, !files.contains(image) else { return files }
         return files + [image]
+    }
+
+    private static func inheritedJPEGCreators(
+        for change: XMPChange<String>, into packet: XMPPacket, sidecar: URL, sources: [PhotoFile]
+    ) throws -> [String]? {
+        guard change != .unchanged, sources.count == 1, let image = sources.first, image.kind == .raster,
+              image.url.deletingLastPathComponent().standardizedFileURL.path
+                  == sidecar.deletingLastPathComponent().standardizedFileURL.path,
+              image.url.deletingPathExtension().lastPathComponent.lowercased()
+                  == sidecar.deletingPathExtension().lastPathComponent.lowercased(),
+              try !packet.hasExplicitCreator(),
+              let header = try? JPEGXMPLayout.readHeaderMetadata(image.url, includesAllLegacyFields: true) else {
+            return nil
+        }
+        guard !header.hasPhotoshopXMP else { throw XMPProperty.creator.unsupported }
+        if let stored = header.packet {
+            guard let storedPacket = try standardJPEGPacket(stored) else { throw XMPProperty.creator.unsupported }
+            if try storedPacket.hasExplicitCreator() {
+                return try replacingFirstJPEGCreator(change, in: storedPacket.creatorSequenceForEmbedding() ?? [])
+            }
+        }
+        return try replacingFirstJPEGCreator(change, in: header.legacyCreators)
+    }
+
+    private static func replacingFirstJPEGCreator(_ change: XMPChange<String>, in authors: [String]) throws -> [String]? {
+        guard authors.count > 1, authors.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy(XMPPacket.isXMLCharacter) }) else {
+            return nil
+        }
+        guard case .set(let first) = change, !first.isEmpty else {
+            throw XMPStoreError.unsupportedLegacyIPTC("creator")
+        }
+        guard first.unicodeScalars.allSatisfy(XMPPacket.isXMLCharacter) else { throw XMPStoreError.invalidText }
+        return [first] + authors.dropFirst()
     }
 
     private static func requireCurrentSources(_ files: [PhotoFile]) throws {
@@ -1527,13 +1563,27 @@ public actor XMPStore {
             fixedDateBirthClock: { Self.birthClock(in: image.url, timeZone: fixedDateTimeZone) },
             variableCaptureDayFallback: { Self.birthDay(in: image.url, timeZone: fixedDateTimeZone) }
         )
+        var creatorSequence = savedFields?.creatorSequence
+        if case .jpeg(let jpeg) = layout, creatorSequence == nil, effectivePatch.creator != .unchanged,
+           !sourceFiles.contains(where: { $0.kind == .raw }), try !packet.hasExplicitCreator() {
+            creatorSequence = try Self.replacingFirstJPEGCreator(effectivePatch.creator, in: jpeg.legacyCreators(in: data))
+        }
+        var legacyCreatorSequence = creatorSequence
+        if case .jpeg = layout, let creatorSequence {
+            let recorded = try packet.creatorNames()
+            if recorded.count == creatorSequence.count, recorded.dropFirst().elementsEqual(creatorSequence.dropFirst()) {
+                // A preserved XMP tail leaves independently stored legacy coauthors and titles in place.
+                legacyCreatorSequence = nil
+            }
+        }
         let replacement = try Self.replacementPacket(
-            effectivePatch, packet: packet, before: before, forTIFF: kind.writesRAWPacket, savedFields: savedFields
+            effectivePatch, packet: packet, before: before, forTIFF: kind.writesRAWPacket,
+            fractionalRating: savedFields?.fractionalRating, creatorSequence: creatorSequence
         )?.data
         let output: Data?
         switch layout {
         case .jpeg(let jpeg):
-            let legacyFields = try packet.legacyJPEGFields(authoredBy: effectivePatch, creatorSequence: savedFields?.creatorSequence)
+            let legacyFields = try packet.legacyJPEGFields(authoredBy: effectivePatch, creatorSequence: legacyCreatorSequence)
             output = try jpeg.replacingMetadata(replacement, legacyFields: legacyFields, in: data)
         case .dng(let dng):
             output = try replacement.map { try dng.replacingPacket($0, in: data) }
@@ -1614,13 +1664,16 @@ public actor XMPStore {
         before: XMPMetadata,
         directory: MetadataFileDirectory,
         current: MetadataFileContents,
-        sourceFiles: [PhotoFile] = []
+        sourceFiles: [PhotoFile] = [],
+        creatorSequence: [String]? = nil
     ) throws -> XMPSnapshot {
         let previous = try XMPSnapshot(
             metadata: before, version: current.version,
             hasExplicitKeywords: packet.hasExplicitKeywords(), hasExplicitLabel: packet.hasExplicitLabel()
         )
-        guard let replacement = try Self.replacementPacket(patch, packet: packet, before: previous) else { return previous }
+        guard let replacement = try Self.replacementPacket(
+            patch, packet: packet, before: previous, creatorSequence: creatorSequence
+        ) else { return previous }
 
         let saved = try directory.publish(replacement.data, replacing: current) { [beforePublish] in
             try beforePublish?()
@@ -1631,12 +1684,11 @@ public actor XMPStore {
 
     private static func replacementPacket(
         _ patch: XMPPatch, packet: XMPPacket, before: XMPSnapshot, forTIFF: Bool = false,
-        savedFields: SavedEmbeddingFields? = nil
+        fractionalRating: String? = nil, creatorSequence: [String]? = nil
     ) throws -> XMPPacketReplacement? {
-        let creatorSequence = savedFields?.creatorSequence
         var edits = patch
         if creatorSequence != nil { edits.creator = .unchanged }
-        var after = try packet.apply(edits, to: before.metadata, fractionalRating: savedFields?.fractionalRating)
+        var after = try packet.apply(edits, to: before.metadata, fractionalRating: fractionalRating)
         let changedByline: Bool
         if let creatorSequence {
             changedByline = try packet.replaceCreatorSequence(creatorSequence)
@@ -1830,6 +1882,7 @@ struct XMPPacket {
 
     func hasExplicitKeywords() throws -> Bool { try property(.keywords) != nil }
     func hasExplicitLabel() throws -> Bool { try property(.label) != nil }
+    fileprivate func hasExplicitCreator() throws -> Bool { try property(.creator) != nil }
 
     fileprivate func readableJPEGFields(from parsed: XMPMetadata?) -> (metadata: XMPMetadata, hasKeywords: Bool, hasCreator: Bool) {
         let hasKeywords = (try? hasExplicitKeywords()) == true

@@ -664,6 +664,152 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
+    func testInspectorAndEmbedKeepLegacyJPEGCoauthorAndTitles() async throws {
+        let newFirst = "Edited First Author"
+        let authors = [newFirst, "Second Author"]
+        let retained = dataset(85, "Staff") + extendedDataset(80, authors[1])
+            + extendedDataset(85, "Contributor") + dataset(90, "Independent City")
+        let originalResources = resource(0x0404, data: dataset(80, "First Author") + retained)
+        try await withJPEG(resources: originalResources) { image in
+            let store = XMPStore()
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let original = try Data(contentsOf: image.url)
+            let before = try await store.read(sidecar)
+            _ = try await store.apply(XMPPatch(creator: .set(newFirst)), to: sidecar,
+                                      expected: before.version, sourceFiles: [image])
+            let sidecarBytes = try Data(contentsOf: sidecar)
+            XCTAssertEqual(try authorNames(in: sidecarBytes), authors)
+            XCTAssertEqual(try Data(contentsOf: image.url), original)
+
+            let updated = try await store.embedSavedMetadata(from: sidecar, in: image, sourceFiles: [image])
+            let edited = try Data(contentsOf: image.url)
+            let xmp = try splitXMP(from: edited)
+            XCTAssertEqual(try authorNames(in: xmp.packet), authors)
+            XCTAssertEqual(try splitLegacy(from: edited).payload,
+                           Self.photoshopIdentifier + resource(0x0404, data: dataset(80, newFirst) + retained))
+            XCTAssertEqual(try splitLegacy(from: xmp.remainder).remainder,
+                           try splitLegacy(from: original).remainder)
+            XCTAssertEqual(try Data(contentsOf: sidecar), sidecarBytes)
+            let repeated = try await store.embedSavedMetadata(from: sidecar, in: updated, sourceFiles: [updated])
+            XCTAssertEqual(repeated.revision, updated.revision)
+        }
+    }
+
+    func testEmbedSingleNameSidecarKeepsLegacyJPEGCoauthorAndTitles() async throws {
+        let newFirst = "Edited First Author"
+        let authors = [newFirst, "Second Author"]
+        let retained = dataset(85, "Staff") + extendedDataset(80, authors[1]) + extendedDataset(85, "Contributor")
+        let resources = resource(0x0404, data: dataset(80, "First Author") + retained)
+        try await withJPEG(resources: resources) { image in
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let sidecarBytes = bylinePacket([newFirst])
+            try sidecarBytes.write(to: sidecar)
+
+            _ = try await XMPStore().embedSavedMetadata(from: sidecar, in: image)
+            let data = try Data(contentsOf: image.url)
+            XCTAssertEqual(try authorNames(in: splitXMP(from: data).packet), authors)
+            XCTAssertEqual(try splitLegacy(from: data).payload,
+                           Self.photoshopIdentifier + resource(0x0404, data: dataset(80, newFirst) + retained))
+            XCTAssertEqual(try Data(contentsOf: sidecar), sidecarBytes)
+        }
+    }
+
+    func testInspectorAndEmbedKeepTheStoredXMPCoauthorAndSeparateLegacyTitles() async throws {
+        let newFirst = "Edited First Author"
+        let storedAuthors = ["Stored First Author", "Stored Second Author"]
+        let retained = dataset(85, "Staff") + extendedDataset(80, "Legacy Second Author")
+            + extendedDataset(85, "Contributor")
+        let resources = resource(0x0404, data: dataset(80, "Legacy First Author") + retained)
+        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(bylinePacket(storedAuthors))], resources: resources) { image in
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let store = XMPStore()
+            let before = try await store.read(sidecar)
+            _ = try await store.apply(XMPPatch(creator: .set(newFirst)), to: sidecar,
+                                      expected: before.version, sourceFiles: [image])
+            let sidecarBytes = try Data(contentsOf: sidecar)
+            let expected = [newFirst, storedAuthors[1]]
+            XCTAssertEqual(try authorNames(in: sidecarBytes), expected)
+
+            let updated = try await store.embedSavedMetadata(from: sidecar, in: image)
+            let data = try Data(contentsOf: image.url)
+            XCTAssertEqual(try authorNames(in: splitXMP(from: data).packet), expected)
+            XCTAssertEqual(try splitLegacy(from: data).payload,
+                           Self.photoshopIdentifier + resource(0x0404, data: dataset(80, newFirst) + retained))
+            XCTAssertEqual(try Data(contentsOf: sidecar), sidecarBytes)
+            let repeated = try await store.embedSavedMetadata(from: sidecar, in: updated)
+            XCTAssertEqual(repeated.revision, updated.revision)
+        }
+    }
+
+    func testExplicitEmptyEmbeddedCreatorDoesNotInheritLegacyCoauthors() async throws {
+        let newFirst = "Edited First Author"
+        let retained = extendedDataset(80, "Legacy Second Author") + extendedDataset(85, "Contributor")
+        let resources = resource(0x0404, data: dataset(80, "Legacy First Author") + retained)
+        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(bylinePacket([]))], resources: resources) { image in
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let store = XMPStore()
+            let before = try await store.read(sidecar)
+            _ = try await store.apply(XMPPatch(creator: .set(newFirst)), to: sidecar,
+                                      expected: before.version, sourceFiles: [image])
+            XCTAssertEqual(try authorNames(in: Data(contentsOf: sidecar)), [newFirst])
+            _ = try await store.embedSavedMetadata(from: sidecar, in: image)
+            let data = try Data(contentsOf: image.url)
+            XCTAssertEqual(try authorNames(in: splitXMP(from: data).packet), [newFirst])
+            XCTAssertEqual(try splitLegacy(from: data).payload,
+                           Self.photoshopIdentifier + resource(0x0404, data: dataset(80, newFirst) + retained))
+        }
+    }
+
+    func testInspectorRefusesToFlattenQualifiedOrCompetingBylines() async throws {
+        let legacy = resource(0x0404, data: dataset(80, "Legacy First") + extendedDataset(80, "Legacy Second"))
+        let authors = ["Stored First Author", "Stored Second Author"]
+        let layouts: [([Data], Data)] = [
+            ([try JPEGTestFixture.xmpSegment(bylinePacket(authors, qualifiesSecond: true))], legacy),
+            ([], legacy + resource(0x0424, data: bylinePacket(authors)))
+        ]
+        for (segments, resources) in layouts {
+            try await withJPEG(segments: segments, resources: resources) { image in
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let store = XMPStore()
+                let original = try Data(contentsOf: image.url)
+                let before = try await store.read(sidecar)
+                do {
+                    _ = try await store.apply(XMPPatch(creator: .set("Edited First Author")), to: sidecar,
+                                              expected: before.version, sourceFiles: [image])
+                    XCTFail("Expected a qualified or competing byline to prevent the sidecar write")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .unsupportedProperty("dc:creator"))
+                }
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+                try assertDirectoryContainsOnlyJPEG(image.url)
+            }
+        }
+    }
+
+    func testInspectorProtectsLegacyCoauthorsWithoutUsingAPairedJPEGTail() async throws {
+        let resources = resource(0x0404, data: dataset(80, "First Author") + extendedDataset(80, "Second Author"))
+        try await withJPEG(resources: resources) { image in
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let store = XMPStore()
+            let before = try await store.read(sidecar)
+            do {
+                _ = try await store.apply(XMPPatch(creator: .set("")), to: sidecar,
+                                          expected: before.version, sourceFiles: [image])
+                XCTFail("Expected the legacy coauthor to prevent a byline clear")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .unsupportedLegacyIPTC("creator"))
+            }
+            try assertDirectoryContainsOnlyJPEG(image.url)
+
+            let rawURL = image.url.deletingPathExtension().appendingPathExtension("nef")
+            try Data([1, 2, 3]).write(to: rawURL)
+            let raw = try XCTUnwrap(PhotoFile(url: rawURL, kind: .raw))
+            _ = try await store.apply(XMPPatch(creator: .set("RAW Author")), to: sidecar,
+                                      expected: before.version, sourceFiles: [raw, image])
+            XCTAssertEqual(try authorNames(in: Data(contentsOf: sidecar)), ["RAW Author"])
+        }
+    }
+
     func testSavedOrderedBylineEmbedsBothAuthorsIntoBlankJPEGXMP() async throws {
         try await withJPEG { image in
             let authors = ["Ada, Field", "Béla Reporter"]

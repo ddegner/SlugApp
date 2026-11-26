@@ -51,6 +51,8 @@ struct JPEGXMPLayout {
     struct HeaderMetadata {
         let packet: Data?
         let legacy: XMPMetadata
+        let legacyCreators: [String]
+        let hasPhotoshopXMP: Bool
 
         var legacyEditorial: [IPTCField: IPTCValue] { legacy.iptc }
     }
@@ -62,7 +64,8 @@ struct JPEGXMPLayout {
         guard let header = try readHeader(url, purpose: .xmpAndIPTC, version: version) else { return nil }
         let legacy = header.ambiguousIPTC ? nil
             : try? JPEGIPTC.metadata(in: header.photoshop, includesAllMappedFields: includesAllLegacyFields)
-        return HeaderMetadata(packet: header.packet, legacy: legacy ?? XMPMetadata())
+        return HeaderMetadata(packet: header.packet, legacy: legacy?.fields ?? XMPMetadata(),
+                              legacyCreators: legacy?.creators ?? [], hasPhotoshopXMP: legacy?.hasPhotoshopXMP ?? false)
     }
 
     private enum HeaderPurpose { case xmp, xmpAndIPTC, exif }
@@ -223,6 +226,11 @@ struct JPEGXMPLayout {
     private func hasPacketTerminator(in jpeg: Data) -> Bool {
         guard let packetRange, !packetRange.isEmpty else { return false }
         return jpeg[packetRange.upperBound - 1] == 0
+    }
+
+    func legacyCreators(in jpeg: Data) throws -> [String] {
+        guard !ambiguousIPTC else { return [] }
+        return try JPEGIPTC.metadata(in: photoshop.map { jpeg.subdata(in: $0.payload) }, includesAllMappedFields: true).creators
     }
 
     /// An absent packet keeps its APP1 segment unchanged. Empty legacy values clear the corresponding datasets.
