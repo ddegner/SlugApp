@@ -145,6 +145,19 @@ The passive probe recorded the final mouse-down and mouse-up at each app’s ver
 
 Times are from mouse-up. The table shows medians of the lower and upper bounds from two runs per app and size. Frame Review’s upper bound was below Photo Mechanic’s lower bound for both milestones in all four paired runs. The smallest observed margin was 284 ms for the first thumbnail and 355 ms for all 24. These timings include system-picker handling and app rendering. The lower bounds on how long Frame Review’s picker remained visible after mouse-up ranged from 417 to 604 ms. Separate app signposts are needed to attribute the time around picker completion. [Per-run timings and signed build identities](../Build/Benchmarks/open-click-viewport-2026-11-24/summary.json)
 
+### Current signed build at 15 thumbnails
+
+The signed Frame Review build from `e0920dc` and Photo Mechanic 2026.6 build 9175 each opened a fresh APFS clone at both sizes. Both windows were 2,056 × 1,290 points at 2×. The files in the first three rows had matching names and SHA-256 hashes. Both layouts had five columns, with different row spacing. Photo Mechanic started on an empty tab. Frame Review started on a three-photo control folder. Both starts had zero matches against their independently captured reference positions.
+
+| JPEGs in folder | App | First sampled thumbnail | All 15 sampled thumbnails |
+| ---: | --- | ---: | ---: |
+| 2,000 | Frame Review | 1,418–1,539 ms | 1,418–1,539 ms |
+| 2,000 | Photo Mechanic | 2,866–2,963 ms | 3,053–3,153 ms |
+| 10,000 | Frame Review | 1,206–1,301 ms | 1,301–1,392 ms |
+| 10,000 | Photo Mechanic | 2,958–3,056 ms | 3,056–3,157 ms |
+
+The bounds run from the native Open mouse-up to the transition between the last nonmatch and the first of two confirming frames. All four passed receiver validation and native destination and count readback. Photo Mechanic ran first at 2,000 and Frame Review ran first at 10,000. Each size had one pair of runs. The timings include folder chooser handling, and the OS file cache was uncontrolled. The current build still needs repeated 24-thumbnail trials, sustained Preview stepping, and matched scrolling under Ingest for the release comparison. [Method, scored traces, and screenshots](../Build/Benchmarks/main-perf-2026-11-26/README.md)
+
 ### Frame Review folder-open stages
 
 Four runs of a separate signed diagnostic build recorded the native Open mouse-up, app timestamps, and the same 24 sampled photo positions. Each run delivered a first batch of 64 captures. Two runs opened 2,000-JPEG clones and two opened 10,000-JPEG clones. The app logs use the same Mach uptime basis as the capture probe and contain a random request ID, process identity, stage, and count.
