@@ -1030,8 +1030,13 @@ final class Workspace {
                     }
                     if recovering && result.isUnchanged { continue }
                     let held = recovering || result.isUnchanged ? nil : retainingStagedMetadataFile(in: result.captures, for: tab)
-                    let captures = held ?? result.captures
-                    let changed = !result.isUnchanged && (!tab.completedOnce || held == nil || captures != tab.captures)
+                    let reviewable = reviewableIngestCaptures(held ?? result.captures, in: tab)
+                    let captures = reviewable ?? held ?? result.captures
+                    let changed = if reviewable != nil || held != nil {
+                        !tab.completedOnce || captures != tab.captures
+                    } else {
+                        !result.isUnchanged
+                    }
                     if observer != nil, !captures.isEmpty {
                         profile?.record(.firstBatch, count: captures.count)
                     }

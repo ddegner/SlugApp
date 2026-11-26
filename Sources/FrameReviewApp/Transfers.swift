@@ -27,19 +27,23 @@ enum TransferWindow: String {
 struct TransferReservation: Sendable {
     var captureIDs: Set<String>
     let kind: FileJobKind
+    let ingestReviewDirectories: Set<Substring>
 
     init?(job: FileJob, copyDestinations: CopyDestinations? = nil) {
         let ids = switch job.kind {
         case .copy: (copyDestinations ?? job.copyDestinations).waitingCaptureIDs
         case .rename: job.renameReservations
         }
-        self.init(captureIDs: ids, kind: job.kind)
+        self.init(captureIDs: ids, kind: job.kind, holdsIngestReview: job.isIngest)
     }
 
-    init?(captureIDs: Set<String>, kind: FileJobKind) {
+    init?(captureIDs: Set<String>, kind: FileJobKind, holdsIngestReview: Bool = false) {
         guard !captureIDs.isEmpty else { return nil }
         self.captureIDs = captureIDs
         self.kind = kind
+        ingestReviewDirectories = holdsIngestReview ? Set(captureIDs.compactMap { id in
+            id.lastIndex(of: "/").map { id[...$0] }
+        }) : []
     }
 
     var message: String {
@@ -387,7 +391,8 @@ extension Workspace {
 
     @discardableResult
     func startConfirmedTransfer(
-        _ draft: TransferDraft, job: FileJob, copyDestination: FolderLease? = nil, alreadyPersisted: Bool = false
+        _ draft: TransferDraft, job: FileJob, copyDestination: FolderLease? = nil,
+        alreadyPersisted: Bool = false, manualIngestFolder: URL? = nil
     ) -> Task<Void, Never>? {
         if let block = transferPlanBlock(for: job) {
             draft.error = block
@@ -417,14 +422,14 @@ extension Workspace {
         let renameOrigin = draft.rename ? tabs.first { $0.lease === draft.source } : nil
         transferTask = start(job: job, leases: leases, firstRun: !alreadyPersisted && copyDestination == nil,
                              renameOrigin: renameOrigin) { [weak self] folder in
-            guard let self else { return }
+            guard let self, manualIngestFolder == nil else { return }
             if let legacyIngestPrimary, !tabs.contains(where: { $0.lease.url == legacyIngestPrimary.url }) {
                 addTab(legacyIngestPrimary)
             }
             openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: primary)
         } onCompletion: { [weak self] latest, destinations in
             guard let self else { return }
-            if latest.isComplete, let folder = destinations.verifiedPrimaryDirectory {
+            if manualIngestFolder == nil, latest.isComplete, let folder = destinations.verifiedPrimaryDirectory {
                 openVerifiedIngestFolder(latest.ingestFinishAction, folder: folder, atCompletion: true, root: primary)
             }
             if latest.isComplete, let copyDestination, let action = latest.copyFinishAction {
@@ -436,7 +441,10 @@ extension Workspace {
                 ejectCompletedIngestVolumes(sourcesToEject)
             }
         }
-        if transferTask != nil { finishTransferDraft(draft) }
+        if transferTask != nil {
+            finishTransferDraft(draft)
+            if let manualIngestFolder { openIngestFolder(manualIngestFolder, inBackground: false, root: primary) }
+        }
         return transferTask
     }
 
@@ -675,6 +683,7 @@ extension Workspace {
         runningTransferItems.removeAll()
         operationMessage = nil
         runningTransfer = true
+        let isIngest = job.isIngest
         let task = Task {
             defer { withExtendedLifetime(leases) {} }
             defer {
@@ -698,13 +707,16 @@ extension Workspace {
                     let batch = mailbox.take()
                     guard let progress = batch.progress else { continue }
                     if let initial = batch.initialWaitingCaptureIDs {
-                        self.transferReservations?[job.id] = TransferReservation(captureIDs: initial, kind: .copy)
+                        self.transferReservations?[job.id] = TransferReservation(
+                            captureIDs: initial, kind: .copy, holdsIngestReview: isIngest
+                        )
                     }
                     if !batch.releasedCaptureIDs.isEmpty {
                         self.transferReservations?[job.id]?.captureIDs.subtract(batch.releasedCaptureIDs)
                         if self.transferReservations?[job.id]?.captureIDs.isEmpty == true {
                             self.transferReservations?[job.id] = nil
                         }
+                        if isIngest { refreshReleasedIngestCaptures(batch.releasedCaptureIDs) }
                     }
                     if !batch.itemsByID.isEmpty {
                         self.runningTransferItems.merge(batch.itemsByID) { _, latest in latest }
@@ -725,7 +737,7 @@ extension Workspace {
                 continuation.finish()
                 await listener.value
                 currentJob = latest
-                transferReservations?[latest.id] = latest.isPhotoCopy ? nil : TransferReservation(job: latest, copyDestinations: destinations)
+                reconcileTransferReservation(for: latest, copyDestinations: destinations)
                 if job.kind == .rename {
                     updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                 }
@@ -745,7 +757,7 @@ extension Workspace {
                 if job.isPhotoCopy { transferReservations?[job.id] = nil }
                 if let latest = try? await operations.job(id: job.id) {
                     currentJob = latest
-                    transferReservations?[latest.id] = latest.isPhotoCopy ? nil : TransferReservation(job: latest)
+                    reconcileTransferReservation(for: latest)
                     if job.kind == .rename {
                         updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                     }
@@ -763,6 +775,64 @@ extension Workspace {
         }
         if isStoppingTransferForQuit { task.cancel() }
         return task
+    }
+
+    private func reconcileTransferReservation(for job: FileJob, copyDestinations: CopyDestinations? = nil) {
+        let previous = transferReservations?[job.id]
+        let remaining = job.isPhotoCopy ? nil : TransferReservation(job: job, copyDestinations: copyDestinations)
+        transferReservations?[job.id] = remaining
+        if job.isIngest, let previous {
+            refreshReleasedIngestCaptures(previous.captureIDs.subtracting(remaining?.captureIDs ?? []))
+        }
+    }
+
+    func reviewableIngestCaptures(_ captures: [PhotoCapture], in tab: ReviewTab) -> [PhotoCapture]? {
+        guard let first = captures.first,
+              let waiting = transferReservations?.values.filter({ !$0.ingestReviewDirectories.isEmpty }),
+              !waiting.isEmpty else { return nil }
+
+        // Resolve each listed parent once. Folder scans and confirmed destinations can spell
+        // the same path differently, such as /private/tmp and /tmp.
+        var resolvedDirectories: [URL: URL] = [:]
+        func reservationID(for capture: PhotoCapture) -> String {
+            let directory = capture.directory
+            if resolvedDirectories[directory] == nil {
+                resolvedDirectories[directory] = directory.resolvingSymlinksInPath()
+            }
+            let resolved = resolvedDirectories[directory] ?? directory
+            let file = resolved == directory ? capture.primary.url : resolved.appending(path: capture.filename)
+            return CopyDestinations.captureID(for: file)
+        }
+
+        let reservations: [TransferReservation]
+        let firstID = reservationID(for: first)
+        if !tab.includesSubfolders, let slash = firstID.lastIndex(of: "/") {
+            let directory = firstID[...slash]
+            reservations = waiting.filter { $0.ingestReviewDirectories.contains(directory) }
+        } else {
+            reservations = waiting
+        }
+        guard !reservations.isEmpty else { return nil }
+
+        var withheld: Set<String> = []
+        let reviewable = captures.filter { capture in
+            let id = reservationID(for: capture)
+            guard reservations.contains(where: { $0.captureIDs.contains(id) }) else { return true }
+            withheld.insert(id)
+            return false
+        }
+        guard !withheld.isEmpty else { return nil }
+        tab.withheldIngestCaptureIDs.formUnion(withheld)
+        return reviewable
+    }
+
+    private func refreshReleasedIngestCaptures(_ released: Set<String>) {
+        guard !released.isEmpty else { return }
+        for tab in tabs where !tab.withheldIngestCaptureIDs.isDisjoint(with: released) {
+            tab.withheldIngestCaptureIDs.subtract(released)
+            // A scan may already have seen the file's final name before the whole group verified.
+            scan(tab)
+        }
     }
 
     func stopTransfer() { transferTask?.cancel() }

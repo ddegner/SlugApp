@@ -1341,6 +1341,7 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored private(set) var folderScopeGeneration = 0
     @ObservationIgnored var publishedFolderScopeGeneration = 0
     @ObservationIgnored var pendingFolderRefresh: FolderEvents.Change?
+    @ObservationIgnored var withheldIngestCaptureIDs: Set<String> = []
     @ObservationIgnored var scanRootIdentity: FolderScanRootIdentity?
     @ObservationIgnored var scanDirectoryRevision: FolderDirectoryRevision?
     @ObservationIgnored var debounce: Task<Void, Never>?

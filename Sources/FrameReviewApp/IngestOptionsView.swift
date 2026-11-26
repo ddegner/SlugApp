@@ -320,7 +320,7 @@ struct IngestOptionsView: View {
 
     private var completionOptions: some View {
         Group {
-            Picker("After Ingest", selection: $options.completion) {
+            Picker("On Resume or Auto Ingest", selection: $options.completion) {
                 ForEach(IngestCompletion.allCases, id: \.self) { value in
                     Text(value.rawValue).tag(value)
                 }
@@ -372,9 +372,6 @@ struct IngestOptionsView: View {
         case .preserveHierarchy:
             items.append(options.separateSources ? "Separate folder trees" : "Preserve folder tree")
         }
-        if options.completion == .finished { items.append("Open after ingest") }
-        if options.completion == .closed { items.append("Keep destination closed") }
-        if options.completion != .closed && options.openInBackground { items.append("Open in background") }
         if options.ejectWhenComplete { items.append("Eject sources") }
         return items.isEmpty ? nil : items.joined(separator: " · ")
     }

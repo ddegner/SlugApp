@@ -661,25 +661,33 @@ struct IngestWorkflowTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
 
-    @Test(arguments: [true, false])
-    func firstVerifiedOpensScannedNestedFolderWhileLaterCaptureIsHeld(_ background: Bool) async throws {
+    @Test(arguments: [IngestCompletion.firstVerified, .finished, .closed])
+    func manualIngestOpensPlannedNestedFolderOnceAndReleasesVerifiedCaptures(_ completion: IngestCompletion) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
         _ = try fixture.write("DCIM/100MEDIA/Alpha.JPG", under: card, contents: "first capture")
         _ = try fixture.write("DCIM/100MEDIA/Alpha.xmp", under: card, contents: Self.sourceXMP)
         _ = try fixture.write("DCIM/200MEDIA/Zulu.JPG", under: card, contents: "later capture")
-        let waiting = OSAllocatedUnfairLock(initialState: false)
-        let release = DispatchSemaphore(value: 0)
+        _ = try fixture.write("Previous.JPG", under: fixture.review, contents: "previous take")
+        let names = ["Alpha.JPG", "Alpha.xmp", "Zulu.JPG"]
+        let reached = OSAllocatedUnfairLock(initialState: Set<String>())
+        let gates = Dictionary(uniqueKeysWithValues: names.map { ($0, DispatchSemaphore(value: 0)) })
         let (workspace, originalTab) = try await fixture.open(transferFault: { item, checkpoint in
-            guard item.role == .primary, item.source.lastPathComponent == "Zulu.JPG", case .beforePublish = checkpoint
-            else { return }
-            waiting.withLock { $0 = true }
-            guard release.wait(timeout: .now() + .seconds(15)) == .success else {
-                throw FileOperationError.journal("The ingest test did not release the later capture.")
+            let name = item.source.lastPathComponent
+            guard item.role == .primary, let gate = gates[name], case .beforePublish = checkpoint else { return }
+            reached.withLock { _ = $0.insert(name) }
+            guard gate.wait(timeout: .now() + .seconds(20)) == .success else {
+                throw FileOperationError.journal("The ingest test did not release \(name).")
             }
         })
-        defer { workspace.tabs.forEach(workspace.close) }
+        defer {
+            for gate in gates.values { gate.signal() }
+            workspace.tabs.forEach(workspace.close)
+        }
+        let previous = try #require(originalTab.captures.first?.id)
+        originalTab.focus = previous
+        originalTab.selection = [previous]
         var presentations: [ReviewWindow] = []
         workspace.presentReviewWindow = { presentations.append($0) }
 
@@ -688,68 +696,173 @@ struct IngestWorkflowTests {
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(
             layout: .preserveHierarchy, separateSources: true, jobFolderPattern: "Assignment",
-            completion: .firstVerified, openInBackground: background
+            completion: completion
         )
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for task in draft.ingestScans.values { await task.value }
-        let planning = try #require(workspace.previewTransfer(draft))
-        await planning.value
+        await (try #require(workspace.previewTransfer(draft))).value
         let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest preview unavailable"))
         let firstFolder = preview.primary.appending(path: "Assignment/Card/DCIM/100MEDIA", directoryHint: .isDirectory)
         let firstPhoto = firstFolder.appending(path: "Alpha.JPG")
         let laterPhoto = preview.primary.appending(path: "Assignment/Card/DCIM/200MEDIA/Zulu.JPG")
         #expect(preview.items.first?.destination.path == firstPhoto.path)
         #expect(preview.items.last?.destination.path == laterPhoto.path)
+        #expect(!FileManager.default.fileExists(atPath: firstFolder.path))
 
-        let commit = try #require(workspace.commitTransfer(draft))
-        await commit.value
+        await (try #require(workspace.commitTransfer(draft))).value
         let transfer = try #require(workspace.transferTask)
-        let folderPath = firstFolder.standardizedFileURL.path
-        let photoPath = firstPhoto.standardizedFileURL.path
         let inspection: Result<Void, any Error>
         do {
-            defer { release.signal() }
-            do {
-                func openedPhoto() -> Bool {
-                    waiting.withLock { $0 } && workspace.tabs.contains { tab in
-                        tab.lease.url.path == folderPath
-                            && tab.captures.contains { $0.primary.url.standardizedFileURL.path == photoPath }
-                    }
-                }
-                let deadline = ContinuousClock.now + .seconds(5)
-                while !openedPhoto(), ContinuousClock.now < deadline {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-                try #require(openedPhoto(), Comment(rawValue:
-                    "Hold reached \(waiting.withLock { $0 }). Paths \(workspace.tabs.map { $0.lease.url.path }). Verified \(workspace.liveTransferProgress?.primary.completed ?? -1)."
-                ))
-                let openedTab = try #require(workspace.tabs.first { $0.lease.url.path == folderPath })
-                let capture = try #require(openedTab.captures.first)
-                #expect(capture.primary.url.standardizedFileURL.path == photoPath)
-                #expect(Set(capture.files.map(\.url.lastPathComponent)) == ["Alpha.JPG", "Alpha.xmp"])
-                #expect(workspace.activeID == (background ? originalTab.id : openedTab.id))
-                #expect(presentations == (background ? [] : [.contactSheet]))
-                #expect(workspace.runningTransfer)
-                #expect(!FileManager.default.fileExists(atPath: laterPhoto.path))
-                #expect(workspace.liveTransferProgress?.completedCount == 2)
-                #expect(workspace.transferBlock(for: capture) == nil)
-                let laterID = CopyDestinations.captureID(for: laterPhoto)
-                let jobID = try #require(workspace.currentJob?.id)
-                #expect(workspace.transferReservations?[jobID]?.captureIDs.contains(laterID) == true)
-                inspection = .success(())
-            } catch {
-                inspection = .failure(error)
+            try await waitForIngest("initial progress before publication") {
+                reached.withLock { $0.contains("Alpha.JPG") } && workspace.liveTransferProgress?.primary.total == 3
             }
+            let openedTab = try #require(workspace.tabs.first { $0.lease.url.path == firstFolder.path })
+            #expect(workspace.dialog == nil)
+            #expect(workspace.runningTransfer)
+            #expect(workspace.activeID == openedTab.id)
+            #expect(workspace.tabs.map(\.id) == [originalTab.id, openedTab.id])
+            #expect(presentations == [.contactSheet])
+            #expect(workspace.liveTransferProgress?.primary.completed == 0)
+            #expect(openedTab.captures.isEmpty)
+            #expect(FileManager.default.fileExists(atPath: firstFolder.path))
+            #expect(!FileManager.default.fileExists(atPath: firstPhoto.path))
+            let operations = try #require(workspace.operations)
+            let jobID = try #require(workspace.currentJob?.id)
+            let recorded = try #require(try await operations.historyReader.job(id: jobID))
+            #expect(recorded.items.map(\.destination) == preview.items.map(\.destination))
+            #expect(recorded.ingestFinishAction == draft.ingestOptions.finishAction)
+
+            workspace.activate(originalTab)
+            // Prove a verification event refreshes a listing that already withheld a partial group.
+            openedTab.watcher = nil
+            gates["Alpha.JPG"]?.signal()
+            try await waitForIngest("the sidecar pause") { reached.withLock { $0.contains("Alpha.xmp") } }
+            #expect(FileManager.default.fileExists(atPath: firstPhoto.path))
+            #expect(!FileManager.default.fileExists(atPath: firstFolder.appending(path: "Alpha.xmp").path))
+            let heldID = CopyDestinations.captureID(for: firstPhoto)
+            workspace.scan(openedTab)
+            try await waitForIngest("the scan to withhold the published JPEG") {
+                openedTab.withheldIngestCaptureIDs.contains(heldID)
+            }
+            #expect(openedTab.captures.isEmpty)
+            #expect(openedTab.visible.isEmpty)
+            #expect(workspace.transferReservations?[jobID]?.captureIDs.contains(heldID) == true)
+
+            gates["Alpha.xmp"]?.signal()
+            try await waitForIngest("the first capture to be released while the later capture is paused") {
+                reached.withLock { $0.contains("Zulu.JPG") } && openedTab.captures.first?.filename == firstPhoto.lastPathComponent
+            }
+            let capture = try #require(openedTab.captures.first)
+            #expect(capture.primary.url.resolvingSymlinksInPath().path == firstPhoto.path)
+            #expect(Set(capture.files.map(\.url.lastPathComponent)) == ["Alpha.JPG", "Alpha.xmp"])
+            #expect(workspace.activeID == originalTab.id)
+            #expect(originalTab.focus == previous)
+            #expect(originalTab.selection == [previous])
+            #expect(presentations == [.contactSheet])
+            #expect(!FileManager.default.fileExists(atPath: laterPhoto.path))
+            #expect(workspace.liveTransferProgress?.primary.completed == 2)
+            #expect(workspace.transferBlock(for: capture) == nil)
+            #expect(workspace.transferReservations?[jobID]?.captureIDs.contains(CopyDestinations.captureID(for: laterPhoto)) == true)
+            inspection = .success(())
+        } catch {
+            inspection = .failure(error)
         }
+
+        for gate in gates.values { gate.signal() }
         await transfer.value
         await workspace.historyTask?.value
         try inspection.get()
-        #expect(presentations == (background ? [] : [.contactSheet]))
+        #expect(workspace.activeID == originalTab.id)
+        #expect(workspace.tabs.count == 2)
+        #expect(presentations == [.contactSheet])
         #expect(workspace.currentJob?.isComplete == true)
         #expect(try String(contentsOf: laterPhoto, encoding: .utf8) == "later capture")
     }
 
-    @Test func separateSourcesWithEqualNamesPreserveHierarchyAndApplyJobTemplateInBackground() async throws {
+    @Test func failedManualIngestConfirmationKeepsSetupAndTheExistingContactSheet() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let image = try fixture.write("Frame.JPG", under: card, contents: "reviewed")
+        let (workspace, originalTab) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        var presentations: [ReviewWindow] = []
+        workspace.presentReviewWindow = { presentations.append($0) }
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(jobFolderPattern: "Assignment")
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        await (try #require(workspace.previewTransfer(draft))).value
+        let preview = try #require(draft.ingestPreview)
+        try Data("a changed original".utf8).write(to: image, options: .atomic)
+
+        await (try #require(workspace.commitTransfer(draft))).value
+        #expect(workspace.dialog === draft)
+        #expect(draft.error != nil)
+        #expect(!draft.committing)
+        #expect(workspace.currentJob == nil)
+        #expect(workspace.transferTask == nil)
+        #expect(workspace.activeID == originalTab.id)
+        #expect(workspace.tabs.map(\.id) == [originalTab.id])
+        #expect(presentations.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: preview.primary.appending(path: "Assignment").path))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil))
+    func verifiedManualPrimaryRemainsReviewableAfterBackupFailure() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let backupVolume = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"])
+        let backup = URL(filePath: backupVolume, directoryHint: .isDirectory)
+            .appending(path: "FrameReviewIngestTest-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: backup) }
+        let card = try fixture.folder("Card")
+        _ = try fixture.write("Frame.JPG", under: card, contents: "photo")
+        _ = try fixture.write("Frame.xmp", under: card, contents: Self.sourceXMP)
+        let (workspace, _) = try await fixture.open(transferFault: { item, checkpoint in
+            guard item.role == .backup, item.destination.pathExtension == "xmp", case .beforePublish = checkpoint else { return }
+            throw FileOperationError.changed(item.destination.deletingLastPathComponent())
+        })
+        defer { workspace.tabs.forEach(workspace.close) }
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        draft.backup = FolderLease(backup)
+        draft.ingestOptions = IngestOptions(jobFolderPattern: "Assignment")
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        await (try #require(workspace.previewTransfer(draft))).value
+        await (try #require(workspace.commitTransfer(draft))).value
+        let primaryTab = try #require(workspace.activeTab)
+        await workspace.transferTask?.value
+        await workspace.historyTask?.value
+        try await waitForIngest("the verified primary capture after the backup failed") { primaryTab.captures.count == 1 }
+
+        let job = try #require(workspace.currentJob)
+        let capture = try #require(primaryTab.visible.first)
+        #expect(primaryTab.lease.url.path == fixture.destination.appending(path: "Assignment").resolvingSymlinksInPath().path)
+        #expect(job.copyDestinations.primary.completed == 2)
+        #expect(job.copyDestinations.backup.completed == 1)
+        #expect(job.failedCount == 1)
+        #expect(capture.files.count == 2)
+        #expect(workspace.transferBlock(for: capture) == nil)
+        #expect(workspace.activeID == primaryTab.id)
+    }
+
+    private func waitForIngest(_ step: String, until condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition(), Comment(rawValue: "Waiting for \(step)"))
+    }
+
+    @Test func separateSourcesWithEqualNamesPreserveHierarchyAndApplyJobTemplate() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let left = try fixture.folder("Left/Card")
@@ -807,8 +920,9 @@ struct IngestWorkflowTests {
         #expect(job.isComplete)
         #expect(job.items.count == 4)
         #expect(job.items.allSatisfy { $0.verifiedSHA256 != nil })
-        #expect(workspace.activeID == originalTab.id)
-        #expect(workspace.tabs.contains { $0.id != originalTab.id && $0.lease.url.path.hasPrefix(root.path + "/") })
+        #expect(workspace.activeID != originalTab.id)
+        #expect(workspace.activeTab?.lease.url.path == photos.first?.deletingLastPathComponent().path)
+        #expect(workspace.tabs.contains { $0 === originalTab })
         let copiedPhotographs = try photos.map { try String(contentsOf: $0, encoding: .utf8) }
         #expect(Set(copiedPhotographs) == ["left photo", "right photo"])
 

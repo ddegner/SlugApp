@@ -204,6 +204,14 @@ public struct FileJob: Identifiable, Sendable {
     public var ingestFinishAction: IngestFinishAction? { items.first?.ingestFinishAction }
     public var autoIngestRuleID: UUID? { items.first?.autoIngestRuleID }
 
+    public var isIngest: Bool {
+        kind == .copy && !isPhotoCopy && (isRecordedManualIngest || ingestFinishAction != nil || autoIngestRuleID != nil)
+    }
+
+    private var isRecordedManualIngest: Bool {
+        recordedManualIngest || items.first?.manualIngest == true
+    }
+
     public var summary: FileJobSummary {
         var completed = 0
         var failed = 0
@@ -222,7 +230,7 @@ public struct FileJob: Identifiable, Sendable {
                               totalCount: items.count, primaryDirectory: primary, backupDirectory: backup,
                               isPhotoCopy: isPhotoCopy, copyFinishAction: copyFinishAction,
                               ingestFinishAction: ingestFinishAction, autoIngestRuleID: autoIngestRuleID,
-                              manualIngest: recordedManualIngest || items.first?.manualIngest == true)
+                              manualIngest: isRecordedManualIngest)
     }
 
     public var copyDestinations: CopyDestinations {

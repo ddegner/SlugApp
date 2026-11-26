@@ -412,7 +412,12 @@ extension Workspace {
                 try await recheckIngestSources(sources)
                 guard draft.ingestPreview != nil else { return }
                 let job = try await operations.confirmIngest(preview, after: options.finishAction)
-                guard startConfirmedTransfer(draft, job: job, alreadyPersisted: true) != nil else { return }
+                guard let primary = job.items.first(where: { $0.role == .primary }) else {
+                    throw FileOperationError.noFiles
+                }
+                let folder = primary.destination.deletingLastPathComponent()
+                guard startConfirmedTransfer(draft, job: job, alreadyPersisted: true, manualIngestFolder: folder) != nil
+                else { return }
                 var next = options
                 next.primaryPath = draft.primary?.url.path
                 next.backupPath = draft.backup?.url.path
@@ -454,6 +459,10 @@ extension Workspace {
         case (.openFirstInBackground, false), (.openAtCompletionInBackground, true): background = true
         default: return
         }
+        openIngestFolder(folder, inBackground: background, root: root)
+    }
+
+    func openIngestFolder(_ folder: URL, inBackground background: Bool, root: FolderLease?) {
         if let existing = tabs.first(where: { $0.lease.url.resolvingSymlinksInPath().path == folder.path }) {
             if !background {
                 activate(existing)
