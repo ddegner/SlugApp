@@ -14,12 +14,16 @@ struct ExportResultStatusTests {
                                          destination: "/chosen/exports", captures: [capture])
         var record = ExportJobRecord(manifest: manifest, exporterName: "Exporter", createdAt: Date(), stagingIdentity: "staging")
 
+        #expect(record.interruptedOnQuit == nil)
         #expect(record.hasUnconfirmedExporterExit(activeJobID: nil))
         #expect(record.hasUnconfirmedExporterExit(activeJobID: UUID()))
         #expect(!record.hasUnconfirmedExporterExit(activeJobID: jobID))
 
         record.outcomes = [.init(id: captureID, status: .accepted)]
         #expect(record.accepted == 1)
+        #expect(record.hasUnconfirmedExporterExit(activeJobID: nil))
+
+        record.interruptedOnQuit = true
         #expect(record.hasUnconfirmedExporterExit(activeJobID: nil))
 
         record.runnerReturned = true

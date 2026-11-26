@@ -398,12 +398,16 @@ final class ExportWorkflow {
     }
 
     func stopForQuit() async {
-        await stop()
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(2)
-        // Keep the workflow alive long enough to save a cooperative helper's actual return.
-        while case .sending = activity, clock.now < deadline, !Task.isCancelled {
-            try? await clock.sleep(until: min(clock.now + .milliseconds(25), deadline))
+        guard case let .sending(id, stopRequested) = activity else {
+            await stop()
+            return
+        }
+        activity = .sending(id, stopRequested: true)
+        do {
+            upsert(try await store.requestStop(id, interruptingForQuit: true))
+        } catch {
+            if activity == .sending(id, stopRequested: true) { activity = .sending(id, stopRequested: stopRequested) }
+            resultError = error.localizedDescription
         }
     }
 

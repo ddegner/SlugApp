@@ -12,6 +12,7 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
     var outcomes: [ExportCaptureResult] = []
     var runnerReturned = false
     var stoppedBeforeLaunch = false
+    var interruptedOnQuit: Bool? = nil
     var runnerIssue: String?
     var runnerIssueFromRetry: Bool? = nil
     var message: String?
@@ -24,7 +25,7 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
     var failed: Int { outcomes.count { $0.status == .failed } }
     var pending: Int { manifest.captures.count - accepted - failed }
     var canRetry: Bool {
-        retry?.plugin.hasRetryProof == true && runnerReturned && !stoppedBeforeLaunch &&
+        retry?.plugin.hasRetryProof == true && runnerReturned && !stoppedBeforeLaunch && interruptedOnQuit != true &&
             accepted < manifest.captures.count && retryReceiptValid == true
     }
 
@@ -128,8 +129,9 @@ actor ExportJobStore {
             }
             record.revision += 1
             try save(record, in: lock)
-            if record.runnerReturned, record.accepted == record.manifest.captures.count,
-               record.retry == nil || record.retryReceiptValid == true {
+            let fullyAccepted = record.accepted == record.manifest.captures.count &&
+                (record.retry == nil || record.retryReceiptValid == true)
+            if record.runnerReturned, record.interruptedOnQuit == true || fullyAccepted {
                 try? withJob(id, matching: record.stagingIdentity) { directory, _ in
                     Self.removePreparedFiles(record.manifest.captures, from: directory)
                 }
@@ -231,10 +233,23 @@ actor ExportJobStore {
         }
     }
 
-    func requestStop(_ id: UUID) throws {
-        try withRecordsLock { _ in
-            let record = try load(id)
+    @discardableResult
+    func requestStop(_ id: UUID, interruptingForQuit: Bool = false) throws -> ExportJobRecord {
+        try withRecordsLock { lock in
+            var record = try load(id)
+            guard !record.stoppedBeforeLaunch else { return record }
             try withJob(id, matching: record.stagingIdentity) { directory, _ in
+                if interruptingForQuit {
+                    if record.interruptedOnQuit != true {
+                        record.interruptedOnQuit = true
+                        record.revision += 1
+                        try save(record, in: lock)
+                    }
+                    if record.runnerReturned {
+                        Self.removePreparedFiles(record.manifest.captures, from: directory)
+                        return
+                    }
+                }
                 let marker = openat(directory, "stop", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
                 if marker >= 0 { close(marker); return }
                 guard errno == EEXIST else { throw Self.posixError() }
@@ -242,6 +257,7 @@ actor ExportJobStore {
                 guard fstatat(directory, "stop", &state, AT_SYMLINK_NOFOLLOW) == 0,
                       state.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.ESTALE) }
             }
+            return record
         }
     }
 

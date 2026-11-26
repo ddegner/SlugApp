@@ -110,13 +110,37 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         if isWaitingToQuit { return .terminateLater }
         guard let workspace else { return .terminateNow }
         isWaitingToQuit = true
-        let preparation = workspace.prepareToQuit { Self.confirmStoppingTransfer(isPhotoCopy: workspace.currentJob?.isPhotoCopy == true) }
+        let preparation = workspace.prepareToQuit(
+            confirmExport: { includesTransfer in
+                Self.confirmInterruptingExport(includesTransfer: includesTransfer,
+                                                isPhotoCopy: workspace.currentJob?.isPhotoCopy == true)
+            },
+            confirmStop: { Self.confirmStoppingTransfer(isPhotoCopy: workspace.currentJob?.isPhotoCopy == true) }
+        )
         Task { @MainActor in
             let finished = await preparation.value
             isWaitingToQuit = false
             sender.reply(toApplicationShouldTerminate: finished)
         }
         return .terminateLater
+    }
+
+    private static func confirmInterruptingExport(includesTransfer: Bool, isPhotoCopy: Bool) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = includesTransfer ? "An export and a transfer are in progress." : "An export is in progress."
+        alert.informativeText = "The export may be incomplete. Start a new export after reopening Frame Review."
+        if includesTransfer {
+            let transferMessage = if isPhotoCopy {
+                " Verified copies stay where they are. Repeat Copy Photos to finish."
+            } else {
+                " Verified files stay where they are. Resume the transfer from Transfer History."
+            }
+            alert.informativeText += transferMessage
+        }
+        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     private static func confirmStoppingTransfer(isPhotoCopy: Bool) -> Bool {

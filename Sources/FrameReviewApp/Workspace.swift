@@ -391,10 +391,19 @@ final class Workspace {
         }
     }
 
-    func prepareToQuit(confirmStop: @escaping @MainActor () -> Bool) -> Task<Bool, Never> {
+    func prepareToQuit(
+        confirmExport: @escaping @MainActor (_ includesTransfer: Bool) -> Bool = { _ in true },
+        confirmStop: @escaping @MainActor () -> Bool
+    ) -> Task<Bool, Never> {
         quitPhase = .confirming
         return Task {
-            if (transferTask != nil || transferCommitTask != nil), !confirmStop() {
+            let hasTransfer = transferTask != nil || transferCommitTask != nil
+            let confirmed = if exports.isWorking {
+                confirmExport(hasTransfer)
+            } else {
+                !hasTransfer || confirmStop()
+            }
+            guard confirmed else {
                 resumeAfterCancelledQuit()
                 return false
             }

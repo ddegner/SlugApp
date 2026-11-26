@@ -166,10 +166,15 @@ struct ExportWindowView: View {
                         .lineLimit(1).truncationMode(.middle).help(record.manifest.destination)
                     Text("\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending")
                         .font(.headline).monospacedDigit()
-                    if record.hasUnconfirmedExporterExit(activeJobID: sendingJobID) {
-                        Text("Exporter exit unconfirmed")
-                            .foregroundStyle(.orange).font(.callout)
-                            .help("Check Result for a newer receipt.")
+                    if record.accepted < record.manifest.captures.count {
+                        if record.interruptedOnQuit == true {
+                            Text("Export interrupted. Start a new export.")
+                                .foregroundStyle(.orange).font(.callout)
+                        } else if record.hasUnconfirmedExporterExit(activeJobID: sendingJobID) {
+                            Text("Export may be incomplete. Start a new export.")
+                                .foregroundStyle(.orange).font(.callout)
+                                .help("Check Result for a newer receipt.")
+                        }
                     }
                     if let message = record.message { Text(verbatim: message).foregroundStyle(.orange).font(.callout) }
                     ScrollView {

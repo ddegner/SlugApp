@@ -67,6 +67,9 @@ In a signed baseline at `a3c543c`, a Local Folder fixture delivered the first JP
 
 The fixture-enabled suite passed 656 Swift tests. Controlled Quit tests cover a helper that returns within the two-second grace period and one that remains active. The latter permits Quit, retains staging, and leaves the exit unconfirmed. Loss of the entire app process can still prevent confirmation. [Swift test log](../Build/Benchmarks/export-quit-2026-11-26/configured-quit-tests.log)
 
+
+The current Quit warning replaces that wait behavior. In a signed native test, **Keep Working** closed the warning without touching the active export or writing Stop. **Quit Anyway** requested Stop and the app exited before the helper returned. After relaunch, Export Results showed one delivered frame, one pending frame, and the instruction to start a new export. The fixture-enabled Swift suite passed 657 tests. [Quit warning](../Build/Benchmarks/export-quit-warning-2026-11-26/quit-warning.png) · [Reopened result](../Build/Benchmarks/export-quit-warning-2026-11-26/reopened-interrupted.png) · [Swift test log](../Build/Benchmarks/export-quit-warning-2026-11-26/configured-warning-tests.log)
+
 ## Standalone Ingest window
 
 The signed Ingest window resized from 680 × 640 to 1,028 × 1,290 points. The taller window displayed the sources, both destinations, expanded Options, and Review Plan without scrolling. Add Folder stayed at the upper right. The plus opened the second destination picker and each destination had its own minus. Removing the primary promoted the remaining destination and restored the singular heading. An applied job-local template displayed only the Apply Metadata checkbox and edit pencil in the main form.
