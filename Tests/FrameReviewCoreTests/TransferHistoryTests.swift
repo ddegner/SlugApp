@@ -140,6 +140,22 @@ struct TransferHistoryTests {
         await #expect(throws: DecodingError.self) { try await service.historyReader.job(id: done.id) }
     }
 
+    @Test func historyReaderCanOpenAWriteProtectedJournal() async throws {
+        guard geteuid() != 0 else { return }
+        let fixture = try TransferHistoryFixture()
+        defer { fixture.remove() }
+        let service = try FileOperations(journalURL: fixture.journal)
+        let plan = try await service.planCopy(groups: [[fixture.photo("Finished.JPG")]], primary: fixture.output)
+        let complete = try await service.run(jobID: plan.id)
+        let original = try Data(contentsOf: fixture.journal)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: fixture.journal.path)
+        try #require(!FileManager.default.isWritableFile(atPath: fixture.journal.path))
+        #expect(try await service.historyReader.jobSummaries() == [complete.summary])
+        #expect(try await service.historyReader.job(id: plan.id)?.summary == complete.summary)
+        #expect(try Data(contentsOf: fixture.journal) == original)
+    }
+
     @Test func historyReaderCanFetchAnOldJobWhileTransferExecutorIsOccupied() async throws {
         let fixture = try TransferHistoryFixture()
         defer { fixture.remove() }

@@ -292,7 +292,7 @@ public struct FileJobSummary: Identifiable, Equatable, Sendable {
     public var isManualIngest: Bool { isIngest && autoIngestRuleID == nil }
 }
 
-/// Committed history on its own read-only connection, independent of the transfer executor.
+/// Committed history on its own query-only connection, independent of the transfer executor.
 public actor FileTransferHistoryReader {
     private nonisolated let queue = DispatchSerialQueue(label: "FrameReview.TransferHistory", qos: .utility)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
@@ -2773,7 +2773,9 @@ private final class OperationJournal {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
         var pointer: OpaquePointer?
-        let access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        // Match the writer's descriptor access to avoid intermittent macOS SQLite lock failures.
+        // SQLite falls back to a read-only descriptor if the existing file is write-protected.
+        let access = SQLITE_OPEN_READWRITE | (readOnly ? 0 : SQLITE_OPEN_CREATE)
         let flags = access | SQLITE_OPEN_FULLMUTEX
         guard sqlite3_open_v2(url.path, &pointer, flags, nil) == SQLITE_OK, let pointer else {
             if let pointer { sqlite3_close(pointer) }
@@ -2784,6 +2786,7 @@ private final class OperationJournal {
         isReadOnly = readOnly
         do {
             if readOnly {
+                try execute("PRAGMA query_only = ON")
                 try configureCancellableReads()
                 return
             }
