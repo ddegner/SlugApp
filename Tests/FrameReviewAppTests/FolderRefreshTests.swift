@@ -92,6 +92,45 @@ struct FolderRefreshTests {
         #expect(workspace.tabs.isEmpty)
     }
 
+    @Test func aFileEventRefreshesOnlyItsCaptureUntilAFullScanIsRequested() async throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        let raw = photos.appending(path: "Selected.ARW")
+        let jpeg = photos.appending(path: "Selected.JPG")
+        let unrelated = photos.appending(path: "Unreported.JPG")
+        try Data([1]).write(to: raw)
+        try Data([2]).write(to: jpeg)
+        let workspace = Workspace(supportDirectory: root.appending(path: "Support"))
+        let tab = addUnwatchedTab(for: photos, to: workspace)
+        defer { workspace.close(tab) }
+        workspace.scan(tab)
+        await tab.scanTask?.value
+        let original = try #require(tab.focused)
+        try #require(tab.scanRootIdentity != nil)
+        tab.selection = [original.id]
+        workspace.setFilenameQuery("Selected", in: tab)
+
+        try Data([3]).write(to: jpeg, options: .atomic)
+        try Data([4]).write(to: unrelated)
+        workspace.scheduleRefresh(tab, change: .files([jpeg.lastPathComponent]))
+        await (try #require(tab.scanTask)).value
+        #expect(tab.captures.map(\.id) == [original.id])
+        #expect(tab.selection == [original.id])
+        #expect(tab.focused?.raster?.revision != original.raster?.revision)
+
+        workspace.scheduleRefresh(tab, change: .fullScan)
+        let queued = try #require(tab.debounce)
+        workspace.scheduleRefresh(tab, change: .files([jpeg.lastPathComponent]))
+        #expect(tab.pendingFolderRefresh == .fullScan)
+        await queued.value
+        await tab.scanTask?.value
+        #expect(tab.captures.map(\.filename) == [raw.lastPathComponent, unrelated.lastPathComponent])
+        #expect(tab.visible.map(\.id) == [original.id])
+        #expect(tab.selection == [original.id])
+    }
+
     @Test func reopeningAnExistingFolderRenewsAccessAndKeepsItsReviewState() async throws {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }

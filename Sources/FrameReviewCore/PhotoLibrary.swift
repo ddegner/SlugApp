@@ -100,15 +100,55 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
     }
 }
 
+public struct FolderScanRootIdentity: Equatable, Sendable {
+    private let device: Int32
+    private let inode: UInt64
+    private let birthSeconds: Int
+    private let birthNanoseconds: Int
+
+    fileprivate init?(_ state: stat) {
+        guard state.st_mode & S_IFMT == S_IFDIR, state.st_ino != 0,
+              state.st_birthtimespec.tv_sec != 0 || state.st_birthtimespec.tv_nsec != 0 else { return nil }
+        device = state.st_dev
+        inode = state.st_ino
+        birthSeconds = state.st_birthtimespec.tv_sec
+        birthNanoseconds = state.st_birthtimespec.tv_nsec
+    }
+
+    fileprivate init?(_ root: URL) {
+        guard let state = Self.observe(root) else { return nil }
+        self.init(state)
+    }
+
+    fileprivate static func observe(_ root: URL) -> stat? {
+        guard root.isFileURL else { return nil }
+        var state = stat()
+        guard lstat(root.path, &state) == 0, state.st_mode & S_IFMT == S_IFDIR else { return nil }
+        return state
+    }
+
+    fileprivate static func unchanged(_ root: URL, since initial: stat) -> Self? {
+        guard let current = observe(root), let identity = Self(initial), Self(current) == identity,
+              current.st_mtimespec.tv_sec == initial.st_mtimespec.tv_sec,
+              current.st_mtimespec.tv_nsec == initial.st_mtimespec.tv_nsec,
+              current.st_ctimespec.tv_sec == initial.st_ctimespec.tv_sec,
+              current.st_ctimespec.tv_nsec == initial.st_ctimespec.tv_nsec else { return nil }
+        return identity
+    }
+}
+
 public struct FolderScan: Sendable {
     public let captures: [PhotoCapture]
     public let isComplete: Bool
     public let isUnchanged: Bool
+    public let rootIdentity: FolderScanRootIdentity?
 
-    fileprivate init(captures: [PhotoCapture], isComplete: Bool, isUnchanged: Bool = false) {
+    fileprivate init(captures: [PhotoCapture], isComplete: Bool, isUnchanged: Bool = false,
+                     rootIdentity: FolderScanRootIdentity? = nil) {
         self.captures = captures
         self.isComplete = isComplete
         self.isUnchanged = isUnchanged
+        self.rootIdentity = rootIdentity
     }
 }
 
@@ -134,33 +174,55 @@ public enum PhotoLibrary {
         _ root: URL,
         recursive: Bool = false,
         previousCaptures: [PhotoCapture]? = nil,
-        observe: (@Sendable (FolderScanMilestone) -> Void)? = nil
+        observe: (@Sendable (FolderScanMilestone) -> Void)? = nil,
+        changedNames: Set<String>? = nil,
+        expectedRoot: FolderScanRootIdentity? = nil
     ) -> AsyncThrowingStream<FolderScan, any Error> {
         AsyncThrowingStream(bufferingPolicy: .bufferingNewest(2)) { continuation in
             let work = Task.detached(priority: .userInitiated) {
                 observe?(.workerStarted)
                 var firstBatchObserver = observe
+                var flatRootAtStart: stat?
                 func publish(_ batch: FolderScan) {
                     if let observer = firstBatchObserver {
                         firstBatchObserver = nil
                         observer(.firstBatchProduced(count: batch.captures.count))
                     }
-                    if batch.isComplete, let previousCaptures, batch.captures == previousCaptures {
-                        continuation.yield(FolderScan(captures: previousCaptures, isComplete: true, isUnchanged: true))
-                    } else {
+                    guard batch.isComplete else {
                         continuation.yield(batch)
+                        return
+                    }
+                    let identity = batch.rootIdentity ?? flatRootAtStart.flatMap {
+                        FolderScanRootIdentity.unchanged(root, since: $0)
+                    }
+                    if let previousCaptures, batch.captures == previousCaptures {
+                        continuation.yield(FolderScan(captures: previousCaptures, isComplete: true, isUnchanged: true,
+                                                      rootIdentity: identity))
+                    } else {
+                        continuation.yield(FolderScan(captures: batch.captures, isComplete: true, rootIdentity: identity))
                     }
                 }
 
                 do {
                     let interval = signposter.beginInterval("FolderScan", id: signposter.makeSignpostID())
                     defer { signposter.endInterval("FolderScan", interval) }
+                    if !recursive, let previousCaptures, let expectedRoot, let changedNames, !changedNames.isEmpty {
+                        let targeted = try? refresh(root, previous: previousCaptures, changedNames: changedNames,
+                                                    expectedRoot: expectedRoot)
+                        try Task.checkCancellation()
+                        if let targeted, FolderScanRootIdentity(root) == expectedRoot {
+                            publish(FolderScan(captures: targeted, isComplete: true, rootIdentity: expectedRoot))
+                            continuation.finish()
+                            return
+                        }
+                    }
                     let manager = FileManager.default
                     let caseSensitive = caseSensitiveNames(at: root)
                     if recursive {
                         let captures = try scanRecursively(root, caseSensitive: caseSensitive, manager: manager)
                         publish(FolderScan(captures: captures, isComplete: true))
                     } else {
+                        flatRootAtStart = FolderScanRootIdentity.observe(root)
                         let urls = try manager.contentsOfDirectory(
                             at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
                         )
@@ -174,6 +236,93 @@ public enum PhotoLibrary {
             }
             continuation.onTermination = { _ in work.cancel() }
         }
+    }
+
+    /// Refreshes the named capture groups in an ordered, complete flat scan of the same folder.
+    /// Use a full scan if the root changed or the event stream may have missed changes.
+    public static func refresh(
+        _ root: URL, previous: [PhotoCapture], changedNames: Set<String>, expectedRoot: FolderScanRootIdentity? = nil
+    ) throws -> [PhotoCapture] {
+        try Task.checkCancellation()
+        guard root.isFileURL, changedNames.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/")
+            && !$0.utf8.contains(0) }) else { throw directoryReadError(EINVAL, at: root) }
+
+        let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw directoryReadError(errno, at: root) }
+        guard let entries = fdopendir(descriptor) else {
+            let code = errno
+            close(descriptor)
+            throw directoryReadError(code, at: root)
+        }
+        defer { closedir(entries) }
+
+        var initial = stat()
+        guard fstat(descriptor, &initial) == 0 else { throw directoryReadError(errno, at: root) }
+        guard let identity = FolderScanRootIdentity(initial), expectedRoot == nil || identity == expectedRoot else {
+            throw directoryReadError(ESTALE, at: root)
+        }
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard fcntl(descriptor, F_GETPATH, &path) == 0 else { throw directoryReadError(errno, at: root) }
+        let directory = path.withUnsafeBufferPointer {
+            URL(fileURLWithFileSystemRepresentation: $0.baseAddress!, isDirectory: true, relativeTo: nil)
+        }
+        guard previous.first.map({ $0.directory.path == directory.path }) ?? true,
+              previous.last.map({ $0.directory.path == directory.path }) ?? true,
+              let caseSensitive = try root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+                .volumeSupportsCaseSensitiveNames else { throw directoryReadError(ESTALE, at: root) }
+
+        let stems = Set(changedNames.compactMap { name -> String? in
+            guard !name.hasPrefix(".") else { return nil }
+            let leaf = name as NSString
+            guard PhotoFile.Kind.from(extension: leaf.pathExtension) != nil else { return nil }
+            return identifierComponent(leaf.deletingPathExtension, caseSensitive: caseSensitive)
+        })
+        let members = try readCaptureMembers(entries, in: directory, stems: stems, caseSensitive: caseSensitive,
+                                             rejectHardLinks: true)
+        let prefix = flatCapturePrefix(directory.path, caseSensitive: caseSensitive)
+        var refreshed: [PhotoCapture] = []
+        var copied = 0
+        var changed = false
+
+        for stem in stems.sorted(by: naturalOrder) {
+            try Task.checkCancellation()
+            let start = firstCaptureIndex(atOrAfter: stem, in: previous, from: copied, caseSensitive: caseSensitive)
+            var end = start
+            while end < previous.count,
+                  identifierComponent(previous[end].storageStem, caseSensitive: caseSensitive) == stem {
+                end += 1
+            }
+            let files = members[stem, default: []].sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+            let replacement = groupFiles(key: prefix + stem, files: files)
+            guard !replacement.elementsEqual(previous[start..<end]) else { continue }
+            if !changed { refreshed.reserveCapacity(previous.count) }
+            changed = true
+            refreshed.append(contentsOf: previous[copied..<start])
+            refreshed.append(contentsOf: replacement)
+            copied = end
+        }
+
+        try Task.checkCancellation()
+        guard FolderScanRootIdentity.unchanged(root, since: initial) == identity else {
+            throw directoryReadError(ESTALE, at: root)
+        }
+        guard changed else { return previous }
+        refreshed.append(contentsOf: previous[copied...])
+        return refreshed
+    }
+
+    private static func firstCaptureIndex(
+        atOrAfter stem: String, in captures: [PhotoCapture], from start: Int, caseSensitive: Bool
+    ) -> Int {
+        var low = start
+        var high = captures.count
+        while low < high {
+            let middle = low + (high - low) / 2
+            let candidate = identifierComponent(captures[middle].storageStem, caseSensitive: caseSensitive)
+            if naturalOrder(candidate, stem) { low = middle + 1 }
+            else { high = middle }
+        }
+        return low
     }
 
     /// Rechecks capture grouping without resolving metadata or scanning unrelated members.
@@ -240,6 +389,14 @@ public enum PhotoLibrary {
         throws -> [String: [PhotoFile]] {
         guard let entries = opendir(directory.path) else { throw directoryReadError(errno, at: directory) }
         defer { closedir(entries) }
+        return try readCaptureMembers(entries, in: directory, stems: stems, caseSensitive: caseSensitive)
+    }
+
+    private static func readCaptureMembers(
+        _ entries: UnsafeMutablePointer<DIR>, in directory: URL, stems: Set<String>, caseSensitive: Bool,
+        rejectHardLinks: Bool = false
+    ) throws -> [String: [PhotoFile]] {
+        guard !stems.isEmpty else { return [:] }
         let descriptor = dirfd(entries)
         var members: [String: [PhotoFile]] = [:]
         members.reserveCapacity(stems.count)
@@ -258,7 +415,9 @@ public enum PhotoLibrary {
             let stem = identifierComponent(name.deletingPathExtension, caseSensitive: caseSensitive)
             guard stems.contains(stem),
                   let state = try regularCaptureMember(leaf, directory: directory, descriptor: descriptor) else { continue }
-            members[stem, default: []].append(PhotoFile(url: directory.appendingPathComponent(leaf), kind: kind, fileState: state))
+            let url = directory.appendingPathComponent(leaf)
+            guard !rejectHardLinks || state.st_nlink == 1 else { throw directoryReadError(ESTALE, at: url) }
+            members[stem, default: []].append(PhotoFile(url: url, kind: kind, fileState: state))
         }
     }
 
@@ -366,7 +525,7 @@ public enum PhotoLibrary {
             return
         }
         let parentPath = first.deletingLastPathComponent().path
-        let prefix = identifierComponent(parentPath, caseSensitive: caseSensitive) + (parentPath.hasSuffix("/") ? "" : "/")
+        let prefix = flatCapturePrefix(parentPath, caseSensitive: caseSensitive)
         var pairs: [String: [(url: URL, name: String, kind: PhotoFile.Kind)]] = [:]
         pairs.reserveCapacity(urls.count)
         for url in urls {
@@ -456,6 +615,10 @@ public enum PhotoLibrary {
     private static func naturalOrder(_ lhs: String, _ rhs: String) -> Bool {
         let order = lhs.localizedStandardCompare(rhs)
         return order == .orderedSame ? lhs < rhs : order == .orderedAscending
+    }
+
+    private static func flatCapturePrefix(_ directoryPath: String, caseSensitive: Bool) -> String {
+        identifierComponent(directoryPath, caseSensitive: caseSensitive) + (directoryPath.hasSuffix("/") ? "" : "/")
     }
 
     public static func caseSensitiveNames(at url: URL) -> Bool {

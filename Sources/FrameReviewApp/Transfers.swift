@@ -546,7 +546,7 @@ extension Workspace {
         if let renameTab {
             // Keep the last complete snapshot until all companions have settled.
             renameTab.isRenaming = true
-            renameTab.scanRequested = false
+            renameTab.pendingFolderRefresh = nil
             renameTab.scanTask?.cancel()
             renameTab.debounce?.cancel()
             renameTab.debounce = nil

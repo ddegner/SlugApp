@@ -1128,7 +1128,8 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var byID: [String: PhotoCapture] = [:]
     @ObservationIgnored var position: [String: Int] = [:]
     @ObservationIgnored var scanTask: Task<Void, Never>?
-    @ObservationIgnored var scanRequested = false
+    @ObservationIgnored var pendingFolderRefresh: FolderEvents.Change?
+    @ObservationIgnored var scanRootIdentity: FolderScanRootIdentity?
     @ObservationIgnored var debounce: Task<Void, Never>?
     @ObservationIgnored var isRenaming = false
     @ObservationIgnored var dateTask: Task<Void, Never>?

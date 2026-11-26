@@ -209,6 +209,18 @@ Three alternating trials per version used 38,000 synthetic RAW/JPEG pairs on APF
 
 Every run showed all 45 arrivals. These times measure publication to the app model. The signed app separately displayed actual JPEGs as the folder filled, preserved a pinned reference through a verified rename, and displayed the final arrival in Compare. [Harness, raw runs, and native checks](../Build/Benchmarks/live-folder-refresh-2026-11-24)
 
+#### Refresh from file events
+
+The optimized comparison against `9d964a7` added 45 staged RAW/JPEG pairs at 120 ms intervals. Each folder size used three interleaved runs per build. All 18 runs listed every pair and decoded its JPEG thumbnail. Each p95 is the median of the per-run p95 times from disk publication to decode. These measurements cover the production workspace and decoder on internal APFS. [Harness, source checksums, and raw samples](../Build/Benchmarks/targeted-arrival)
+
+| Existing captures | First new JPEG decoded | Per-pair JPEG decode p95 | Last pair listed after the final disk write |
+| --- | ---: | ---: | ---: |
+| 2,000 | 424 → 466 ms | 556 → 577 ms | 554 → 580 ms |
+| 10,000 | 577 → 587 ms | 803 → 768 ms | 342 → 396 ms |
+| 38,000 | 1,717 → 1,574 ms | 2,352 → 2,123 ms | 2,149 → 1,932 ms |
+
+Six additional comparisons reread one new RAW/JPEG/XMP capture in the stable 38,000-capture folder. They returned identical ordered snapshots. The median worker time fell from 1,006 to 131 ms. The continuous-arrival timings also include event batching, full-scan fallbacks, and thumbnail decoding. [Stable lookup measurements](../Build/Benchmarks/targeted-arrival/direct-38000.json)
+
 ## Filename Find
 
 The optimized main-actor harness loaded 10,000 JPEG capture records before timing. It measured the filename projection and its focus and position updates. The first run in each cycle built the folded filename cache. The remaining workloads reused it. The timings exclude directory scanning, image decoding, and display.

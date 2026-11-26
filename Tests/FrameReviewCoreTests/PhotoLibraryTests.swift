@@ -403,6 +403,152 @@ struct PhotoLibraryTests {
         }
     }
 
+    @Test func targetedRefreshMatchesAFullScanAcrossPairedArrivalsAndCollisions() async throws {
+        try await withLibrary { root in
+            func write(_ name: String, as bytes: [UInt8] = [0]) throws {
+                try Data(bytes).write(to: root.appendingPathComponent(name), options: .atomic)
+            }
+
+            for name in ["Frame_2.NEF", "Frame_2.JPG", "Frame_2.xmp", "Frame_8.JPG", "Frame_10.JPG"] {
+                try write(name)
+            }
+            let before = try await readAll(root, recursive: false)
+            let pair = try #require(before.first { $0.isPair })
+            let unaffected = try #require(before.first { $0.filename == "Frame_8.JPG" })
+
+            try write("Frame_2.JPG", as: [1])
+            try write("Frame_2.xmp", as: [2])
+            try write("Frame_3.ARW")
+            try write("Frame_3.JPG")
+            try write("Frame_3.xmp")
+            try FileManager.default.moveItem(at: root.appendingPathComponent("Frame_10.JPG"),
+                                             to: root.appendingPathComponent("Frame_1.JPG"))
+            try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Frame_4.JPG"),
+                                                        withDestinationURL: unaffected.primary.url)
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("Frame_5.JPG"),
+                                                     withIntermediateDirectories: false)
+            try write(".Hidden.JPG")
+            let updated = try PhotoLibrary.refresh(root, previous: before, changedNames: [
+                "Frame_2.JPG", "Frame_2.xmp", "Frame_3.JPG", "Frame_1.JPG", "Frame_10.JPG", "Frame_4.JPG", "Frame_5.JPG", ".Hidden.JPG"
+            ])
+            #expect(updated == (try await readAll(root, recursive: false)))
+            #expect(updated.map(\.filename) == ["Frame_1.JPG", "Frame_2.NEF", "Frame_3.ARW", "Frame_8.JPG"])
+            let updatedPair = try #require(updated.first { $0.id == pair.id })
+            #expect(updatedPair.isPair)
+            #expect(updatedPair.raster?.revision != pair.raster?.revision)
+            #expect(updatedPair.files.first { $0.kind == .xmp }?.revision != pair.files.first { $0.kind == .xmp }?.revision)
+            #expect(updated.last == unaffected)
+
+            try write("Frame_2.CR3")
+            let split = try PhotoLibrary.refresh(root, previous: updated, changedNames: ["Frame_2.CR3"])
+            #expect(split == (try await readAll(root, recursive: false)))
+            #expect(split.filter(\.hasAmbiguousCompanions).count == 3)
+            try FileManager.default.removeItem(at: root.appendingPathComponent("Frame_2.CR3"))
+            let reunited = try PhotoLibrary.refresh(root, previous: split, changedNames: ["Frame_2.CR3"])
+            #expect(reunited == updated)
+        }
+    }
+
+    @Test func targetedRefreshPreservesScanPathsAndOnlyUpdatesNamedStems() async throws {
+        try await withLibrary { root in
+            let alias = URL(filePath: "/tmp/" + root.lastPathComponent, directoryHint: .isDirectory)
+            let raw = root.appendingPathComponent("Cafe\u{0301} 2.ARW")
+            let existing = root.appendingPathComponent("Café 11.JPG")
+            try Data([0]).write(to: raw)
+            try Data([0]).write(to: existing)
+            let before = try await readCompleteScan(alias)
+            let identity = try #require(before.rootIdentity)
+
+            try Data([1]).write(to: root.appendingPathComponent("Café 2.JPG"))
+            try Data([2]).write(to: existing, options: .atomic)
+            let firstBatch = try await readCompleteScan(alias, previous: before.captures, changedNames: ["Café 2.JPG"],
+                                                        expectedRoot: identity)
+            let first = firstBatch.captures
+            #expect(firstBatch.rootIdentity == identity)
+            #expect(first.last == before.captures.last)
+            #expect(first.first?.isPair == true)
+            let second = try PhotoLibrary.refresh(alias, previous: first, changedNames: ["Café 11.JPG"])
+            #expect(second == (try await readAll(alias, recursive: false)))
+            #expect(try PhotoLibrary.refresh(alias, previous: second, changedNames: ["Not a Capture.txt"]) == second)
+
+            #expect(throws: (any Error).self) {
+                try PhotoLibrary.refresh(alias, previous: second, changedNames: ["Nested/Frame.JPG"])
+            }
+            #expect(throws: (any Error).self) {
+                try PhotoLibrary.refresh(alias.appendingPathComponent("Missing"), previous: second, changedNames: ["Frame.JPG"])
+            }
+        }
+    }
+
+    @Test func targetedRefreshFallsBackBeforePublishingAnUncertainCaptureGroup() async throws {
+        try await withLibrary { root in
+            let original = root.appendingPathComponent("Original.JPG")
+            let linked = root.appendingPathComponent("Linked.JPG")
+            try Data([0]).write(to: original)
+            let before = try await readCompleteScan(root)
+            let identity = try #require(before.rootIdentity)
+            try FileManager.default.linkItem(at: original, to: linked)
+            try Data([1]).write(to: linked)
+            #expect(throws: (any Error).self) {
+                try PhotoLibrary.refresh(root, previous: before.captures, changedNames: ["Linked.JPG"], expectedRoot: identity)
+            }
+
+            var batches: [FolderScan] = []
+            for try await batch in PhotoLibrary.scan(root, previousCaptures: before.captures, changedNames: ["Linked.JPG"],
+                                                     expectedRoot: identity) {
+                batches.append(batch)
+            }
+            try #require(batches.count == 1)
+            #expect(batches[0].isComplete)
+            #expect(batches[0].captures == (try await readAll(root, recursive: false)))
+            #expect(batches[0].captures.count == 2)
+        }
+    }
+
+    @Test func targetedRefreshDoesNotMergeAReplacedFolderAtTheSamePath() async throws {
+        try await withLibrary { library in
+            let root = library.appendingPathComponent("Review", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            try Data([0]).write(to: root.appendingPathComponent("Original.JPG"))
+            let before = try await readCompleteScan(root)
+            let identity = try #require(before.rootIdentity)
+
+            let oldRoot = library.appendingPathComponent("Previous", isDirectory: true)
+            try FileManager.default.moveItem(at: root, to: oldRoot)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            try Data([1]).write(to: root.appendingPathComponent("Replacement.JPG"))
+            #expect(throws: (any Error).self) {
+                try PhotoLibrary.refresh(root, previous: before.captures, changedNames: ["Replacement.JPG"], expectedRoot: identity)
+            }
+            let complete = try await readCompleteScan(root, previous: before.captures, changedNames: ["Replacement.JPG"],
+                                                      expectedRoot: identity)
+            #expect(complete.captures.map(\.filename) == ["Replacement.JPG"])
+            #expect(complete.rootIdentity != nil && complete.rootIdentity != identity)
+        }
+    }
+
+    @Test func targetedRefreshRequiresAStableSnapshotOfTheDirectory() async throws {
+        try await withLibrary { root in
+            let existing = root.appendingPathComponent("First.JPG")
+            let later = root.appendingPathComponent("Later.JPG")
+            try Data([0]).write(to: existing)
+            var complete: FolderScan?
+            for try await scan in PhotoLibrary.scan(root, observe: { milestone in
+                if case .firstBatchProduced = milestone { try? Data([1]).write(to: later) }
+            }) where scan.isComplete {
+                complete = scan
+            }
+            let before = try #require(complete)
+            #expect(before.captures.map(\.filename) == ["First.JPG"])
+            #expect(before.rootIdentity == nil)
+
+            let next = try await readCompleteScan(root, previous: before.captures, changedNames: ["First.JPG"],
+                                                 expectedRoot: before.rootIdentity)
+            #expect(next.captures.map(\.filename) == ["First.JPG", "Later.JPG"])
+            #expect(next.rootIdentity != nil)
+        }
+    }
+
     @Test func pairsMediaAndKeepsCompanionsWithinEachFolder() async throws {
         try await withLibrary { root in
             let subfolder = root.appendingPathComponent("DCIM")
@@ -706,6 +852,17 @@ struct PhotoLibraryTests {
             return result.captures
         }
         return []
+    }
+
+    private func readCompleteScan(
+        _ root: URL, previous: [PhotoCapture]? = nil, changedNames: Set<String>? = nil,
+        expectedRoot: FolderScanRootIdentity? = nil
+    ) async throws -> FolderScan {
+        for try await result in PhotoLibrary.scan(root, previousCaptures: previous, changedNames: changedNames,
+                                                  expectedRoot: expectedRoot) where result.isComplete {
+            return result
+        }
+        throw CocoaError(.fileReadUnknown)
     }
 
     private func withLibrary(_ work: (URL) async throws -> Void) async throws {

@@ -64,6 +64,7 @@ final class Workspace {
     @ObservationIgnored let operationsError: String?
     @ObservationIgnored let signposter = OSSignposter(subsystem: "com.degner.framereview", category: "Review")
     @ObservationIgnored private let folderScanner: FolderScanner
+    @ObservationIgnored private let usesTargetedFolderRefresh: Bool
 
     var tabs: [ReviewTab] = []
     var activeID: UUID?
@@ -265,13 +266,14 @@ final class Workspace {
 
     init(
         supportDirectory: URL? = nil,
-        folderScanner: @escaping FolderScanner = { PhotoLibrary.scan($0, previousCaptures: $1, observe: $2) },
+        folderScanner: FolderScanner? = nil,
         transferFault: @escaping FileOperations.FaultInjection = { _, _ in },
         folderAccess: FolderAccess? = nil,
         autoIngestDependencies: AutoIngestDependencies? = nil,
         embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility)
     ) {
-        self.folderScanner = folderScanner
+        self.folderScanner = folderScanner ?? { PhotoLibrary.scan($0, previousCaptures: $1, observe: $2) }
+        usesTargetedFolderRefresh = folderScanner == nil
         self.autoIngestDependencies = autoIngestDependencies
         self.embeddingMetadataWriter = embeddingMetadataWriter
         access = folderAccess ?? FolderAccess()
@@ -637,11 +639,12 @@ final class Workspace {
                 existing.replaceLease(lease)
                 if activateTab { activeID = existing.id }
                 existing.isLoading = true
+                existing.scanRootIdentity = nil
                 resetMetadataReadsAfterReauthorization(in: existing)
                 watchFolder(in: existing)
                 if let stale = existing.scanTask {
                     // The old task keeps its lease and hands scanning to the new lease when it exits.
-                    existing.scanRequested = true
+                    existing.pendingFolderRefresh = .fullScan
                     stale.cancel()
                 } else {
                     scan(existing)
@@ -665,10 +668,10 @@ final class Workspace {
 
     private func watchFolder(in tab: ReviewTab) {
         let lease = tab.lease
-        tab.watcher = FolderEvents(folder: lease.url) { [weak self, weak tab, weak lease] in
+        tab.watcher = FolderEvents(folder: lease.url) { [weak self, weak tab, weak lease] change in
             Task { @MainActor in
                 guard let self, let tab, let lease, tab.lease === lease else { return }
-                self.scheduleRefresh(tab)
+                self.scheduleRefresh(tab, change: change)
             }
         }
     }
@@ -683,7 +686,7 @@ final class Workspace {
         cancelMetadataEmbedding(for: tab)
         rememberReviewSession(tab)
         _ = writeReviewSessions()
-        tab.scanRequested = false
+        tab.pendingFolderRefresh = nil
         tab.scanTask?.cancel()
         tab.debounce?.cancel()
         tab.debounce = nil
@@ -738,30 +741,41 @@ final class Workspace {
         refreshHistory()
     }
 
-    func scheduleRefresh(_ tab: ReviewTab) {
+    func scheduleRefresh(_ tab: ReviewTab, change: FolderEvents.Change = .fullScan) {
         guard !tab.isRenaming, tabs.contains(where: { $0.id == tab.id }) else { return }
-        if tab.scanTask != nil {
-            tab.scanRequested = true
+        tab.pendingFolderRefresh = tab.pendingFolderRefresh?.including(change) ?? change
+        guard tab.scanTask == nil, tab.debounce == nil else { return }
+        if case .files = tab.pendingFolderRefresh, canRefreshChangedNames(in: tab) {
+            // The native file-event stream has already batched these paths.
+            startFolderRefresh(tab)
             return
         }
-        guard tab.debounce == nil else { return }
         tab.debounce = Task { [weak self, weak tab] in
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let self, let tab else { return }
             tab.debounce = nil
-            self.scan(tab)
+            self.startFolderRefresh(tab)
         }
     }
 
     func scan(_ tab: ReviewTab) {
         guard !tab.isRenaming, tabs.contains(where: { $0.id == tab.id }) else { return }
+        tab.pendingFolderRefresh = .fullScan
+        startFolderRefresh(tab)
+    }
+
+    private func canRefreshChangedNames(in tab: ReviewTab) -> Bool {
+        usesTargetedFolderRefresh && tab.scanRootIdentity != nil && tab.completedOnce && !tab.isLoading && tab.scanError == nil
+    }
+
+    private func startFolderRefresh(_ tab: ReviewTab) {
+        guard !tab.isRenaming, tabs.contains(where: { $0.id == tab.id }), let change = tab.pendingFolderRefresh else { return }
         tab.debounce?.cancel()
         tab.debounce = nil
-        if tab.scanTask != nil {
-            tab.scanRequested = true
-            return
-        }
-        tab.scanRequested = false
+        guard tab.scanTask == nil else { return }
+        tab.pendingFolderRefresh = nil
+        let changedNames: Set<String>? = if case let .files(names) = change, canRefreshChangedNames(in: tab) { names } else { nil }
+        let expectedRoot = tab.scanRootIdentity
         tab.scanError = nil
         if !tab.completedOnce { tab.isLoading = true }
         let lease = tab.lease
@@ -773,13 +787,19 @@ final class Workspace {
                 withExtendedLifetime(lease) {}
                 if let tab {
                     tab.scanTask = nil
-                    if tab.scanRequested { self?.scan(tab) }
+                    if tab.pendingFolderRefresh != nil { self?.startFolderRefresh(tab) }
                 }
             }
             guard !Task.isCancelled else { return }
             do {
                 if observer != nil { profile?.record(.scanConsumerStarted) }
-                for try await result in folderScanner(lease.url, previousCaptures, observer) {
+                let results = if let changedNames {
+                    PhotoLibrary.scan(lease.url, previousCaptures: previousCaptures, observe: observer,
+                                      changedNames: changedNames, expectedRoot: expectedRoot)
+                } else {
+                    folderScanner(lease.url, previousCaptures, observer)
+                }
+                for try await result in results {
                     guard !Task.isCancelled, let self, let tab else { return }
                     guard result.isComplete || !tab.completedOnce else { continue }
                     let held = result.isUnchanged ? nil : retainingStagedMetadataFile(in: result.captures, for: tab)
@@ -801,6 +821,7 @@ final class Workspace {
                         tab.focus = tab.visible.first?.id
                     }
                     if result.isComplete {
+                        tab.scanRootIdentity = result.rootIdentity
                         if completedReauthorization, !changed { tab.layoutGeneration += 1 }
                         if changed, tab.sort == .captured { loadCaptureDates(tab) }
                         if changed || completedReauthorization {
