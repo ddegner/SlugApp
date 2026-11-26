@@ -204,6 +204,9 @@ struct ExportWindowView: View {
                     .controlSize(.small)
                     .frame(maxWidth: 180)
                 Button("Stop") { Task { await workflow.stop() } }
+            case .checkingRetry:
+                ProgressView("Checking export…").controlSize(.small)
+                Button("Stop") { Task { await workflow.stop() } }
             case let .sending(_, stopRequested):
                 ProgressView(stopRequested ? "Stop requested" : "Exporting…").controlSize(.small)
                 Button("Stop") { Task { await workflow.stop() } }.disabled(stopRequested)
@@ -211,6 +214,11 @@ struct ExportWindowView: View {
                 if workflow.showsResults {
                     Button("Check Result", action: workflow.checkResult)
                         .disabled(workflow.selectedRecord == nil || workflow.selectedRecord?.stoppedBeforeLaunch == true)
+                    if workflow.selectedRecord?.canRetry == true {
+                        Button("Retry Unfinished", action: workspace.retryExport)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!workspace.canRetryExport)
+                    }
                 } else if let draft = workflow.draft {
                     Button("Export \(draft.captures.count) \(draft.captures.count == 1 ? "Frame" : "Frames")") {
                         workspace.startExport(draft)

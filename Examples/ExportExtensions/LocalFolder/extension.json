@@ -4,6 +4,7 @@
   "displayName": "Local Folder",
   "destinationKind": "folder",
   "destinationLabel": "Folder",
+  "supportsRetry": true,
   "acceptedFileKinds": ["raw", "raster", "xmp", "adjustment", "audio"],
   "options": []
 }

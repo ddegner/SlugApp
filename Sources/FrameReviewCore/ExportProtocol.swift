@@ -93,6 +93,7 @@ public struct ExportPluginDescriptor: Codable, Equatable, Sendable {
     public let displayName: String
     public let destinationLabel: String
     public let destinationKind: ExportDestinationKind?
+    public let supportsRetry: Bool?
     public let acceptedFileKinds: [ExportFileKind]
     public let options: [ExportOptionDefinition]
 
@@ -100,12 +101,13 @@ public struct ExportPluginDescriptor: Codable, Equatable, Sendable {
 
     public init(protocolVersion: Int = ExportProtocol.version, identifier: String, displayName: String,
                 destinationLabel: String, destinationKind: ExportDestinationKind? = nil,
-                acceptedFileKinds: [ExportFileKind], options: [ExportOptionDefinition] = []) {
+                acceptedFileKinds: [ExportFileKind], options: [ExportOptionDefinition] = [], supportsRetry: Bool? = nil) {
         self.protocolVersion = protocolVersion
         self.identifier = identifier
         self.displayName = displayName
         self.destinationLabel = destinationLabel
         self.destinationKind = destinationKind
+        self.supportsRetry = supportsRetry
         self.acceptedFileKinds = acceptedFileKinds
         self.options = options
     }

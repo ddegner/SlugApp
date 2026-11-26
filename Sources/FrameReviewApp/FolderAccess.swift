@@ -24,7 +24,7 @@ struct FolderReference: Codable, Identifiable, Equatable, Sendable {
     var name: String { URL(filePath: path).lastPathComponent }
 }
 
-struct IngestDirectorySnapshot: Equatable, Sendable {
+struct IngestDirectorySnapshot: Codable, Equatable, Sendable {
     let url: URL
     let device: Int32
     let inode: UInt64
@@ -240,6 +240,10 @@ final class FolderAccess {
     }
 
     static func openAutoIngestBookmark(_ bookmark: Data) throws -> FolderLease {
+        try openScopedFolderBookmark(bookmark)
+    }
+
+    nonisolated static func openScopedFolderBookmark(_ bookmark: Data) throws -> FolderLease {
         let (lease, _) = try resolveBookmark(bookmark)
         // A stale bookmark may still resolve to the reviewed directory, which the rule checks afterward.
         guard lease.hasSecurityScope else { throw FolderAccessError.reconnect(lease.url.lastPathComponent) }

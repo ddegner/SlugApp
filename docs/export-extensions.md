@@ -6,6 +6,8 @@ Frame Review prepares independent copies of the approved files and their support
 
 Use **Review → Export Results** to reopen receipts after closing the window or relaunching. **Check Result** reconciles the saved record with the helper’s latest receipt. Frame Review gives accepted captures credit only when it reads a matching receipt. Omitted captures remain pending, as do captures without a valid receipt. A later receipt cannot erase a capture that was already accepted. Frame Review keeps the deliverable status tied to that job and leaves a new export as an explicit action.
 
+For an exporter that supports retry, **Retry Unfinished** runs the same job against its saved destination after the previous helper returns. Frame Review checks the exporter, staged files and accepted receipts before launching it again. The exporter uses the existing receipt to skip accepted captures. For a folder export, the saved folder authorization must still resolve to the original directory.
+
 ## Install an exporter
 
 Put each exporter in its own folder under `~/Library/Application Scripts/com.degner.framereview/Frame Review Exporters`. Use `extension.json` for its declaration and an executable file named `export` as the entry point. The signed app reads that folder. Install helpers from sources you trust, since macOS runs user-installed Unix scripts under your account outside Frame Review’s App Sandbox. [Apple’s NSUserUnixTask documentation](https://developer.apple.com/documentation/foundation/nsuserunixtask)
@@ -21,6 +23,7 @@ The independently runnable Local Folder example includes installation commands a
 | `displayName` | Name shown in Export |
 | `destinationLabel` | Label for the folder or destination text field |
 | `destinationKind` | `folder` uses a native folder picker. `text` passes an exact nonempty string and is the default. |
+| `supportsRetry` | Optional Boolean. Set `true` only when the exporter can resume the same job safely as described below. |
 | `acceptedFileKinds` | Subset of `raw`, `raster`, `xmp`, `adjustment`, and `audio` |
 | `options` | Ordered list of declarations with `key`, `label`, and `kind`. Add `required` and `defaultValue` where applicable. `choice` also needs `choices`. |
 
@@ -29,3 +32,5 @@ An option is `text`, `boolean`, or `choice`. The manifest stores answers as JSON
 The executable receives two arguments, the absolute paths to `manifest.json` and `result.json`. Each prepared file entry includes `path`, `kind`, and `byteCount`. Resolve `path` inside the job directory as `files/<capture UUID>/<filename>` and preserve the capture directory’s spelling. A result repeats `protocolVersion`, `jobID`, and `extensionIdentifier`, with at most one entry per manifest capture ID. Use `accepted`, `failed`, or `pending` as the status. `outputIdentifier` and `message` are optional. Write the result atomically. A successful process exit is separate from delivery. [Example manifest](../Examples/ExportExtensions/LocalFolder/README.md)
 
 **Stop** cancels preparation or writes a regular `stop` marker for the active helper. Check the marker during work, report any completed captures, and leave unresolved captures pending. The Local Folder example checks between files and while copying. The script controls when it returns, so the stop request may take time. A helper can finish writing its receipt after Frame Review quits. A confirmed complete job can release its prepared copies once the runner has returned.
+
+An exporter that declares retry support receives the same manifest and result paths on every attempt. Read and validate the previous result before writing, skip every accepted capture, and carry its accepted result forward unchanged. Use the job and capture IDs as a stable idempotency key for unfinished work. For a service, this also covers a previous request that committed before its receipt reached Frame Review. Refuse to resume if the previous result is unreadable or the prior delivery cannot be resolved safely. Serialize independent invocations for the same job. The Local Folder example uses an exclusive lock on the job directory and verifies any already published files for unfinished captures before recording acceptance.

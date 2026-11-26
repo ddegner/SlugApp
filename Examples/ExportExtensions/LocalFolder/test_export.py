@@ -70,6 +70,7 @@ class LocalFolderPerformerTests(unittest.TestCase):
             "displayName": "Local Folder",
             "destinationKind": "folder",
             "destinationLabel": "Folder",
+            "supportsRetry": True,
             "acceptedFileKinds": ["raw", "raster", "xmp", "adjustment", "audio"],
             "options": [],
         })

@@ -518,6 +518,9 @@ struct WorkspaceOperationStatus: View {
                         case let .preparing(_, completed, total):
                             ProgressView(value: Double(completed), total: Double(total)).frame(width: 58)
                             Text("Preparing export \(completed)/\(total)").monospacedDigit()
+                        case .checkingRetry:
+                            ProgressView().controlSize(.small)
+                            Text("Checking export…")
                         case let .sending(_, stopRequested):
                             ProgressView().controlSize(.small)
                             Text(stopRequested ? "Export stop requested" : "Exporting…")

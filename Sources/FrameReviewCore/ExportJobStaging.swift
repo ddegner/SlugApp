@@ -4,13 +4,12 @@ import Foundation
 
 public struct StagedExportJob: Sendable {
     public let manifest: ExportJobManifest
+    public let retryProof: ExportStagingRetryProof
     public var directoryIdentity: String { job.identity }
 
     private let root: ExportStageDirectory
     private let job: ExportStageDirectory
     private let files: ExportStageDirectory
-    private let captures: [ExportStageCaptureProof]
-    private let manifestProof: ExportStageManifestProof
 
     fileprivate init(
         manifest: ExportJobManifest, root: ExportStageDirectory, job: ExportStageDirectory,
@@ -20,19 +19,16 @@ public struct StagedExportJob: Sendable {
         self.root = root
         self.job = job
         self.files = files
-        self.captures = captures
-        self.manifestProof = manifestProof
+        retryProof = ExportStagingRetryProof(
+            jobID: manifest.jobID, rootIdentity: root.identity, jobIdentity: job.identity,
+            filesIdentity: files.identity, captures: captures, manifestProof: manifestProof
+        )
     }
 
     /// Check the approved staging tree again immediately before handing it to the extension.
     /// This performs filesystem I/O and should run off the main actor.
     public func revalidate() throws {
-        try Task.checkCancellation()
-        try Self.verifyDirectories(root: root, job: job, files: files)
-        try Self.verifyCaptures(captures, in: files)
-        try job.verifyManifest(manifestProof)
-        try Self.verifyDirectories(root: root, job: job, files: files)
-        try Task.checkCancellation()
+        try retryProof.revalidate(root: root, job: job, files: files)
     }
 
     /// Remove this job's staging only while the caller can rule out a launch.
@@ -52,16 +48,60 @@ public struct StagedExportJob: Sendable {
     fileprivate static func verifyCaptures(_ captures: [ExportStageCaptureProof], in files: ExportStageDirectory) throws {
         for capture in captures {
             try Task.checkCancellation()
-            guard let folder = try? files.openChild(capture.directory), folder.identity == capture.identity else {
+            guard UUID(uuidString: capture.directory)?.uuidString == capture.directory,
+                  let folder = try? files.openChild(capture.directory), folder.identity == capture.identity else {
                 throw ExportJobStagingError.invalidStagingFolder
             }
             for member in capture.members {
                 guard folder.containsUnchanged(member) else {
-                    throw ExportJobStagingError.couldNotVerify(member.url.lastPathComponent)
+                    throw ExportJobStagingError.couldNotVerify(member.name)
                 }
             }
             guard folder.isLinked(in: files) else { throw ExportJobStagingError.invalidStagingFolder }
         }
+    }
+}
+
+/// The identity and revisions of the private staging approved for one export job.
+public struct ExportStagingRetryProof: Codable, Sendable {
+    private let jobID: UUID
+    private let rootIdentity: String
+    private let jobIdentity: String
+    private let filesIdentity: String
+    private let captures: [ExportStageCaptureProof]
+    private let manifestProof: ExportStageManifestProof
+
+    fileprivate init(
+        jobID: UUID, rootIdentity: String, jobIdentity: String, filesIdentity: String,
+        captures: [ExportStageCaptureProof], manifestProof: ExportStageManifestProof
+    ) {
+        self.jobID = jobID
+        self.rootIdentity = rootIdentity
+        self.jobIdentity = jobIdentity
+        self.filesIdentity = filesIdentity
+        self.captures = captures
+        self.manifestProof = manifestProof
+    }
+
+    /// Reopen and check the originally prepared staging before retrying. No paths are created.
+    public func revalidate(jobsRoot: URL, jobID: UUID) throws {
+        try Task.checkCancellation()
+        guard self.jobID == jobID,
+              let root = try? ExportStageDirectory.openExistingRoot(jobsRoot), root.identity == rootIdentity,
+              let job = try? root.openChild(jobID.uuidString), job.identity == jobIdentity,
+              let files = try? job.openChild("files"), files.identity == filesIdentity else {
+            throw ExportJobStagingError.invalidStagingFolder
+        }
+        try revalidate(root: root, job: job, files: files)
+    }
+
+    fileprivate func revalidate(root: ExportStageDirectory, job: ExportStageDirectory, files: ExportStageDirectory) throws {
+        try Task.checkCancellation()
+        try StagedExportJob.verifyDirectories(root: root, job: job, files: files)
+        try StagedExportJob.verifyCaptures(captures, in: files)
+        try job.verifyManifest(manifestProof)
+        try StagedExportJob.verifyDirectories(root: root, job: job, files: files)
+        try Task.checkCancellation()
     }
 }
 
@@ -186,7 +226,7 @@ public enum ExportJobStager {
         }
     }
 
-    private static func copy(_ source: PhotoFile, to folder: ExportStageDirectory) throws -> PhotoFile {
+    private static func copy(_ source: PhotoFile, to folder: ExportStageDirectory) throws -> ExportStageMemberProof {
         let sourceFD = open(source.url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard sourceFD >= 0 else { throw ExportJobStagingError.changedCapture(source.url.lastPathComponent) }
         defer { close(sourceFD) }
@@ -229,7 +269,8 @@ public enum ExportJobStager {
             throw ExportJobStagingError.couldNotVerify(leaf)
         }
         let url = folder.url.appendingPathComponent(leaf, isDirectory: false)
-        let verified = PhotoFile(url: url, kind: source.kind, fileState: state)
+        let revision = PhotoFile(url: url, kind: source.kind, fileState: state).revision
+        let verified = ExportStageMemberProof(name: leaf, kind: source.kind, revision: revision)
         guard folder.containsUnchanged(verified) else { throw ExportJobStagingError.couldNotVerify(leaf) }
         return verified
     }
@@ -251,17 +292,23 @@ public enum ExportJobStagingError: LocalizedError, Equatable, Sendable {
     }
 }
 
-private struct ExportStageCaptureProof: Sendable {
+private struct ExportStageCaptureProof: Codable, Sendable {
     let directory: String
     let identity: String
-    let members: [PhotoFile]
+    let members: [ExportStageMemberProof]
 }
 
-private struct ExportStageManifestProof: Sendable {
+private struct ExportStageMemberProof: Codable, Sendable {
+    let name: String
+    let kind: PhotoFile.Kind
+    let revision: String
+}
+
+private struct ExportStageManifestProof: Codable, Sendable {
     let device: Int32
     let inode: UInt64
     let byteCount: Int
-    let digest: SHA256.Digest
+    let digest: Data
 }
 
 private final class ExportStageDirectory: Sendable {
@@ -291,6 +338,11 @@ private final class ExportStageDirectory: Sendable {
         guard url.isFileURL else { throw ExportJobStagingError.invalidStagingFolder }
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        return try openExistingRoot(url)
+    }
+
+    static func openExistingRoot(_ url: URL) throws -> ExportStageDirectory {
+        guard url.isFileURL else { throw ExportJobStagingError.invalidStagingFolder }
         let directory = try Self(url: url, descriptor: open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC))
         guard directory.isCurrent() else { throw ExportJobStagingError.invalidStagingFolder }
         return directory
@@ -344,13 +396,17 @@ private final class ExportStageDirectory: Sendable {
         return fstatat(parent.descriptor, url.lastPathComponent, &linked, AT_SYMLINK_NOFOLLOW) == 0 && Self.matches(linked, state)
     }
 
-    func containsUnchanged(_ file: PhotoFile) -> Bool {
+    func containsUnchanged(_ file: ExportStageMemberProof) -> Bool {
         var current = stat()
-        let name = file.url.lastPathComponent
-        guard fstatat(descriptor, name, &current, AT_SYMLINK_NOFOLLOW) == 0, current.st_mode & S_IFMT == S_IFREG else {
+        let name = file.name
+        let bytes = name.utf8
+        guard (1...255).contains(bytes.count), bytes.allSatisfy({ $0 != 0 && $0 != 47 && $0 != 58 }),
+              name != ".", name != "..",
+              fstatat(descriptor, name, &current, AT_SYMLINK_NOFOLLOW) == 0, current.st_mode & S_IFMT == S_IFREG else {
             return false
         }
-        return PhotoFile(url: file.url, kind: file.kind, fileState: current).revision == file.revision
+        let member = url.appendingPathComponent(name, isDirectory: false)
+        return PhotoFile(url: member, kind: file.kind, fileState: current).revision == file.revision
     }
 
     /// Walk only the opened attempt directory, including when a destination name is concurrently replaced.
@@ -407,13 +463,16 @@ private final class ExportStageDirectory: Sendable {
         var written = stat()
         guard fstat(file, &written) == 0 else { throw Self.ioError() }
         let proof = ExportStageManifestProof(device: written.st_dev, inode: written.st_ino, byteCount: data.count,
-                                             digest: SHA256.hash(data: data))
+                                             digest: Data(SHA256.hash(data: data)))
         try verifyManifest(proof)
         return proof
     }
 
     func verifyManifest(_ proof: ExportStageManifestProof) throws {
         let manifest = "manifest.json"
+        guard (1...ExportProtocol.maximumEncodedBytes).contains(proof.byteCount) else {
+            throw ExportJobStagingError.couldNotVerify(manifest)
+        }
         let committed = openat(descriptor, manifest, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard committed >= 0 else { throw ExportJobStagingError.couldNotVerify(manifest) }
         defer { close(committed) }
@@ -424,7 +483,7 @@ private final class ExportStageDirectory: Sendable {
         let reader = FileHandle(fileDescriptor: committed, closeOnDealloc: false)
         var linked = stat()
         guard let bytes = try reader.read(upToCount: proof.byteCount + 1), bytes.count == proof.byteCount,
-              SHA256.hash(data: bytes) == proof.digest,
+              Data(SHA256.hash(data: bytes)) == proof.digest,
               fstatat(descriptor, manifest, &linked, AT_SYMLINK_NOFOLLOW) == 0,
               linked.st_mode & S_IFMT == S_IFREG, linked.st_dev == visible.st_dev, linked.st_ino == visible.st_ino,
               linked.st_ctimespec.tv_sec == visible.st_ctimespec.tv_sec,

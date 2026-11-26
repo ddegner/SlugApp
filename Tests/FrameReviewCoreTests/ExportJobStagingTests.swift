@@ -62,8 +62,15 @@ struct ExportJobStagingTests {
                     #expect(original.isCurrent())
                 }
             }
+            let proofData = try JSONEncoder().encode(stagedJob.retryProof)
+            let proofText = String(decoding: proofData, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
+            #expect(!proofText.contains(source.path))
+            #expect(!proofText.contains(jobs.path))
+            let proof = try JSONDecoder().decode(ExportStagingRetryProof.self, from: proofData)
+
             try FileManager.default.removeItem(at: source)
             try stagedJob.revalidate()
+            try proof.revalidate(jobsRoot: jobs, jobID: jobID)
         }
     }
 
@@ -165,7 +172,7 @@ struct ExportJobStagingTests {
     }
 
     enum PrelaunchChange: CaseIterable, Sendable {
-        case jobDirectory, filesDirectory, captureDirectory, manifest, captureMember
+        case rootDirectory, jobDirectory, filesDirectory, captureDirectory, manifest, captureMember
     }
 
     @Test(arguments: PrelaunchChange.allCases)
@@ -176,20 +183,26 @@ struct ExportJobStagingTests {
             let jobID = UUID()
             let staged = try await stage(captures, jobs: jobs, jobID: jobID)
             try staged.revalidate()
+            let proof = try JSONDecoder().decode(
+                ExportStagingRetryProof.self, from: JSONEncoder().encode(staged.retryProof)
+            )
+            try proof.revalidate(jobsRoot: jobs, jobID: jobID)
 
             let job = jobs.appendingPathComponent(jobID.uuidString)
             let capture = try #require(staged.manifest.captures.first)
             let prepared = try #require(capture.files.first)
             let expected: ExportJobStagingError
             switch change {
-            case .jobDirectory, .filesDirectory, .captureDirectory:
+            case .rootDirectory, .jobDirectory, .filesDirectory, .captureDirectory:
                 let directory: URL
                 switch change {
+                case .rootDirectory: directory = jobs
                 case .jobDirectory: directory = job
                 case .filesDirectory: directory = job.appendingPathComponent("files")
                 default: directory = job.appendingPathComponent(prepared.path).deletingLastPathComponent()
                 }
-                try FileManager.default.moveItem(at: directory, to: jobs.appendingPathComponent("moved"))
+                let recoveryParent = change == .rootDirectory ? jobs.deletingLastPathComponent() : jobs
+                try FileManager.default.moveItem(at: directory, to: recoveryParent.appendingPathComponent("moved"))
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                 expected = .invalidStagingFolder
             case .manifest:
@@ -205,6 +218,7 @@ struct ExportJobStagingTests {
                 expected = .couldNotVerify("Review.JPG")
             }
             #expect(throws: expected) { try staged.revalidate() }
+            #expect(throws: expected) { try proof.revalidate(jobsRoot: jobs, jobID: jobID) }
             if change == .jobDirectory {
                 let replacement = job.appendingPathComponent("unrelated")
                 try Data([3]).write(to: replacement)
@@ -213,6 +227,27 @@ struct ExportJobStagingTests {
                 #expect(try Data(contentsOf: jobs.appendingPathComponent("moved").appendingPathComponent(prepared.path))
                         == Data([1]))
             }
+        }
+    }
+
+    @Test func persistedRetryProofDoesNotCreateMissingStagingAndIsBoundToItsJob() async throws {
+        try await withFolders { source, jobs in
+            try Data([1]).write(to: source.appendingPathComponent("Review.JPG"))
+            let jobID = UUID()
+            let staged = try await stage(readCaptures(source), jobs: jobs, jobID: jobID)
+            let proof = try JSONDecoder().decode(
+                ExportStagingRetryProof.self, from: JSONEncoder().encode(staged.retryProof)
+            )
+            let differentID = UUID()
+            #expect(throws: ExportJobStagingError.invalidStagingFolder) {
+                try proof.revalidate(jobsRoot: jobs, jobID: differentID)
+            }
+            #expect(!FileManager.default.fileExists(atPath: jobs.appendingPathComponent(differentID.uuidString).path))
+            try FileManager.default.removeItem(at: jobs)
+            #expect(throws: ExportJobStagingError.invalidStagingFolder) {
+                try proof.revalidate(jobsRoot: jobs, jobID: jobID)
+            }
+            #expect(!FileManager.default.fileExists(atPath: jobs.path))
         }
     }
 

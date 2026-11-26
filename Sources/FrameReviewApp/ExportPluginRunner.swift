@@ -6,10 +6,21 @@ struct InstalledExportPlugin: Identifiable, Sendable {
     let descriptor: ExportPluginDescriptor
     let executable: URL
     var id: String { descriptor.identifier }
+    var identity: ExportPluginIdentity {
+        ExportPluginIdentity(executable: executable, package: packageVersion,
+                             declaration: descriptorVersion, script: executableVersion)
+    }
 
     fileprivate let packageVersion: ExportPluginFileVersion
     fileprivate let descriptorVersion: ExportPluginFileVersion
     fileprivate let executableVersion: ExportPluginFileVersion
+}
+
+struct ExportPluginIdentity: Codable, Equatable, Sendable {
+    fileprivate let executable: URL
+    fileprivate let package: ExportPluginFileVersion
+    fileprivate let declaration: ExportPluginFileVersion
+    fileprivate let script: ExportPluginFileVersion
 }
 
 struct ExportPluginDiscovery: Sendable {
@@ -199,7 +210,7 @@ enum ExportPluginRunner {
     }
 }
 
-private struct ExportPluginFileVersion: Equatable, Sendable {
+fileprivate struct ExportPluginFileVersion: Codable, Equatable, Sendable {
     let device: dev_t
     let inode: ino_t
     let size: off_t
