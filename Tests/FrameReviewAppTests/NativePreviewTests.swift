@@ -261,6 +261,23 @@ struct NativePreviewTests {
         #expect(photo.layer?.contents != nil)
     }
 
+    @Test func canvasRoutesNativeMagnificationPhasesToItsViewer() throws {
+        let preview = makePreview()
+        let image = try makeImage(width: 1200, height: 900)
+        preview.display(image, magnification: .fit, estimatedLongSide: image.width)
+        let canvas = try #require(preview.documentView)
+        let location = canvas.convert(CGPoint(x: 200, y: 150), to: nil)
+        var changes: [PreviewMagnification] = []
+        preview.onZoom = { changes.append($0) }
+
+        canvas.magnify(with: TestPinchEvent(phase: .began, amount: 0, location: location))
+        canvas.magnify(with: TestPinchEvent(phase: .changed, amount: 0.25, location: location))
+        canvas.magnify(with: TestPinchEvent(phase: .ended, amount: 0.2, location: location))
+        canvas.magnify(with: TestPinchEvent(phase: .cancelled, amount: 1, location: location))
+
+        #expect(changes == [.towardPixels(0.125), .towardPixels(0.25)])
+    }
+
     private func makePreview() -> PreviewScroll {
         let preview = PreviewScroll(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
         preview.scrollerStyle = .overlay
@@ -286,4 +303,23 @@ struct NativePreviewTests {
         )
         return geometry.scrollOrigin(for: point, at: CGPoint(x: viewport.width / 2, y: viewport.height / 2))
     }
+}
+
+final class TestPinchEvent: NSEvent {
+    override var phase: NSEvent.Phase { eventPhase }
+    override var magnification: CGFloat { amount }
+    override var locationInWindow: NSPoint { location }
+
+    private let eventPhase: NSEvent.Phase
+    private let amount: CGFloat
+    private let location: CGPoint
+
+    init(phase: NSEvent.Phase, amount: CGFloat, location: CGPoint) {
+        eventPhase = phase
+        self.amount = amount
+        self.location = location
+        super.init()
+    }
+
+    required init?(coder: NSCoder) { nil }
 }

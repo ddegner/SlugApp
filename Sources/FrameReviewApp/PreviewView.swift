@@ -825,6 +825,10 @@ private final class PreviewCanvas: NSView {
     override func mouseDown(with event: NSEvent) { viewer?.beginGesture(event) }
     override func mouseDragged(with event: NSEvent) { viewer?.dragGesture(event) }
     override func mouseUp(with event: NSEvent) { viewer?.endGesture() }
+    override func magnify(with event: NSEvent) {
+        if let viewer { viewer.magnify(with: event) }
+        else { super.magnify(with: event) }
+    }
 }
 
 @MainActor

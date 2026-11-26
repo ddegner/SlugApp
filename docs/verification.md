@@ -2,6 +2,14 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Trackpad pinch and Compare viewport
+
+The Contact Sheet tests route magnification phases through the native collection and scroll views. They verify the shared thumbnail slider value, fractional input, limits, cancellation, and retention of the current capture list. Preview and Compare tests route phases through the native image canvas, check Fit and 100%, and confirm that the point under the cursor survives the switch from a draft to original pixels. The tests also cover linked and independent zoom. Physical trackpad input remains unverified. [AppKit Contact Sheet test](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) · [AppKit Preview tests](../Tests/FrameReviewAppTests/NativePreviewTests.swift)
+
+Warm row packing at thumbnail size detents measured 0.14 ms at p95 for 2,000 captures, 0.83 ms for 10,000, and 4.10 ms for 38,000. These timings include a capture-ID aspect lookup for each image and exclude AppKit tile updates, decoding, and display. [Geometry measurements](../Build/Benchmarks/pinch-zoom-2026-11-26/geometry/README.md)
+
+In the signed baseline, the synthetic target was 100 × 100 backing pixels at 100%. Linked panning moved both targets by 40 × 30 backing pixels. Stepping to a 192 × 144 photo and back restored both positions. With Link Zoom off, the reference stayed fixed while the candidate moved 34 pixels left and 29 pixels up. An earlier pointer replay carried an offset that matched the difference between the two windows’ origins. Reopening Preview reproduced the intended zoom in the same signed process without source changes. [Signed Compare screenshot](../Build/Benchmarks/main-focus-inspection-2026-11-26/signed-recreated-zoom.png)
+
 ## Progressive ratings and filename Find
 
 The signed `d575a97` code passed all 586 tests with the camera and metadata fixtures enabled. In Contact Sheet, a five-star filter showed the two expected JPEGs. Adding Find reduced the view to zero. A new JPEG and XMP appeared in the existing view as one five-star, blue-labeled photo. Atomically replacing its XMP at the same path changed the rating to two and returned the filtered view to zero. Clear Filters restored all 13 captures and showed the updated two-star, red-labeled photo. [Antigravity review](antigravity-review.md#progressive-ratings-and-labels-review)
