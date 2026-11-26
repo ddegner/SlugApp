@@ -341,6 +341,17 @@ The trials isolate the larger delay to the route through the open submenu before
 
 The earlier warm traces also spent 67–80 ms on a redundant detached sort after submitting the cached order. The release code now reuses a complete stock File Size result on the same verified capture revision and locale. A changed revision, a relevant pending write, a forced refresh, or an incomplete result runs the resolver. The regression verifies removal of the redundant worker and keeps the existing projected order and selection. [Workflow tests](../Tests/FrameReviewAppTests/CustomSortWorkflowTests.swift)
 
+#### AppKit tracking with File Size at the top level
+
+A signed `ac83d26` diagnostic build exposed File Size both directly in the Sort menu and under Custom Sorts. Both items called the same handler. The four warm idle trials used one process and window, with the same 10,000 photos, thumbnail size, and selection. Each trial matched independent Filename and File Size pixel samples. AppKit posted menu tracking end, will-send, and did-send notifications in all four trials.
+
+| Return route | Return to end of menu tracking | Return to settled pixels |
+| --- | ---: | ---: |
+| Top-level item | 440–460 ms | 531–592 ms and 611–665 ms |
+| Custom Sorts submenu | 523–586 ms | 628–690 ms and 684–741 ms |
+
+AppKit will-send to the shared handler took at most 0.24 ms. Moving File Size to the top level reduced the observed wait in these trials, but every top-level trial still spent more than 400 ms before menu tracking ended. In all four runs the warm File Size cache avoided launching the detached sort. These traces measure automated Return key-down during a warm idle run. The effect of key release and mouse input remains open. The extra top-level item was limited to the diagnostic build. [Native screenshot and timing evidence](../Build/Benchmarks/native-sort-top-level-2026-11-26/README.md)
+
 ### Three grid workers in the signed release
 
 The installed release now allows up to three simultaneous grid ImageIO jobs and four total ImageIO jobs. With three grid jobs active, the fourth slot is available to Preview within the existing memory reservation. Preview-only concurrency stays at three. Speculative work starts only when the grid has no active worker.
