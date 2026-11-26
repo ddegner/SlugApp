@@ -50,6 +50,11 @@ struct PreviewWindowView: View {
                 }
             }
         }
+        .background {
+            PreviewKeyRouter(workspace: workspace, tabID: tab?.id)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .focusedSceneValue(\.previewPanels, PreviewPanelBindings(filmstrip: $showsFilmstrip, details: $showsDetails))
         .toolbar(id: "frame-review.preview.v1") {
             ToolbarItem(id: "preview.contact-sheet", placement: .secondaryAction) {
@@ -84,12 +89,15 @@ struct PreviewWindowView: View {
                     .disabled(focusCommandsBlocked || mode == .preview)
             }
             ToolbarItem(id: "preview.compare", placement: .secondaryAction) {
-                ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Compare frames (⌥⌘3)", action: workspace.openComparison)
-                    .disabled(focusCommandsBlocked || mode == .compare)
+                ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1",
+                                    help: mode == .compare ? "Return to 1-Up (V or H)" : "Compare Frames (V or H)",
+                                    action: workspace.toggleComparison)
+                    .accessibilityValue(mode == .compare ? "On" : "Off")
+                    .disabled(commandsBlocked || (mode != .compare && !workspace.canOpenComparison))
             }
             ToolbarItem(id: "preview.pin-reference", placement: .secondaryAction) {
                 ReviewToolbarButton("Pin Reference", systemImage: "pin", help: "Use the candidate as the reference", action: workspace.pinReference)
-                    .disabled(focusCommandsBlocked || mode != .compare)
+                    .disabled(commandsBlocked || mode != .compare || !workspace.canPinComparisonReference)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             ToolbarItem(id: "preview.tag", placement: .secondaryAction) {
@@ -149,11 +157,6 @@ private struct PreviewView: View {
             Divider()
             informationBar
         }
-        .background {
-            PreviewKeyRouter(workspace: workspace, tabID: tab.id)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
         .focusedSceneValue(\.previewEyeZoom, PreviewEyeZoomCommand(isEnabled: canZoomToEye, perform: zoomToEye))
         .onChange(of: tab.focused) { _, _ in resetInspectionGestures() }
         .onChange(of: tab.pinned) { _, _ in panLink.cancelPinches() }
@@ -186,7 +189,7 @@ private struct PreviewView: View {
                     Divider()
                     ReviewGrid(
                         workspace: workspace, tab: tab, lease: tab.lease, filmstrip: true, surfaceMode: mode, layout: tab.layoutGeneration,
-                        selected: tab.selection, focus: tab.focus, marks: workspace.saved.marks,
+                        selected: tab.selection, focus: tab.focus, revealRequest: nil, marks: workspace.saved.marks,
                         ratings: workspace.ratings, labels: workspace.portableLabels,
                         thumbnailSize: 106, preferPairedJPEG: workspace.preferences.preferPairedJPEG
                     )
@@ -389,7 +392,7 @@ private struct PreviewView: View {
 
 private struct PreviewKeyRouter: NSViewRepresentable {
     let workspace: Workspace
-    let tabID: UUID
+    let tabID: UUID?
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView(frame: .zero)
@@ -432,10 +435,9 @@ private struct PreviewKeyRouter: NSViewRepresentable {
 
         private func route(_ event: NSEvent) -> Bool {
             guard let window, (event.window ?? NSApp.keyWindow) === window,
-                  let workspace, let tab = workspace.activeTab,
-                  tab.id == tabID
+                  let workspace, workspace.activeTab?.id == tabID
             else { return false }
-            return workspace.handleKey(event, surfaceMode: tab.mode == .compare ? .compare : .preview)
+            return workspace.handleKey(event, surfaceMode: workspace.activeTab?.mode == .compare ? .compare : .preview)
         }
     }
 }

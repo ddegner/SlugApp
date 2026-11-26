@@ -112,12 +112,13 @@ struct WorkspaceView: View {
     private var reviewActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         ToolbarItem(id: "contact-sheet.preview", placement: .secondaryAction) {
-            ReviewToolbarButton("Preview", systemImage: "photo", help: "Open Preview (Space or ⌥⌘2)", action: workspace.openPreview)
+            ReviewToolbarButton("Preview", systemImage: "photo", help: "Open 1-Up Preview (Return, Enter, Space, or ⌥⌘2)",
+                                action: workspace.openPreviewFromContactSheet)
                 .disabled(commandsBlocked || workspace.focusedCapture == nil)
         }
         ToolbarItem(id: "contact-sheet.compare", placement: .secondaryAction) {
             ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Compare Frames (⌥⌘3)", action: workspace.openComparison)
-                .disabled(commandsBlocked || workspace.focusedCapture == nil)
+                .disabled(commandsBlocked || !workspace.canOpenComparison)
         }
         .defaultCustomization(.hidden)
         ToolbarItem(id: "contact-sheet.tag", placement: .secondaryAction) {
@@ -216,7 +217,8 @@ struct WorkspaceView: View {
             } else {
                 ReviewGrid(
                     workspace: workspace, tab: tab, lease: tab.lease, filmstrip: false, surfaceMode: .grid, layout: tab.layoutGeneration,
-                    selected: tab.selection, focus: tab.focus, marks: workspace.saved.marks, ratings: workspace.ratings,
+                    selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
+                    marks: workspace.saved.marks, ratings: workspace.ratings,
                     labels: workspace.portableLabels,
                     thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG
                 )

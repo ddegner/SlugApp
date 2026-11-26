@@ -146,7 +146,240 @@ struct ReviewWindowTests {
 
             #expect(tab.pinned == reference)
             #expect(tab.focused == candidate)
+            #expect(tab.selection == [candidate.id])
+        }
+    }
+
+    @Test(arguments: [UInt16(36), 76])
+    func contactSheetReturnAndKeypadEnterOpenTheSelectedFrame(code: UInt16) async throws {
+        try await withReview { workspace, tab, captures in
+            tab.mode = .grid
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            tab.focus = captures[1].id
+            var windows: [ReviewWindow] = []
+            workspace.presentReviewWindow = { windows.append($0) }
+            let key = code == 36 ? "\r" : "\u{3}"
+            let keypadFlags: NSEvent.ModifierFlags = code == 76 ? .numericPad : []
+            let press = try keyEvent(code, characters: key, modifiers: keypadFlags)
+            let repeated = try keyEvent(code, characters: key, modifiers: keypadFlags, isRepeat: true)
+            let shifted = try keyEvent(code, characters: key, modifiers: keypadFlags.union(.shift))
+
+            #expect(workspace.handleReviewShortcut(repeated, surfaceMode: .grid))
+            #expect(!workspace.handleReviewShortcut(shifted, surfaceMode: .grid))
+            #expect(tab.mode == .grid)
+            #expect(windows.isEmpty)
+
+            #expect(workspace.handleReviewShortcut(press, surfaceMode: .grid))
+            #expect(tab.mode == .preview)
+            #expect(tab.focused == captures[0])
+            #expect(tab.selection == [captures[0].id])
+            #expect(windows == [.preview])
+            #expect(!workspace.handleReviewShortcut(press, surfaceMode: .preview))
+            #expect(tab.mode == .preview)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func compareKeysToggleInPlaceWithAFilteredReferenceAndKeepTheCandidate(vFirst: Bool) async throws {
+        try await withReview { workspace, tab, captures in
+            let reference = captures[0]
+            let candidate = captures[1]
+            let next = captures[2]
+            tab.mode = .preview
+            tab.reference = reference.id
+            tab.choose(candidate.id, extending: false, toggling: false)
+            tab.scope = .picks
+            tab.updateVisible(marks: [candidate.id: LocalMark(picked: true), next.id: LocalMark(picked: true)], ratings: [:])
+            #expect(!tab.visible.contains(reference))
+            var windows: [ReviewWindow] = []
+            workspace.presentReviewWindow = { windows.append($0) }
+            let enter = try keyEvent(vFirst ? 9 : 4, characters: vFirst ? "v" : "h")
+            let exit = try keyEvent(vFirst ? 4 : 9, characters: vFirst ? "h" : "v")
+            let repeated = try keyEvent(vFirst ? 9 : 4, characters: vFirst ? "v" : "h", isRepeat: true)
+            let shifted = try keyEvent(vFirst ? 9 : 4, characters: vFirst ? "v" : "h", modifiers: .shift)
+            let command = try keyEvent(vFirst ? 9 : 4, characters: vFirst ? "v" : "h", modifiers: .command)
+
+            #expect(!workspace.handleReviewShortcut(enter, surfaceMode: .grid))
+            #expect(!workspace.handleReviewShortcut(shifted, surfaceMode: .preview))
+            #expect(!workspace.handleReviewShortcut(command, surfaceMode: .preview))
+            #expect(tab.mode == .preview)
+
+            #expect(workspace.handleReviewShortcut(enter, surfaceMode: .preview))
+            #expect(tab.mode == .compare)
+            #expect(tab.pinned == reference)
+            #expect(tab.focused == candidate)
+            #expect(workspace.handleReviewShortcut(repeated, surfaceMode: .compare))
+            #expect(tab.mode == .compare)
+            workspace.moveFocus(by: 1, surfaceMode: .compare)
+            #expect(tab.focused == next)
+            #expect(tab.selection == [next.id])
+
+            #expect(workspace.handleReviewShortcut(exit, surfaceMode: .compare))
+            #expect(tab.mode == .preview)
+            #expect(tab.pinned == reference)
+            #expect(tab.focused == next)
+            #expect(tab.selection == [next.id])
+            #expect(windows.isEmpty)
+        }
+    }
+
+    @Test func compareAndEscapeKeepMultipleSelectionWithASeparateCurrentFrame() async throws {
+        try await withReview { workspace, tab, captures in
+            let (first, reference, candidate, last) = (captures[0], captures[1], captures[2], captures[3])
+            let batch = Set([first.id, last.id])
+            tab.mode = .grid
+            tab.selection = batch
+            tab.focus = reference.id
+            tab.reference = reference.id
+            let enter = try keyEvent(36, characters: "\r")
+            let escape = try keyEvent(53, characters: "\u{1B}")
+            let repeatedEscape = try keyEvent(53, characters: "\u{1B}", isRepeat: true)
+            let shiftedEscape = try keyEvent(53, characters: "\u{1B}", modifiers: .shift)
+
+            #expect(workspace.handleReviewShortcut(enter, surfaceMode: .grid))
+            #expect(tab.mode == .preview)
+            #expect(tab.focused == reference)
+            #expect(tab.selection == batch)
+            workspace.toggleComparison()
+            #expect(tab.mode == .compare)
+            #expect(tab.focused == first)
+            #expect(tab.selection == batch)
+            workspace.moveFocus(by: 1, surfaceMode: .compare)
+            #expect(tab.focused == candidate)
+            #expect(tab.selection == batch)
+            #expect(workspace.handleReviewShortcut(repeatedEscape, surfaceMode: .compare))
+            #expect(!workspace.handleReviewShortcut(shiftedEscape, surfaceMode: .compare))
+            #expect(tab.mode == .compare)
+            #expect(tab.contactSheetReveal == nil)
+
+            #expect(workspace.handleReviewShortcut(escape, surfaceMode: .compare))
+            #expect(tab.mode == .grid)
+            #expect(tab.focused == candidate)
+            #expect(tab.selection == batch)
+            #expect(tab.contactSheetReveal?.captureID == candidate.id)
+        }
+    }
+
+    @Test func onePhotoCannotEnterCompare() async throws {
+        try await withReview(photoNames: ["Only.JPG"]) { workspace, tab, captures in
+            tab.mode = .preview
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            let key = try keyEvent(9, characters: "v")
+            #expect(workspace.handleReviewShortcut(key, surfaceMode: .preview))
+            #expect(tab.mode == .preview)
+            #expect(tab.reference == nil)
+            #expect(tab.focused == captures[0])
+            #expect(!workspace.canOpenComparison)
+        }
+    }
+
+    @Test func escapeFromCompareRevealsFilteredFallbackWhenTheCandidateDisappears() async throws {
+        try await withReview { workspace, tab, captures in
+            let reference = captures[0]
+            tab.reference = reference.id
+            tab.choose(captures[1].id, extending: false, toggling: false)
+            tab.scope = .picks
+            tab.sort = .captured
+            tab.reverse = true
+            tab.updateVisible(marks: [reference.id: LocalMark(picked: true)], ratings: [:])
+            #expect(tab.focused == nil)
+            let escape = try keyEvent(53, characters: "\u{1B}")
+
+            #expect(workspace.handleReviewShortcut(escape, surfaceMode: .compare))
+            #expect(tab.mode == .grid)
+            #expect(tab.scope == .picks)
+            #expect(tab.sort == .captured)
+            #expect(tab.reverse)
+            #expect(tab.focused == reference)
             #expect(tab.selection == [reference.id])
+            #expect(tab.contactSheetReveal?.captureID == reference.id)
+        }
+    }
+
+    @Test(arguments: [ReviewMode.preview, .compare])
+    func escapeRevealsTheSameFocusAfterTheContactSheetWasScrolledAway(_ mode: ReviewMode) async throws {
+        let names = (1...48).map { String(format: "Frame%03d.JPG", $0) }
+        try await withReview(photoNames: names) { workspace, tab, captures in
+            let focused = try #require(captures.last)
+            tab.mode = mode
+            tab.choose(focused.id, extending: false, toggling: false)
+            let key = try keyEvent(53, characters: "\u{1B}")
+
+            try await withPinchGrid(workspace, tab) { controller, scroll, _, layout in
+                let focusedRow = IndexPath(item: captures.count - 1, section: 0)
+                let focusedFrame = try #require(layout.layoutAttributesForItem(at: focusedRow)?.frame)
+                @MainActor func scrollToTop() {
+                    scroll.contentView.scroll(to: .zero)
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                    scroll.layoutSubtreeIfNeeded()
+                }
+                scrollToTop()
+                try #require(!scroll.documentVisibleRect.intersects(focusedFrame))
+
+                #expect(workspace.handleReviewShortcut(key, surfaceMode: mode))
+                let reveal = try #require(tab.contactSheetReveal)
+                controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize, revealRequest: reveal)
+                let deadline = ContinuousClock.now + .seconds(2)
+                while !scroll.documentVisibleRect.intersects(focusedFrame), ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                    scroll.layoutSubtreeIfNeeded()
+                }
+
+                #expect(reveal.captureID == focused.id)
+                #expect(tab.focused == focused)
+                #expect(scroll.documentVisibleRect.intersects(focusedFrame))
+                scrollToTop()
+                controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize, revealRequest: reveal)
+                #expect(!scroll.documentVisibleRect.intersects(focusedFrame))
+            }
+        }
+    }
+
+    @Test func commandOneOnlyChangesColorInPreview() async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.preferences.autoAdvance = false
+            let frame = captures[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            let commandOne = try keyEvent(18, characters: "1", modifiers: .command)
+            let showContactSheet = try keyEvent(18, characters: "1", modifiers: [.command, .option])
+            let color = try #require(LocalLabel(photoMechanicClass: 1))
+
+            #expect(workspace.handleReviewShortcut(commandOne, surfaceMode: .grid))
+            #expect(workspace.focusedMetadataWrites[frame.id] == nil)
+            #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
+            #expect(!workspace.handleReviewShortcut(showContactSheet, surfaceMode: .preview))
+
+            #expect(workspace.handleReviewShortcut(commandOne, surfaceMode: .preview))
+            await workspace.focusedMetadataWrites[frame.id]?.value
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.label == color.title)
+        }
+    }
+
+    @Test func reviewShortcutRoutingDefersToTextControlsAndOtherWindows() async throws {
+        try await withReview { workspace, _, _ in
+            let grid = NSWindow()
+            let preview = NSWindow()
+            let otherWindow = NSWindow()
+            workspace.contactSheetWindow = grid
+            workspace.previewWindow = preview
+            #expect(workspace.permitsReviewShortcuts(in: grid, surfaceMode: .grid))
+            #expect(workspace.permitsReviewShortcuts(in: preview, surfaceMode: .preview))
+            #expect(!workspace.permitsReviewShortcuts(in: grid, surfaceMode: .compare))
+            #expect(!workspace.permitsReviewShortcuts(in: otherWindow, surfaceMode: .preview))
+
+            let editor = NSTextView()
+            preview.contentView = editor
+            try #require(preview.makeFirstResponder(editor))
+            #expect(!workspace.permitsReviewShortcuts(in: preview, surfaceMode: .preview))
+            editor.insertText("v h", replacementRange: NSRange(location: NSNotFound, length: 0))
+            #expect(editor.string == "v h")
+            try #require(preview.makeFirstResponder(nil))
+
+            workspace.showTemplateEditor = true
+            #expect(!workspace.permitsReviewShortcuts(in: preview, surfaceMode: .preview))
+            #expect(!workspace.permitsReviewShortcuts(in: grid, surfaceMode: .grid))
+            workspace.showTemplateEditor = false
+            #expect(workspace.permitsReviewShortcuts(in: preview, surfaceMode: .preview))
         }
     }
 
@@ -416,7 +649,7 @@ struct ReviewWindowTests {
 
     @Test func contactSheetRoutesPinchThroughTheGridAndScrollView() async throws {
         try await withReview { workspace, tab, captures in
-            try withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+            try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
                 let data = try #require(grid.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
                 try #require(data.snapshot().itemIdentifiers == captures.map(\.id))
                 let location = grid.convert(CGPoint(x: 100, y: 80), to: nil)
@@ -442,7 +675,7 @@ struct ReviewWindowTests {
     ) async throws {
         let photoNames = (1...160).map { String(format: "Frame%03d.JPG", $0) }
         try await withReview(photoNames: photoNames) { workspace, tab, _ in
-            try withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+            try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
                 let index = IndexPath(item: 50, section: 0)
                 let original = try #require(layout.layoutAttributesForItem(at: index)?.frame)
                 let clip = scroll.contentView
@@ -487,7 +720,7 @@ struct ReviewWindowTests {
 
     @Test func contactSheetIgnoresPinchDuringQuitAndInFilmstrip() async throws {
         try await withReview { workspace, tab, _ in
-            try withPinchGrid(workspace, tab, filmstrip: true) { controller, _, grid, _ in
+            try await withPinchGrid(workspace, tab, filmstrip: true) { controller, _, grid, _ in
                 let location = grid.convert(CGPoint(x: 100, y: 45), to: nil)
                 let event = TestPinchEvent(phase: .began, amount: 0.25, location: location)
                 #expect(!controller.handleThumbnailPinch(event))
@@ -495,7 +728,7 @@ struct ReviewWindowTests {
             }
 
             var quit: Task<Bool, Never>?
-            try withPinchGrid(workspace, tab) { controller, _, grid, _ in
+            try await withPinchGrid(workspace, tab) { controller, _, grid, _ in
                 let location = grid.convert(CGPoint(x: 100, y: 80), to: nil)
                 let event = TestPinchEvent(phase: .began, amount: 0.25, location: location)
                 quit = workspace.prepareToQuit { true }
@@ -507,10 +740,20 @@ struct ReviewWindowTests {
         }
     }
 
+    private func keyEvent(
+        _ code: UInt16, characters: String, modifiers: NSEvent.ModifierFlags = [], isRepeat: Bool = false
+    ) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: isRepeat, keyCode: code
+        ))
+    }
+
     private func withPinchGrid(
         _ workspace: Workspace, _ tab: ReviewTab, filmstrip: Bool = false,
-        _ body: (GridController, NSScrollView, GridSurface, OriginalAspectLayout) throws -> Void
-    ) throws {
+        _ body: @MainActor (GridController, NSScrollView, GridSurface, OriginalAspectLayout) async throws -> Void
+    ) async throws {
         workspace.preferences.thumbnailSize = 176
         let controller = GridController(workspace: workspace, tab: tab, filmstrip: filmstrip)
         let scroll = try #require(controller.view as? NSScrollView)
@@ -527,7 +770,7 @@ struct ReviewWindowTests {
         }
         window.reportVisible(true)
         scroll.layoutSubtreeIfNeeded()
-        try body(controller, scroll, grid, layout)
+        try await body(controller, scroll, grid, layout)
     }
 
     private final class UnorderedTestWindow: NSWindow {

@@ -30,6 +30,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     let layout: Int
     let selected: Set<String>
     let focus: String?
+    let revealRequest: ContactSheetRevealRequest?
     let marks: [String: LocalMark]
     let ratings: [String: Int]
     let labels: [String: String]
@@ -43,7 +44,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     func updateNSViewController(_ controller: GridController, context: Context) {
         controller.surfaceMode = surfaceMode
         controller.lease = lease
-        controller.update(generation: layout, size: thumbnailSize)
+        controller.update(generation: layout, size: thumbnailSize, revealRequest: revealRequest)
     }
 
     static func dismantleNSViewController(_ controller: GridController, coordinator: ()) {
@@ -368,6 +369,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var layoutGeneration = -1
     private var pendingLayoutSnapshot: Int?
     private var previousFocus: String?
+    private var previousRevealRequest: UUID?
     private var pendingFocusReveal: String?
     private var scheduledFocusReveal = false
     private var currentSize: Double = 174
@@ -512,7 +514,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             scheduledFocusReveal = false
             lease = tab.lease
             layout.invalidateGeometry()
-            update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+            update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize,
+                   revealRequest: tab.contactSheetReveal)
             scheduleViewportRatings()
         } else {
             sheet.cancelArrangementPointer()
@@ -522,7 +525,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
     }
 
-    func update(generation: Int, size: Double) {
+    func update(generation: Int, size: Double, revealRequest: ContactSheetRevealRequest? = nil) {
         loadViewIfNeeded()
         // A hidden Contact Sheet can resume from the current tab without applying intermediate snapshots.
         guard allowsThumbnailWork else { return }
@@ -538,7 +541,12 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         #endif
         let focus = tab.focus
-        if focus != previousFocus {
+        var shouldReveal = false
+        if !filmstrip, let revealRequest, revealRequest.token != previousRevealRequest {
+            previousRevealRequest = revealRequest.token
+            shouldReveal = revealRequest.captureID == focus
+        }
+        if focus != previousFocus || shouldReveal {
             previousFocus = focus
             pendingFocusReveal = focus
             scheduledFocusReveal = false
@@ -623,7 +631,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func revealPendingFocus() {
-        guard allowsThumbnailWork, let id = pendingFocusReveal, tab.focus == id, view.window != nil,
+        guard allowsThumbnailWork, pendingLayoutSnapshot == nil,
+              let id = pendingFocusReveal, tab.focus == id, view.window != nil,
               let index = data.indexPath(for: id) else { return }
         let viewport = scroll.contentView.documentVisibleRect
         guard let frame = sheet.layoutAttributesForItem(at: index)?.frame,
@@ -977,7 +986,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         add("Preview Frame", #selector(preview))
         if workspace.canOpenInEditor { add("Open in Editor", #selector(openInEditor)) }
-        add("Compare From Here", #selector(compare))
+        if workspace.canPinComparisonReference { add("Compare From Here", #selector(compare)) }
         add(workspace.saved.marks[id]?.picked == true ? "Untag Frame" : "Tag Frame", #selector(pick))
         if !filmstrip {
             if workspace.canSetPickedForSelection(true) { add("Tag Selected in View", #selector(pickSelected)) }
@@ -1011,7 +1020,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     @objc private func preview() { workspace.openPreview() }
-    @objc private func compare() { workspace.pinReference(); workspace.openComparison() }
+    @objc private func compare() { workspace.compareFromCurrentFrame() }
     @objc private func pick() { workspace.togglePick(surfaceMode: surfaceMode) }
     @objc private func pickSelected() { workspace.setPickedForSelection(true, surfaceMode: surfaceMode) }
     @objc private func unpickSelected() { workspace.setPickedForSelection(false, surfaceMode: surfaceMode) }

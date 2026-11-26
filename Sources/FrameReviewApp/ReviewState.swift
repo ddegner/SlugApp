@@ -182,6 +182,11 @@ enum ReviewMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct ContactSheetRevealRequest: Equatable {
+    let captureID: String
+    let token = UUID()
+}
+
 enum MarkAdvance {
     case focusedFrame
     case removedFocusedFrame
@@ -1298,6 +1303,7 @@ final class ReviewTab: Identifiable {
     var visible: [PhotoCapture] = []
     var selection: Set<String> = []
     var focus: String?
+    var contactSheetReveal: ContactSheetRevealRequest?
     var anchor: String?
     var reference: String?
     var scope: ReviewScope = .all
@@ -1405,6 +1411,22 @@ final class ReviewTab: Identifiable {
         guard canReviewPhotos, let reference else { return nil }
         _ = captures // A filtered-out reference still needs to update after a scan.
         return byID[reference]
+    }
+
+    var visibleSelectionOrFirst: PhotoCapture? {
+        visible.first { selection.contains($0.id) } ?? visible.first
+    }
+
+    func comparisonFrames(usingCurrentAsReference: Bool = false) -> (reference: PhotoCapture, candidate: PhotoCapture)? {
+        guard let current = focused else { return nil }
+        let reference = usingCurrentAsReference ? current : pinned ?? current
+        if current.id != reference.id { return (reference, current) }
+        if selection.count > 1,
+           let selected = visible.first(where: { $0.id != reference.id && selection.contains($0.id) }) {
+            return (reference, selected)
+        }
+        guard let index = position[current.id], visible.count > 1 else { return nil }
+        return (reference, visible[index + 1 < visible.count ? index + 1 : index - 1])
     }
 
     init(lease: FolderLease, session: SavedReviewSession? = nil, includesSubfolders: Bool = false) {
@@ -1705,7 +1727,7 @@ final class ReviewTab: Identifiable {
         return next.id
     }
 
-    private func focusKeepingMultipleSelection(on id: String) {
+    func focusKeepingMultipleSelection(on id: String) {
         focus = id
         if selection.count <= 1 {
             selection = [id]

@@ -416,16 +416,24 @@ private struct ReviewCommands: Commands {
                 .disabled(workspace.activeTab == nil)
             Button("Show Contact Sheet", action: workspace.showGrid)
                 .keyboardShortcut("1", modifiers: [.command, .option])
-            Button("Open Preview", action: workspace.openPreview)
-                .keyboardShortcut("2", modifiers: [.command, .option])
-                .disabled(workspace.focusedCapture == nil)
+            Button("Open 1-Up Preview") {
+                if reviewWindow == .contactSheet { workspace.openPreviewFromContactSheet() }
+                else { workspace.openPreview() }
+            }
+            .keyboardShortcut("2", modifiers: [.command, .option])
+            .disabled(workspace.focusedCapture == nil)
             Button("Compare Frames", action: workspace.openComparison)
                 .keyboardShortcut("3", modifiers: [.command, .option])
-                .disabled(workspace.focusedCapture == nil)
+                .help("Toggle Compare in Preview with V or H")
+                .disabled(!workspace.canOpenComparison)
+            if reviewWindow == .preview {
+                Button("Close Preview", action: workspace.closePreview)
+                    .help("Close Preview and reveal the last photo in the Contact Sheet (Esc)")
+            }
             filterMenu
                 .disabled(!canUseFilterMenu)
             Button("Pin Reference", action: workspace.pinReference)
-                .disabled(surfaceMode != .compare || workspace.focusedCapture == nil)
+                .disabled(surfaceMode != .compare || !workspace.canPinComparisonReference)
             Button("Zoom to Eye") { previewEyeZoom?.perform() }
                 .keyboardShortcut(PreviewEyeZoomCommand.shortcut)
                 .disabled(reviewWindow != .preview || previewEyeZoom?.isEnabled != true)
