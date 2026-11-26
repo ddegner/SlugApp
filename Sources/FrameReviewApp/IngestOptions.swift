@@ -216,11 +216,11 @@ private enum IngestPatternError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidFolderPath: "Enter a relative job folder path with a name between each slash."
+        case .invalidFolderPath: "Enter a name for each part of the relative folder path."
         case .filenameVariableInJobFolder(let name): "Use “{\(name)}” in filenames."
-        case .jobVariableInFilename(let name): "Use “{\(name)}” in the job folder path."
+        case .jobVariableInFilename(let name): "Use “{\(name)}” in Folder Name."
         case .missingCaptureDate: "A capture date is needed to resolve this name."
-        case .missingFolderSlug: "Add a slug to Job Folder to use “{folderslug}”."
+        case .missingFolderSlug: "Add a slug to Folder Name to use “{folderslug}”."
         }
     }
 }

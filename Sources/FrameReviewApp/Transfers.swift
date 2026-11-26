@@ -122,6 +122,7 @@ final class TransferDraft: Identifiable {
     var committing = false
     var ingestOptions = IngestOptions()
     var ingestSources: [IngestSourceEntry] = []
+    var ingestFolderChoices: [FolderLease] = []
     var ingestMountedVolumes: [IngestMountedVolume] = []
     var ingestPreview: IngestPreview?
     @ObservationIgnored var ingestScans: [UUID: Task<Void, Never>] = [:]

@@ -135,7 +135,15 @@ extension Workspace {
                 continue
             }
             let source = IngestSourceEntry(lease: lease)
-            draft.ingestSources.append(source)
+            if let choice = draft.ingestFolderChoices.firstIndex(where: { $0.url.path == lease.url.path }) {
+                draft.ingestFolderChoices[choice] = lease
+                let following = Set(draft.ingestFolderChoices.dropFirst(choice + 1).map(\.url.path))
+                let position = draft.ingestSources.firstIndex { following.contains($0.lease.url.path) }
+                draft.ingestSources.insert(source, at: position ?? draft.ingestSources.endIndex)
+            } else {
+                draft.ingestFolderChoices.append(lease)
+                draft.ingestSources.append(source)
+            }
             rescanIngestSource(source.id, in: draft)
         }
         if !overlapping.isEmpty {
@@ -213,9 +221,16 @@ extension Workspace {
     }
 
     func removeIngestSource(_ id: UUID, in draft: TransferDraft) {
+        guard canEditTransferDraft(draft) else { return }
         draft.ingestScans.removeValue(forKey: id)?.cancel()
         draft.ingestSources.removeAll { $0.id == id }
         draft.invalidatePlan()
+    }
+
+    func selectIngestFolder(_ url: URL, in draft: TransferDraft) {
+        guard canEditTransferDraft(draft),
+              let lease = draft.ingestFolderChoices.first(where: { $0.url.path == url.path }) else { return }
+        addIngestFolders([lease], to: draft)
     }
 
     func setIngestOptions(_ options: IngestOptions, in draft: TransferDraft) {

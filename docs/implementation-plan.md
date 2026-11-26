@@ -156,7 +156,7 @@ Show the padded Photo Number under Filenames when a photo sequence variable is p
 
 Use the Preview inspector’s disclosure style in Ingest and Copy Photos. Give destination paths and naming fields the full usable width. Separate sections with dividers. Keep sources and job naming prominent in Ingest and lead with the selected photos and destination in Copy Photos.
 
-Show actual choices first. Ingest lists drives, the folder chooser, destination, naming fields, and metadata. Keep backup setup, file filters, and completion controls under Options. Show a configured backup beside the destination. Use the pencil for template editing and the variable symbol for filename and folder patterns. Show an example when a custom pattern affects the output.
+Show actual choices first. Ingest lists external drives and added folders with checkboxes. An unchecked custom folder stays available until the window closes. Group the base path, Folder Name, File Names, and backup under Destination. Use the pencil in Metadata and the variable symbol beside each naming field. Show an example when a custom pattern affects the output. Keep file filters, folder layout, and completion controls under Options. Use Presets to load, save, or delete reusable Ingest settings.
 
 When an added drive disconnects, discard its capture list and any plan that used it. Keep the other sources and show the action to read the drive again. Recheck source identity at planning and confirmation so a replacement at the same mount path requires a fresh read.
 

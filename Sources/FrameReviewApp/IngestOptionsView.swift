@@ -18,6 +18,7 @@ struct IngestMountedVolume: Identifiable {
 struct IngestOptionsView: View {
     @Binding var options: IngestOptions
     let sources: [IngestSourceRow]
+    let folders: [URL]
     let mounted: [IngestMountedVolume]
     let primaryPath: String?
     let backupPath: String?
@@ -30,6 +31,7 @@ struct IngestOptionsView: View {
     let presets: [IngestPreset]
     let addFolder: () -> Void
     let addMounted: (URL) -> Void
+    let selectFolder: (URL) -> Void
     let rescan: (UUID) -> Void
     let removeSource: (UUID) -> Void
     let chooseDestination: (Bool) -> Void
@@ -47,13 +49,12 @@ struct IngestOptionsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 sourcesSection
                 Divider()
                 destinationSection
                 Divider()
-                namingFields
-                metadataFields
+                metadataSection
                 Divider()
                 advancedOptions
             }
@@ -86,22 +87,17 @@ struct IngestOptionsView: View {
 
     private var sourcesSection: some View {
         let volumePaths = Set(mounted.map { $0.url.path })
+        let selected = Dictionary(uniqueKeysWithValues: sources.map { ($0.url.path, $0) })
         return VStack(alignment: .leading, spacing: 6) {
             ForEach(mounted) { volume in
-                if let source = sources.first(where: { $0.url.path == volume.url.path }) {
-                    sourceRow(source, name: volume.name, symbol: "externaldrive.fill")
-                } else {
-                    Button { addMounted(volume.url) } label: {
-                        Label(volume.name, systemImage: "externaldrive")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Add \(volume.name)")
+                sourceRow(volume.url, name: volume.name, symbol: "externaldrive", source: selected[volume.url.path]) {
+                    addMounted(volume.url)
                 }
             }
-            ForEach(sources.filter { !volumePaths.contains($0.url.path) }) { source in
-                sourceRow(source, name: source.url.lastPathComponent, symbol: "folder.fill")
+            ForEach(folders.filter { !volumePaths.contains($0.path) }, id: \.self) { folder in
+                sourceRow(folder, name: folder.lastPathComponent, symbol: "folder", source: selected[folder.path]) {
+                    selectFolder(folder)
+                }
             }
             Button("Add Folder…", systemImage: "folder.badge.plus", action: addFolder)
                 .buttonStyle(.borderless)
@@ -110,42 +106,56 @@ struct IngestOptionsView: View {
         .accessibilityLabel("Ingest sources")
     }
 
-    private func sourceRow(_ source: IngestSourceRow, name: String, symbol: String) -> some View {
+    private func sourceRow(
+        _ url: URL, name: String, symbol: String, source: IngestSourceRow?, select: @escaping () -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                Label(name, systemImage: symbol)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(source.url.path)
-                Spacer(minLength: 8)
-                if source.scanning {
+                Toggle(isOn: Binding(get: { source != nil }, set: { checked in
+                    if checked { select() }
+                    else if let source { removeSource(source.id) }
+                })) {
+                    Label(name, systemImage: symbol)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .toggleStyle(.checkbox)
+                .help(url.path)
+                Spacer(minLength: 0)
+                if let source, source.scanning {
                     ProgressView()
                         .controlSize(.small)
                         .accessibilityLabel("Reading \(name)")
-                } else if source.problem != nil {
+                } else if let source, source.problem != nil {
                     Button("Retry", systemImage: "arrow.clockwise") { rescan(source.id) }
                         .labelStyle(.iconOnly)
                         .help("Read \(name) again")
                 }
-                Button("Remove \(name)", systemImage: "xmark") { removeSource(source.id) }
-                    .labelStyle(.iconOnly)
-                    .help("Remove \(name)")
             }
             .buttonStyle(.borderless)
-            if let problem = source.problem {
+            if let problem = source?.problem {
                 Text(verbatim: problem).font(.caption).foregroundStyle(.orange)
             }
         }
         .contextMenu {
-            Button("Read Folder Again") { rescan(source.id) }.disabled(source.scanning)
-            Button("Remove Source") { removeSource(source.id) }
+            if let source {
+                Button("Read Folder Again") { rescan(source.id) }.disabled(source.scanning)
+            }
         }
     }
 
     private var destinationSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            sectionHeading("Destination")
+            HStack {
+                sectionHeading("Destination")
+                Spacer()
+                if !hasBackup {
+                    Button("Add Backup…", systemImage: "plus") { chooseDestination(true) }
+                        .buttonStyle(.borderless)
+                }
+            }
             destinationRow(path: primaryPath, savedPath: options.primaryPath, backup: false)
+            namingFields
             if hasBackup {
                 fieldHeading("Backup")
                 destinationRow(path: backupPath, savedPath: options.backupPath, backup: true)
@@ -156,14 +166,12 @@ struct IngestOptionsView: View {
     private var hasBackup: Bool { backupPath != nil || options.backupPath != nil }
 
     private var advancedOptions: some View {
-        TransferOptionSection("Options", summary: filesSummary) {
+        TransferOptionSection("Options", summary: optionsSummary) {
             VStack(alignment: .leading, spacing: 7) {
-                if !hasBackup {
-                    Button("Add Backup…") { chooseDestination(true) }
-                }
                 fileOptions
                 completionOptions
             }
+            .toggleStyle(.checkbox)
         }
     }
 
@@ -215,24 +223,26 @@ struct IngestOptionsView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 3) {
-                fieldHeading("Job Folder")
+                fieldHeading("Folder Name")
                 HStack(spacing: 8) {
-                    TextField("Job Folder", text: $options.jobFolderPattern, prompt: Text(""))
+                    TextField("Folder Name", text: $options.jobFolderPattern, prompt: Text(""))
                         .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Folder Name")
                         .help("Leave empty to use the destination folder.")
                     variableMenu(["job", "ingestdate", "todaysort", "capturedate", "year4", "month0", "day0",
                                   "datesort", "ingestsequence"], pattern: $options.jobFolderPattern)
-                        .accessibilityLabel("Append Job Folder Variable")
+                        .accessibilityLabel("Append Folder Name Variable")
                 }
             }
             if options.usesJobSequence {
                 numberRow("Job Number", value: $options.jobSequence, digits: $options.jobSequenceDigits)
             }
             VStack(alignment: .leading, spacing: 3) {
-                fieldHeading("Filenames")
+                fieldHeading("File Names")
                 HStack(spacing: 8) {
-                    TextField("Filenames", text: $options.filenamePattern, prompt: Text(""))
+                    TextField("File Names", text: $options.filenamePattern, prompt: Text(""))
                         .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("File Names")
                         .help("Leave empty to keep the original names.")
                     variableMenu(["folderslug", "job", "ingestdate", "todaysort", "capturedate", "datesort", "original", "sequence"],
                                  pattern: $options.filenamePattern, offersNumbering: !options.usesFilenameSequence)
@@ -253,20 +263,23 @@ struct IngestOptionsView: View {
         options.filenamePattern = pattern.isEmpty ? "{sequence}" : "\(pattern)_{sequence}"
     }
 
-    @ViewBuilder private var metadataFields: some View {
-        HStack(spacing: 8) {
-            Toggle("Apply Metadata", isOn: $options.appliesMetadata)
-                .toggleStyle(.checkbox)
-            Button("Edit Template", systemImage: "pencil") { editingTemplate = true }
-                .labelStyle(.iconOnly)
-                .help("Edit Metadata Template")
-                .fixedSize()
-            if options.appliesMetadata, let templateName {
-                Text(templateName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    private var metadataSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionHeading("Metadata")
+            HStack(spacing: 8) {
+                Toggle("Apply Metadata", isOn: $options.appliesMetadata)
+                    .toggleStyle(.checkbox)
+                Button("Edit Metadata", systemImage: "pencil") { editingTemplate = true }
+                    .labelStyle(.iconOnly)
+                    .help("Edit Metadata Template")
+                    .fixedSize()
+                if options.appliesMetadata, let templateName {
+                    Text(templateName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
-        }
-        if let invalid = jobTemplateError {
-            Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
+            if let invalid = jobTemplateError {
+                Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
+            }
         }
     }
 
@@ -321,9 +334,12 @@ struct IngestOptionsView: View {
     }
 
     private var presetsMenu: some View {
-        Menu(matchingPreset?.name ?? "Custom Settings") {
+        Menu("Presets") {
             ForEach(presets) { preset in
-                Button(preset.name) { loadPreset(preset) }
+                Button { loadPreset(preset) } label: {
+                    if preset.id == matchingPreset?.id { Label(preset.name, systemImage: "checkmark") }
+                    else { Text(preset.name) }
+                }
             }
             if !presets.isEmpty { Divider() }
             Button("Save Ingest Preset…") {
@@ -338,13 +354,13 @@ struct IngestOptionsView: View {
                 }
             }
         }
-        .accessibilityLabel("Ingest Preset")
-        .accessibilityValue(matchingPreset?.name ?? "Custom Settings")
+        .accessibilityLabel("Ingest Presets")
+        .accessibilityValue(matchingPreset?.name ?? "")
     }
 
     private var matchingPreset: IngestPreset? { presets.first { $0.options == options } }
 
-    private var filesSummary: String? {
+    private var optionsSummary: String? {
         var items = options.fileFilter == .all ? [] : [options.fileFilter.rawValue]
         if options.lockFilter != .all { items.append(options.lockFilter.rawValue) }
         if options.incremental { items.append("Incremental") }
@@ -356,6 +372,10 @@ struct IngestOptionsView: View {
         case .preserveHierarchy:
             items.append(options.separateSources ? "Separate folder trees" : "Preserve folder tree")
         }
+        if options.completion == .finished { items.append("Open after ingest") }
+        if options.completion == .closed { items.append("Keep destination closed") }
+        if options.completion != .closed && options.openInBackground { items.append("Open in background") }
+        if options.ejectWhenComplete { items.append("Eject sources") }
         return items.isEmpty ? nil : items.joined(separator: " · ")
     }
 
@@ -367,21 +387,21 @@ struct IngestOptionsView: View {
     private func destinationRow(path: String?, savedPath: String?, backup: Bool) -> some View {
         let displayedPath = path ?? savedPath
         let needsReconnect = path == nil && savedPath != nil
-        let action = needsReconnect ? "Reconnect…" : (path == nil ? "Choose Folder…" : "Change…")
+        let action = needsReconnect ? "Reconnect…" : "Choose Folder…"
         let destination = backup ? "Backup Destination" : "Ingest Destination"
         let isDefault = !backup && displayedPath != nil && displayedPath == defaultPrimaryPath
         return HStack(spacing: 8) {
+            Button(action) { chooseDestination(backup) }
+                .fixedSize()
+                .accessibilityLabel("\(action) \(destination)")
             if let displayedPath {
                 Text(verbatim: displayedPath)
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                     .help(displayedPath)
-                Spacer(minLength: 8)
             }
-            Button(action) { chooseDestination(backup) }
-                .fixedSize()
-                .accessibilityLabel("\(action) \(destination)")
+            Spacer(minLength: 0)
             if backup {
                 Button("Remove Backup", systemImage: "xmark", action: removeBackup)
                     .labelStyle(.iconOnly)

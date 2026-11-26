@@ -119,6 +119,7 @@ struct TransferSheet: View {
                 IngestOptionsView(
                     options: Binding(get: { draft.ingestOptions }, set: { workspace.setIngestOptions($0, in: draft) }),
                     sources: draft.ingestSources.map(\.row),
+                    folders: draft.ingestFolderChoices.map(\.url),
                     mounted: draft.ingestMountedVolumes,
                     primaryPath: draft.primary?.url.path,
                     backupPath: draft.backup?.url.path,
@@ -131,6 +132,7 @@ struct TransferSheet: View {
                     presets: workspace.saved.ingestPresets ?? [],
                     addFolder: { workspace.chooseIngestFolders(draft) },
                     addMounted: { workspace.chooseIngestFolders(draft, startingAt: $0) },
+                    selectFolder: { workspace.selectIngestFolder($0, in: draft) },
                     rescan: { workspace.rescanIngestSource($0, in: draft) },
                     removeSource: { workspace.removeIngestSource($0, in: draft) },
                     chooseDestination: { workspace.chooseDestination(draft, backup: $0) },

@@ -842,6 +842,55 @@ struct IngestWorkflowTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
     }
 
+    @Test func deselectedFoldersStayAvailableAndScanAgainWhenSelected() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = FolderLease(try fixture.folder("First Folder"))
+        let second = FolderLease(try fixture.folder("Second Folder"))
+        _ = try fixture.write("First.JPG", under: first.url, contents: "first")
+        _ = try fixture.write("Second.JPG", under: second.url, contents: "second")
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        let choices = [first.url, second.url]
+        workspace.addIngestFolders([first, second], to: draft)
+
+        func previewFileNames() async throws -> Set<String> {
+            for scan in draft.ingestScans.values { await scan.value }
+            await (try #require(workspace.previewTransfer(draft))).value
+            let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Folder preview unavailable"))
+            return Set(preview.items.map(\.source.lastPathComponent))
+        }
+
+        #expect(draft.ingestFolderChoices.map(\.url) == choices)
+        #expect(try await previewFileNames() == ["First.JPG", "Second.JPG"])
+
+        draft.invalidatePlan()
+        let firstSource = try #require(draft.ingestSources.first { $0.lease.url == first.url })
+        workspace.removeIngestSource(firstSource.id, in: draft)
+        #expect(draft.ingestFolderChoices.map(\.url) == choices)
+        #expect(draft.ingestSources.map(\.lease.url) == [second.url])
+        #expect(try await previewFileNames() == ["Second.JPG"])
+
+        _ = try fixture.write("Added.JPG", under: first.url, contents: "added while deselected")
+        draft.invalidatePlan()
+        workspace.selectIngestFolder(first.url, in: draft)
+        #expect(draft.ingestFolderChoices.map(\.url) == choices)
+        #expect(draft.ingestSources.map(\.lease.url) == choices)
+        #expect(try await previewFileNames() == ["Added.JPG", "First.JPG", "Second.JPG"])
+
+        workspace.cancelTransferDraft(draft)
+        workspace.beginIngest()
+        let next = try #require(workspace.dialog)
+        #expect(next.ingestFolderChoices.isEmpty)
+        #expect(next.ingestSources.isEmpty)
+        workspace.cancelTransferDraft(next)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
+    }
+
     @Test func unmountClearsTheReviewedCardAndKeepsOtherSourcesReady() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
