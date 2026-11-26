@@ -196,7 +196,8 @@ extension Workspace {
             return true
         } catch {
             if !Task.isCancelled, saved.autoIngestRules?.contains(rule) == true {
-                showAutoIngestError(error.localizedDescription, card: rule.cardName, mount: mount, attemptID: attemptID, job: pending)
+                showAutoIngestError(error.localizedDescription, card: rule.cardName, mount: mount, attemptID: attemptID,
+                                    job: pending, affectedPath: (error as? AutoIngestFolderOpenError)?.path)
             }
             return true
         }
@@ -211,13 +212,16 @@ extension Workspace {
     }
 
     private func showAutoIngestError(
-        _ reason: String, card: String, mount: AutoIngestMount, attemptID: UUID, job: FileJob? = nil
+        _ reason: String, card: String, mount: AutoIngestMount, attemptID: UUID,
+        job: FileJob? = nil, affectedPath: String? = nil
     ) {
         let message = "Auto Ingest did not start for \(card). \(reason)"
         autoIngestStatus = message
-        showJobOutcome(job.map { .transfer($0.summary, progress: nil, phase: .needsAttention, message: message) }
+        var outcome = job.map { JobStatus.transfer($0.summary, progress: nil, phase: .needsAttention, message: message) }
             ?? JobStatus(id: attemptID, workflow: .autoIngest, phase: .needsAttention,
-                         destination: mount.url.path, message: message))
+                         destination: mount.url.path, message: message)
+        if let affectedPath { outcome.destination = affectedPath }
+        showJobOutcome(outcome)
     }
 
     func reportAutomaticIngestCompletion(_ job: FileJob) {

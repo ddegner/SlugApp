@@ -35,7 +35,7 @@ struct AutoIngestWorkflowTests {
         let source = try fixture.write("Frame.JPG", contents: "source")
         let rule = try fixture.rule()
         let probe = Probe()
-        probe.openError = .destinationUnavailable
+        probe.openError = AutoIngestFolderOpenError(path: fixture.destination.path, reason: "The file doesn’t exist.")
         let workspace = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: probe)
         workspace.saveAutoIngestRule(rule)
         await workspace.writeTask?.value
@@ -49,9 +49,9 @@ struct AutoIngestWorkflowTests {
         #expect(failure.workflow == .autoIngest)
         #expect(failure.phase == .needsAttention)
         #expect(failure.message?.contains("Test Card") == true)
-        #expect(failure.message?.contains("approved destination is unavailable") == true)
-        let mountPath = fixture.mount.standardizedFileURL.path
-        #expect(failure.destination == mountPath)
+        #expect(failure.message?.contains("Couldn’t open the approved folder “Output”.") == true)
+        let destinationPath = fixture.destination.path
+        #expect(failure.destination == destinationPath)
         #expect(!failure.canStop)
         #expect(try await operations.jobs().isEmpty)
         try fixture.expectNoOutput()
@@ -61,7 +61,7 @@ struct AutoIngestWorkflowTests {
         let reopenedLog = JobLog(fileURL: fixture.support.appending(path: "Jobs.log"))
         let focused = await reopenedLog.snapshot(matching: .init(jobID: failure.id, errorsOnly: true))
         #expect(focused.entries.map(\.message) == [failure.message])
-        #expect(focused.entries.map(\.affectedPath) == [mountPath])
+        #expect(focused.entries.map(\.affectedPath) == [destinationPath])
         #expect(try await workspace.readTransferRecovery(jobID: failure.id) == nil)
 
         workspace.queueAutoIngestMount(at: fixture.mount)
@@ -362,14 +362,8 @@ struct AutoIngestWorkflowTests {
     private final class Probe {
         var openedRules: [UUID] = []
         var revalidatedRules: [UUID] = []
-        var openError: FixtureError?
+        var openError: AutoIngestFolderOpenError?
         var afterRevalidation: (() throws -> Void)?
-    }
-
-    private enum FixtureError: LocalizedError {
-        case destinationUnavailable
-
-        var errorDescription: String? { "The approved destination is unavailable." }
     }
 
     private struct Fixture {

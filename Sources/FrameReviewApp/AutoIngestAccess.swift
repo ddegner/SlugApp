@@ -48,6 +48,24 @@ struct AutoIngestFolderGrant: Codable, Equatable {
             throw AutoIngestAccessError.changedFolder(name)
         }
     }
+
+    func open() throws -> FolderLease {
+        do {
+            return try FolderAccess.openAutoIngestBookmark(bookmark)
+        } catch {
+            throw AutoIngestFolderOpenError(path: path, reason: error.localizedDescription)
+        }
+    }
+}
+
+struct AutoIngestFolderOpenError: LocalizedError {
+    let path: String
+    let reason: String
+
+    var errorDescription: String? {
+        let name = URL(filePath: path).lastPathComponent
+        return "Couldn’t open the approved folder “\(name)”. \(reason)"
+    }
 }
 
 struct AutoIngestMount: Equatable, Sendable {
@@ -134,9 +152,9 @@ extension FolderAccess {
             throw AutoIngestAccessError.changedCard
         }
         let leases = try AutoIngestLeases(
-            source: Self.openAutoIngestBookmark(rule.source.bookmark),
-            primary: Self.openAutoIngestBookmark(rule.primary.bookmark),
-            backup: rule.backup.map { try Self.openAutoIngestBookmark($0.bookmark) }
+            source: rule.source.open(),
+            primary: rule.primary.open(),
+            backup: rule.backup?.open()
         )
         try leases.revalidate(for: rule, on: mount)
         return leases
