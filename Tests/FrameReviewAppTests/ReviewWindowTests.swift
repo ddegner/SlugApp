@@ -410,11 +410,13 @@ struct ReviewWindowTests {
             let preview = NSWindow()
             let ingestWindow = TransferTestWindow()
             let copyWindow = TransferTestWindow()
+            let exportWindow = TransferTestWindow()
             workspace.contactSheetWindow = contactSheet
             workspace.previewWindow = preview
             var presentations: [TransferWindow] = []
             workspace.presentTransferWindow = { presentations.append($0) }
-            #expect(workspace.permitsReviewInteraction(in: preview))
+            #expect(workspace.permitsReviewCommands(in: preview))
+            #expect(!workspace.permitsReviewCommands(in: exportWindow))
 
             workspace.beginIngest()
             let ingest = try #require(workspace.dialog)
@@ -464,6 +466,7 @@ struct ReviewWindowTests {
             #expect(workspace.permitsReviewInteraction(in: contactSheet))
             workspace.registerTransferWindow(copyWindow, for: copy)
             #expect(!workspace.permitsReviewInteraction(in: copyWindow))
+            #expect(!workspace.permitsReviewCommands(in: copyWindow))
             workspace.registerTransferWindow(ingestWindow, for: ingest)
             workspace.cancelTransferDraft(ingest)
             #expect(workspace.dialog === copy)

@@ -262,6 +262,7 @@ final class ExportWorkflow {
                 withExtendedLifetime(destinationFolder) {}
             }
             do {
+                try await ExportPluginRunner.verifyInstallation(plugin)
                 if let destinationFolder {
                     try await Self.validateDestination(destinationFolder, snapshot: destinationSnapshot)
                 }
@@ -304,7 +305,7 @@ final class ExportWorkflow {
                         }
                     }
                 } catch let error as ExportPluginRunner.BeforeLaunch {
-                    upsert(try await store.finishBeforeLaunch(jobID, message: error.localizedDescription))
+                    upsert(try await store.finishBeforeLaunch(jobID, message: error.localizedDescription, refused: true))
                     return
                 }
             } catch is CancellationError {

@@ -1197,7 +1197,7 @@ public actor FileOperations {
             let source = try readPlannedSource(image, seen: &seen, reviewed: reviewedFile(at: image))
             return CopyCaptureInput(sources: [source], members: [source.0],
                                     imageStem: source.0.deletingPathExtension().lastPathComponent,
-                                    metadata: nil, expectedNoSidecar: nil)
+                                    metadata: nil, expectedNoSidecar: group.expectedNoSidecar)
         }
         let originalFiles = group.files.filter {
             group.metadata == nil || PhotoFile.Kind.from(extension: $0.pathExtension) != .xmp
@@ -1210,7 +1210,7 @@ public actor FileOperations {
         }
         var members = files
         var preparedMetadata: PreparedCopyMetadata?
-        var expectedNoSidecar: URL?
+        var expectedNoSidecar = group.expectedNoSidecar
         if let metadata = group.metadata {
             let metadataImage = resolveCopyPath(metadata.image)
             let sidecar = resolveCopyPath(metadata.sidecar)

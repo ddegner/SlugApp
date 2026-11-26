@@ -10,6 +10,10 @@ struct ExportWindowView: View {
     @State private var folderPickerPluginID: String?
 
     private var workflow: ExportWorkflow { workspace.exports }
+    private var preparingExport: Bool {
+        if case .preparing = workflow.activity { return true }
+        return false
+    }
     private var sendingJobID: UUID? {
         if case let .sending(id, _) = workflow.activity { return id }
         return nil
@@ -27,6 +31,7 @@ struct ExportWindowView: View {
         }
         .padding(22)
         .frame(minWidth: 520, minHeight: 345)
+        .windowDismissBehavior(preparingExport ? .disabled : .automatic)
         .task(id: workflow.draft?.id) { await workflow.loadPlugins() }
         .onAppear { workflow.windowVisible = true }
         .onDisappear { workflow.windowClosed() }

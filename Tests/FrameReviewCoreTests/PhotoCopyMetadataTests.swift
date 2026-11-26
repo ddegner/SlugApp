@@ -499,6 +499,37 @@ struct PhotoCopyMetadataTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func plainCopyRechecksAbsentSidecarAtPublication(paired: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewPlainCopyLateXMP-\(UUID())")
+        let source = root.appending(path: "Source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = source.appending(path: "Frame.JPG")
+        let sidecar = source.appending(path: "Frame.xmp")
+        let raw = source.appending(path: "Frame.ARW")
+        try writeJPEG(image, date: nil)
+        if paired { try Data([1, 2, 3]).write(to: raw) }
+        let lateBytes = Data("late review metadata".utf8)
+        let journal = root.appending(path: "jobs.sqlite")
+        let planner = try FileOperations(journalURL: journal)
+        let group = PhotoCopyGroup(files: paired ? [raw, image] : [image], expectedNoSidecar: sidecar)
+        let preview = try await planner.previewPhotoCopy(groups: [group], destination: destination, conflicts: .fail)
+        let job = try await planner.confirmPhotoCopy(preview, after: nil)
+
+        let reopened = try FileOperations(journalURL: journal) { _, step in
+            if step == .beforePublish { try lateBytes.write(to: sidecar, options: .atomic) }
+        }
+        let result = try await reopened.run(jobID: job.id)
+        #expect(result.completedCount == 0)
+        #expect(result.failedCount == (paired ? 2 : 1))
+        #expect(result.items.allSatisfy { $0.error == FileOperationError.changed(sidecar).localizedDescription })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).allSatisfy { $0.hasPrefix(".") })
+        #expect(try Data(contentsOf: sidecar) == lateBytes)
+    }
+
     @Test(arguments: Transfer.allCases)
     func captureOnlyGuardsAgainstASidecarAppearingAfterPreviewAndAfterReopen(_ transfer: Transfer) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCaptureOnlyLateXMP-\(UUID())")

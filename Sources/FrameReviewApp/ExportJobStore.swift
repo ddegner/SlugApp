@@ -12,6 +12,7 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
     var outcomes: [ExportCaptureResult] = []
     var runnerReturned = false
     var stoppedBeforeLaunch = false
+    var refusedBeforeLaunch: Bool? = nil
     var interruptedOnQuit: Bool? = nil
     var runnerIssue: String?
     var runnerIssueFromRetry: Bool? = nil
@@ -218,11 +219,12 @@ actor ExportJobStore {
         try save(record, in: lock)
     }
 
-    func finishBeforeLaunch(_ id: UUID, message: String) throws -> ExportJobRecord {
+    func finishBeforeLaunch(_ id: UUID, message: String, refused: Bool = false) throws -> ExportJobRecord {
         try withRecordsLock { lock in
             var record = try load(id)
             guard !record.runnerReturned, record.retryReceiptDigest == nil else { throw RetryError.unavailable }
             record.stoppedBeforeLaunch = true
+            record.refusedBeforeLaunch = refused ? true : nil
             record.message = message
             record.revision += 1
             try save(record, in: lock)

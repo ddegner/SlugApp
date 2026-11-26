@@ -113,6 +113,10 @@ enum ExportPluginRunner {
         }
     }
 
+    @concurrent static func verifyInstallation(_ plugin: InstalledExportPlugin) async throws {
+        _ = try approvedPlugin(plugin)
+    }
+
     private static func approvedTask(_ plugin: InstalledExportPlugin, manifestURL: URL, resultURL: URL) throws -> NSUserUnixTask {
         try Task.checkCancellation()
         guard manifestURL.isFileURL, resultURL.isFileURL, manifestURL.path.hasPrefix("/"), resultURL.path.hasPrefix("/"),
@@ -120,6 +124,11 @@ enum ExportPluginRunner {
               manifestURL.deletingLastPathComponent() == resultURL.deletingLastPathComponent() else {
             throw RunnerError.invalidJobPaths
         }
+        return try NSUserUnixTask(url: approvedPlugin(plugin).executable)
+    }
+
+    private static func approvedPlugin(_ plugin: InstalledExportPlugin) throws -> InstalledExportPlugin {
+        try Task.checkCancellation()
         let package = plugin.executable.deletingLastPathComponent()
         let directory = package.deletingLastPathComponent()
         guard let rootState = try state(at: directory), rootState.st_mode & S_IFMT == S_IFDIR,
@@ -127,7 +136,7 @@ enum ExportPluginRunner {
               current.identity == plugin.identity else {
             throw RunnerError.changedPackage(package.lastPathComponent)
         }
-        return try NSUserUnixTask(url: current.executable)
+        return current
     }
 
     private static func readPlugin(in package: URL) throws -> InstalledExportPlugin? {

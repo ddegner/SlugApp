@@ -100,7 +100,6 @@ struct FrameReviewApp: App {
         Window("Log", id: JobLogView.windowID) {
             JobLogView(workspace: workspace)
                 .frame(minWidth: 660, minHeight: 350)
-                .focusedSceneValue(\.jobLogWindow, true)
         }
         .defaultSize(width: 900, height: 540)
         .defaultLaunchBehavior(.suppressed)
@@ -329,7 +328,6 @@ private struct ReviewCommands: Commands {
     @FocusedValue(\.reviewToolbarWindow) private var focusedReviewWindow
     @FocusedValue(\.previewPanels) private var previewPanels
     @FocusedValue(\.previewEyeZoom) private var previewEyeZoom
-    @FocusedValue(\.jobLogWindow) private var jobLogIsKey
 
     private var reviewWindow: ReviewWindow { focusedReviewWindow ?? workspace.keyReviewWindow }
 
@@ -340,14 +338,20 @@ private struct ReviewCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Review") {
-            reviewActions
-                .disabled(workspace.hasReviewModal || workspace.ingestWindowIsKey || workspace.historyWindowIsKey || jobLogIsKey == true)
+            Button("Show Contact Sheet", action: workspace.showGrid)
+                .keyboardShortcut("1", modifiers: [.command, .option])
+                .disabled(workspace.hasReviewModal || workspace.historyReconnectIsKey || workspace.isQuitting)
+            reviewActions.disabled(!canUseReviewCommands)
         }
     }
 
+    private var canUseReviewCommands: Bool {
+        guard focusedReviewWindow != nil, !workspace.isQuitting, let window = NSApp?.keyWindow else { return false }
+        return workspace.permitsReviewCommands(in: window)
+    }
+
     private var canUseFilterMenu: Bool {
-        guard let window = NSApp?.keyWindow,
-              window === workspace.contactSheetWindow || window === workspace.previewWindow else { return false }
+        guard canUseReviewCommands, let window = NSApp?.keyWindow else { return false }
         if let event = NSApp.currentEvent, event.type == .keyDown {
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if ReviewFilterCommand(key: event.charactersIgnoringModifiers?.lowercased(), modifiers: modifiers) != nil,
@@ -355,8 +359,7 @@ private struct ReviewCommands: Commands {
                 return false
             }
         }
-        return workspace.activeTab?.canReviewPhotos == true && !workspace.isQuitting
-            && workspace.permitsReviewInteraction(in: window)
+        return workspace.activeTab?.canReviewPhotos == true
     }
 
     private var filterMenu: some View {
@@ -430,8 +433,6 @@ private struct ReviewCommands: Commands {
             Button(workspace.activeFolderIsFavorite ? "Remove Folder from Favorites" : "Add Folder to Favorites",
                    action: workspace.toggleFavorite)
                 .disabled(workspace.activeTab == nil)
-            Button("Show Contact Sheet", action: workspace.showGrid)
-                .keyboardShortcut("1", modifiers: [.command, .option])
             Button("Open 1-Up Preview") {
                 if reviewWindow == .contactSheet { workspace.openPreviewFromContactSheet() }
                 else { workspace.openPreview() }

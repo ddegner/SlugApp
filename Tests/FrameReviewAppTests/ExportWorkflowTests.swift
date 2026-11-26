@@ -477,6 +477,29 @@ struct ExportWorkflowTests {
         await workspace.writeTask?.value
     }
 
+    @Test func changedExporterIsRejectedInSetupBeforeStaging() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let plugin = try makeSetupPlugin(in: fixture, folderDestination: false)
+        draft.plugins = [plugin]
+        draft.select(plugin.id)
+        draft.destinationText = "/chosen/output"
+        workspace.exports.windowVisible = true
+        workspace.dismissExportWindow = { Issue.record("A rejected setup closed.") }
+        try Data("#!/bin/sh\nexit 1\n".utf8).write(to: plugin.executable)
+        workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("A changed exporter launched.") })
+        try await waitForExport(workspace)
+        #expect(workspace.exports.draft === draft)
+        #expect(draft.error?.contains("changed") == true)
+        #expect(workspace.exports.records.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: workspace.exports.store.jobsRoot.path))
+    }
+
     @Test(arguments: [true, false])
     func exportKeepsSetupOpenForChangedFilesOrDestination(replaceDestination: Bool) async throws {
         let fixture = try Fixture()
@@ -507,6 +530,30 @@ struct ExportWorkflowTests {
         #expect(draft.error?.contains(replaceDestination ? "destination changed" : "First.JPG") == true)
         #expect(workspace.exports.records.isEmpty)
         await workspace.focusedMetadataTask?.value
+    }
+
+    @Test func aRefusedExporterShowsNeedsAttentionInTheFooter() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false)]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "/chosen/output"
+        workspace.startExport(draft, runPlugin: { _, _, _, _ in
+            throw ExportPluginRunner.BeforeLaunch(reason: "The exporter changed before launch.")
+        })
+        try await waitForExport(workspace)
+        let record = try #require(workspace.exports.selectedRecord)
+        #expect(record.refusedBeforeLaunch == true)
+        #expect(record.accepted == 0)
+        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+        await workspace.jobLog.flush()
+        let errors = await workspace.jobLog.snapshot(matching: .init(jobID: record.id, errorsOnly: true))
+        #expect(errors.entries.contains { $0.message == "The exporter changed before launch." })
     }
 
     @Test func exportWithoutReceiptAwaitsResultAndCanCheckTheSameJobAfterRelaunch() async throws {

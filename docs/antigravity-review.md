@@ -306,3 +306,9 @@ The workflow decision after this review is to warn on Quit during an active expo
 ## Exact review filters
 
 Orchestrator Gemini 4 Neon Extra High completed a read-only review of `485a2f2..4d05071` in conversation `b44e4e2d-7580-4c58-8c21-57c7b1e309ce`, turn 22. It confirmed exact bucket matching and session migration in source. It identified follow-up cases for Command-click dispatch, overlapping-tab mark publication, sidecar version checks, repeated visibility calculations, mark cache lifetime, and following the focused photo after a verified label edit. The report distinguishes source observations from behavior that still needs native or performance tests. [Neon findings and suggested checks](../Build/Benchmarks/exact-review-filters-2026-11-26/neon-turn-22-review.md)
+
+## Frozen Copy Photos and Export setup
+
+Orchestrator Gemini 4 Neon Extra High completed read-only turn 23 in conversation `b44e4e2d-7580-4c58-8c21-57c7b1e309ce`. The review used `c7704ef..d9211c5` and confirmed that setup kept its source lease and selected captures when review changed. It raised missing sidecar absence checks during publication, review command ownership, exporter validation and failure display, concurrent metadata editing, and Copy reservation admission. [Ranked findings and source references](../Build/Benchmarks/copy-export-setup-2026-11-26/neon-turn-23-review.md)
+
+Ordinary Copy Photos jobs now carry the planned absence of a sidecar into their persisted file actions. The publication tests insert a sidecar on the last step before publishing a JPEG or a RAW+JPEG pair. Find and the Review commands are scoped to the two review windows, while Show Contact Sheet remains available to leave setup. Export rechecks the installed exporter before staging and records an exporter refused after durable acceptance as **Needs attention**. The concurrent in-memory metadata edit and Copy reservation cases remain separate checks.

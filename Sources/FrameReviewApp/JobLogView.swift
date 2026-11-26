@@ -1,10 +1,6 @@
 import AppKit
 import SwiftUI
 
-extension FocusedValues {
-    @Entry var jobLogWindow: Bool?
-}
-
 struct JobLogRequest: Equatable {
     let jobID: UUID?
     private let id = UUID()

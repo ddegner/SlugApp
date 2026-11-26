@@ -230,14 +230,13 @@ final class Workspace {
             || metadataEmbeddingRequest != nil
     }
 
-    var ingestWindowIsKey: Bool {
-        guard dialog?.purpose == .ingest, let key = NSApp?.keyWindow else { return false }
-        return (key.sheetParent ?? key) === transferWindow
-    }
-
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
         !hasReviewModal && window !== transferWindow && window !== historyWindow && window.attachedSheet == nil
             && window.sheetParent == nil && NSApp?.modalWindow == nil
+    }
+
+    func permitsReviewCommands(in window: NSWindow) -> Bool {
+        (window === contactSheetWindow || window === previewWindow) && permitsReviewInteraction(in: window)
     }
 
     func registerTransferWindow(_ window: NSWindow, for draft: TransferDraft) {
@@ -1263,7 +1262,7 @@ final class Workspace {
 
     func findFilename() {
         guard let tab = activeTab, tab.canReviewPhotos, let window = NSApp?.keyWindow,
-              permitsReviewInteraction(in: window) else { return }
+              permitsReviewCommands(in: window) else { return }
         if keyReviewWindow == .preview { showGrid() }
         tab.showsFilenameFind = true
         filenameFindRequest = UUID()

@@ -90,6 +90,8 @@ struct JobStatus: Equatable {
         let phase: Phase
         if record.accepted == record.manifest.captures.count, record.runnerReturned, record.message == nil {
             phase = .done
+        } else if record.refusedBeforeLaunch == true {
+            phase = .needsAttention
         } else if record.stoppedBeforeLaunch || record.interruptedOnQuit == true
                     || (stopRequested && record.runnerReturned && record.failed == 0) {
             phase = .stopped
