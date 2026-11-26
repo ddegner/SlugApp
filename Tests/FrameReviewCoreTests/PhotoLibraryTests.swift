@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import Testing
@@ -502,6 +503,50 @@ struct PhotoLibraryTests {
             #expect(batches[0].isComplete)
             #expect(batches[0].captures == (try await readAll(root, recursive: false)))
             #expect(batches[0].captures.count == 2)
+        }
+    }
+
+    @Test func targetedRefreshAndCaptureRechecksPreserveStoredUnicodePaths() async throws {
+        try await withLibrary { library in
+            // Use POSIX paths so Foundation cannot decompose the spelling before the fixture is created.
+            let parentPath = library.path + "/Pr\u{00E9}compos\u{00E9} M\u{00E9}t\u{00E9}o"
+            try #require(parentPath.withCString { mkdir($0, 0o700) } == 0)
+            let root = parentPath.withCString {
+                URL(fileURLWithFileSystemRepresentation: $0, isDirectory: true, relativeTo: nil)
+            }
+            let descriptor = parentPath.withCString { open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC) }
+            try #require(descriptor >= 0)
+            defer { close(descriptor) }
+
+            func create(_ leaf: String) throws {
+                let file = leaf.withCString { openat(descriptor, $0, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600) }
+                try #require(file >= 0, Comment(rawValue: leaf))
+                close(file)
+            }
+
+            try create("Existing.JPG")
+            let before = try await readCompleteScan(root)
+            let identity = try #require(before.rootIdentity)
+            let accent = "Caf\u{00E9} 2"
+            let kelvin = "\u{212A}elvin 11"
+            for leaf in ["\(accent).ARW", "\(accent).JPG", "\(accent).xmp",
+                         "\(kelvin).ARW", "Kelvin 11.JPG", "\(kelvin).xmp"] {
+                try create(leaf)
+            }
+
+            let targeted = try PhotoLibrary.refresh(root, previous: before.captures, changedNames: [
+                "\(accent.decomposedStringWithCanonicalMapping).JPG", "Kelvin 11.ARW"
+            ], expectedRoot: identity)
+            let full = try await readAll(root, recursive: false)
+            #expect(targeted == full)
+            #expect(targeted.flatMap(\.files).map { Array($0.url.path.utf8) }
+                    == full.flatMap(\.files).map { Array($0.url.path.utf8) })
+            let paired = full.filter(\.isPair)
+            try #require(paired.count == 2)
+            #expect(try PhotoLibrary.changedCaptureGroups(paired).isEmpty)
+            for capture in paired {
+                #expect(try !PhotoLibrary.captureGroupHasChanged(capture))
+            }
         }
     }
 

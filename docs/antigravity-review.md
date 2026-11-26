@@ -90,6 +90,14 @@ Orchestrator Gemini 4 Neon Extra High reviewed the per-tab scan queue, rename pa
 
 Neon suggested delaying watcher follow-ups by another 300 ms. The app keeps one queued follow-up without that added delay. Native notifications already coalesce, and the measured first arrival was 1.40 seconds with the immediate follow-up. The final publication after the burst took 1.47 seconds in the updated model and 1.15 seconds in the baseline. [Live-folder benchmark and regression evidence](benchmark-method.md#live-folder-refresh)
 
+### Targeted folder refresh and Nikon captions
+
+Orchestrator with Gemini 4 Neon Extra High reviewed `9d964a7..3830439` in **Frame Review Alpha Code Review**, including the Nikon fix in `4ef97c9`. Antigravity recorded request step 583 and final response step 650. Its source review found that a watched-root event with a trailing slash could be discarded, even when its batch also named a changed photo. Both root path spellings now request a full scan. The classifier test covers an event without flags and a directory-modified event, alone and alongside a file event. [Classifier tests](../Tests/FrameReviewCoreTests/FolderEventsTests.swift)
+
+The reviewer flagged coarse directory timestamps and uncertain filesystem event delivery on other volumes. It also identified cases where ambiguous atomic replacements may fall back to a full scan. A standalone APFS probe observed a root-change event and later events on a replacement directory at the same path. The signed app separately displayed a newly arrived RAW/JPEG pair, refreshed a same-path JPEG thumbnail while the frame stayed selected, and displayed subsequent arrivals in the replacement directory. Those checks cover local APFS. The trailing-slash event shape is covered by the classifier test. [APFS arrival measurements](benchmark-method.md#refresh-from-file-events)
+
+The review traced older transfer replay through its recorded metadata reader and planned digest check. It also identified two remaining Nikon cases for fixture testing. A decodable NEF with a malformed physical XMP packet may inherit an ImageIO camera caption, and mixed caption, keyword, or IPTC operations on a count-zero NEF can read different sources. The current Nikon tests verify caption prepend and append when ImageIO returns no image, refusal when no readable metadata is available, and preservation of the RAW bytes. [Nikon tests](../Tests/FrameReviewCoreTests/NEFCaptionInheritanceTests.swift)
+
 ### Preview inspection
 
 Orchestrator Gemini 4 Neon Extra High reviewed the new pixel scale, linked AppKit panes, and decode requests. Preview now follows clip-origin changes for linked panning and suppresses feedback when placing the peer. A loading pane clears stale scroll extents while keeping its intended inspection position.

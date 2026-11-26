@@ -278,7 +278,7 @@ public enum PhotoLibrary {
             return identifierComponent(leaf.deletingPathExtension, caseSensitive: caseSensitive)
         })
         let members = try readCaptureMembers(entries, in: directory, stems: stems, caseSensitive: caseSensitive,
-                                             rejectHardLinks: true)
+                                             requiringStableSnapshot: true)
         let prefix = flatCapturePrefix(directory.path, caseSensitive: caseSensitive)
         var refreshed: [PhotoCapture] = []
         var copied = 0
@@ -330,9 +330,8 @@ public enum PhotoLibrary {
     public static func changedCaptureGroups(_ captures: [PhotoCapture]) throws -> Set<String> {
         try Task.checkCancellation()
         var changed: Set<String> = []
-        for (path, targets) in Dictionary(grouping: captures, by: \.directory.path) {
+        for (directory, targets) in Dictionary(grouping: captures, by: \.directory) {
             try Task.checkCancellation()
-            let directory = URL(filePath: path, directoryHint: .isDirectory)
             let caseSensitive = caseSensitiveNames(at: directory)
             let byStem = Dictionary(grouping: targets) {
                 identifierComponent($0.storageStem, caseSensitive: caseSensitive)
@@ -364,6 +363,7 @@ public enum PhotoLibrary {
         let caseSensitive = sensitivity == -1 ? caseSensitiveNames(at: directory) : sensitivity != 0
         let suffixes = caseSensitive ? caseSensitiveExtensions : PhotoFile.Kind.extensions
         let base = capture.storageStem.precomposedStringWithCanonicalMapping
+        let parentPath = directory.path
         var members: [PhotoFile] = []
         for suffix in suffixes {
             try Task.checkCancellation()
@@ -371,7 +371,7 @@ public enum PhotoLibrary {
             guard let state = try regularCaptureMember(candidate, directory: directory, descriptor: descriptor),
                   let kind = PhotoFile.Kind.from(extension: suffix),
                   let leaf = try recordedCaptureMemberName(candidate, directory: directory, descriptor: descriptor) else { continue }
-            let url = directory.appendingPathComponent(leaf)
+            let url = captureMemberURL(parentPath: parentPath, leaf: leaf)
             members.append(PhotoFile(url: url, kind: kind, fileState: state))
         }
         try Task.checkCancellation()
@@ -394,10 +394,12 @@ public enum PhotoLibrary {
 
     private static func readCaptureMembers(
         _ entries: UnsafeMutablePointer<DIR>, in directory: URL, stems: Set<String>, caseSensitive: Bool,
-        rejectHardLinks: Bool = false
+        requiringStableSnapshot: Bool = false
     ) throws -> [String: [PhotoFile]] {
         guard !stems.isEmpty else { return [:] }
         let descriptor = dirfd(entries)
+        let parentPath = directory.path
+        let asciiHints = Set(stems.compactMap(asciiStemHint))
         var members: [String: [PhotoFile]] = [:]
         members.reserveCapacity(stems.count)
         while true {
@@ -408,16 +410,65 @@ public enum PhotoLibrary {
                 return members
             }
             let length = Int(entry.pointee.d_namlen)
-            let leaf = withUnsafeBytes(of: entry.pointee.d_name) { String(bytes: $0.prefix(length), encoding: .utf8) }
+            let leaf = withUnsafeBytes(of: entry.pointee.d_name) { raw -> String? in
+                let bytes = UnsafeRawBufferPointer(rebasing: raw.prefix(length))
+                guard mayMatchCaptureStem(bytes, hints: asciiHints, caseSensitive: caseSensitive) else { return nil }
+                return String(bytes: bytes, encoding: .utf8)
+            }
             guard let leaf, !leaf.hasPrefix(".") else { continue }
             let name = leaf as NSString
             guard let kind = PhotoFile.Kind.from(extension: name.pathExtension) else { continue }
             let stem = identifierComponent(name.deletingPathExtension, caseSensitive: caseSensitive)
             guard stems.contains(stem),
                   let state = try regularCaptureMember(leaf, directory: directory, descriptor: descriptor) else { continue }
-            let url = directory.appendingPathComponent(leaf)
-            guard !rejectHardLinks || state.st_nlink == 1 else { throw directoryReadError(ESTALE, at: url) }
+            let recordedName: String?
+            do {
+                recordedName = try recordedCaptureMemberName(leaf, directory: directory, descriptor: descriptor)
+            } catch let error as NSError where !requiringStableSnapshot && error.domain == NSPOSIXErrorDomain
+                && [Int(EINVAL), Int(ENOTSUP), Int(ENOSYS)].contains(error.code) {
+                // Keep the directory entry available to the batch check on volumes without name attributes.
+                recordedName = leaf
+            }
+            guard let recordedName else {
+                if requiringStableSnapshot { throw directoryReadError(ESTALE, at: directory) }
+                continue
+            }
+            let url = captureMemberURL(parentPath: parentPath, leaf: recordedName)
+            guard !requiringStableSnapshot || state.st_nlink == 1 else { throw directoryReadError(ESTALE, at: url) }
             members[stem, default: []].append(PhotoFile(url: url, kind: kind, fileState: state))
+        }
+    }
+
+    // The last eight ASCII bytes only rule out unrelated names. Possible
+    // matches and all non-ASCII names still go through full stem matching.
+    private static func asciiStemHint(_ stem: String) -> UInt64? {
+        var suffix: UInt64 = 0
+        for byte in stem.utf8 {
+            guard byte < 128 else { return nil }
+            suffix = (suffix << 8) | UInt64(byte)
+        }
+        return suffix
+    }
+
+    private static func mayMatchCaptureStem(
+        _ bytes: UnsafeRawBufferPointer, hints: Set<UInt64>, caseSensitive: Bool
+    ) -> Bool {
+        var suffix: UInt64 = 0
+        var stemSuffix: UInt64?
+        for byte in bytes {
+            guard byte < 128 else { return true }
+            if byte == 46 { stemSuffix = suffix }
+            let folded = !caseSensitive && byte >= 65 && byte <= 90 ? byte + 32 : byte
+            suffix = (suffix << 8) | UInt64(folded)
+        }
+        return stemSuffix.map(hints.contains) ?? false
+    }
+
+    private static func captureMemberURL(parentPath: String, leaf: String) -> URL {
+        // Keep the recorded spelling in both path components. Appending a leaf with Foundation can decompose it.
+        let path = parentPath + (parentPath.hasSuffix("/") ? "" : "/") + leaf
+        return path.utf8CString.withUnsafeBufferPointer {
+            URL(fileURLWithFileSystemRepresentation: $0.baseAddress!, isDirectory: false, relativeTo: nil)
         }
     }
 

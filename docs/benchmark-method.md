@@ -221,6 +221,19 @@ The optimized comparison against `9d964a7` added 45 staged RAW/JPEG pairs at 120
 
 Six additional comparisons reread one new RAW/JPEG/XMP capture in the stable 38,000-capture folder. They returned identical ordered snapshots. The median worker time fell from 1,006 to 131 ms. The continuous-arrival timings also include event batching, full-scan fallbacks, and thumbnail decoding. [Stable lookup measurements](../Build/Benchmarks/targeted-arrival/direct-38000.json)
 
+#### Stable targeted name lookup
+
+An optimized comparison against `3af9569` refreshed one or 45 RAW/JPEG groups in stable APFS folders with synthetic ASCII names. The updated lookup skips string conversion for unrelated ASCII entries and reads the recorded spelling of matched members. Each scenario used six alternating trials per build. These medians cover the targeted worker, before watcher delivery, decode, and display.
+
+| Existing captures | Groups refreshed | Median lookup, previous → updated |
+| ---: | ---: | ---: |
+| 2,000 | 1 | 6.494 → 2.375 ms |
+| 2,000 | 45 | 7.552 → 3.905 ms |
+| 38,000 | 1 | 117.022 → 38.842 ms |
+| 38,000 | 45 | 119.740 → 41.917 ms |
+
+All 48 lookups matched their complete ordered scans. Each member’s URL, path, and revision matched byte for byte, and the two builds produced the same snapshot digest for each fixture. [Harness, source checksums, and raw samples](../Build/Benchmarks/targeted-name-lookup)
+
 ## Filename Find
 
 The optimized main-actor harness loaded 10,000 JPEG capture records before timing. It measured the filename projection and its focus and position updates. The first run in each cycle built the folded filename cache. The remaining workloads reused it. The timings exclude directory scanning, image decoding, and display.

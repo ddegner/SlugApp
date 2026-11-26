@@ -27,6 +27,16 @@ struct FolderEventsTests {
         #expect(FolderEvents.classify([.init(path: "/tmp/Photos", flags: 0, fileID: nil)], roots: roots) == .fullScan)
     }
 
+    @Test(arguments: [0, kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemModified])
+    func rootPathWithTrailingSlashRequestsFullScan(_ flags: Int) {
+        let roots: Set<String> = ["/tmp/Photos", "/private/tmp/Photos"]
+        let rootChange = event("", flags)
+        let imageChange = event("Frame.JPG", kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)
+
+        #expect(FolderEvents.classify([rootChange], roots: roots) == .fullScan)
+        #expect(FolderEvents.classify([imageChange, rootChange], roots: roots) == .fullScan)
+    }
+
     @Test func pendingFileChangesMergeAndAFullScanTakesPrecedence() {
         let first = FolderEvents.Change.files(["First.JPG", "Paired.ARW"])
         let second = FolderEvents.Change.files(["Paired.JPG", "Paired.ARW"])

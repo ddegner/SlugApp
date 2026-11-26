@@ -111,6 +111,7 @@ public final class FolderEvents {
             }
             if event.flags & hardlink != 0 { return .fullScan }
             let leaf = event.path.dropFirst(prefix.count)
+            guard !leaf.isEmpty else { return .fullScan }
             let isRelevant = !leaf.contains("/") && !leaf.hasPrefix(".")
                 && PhotoFile.Kind.from(extension: (String(leaf) as NSString).pathExtension) != nil
             if event.flags & rename != 0 {
