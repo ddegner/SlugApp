@@ -35,6 +35,43 @@ struct ExportPluginRunnerTests {
         #expect(try package.discover().identity != original)
     }
 
+    @Test func aHelperDirectoryNamedLikeFinderMetadataChangesRetryIdentity() throws {
+        let package = try TestPackage()
+        defer { package.remove() }
+        let manager = FileManager.default
+        let member = package.directory.appending(path: ".DS_Store")
+        try Data("Finder".utf8).write(to: member)
+        let original = try package.discover().identity
+
+        try manager.removeItem(at: member)
+        try manager.createDirectory(at: member, withIntermediateDirectories: false)
+        let helper = member.appending(path: "helper.py")
+        try Data("exit(0)\n".utf8).write(to: helper)
+        let withHelper = try package.discover().identity
+        #expect(withHelper.hasRetryProof)
+        #expect(withHelper != original)
+
+        let file = try FileHandle(forWritingTo: helper)
+        try file.write(contentsOf: Data("exit(1)\n".utf8))
+        try file.close()
+        #expect(try package.discover().identity != withHelper)
+    }
+
+    @Test func aSymbolicLinkNamedLikeFinderMetadataCannotProveRetryIdentity() throws {
+        let package = try TestPackage()
+        defer { package.remove() }
+        let manager = FileManager.default
+        let member = package.directory.appending(path: ".DS_Store")
+        try Data("Finder".utf8).write(to: member)
+        #expect(try package.discover().identity.hasRetryProof)
+
+        let external = package.root.appending(path: "external.py")
+        try Data("exit(0)\n".utf8).write(to: external)
+        try manager.removeItem(at: member)
+        try manager.createSymbolicLink(at: member, withDestinationURL: external)
+        #expect(!(try package.discover().identity.hasRetryProof))
+    }
+
     @Test func aSymbolicHelperDoesNotRemoveTheExporterButCannotProveItsIdentity() throws {
         let package = try TestPackage()
         defer { package.remove() }

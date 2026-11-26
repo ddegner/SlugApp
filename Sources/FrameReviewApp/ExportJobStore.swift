@@ -13,6 +13,7 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
     var runnerReturned = false
     var stoppedBeforeLaunch = false
     var runnerIssue: String?
+    var runnerIssueFromRetry: Bool? = nil
     var message: String?
     var retry: ExportRetryRegistration? = nil
     var retryReceiptValid: Bool? = nil
@@ -96,8 +97,11 @@ actor ExportJobStore {
             var record = try load(id)
             guard !record.stoppedBeforeLaunch else { return record }
             record.runnerReturned = record.runnerReturned || runnerReturned
+            if let runnerIssue {
+                record.runnerIssue = runnerIssue
+                record.runnerIssueFromRetry = record.retryReceiptDigest != nil ? true : nil
+            }
             if runnerReturned { record.retryReceiptDigest = nil }
-            if let runnerIssue { record.runnerIssue = runnerIssue }
             if record.retry != nil { record.retryReceiptValid = false }
             do {
                 let receipt = try withJob(id, matching: record.stagingIdentity) { directory, _ in
@@ -108,7 +112,10 @@ actor ExportJobStore {
                 } else {
                     if record.retry != nil { record.retryReceiptValid = true }
                     record.merge(receipt.result)
-                    record.message = record.pending == 0 ? nil : record.runnerIssue
+                    let showRunnerIssue = record.runnerIssueFromRetry == true
+                        ? record.accepted < record.manifest.captures.count
+                        : record.pending > 0
+                    record.message = showRunnerIssue ? record.runnerIssue : nil
                 }
             } catch let error as POSIXError where error.code == .ENOENT {
                 record.message = record.runnerIssue ?? record.message
@@ -148,6 +155,7 @@ actor ExportJobStore {
                 record.runnerReturned = false
                 record.retryReceiptDigest = receipt.digest
                 record.runnerIssue = nil
+                record.runnerIssueFromRetry = nil
                 record.message = nil
                 record.revision += 1
                 try save(record, in: lock)

@@ -179,6 +179,49 @@ struct ExportWorkflowTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
     }
 
+    @Test func failedRetryReportsRunnerIssueWhenEveryFrameAlreadyHasAnOutcome() async throws {
+        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
+        defer { fixture.remove() }
+        let jobID = fixture.manifest.jobID
+        _ = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
+        let accepted = ExportCaptureResult(id: fixture.manifest.captures[0].id, status: .accepted,
+                                           outputIdentifier: "out/frame1")
+        let failed = ExportCaptureResult(id: fixture.manifest.captures[1].id, status: .failed, message: "Conflict")
+        try fixture.writeResult(fixture.result([accepted, failed]))
+        let initial = try await fixture.store.reconcile(jobID, runnerReturned: true, runnerIssue: "First attempt stopped.")
+        try #require(initial.canRetry)
+        #expect(initial.pending == 0)
+        #expect(initial.message == nil)
+
+        let receipt = try Data(contentsOf: fixture.resultFile)
+        _ = try await fixture.store.beginRetry(jobID, plugin: registration.plugin)
+        try fixture.store.validateRetryReceipt(jobID)
+        let issue = "The exporter exited before it could update the receipt."
+        let returned = try await fixture.store.reconcile(jobID, runnerReturned: true, runnerIssue: issue)
+        #expect(try Data(contentsOf: fixture.resultFile) == receipt)
+        #expect(returned.outcomes == [accepted, failed])
+        #expect(returned.runnerReturned)
+        #expect(returned.canRetry)
+        #expect(returned.runnerIssue == issue)
+        #expect(returned.message == issue)
+        #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
+
+        let reopened = ExportJobStore(root: fixture.root)
+        let saved = try await reopened.record(jobID)
+        #expect(saved.message == issue)
+        let checked = try await reopened.reconcile(jobID)
+        #expect(checked.message == issue)
+
+        _ = try await reopened.beginRetry(jobID, plugin: registration.plugin)
+        let finished = ExportCaptureResult(id: failed.id, status: .accepted, outputIdentifier: "out/frame2")
+        try fixture.writeResult(fixture.result([accepted, finished]))
+        let complete = try await reopened.reconcile(jobID, runnerReturned: true, runnerIssue: "Exporter cleanup failed.")
+        #expect(complete.outcomes == [accepted, finished])
+        #expect(complete.message == nil)
+        #expect(!complete.canRetry)
+        #expect(!FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
+    }
+
     @Test func receiptChangesAfterRetryBeginsCanBeDetectedAndRestoredWithoutRemovingPreparation() async throws {
         let (fixture, registration) = try await Fixture.retryable()
         defer { fixture.remove() }
@@ -472,7 +515,7 @@ struct ExportWorkflowTests {
             try JSONEncoder().encode(manifest).write(to: manifestFile)
         }
 
-        static func retryable() async throws -> (Self, ExportRetryRegistration) {
+        static func retryable(captureCount: Int = 3) async throws -> (Self, ExportRetryRegistration) {
             let manager = FileManager.default
             let root = manager.temporaryDirectory.resolvingSymlinksInPath()
                 .appending(path: "frame-review-export-test-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -483,7 +526,7 @@ struct ExportWorkflowTests {
             let package = extensions.appending(path: "Local Folder", directoryHint: .isDirectory)
             try manager.createDirectory(at: source, withIntermediateDirectories: true)
             try manager.createDirectory(at: package, withIntermediateDirectories: true)
-            for sequence in 1...3 {
+            for sequence in 1...captureCount {
                 try Data("frame \(sequence)".utf8).write(to: source.appending(path: "Frame\(sequence).JPG"))
             }
             let descriptor = ExportPluginDescriptor(identifier: "org.framereview.local-folder", displayName: "Local Folder",

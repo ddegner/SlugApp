@@ -189,9 +189,17 @@ enum ExportPluginRunner {
             for name in try memberNames(in: directory) {
                 try Task.checkCancellation()
                 guard let member = try state(named: name, in: directory) else { throw POSIXError(.ESTALE) }
+                let kind = member.st_mode & S_IFMT
+                if name == ".DS_Store" {
+                    if kind == S_IFREG {
+                        try verifyMember(member, named: name, in: directory)
+                        continue
+                    }
+                    try reserveEntry()
+                }
                 include("entry")
                 include(name)
-                switch member.st_mode & S_IFMT {
+                switch kind {
                 case S_IFREG:
                     include("file")
                     let version = ExportPluginFileVersion(member)
@@ -211,9 +219,7 @@ enum ExportPluginRunner {
                     // Arbitrary links or device files cannot be verified as package-owned files.
                     throw POSIXError(.EINVAL)
                 }
-                guard try state(named: name, in: directory).map(ExportPluginFileVersion.init) == ExportPluginFileVersion(member) else {
-                    throw POSIXError(.ESTALE)
-                }
+                try verifyMember(member, named: name, in: directory)
             }
             var confirmed = stat()
             guard fstat(directory, &confirmed) == 0,
@@ -242,12 +248,22 @@ enum ExportPluginRunner {
                     $0.withMemoryRebound(to: CChar.self, capacity: length) { String(validatingCString: $0) }
                 }
                 guard let name else { throw POSIXError(.EILSEQ) }
-                guard name != ".", name != "..", name != ".DS_Store" else { continue }
-                guard remainingEntries > 0 else { throw POSIXError(.EOVERFLOW) }
-                remainingEntries -= 1
+                guard name != ".", name != ".." else { continue }
+                if name != ".DS_Store" { try reserveEntry() }
                 names.append(name)
             }
             return names.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+        }
+
+        private mutating func reserveEntry() throws {
+            guard remainingEntries > 0 else { throw POSIXError(.EOVERFLOW) }
+            remainingEntries -= 1
+        }
+
+        private func verifyMember(_ expected: stat, named name: String, in directory: Int32) throws {
+            guard let current = try state(named: name, in: directory),
+                  current.st_mode & S_IFMT == expected.st_mode & S_IFMT,
+                  ExportPluginFileVersion(current) == ExportPluginFileVersion(expected) else { throw POSIXError(.ESTALE) }
         }
 
         private mutating func include(_ part: String) {
