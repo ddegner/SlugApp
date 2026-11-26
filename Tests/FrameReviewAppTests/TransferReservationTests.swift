@@ -33,11 +33,12 @@ struct TransferReservationTests {
 
         workspace.beginRename()
         let draft = try #require(workspace.dialog)
-        let service = try #require(workspace.operations)
-        draft.plan = try await service.previewRename(groups: draft.groups, recipe: RenameRecipe(prefix: "Renamed_"))
-        workspace.commitTransfer(draft)
-        let transfer = try #require(workspace.transferTask)
-        await transfer.value
+        draft.prefix = "Renamed_"
+        await workspace.previewTransfer(draft)?.value
+        try #require(draft.plan != nil)
+        let confirmation = try #require(workspace.commitTransfer(draft))
+        await confirmation.value
+        await workspace.transferTask?.value
         await tab.scanTask?.value
         let renamed = try #require(tab.captures.first)
         #expect(renamed.filename == "Renamed_0001.JPG")
@@ -111,13 +112,15 @@ struct TransferReservationTests {
 
         workspace.beginRename()
         let draft = try #require(workspace.dialog)
-        let service = try #require(workspace.operations)
-        let plan = try await service.previewRename(groups: draft.groups, recipe: RenameRecipe(prefix: "Select_"))
-        draft.plan = plan
-        workspace.commitTransfer(draft)
-        let transfer = try #require(workspace.transferTask)
+        draft.prefix = "Select_"
+        await workspace.previewTransfer(draft)?.value
+        let plan = try #require(draft.plan)
+        let confirmation = try #require(workspace.commitTransfer(draft))
+        await confirmation.value
+        let transfer = workspace.transferTask
         let target = source.appendingPathComponent("Select_0001.ARW")
         if interruption == .quit {
+            let transfer = try #require(transfer)
             defer { resume.signal() }
             let observeTransfer = Task {
                 await transfer.value
@@ -150,13 +153,13 @@ struct TransferReservationTests {
             #expect(sessions.first?.position?.captureID == renamedID)
             await observeTransfer.value
         }
-        await transfer.value
+        await transfer?.value
         await tab.scanTask?.value
         await workspace.historyTask?.value
         await workspace.writeTask?.value
 
         let savedJob = try #require(workspace.unfinishedTransferJobs.first { $0.id == plan.id })
-        #expect(transfer.isCancelled == (interruption != .journalFailure))
+        if let transfer { #expect(transfer.isCancelled == (interruption != .journalFailure)) }
         let message = interruption == .journalFailure ? "Injected journal error" : "Stopped."
         #expect(workspace.operationMessage?.contains(message) == true)
         #expect(savedJob.items.filter { $0.group == 0 }.map(\.status) == [.complete, .complete])

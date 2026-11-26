@@ -467,6 +467,7 @@ public enum FileOperationError: LocalizedError, Sendable {
     case overlappingDestinations
     case ingestDestinationWithinSource(destination: URL, source: URL)
     case changed(URL)
+    case changedRenameSelection(URL)
     case originalSourceRequired(URL)
     case unverified(URL)
     case unknownJob(UUID)
@@ -487,6 +488,7 @@ public enum FileOperationError: LocalizedError, Sendable {
         case let .ingestDestinationWithinSource(destination, source):
             "The destination “\(destination.lastPathComponent)” is inside the ingest source “\(source.lastPathComponent)”. Choose a different destination."
         case let .changed(url): "\(url.lastPathComponent) changed since the operation was planned. Review the files and make a new plan."
+        case let .changedRenameSelection(url): "\(url.lastPathComponent) changed. Review the current files and reopen Rename."
         case let .originalSourceRequired(url): "Reconnect the original source for \(url.lastPathComponent), then resume. The verified copy’s contents have changed."
         case let .unverified(url): "The contents of \(url.lastPathComponent) could not be verified."
         case let .unknownJob(id): "File operation \(id.uuidString) could not be found."
@@ -803,6 +805,54 @@ public actor FileOperations {
         try makePlan(groups: groups, kind: .rename, destinationFolders: [], recipe: recipe)
     }
 
+    public func previewRename(captures: [PhotoCapture], recipe: RenameRecipe) throws -> FileJob {
+        var reviewedFiles: [URL: PhotoFile] = [:]
+        let groups = try captures.map { capture -> [URL] in
+            try Task.checkCancellation()
+            guard !capture.hasAmbiguousCompanions else { throw FileOperationError.changedRenameSelection(capture.primary.url) }
+            for file in capture.files {
+                guard reviewedFiles.updateValue(file, forKey: file.url) == nil else {
+                    throw FileOperationError.duplicateSource(file.url)
+                }
+            }
+            var urls = capture.files.map(\.url)
+            let sidecar = capture.sidecar
+            if !urls.contains(sidecar), FileManager.default.fileExists(atPath: sidecar.path) {
+                urls.append(sidecar)
+            }
+            return urls
+        }
+        return try makePlan(groups: groups, kind: .rename, destinationFolders: [], recipe: recipe,
+                            reviewedFiles: reviewedFiles)
+    }
+
+    public func confirmRename(_ plan: FileJob) throws {
+        guard plan.kind == .rename, !plan.items.isEmpty else { throw FileOperationError.invalidRecipe }
+        try Task.checkCancellation()
+        let directories = Dictionary(grouping: plan.items) { $0.source.deletingLastPathComponent() }
+        var captures = DestinationCaptureIndex(items: plan.items)
+        for items in directories.values {
+            try Task.checkCancellation()
+            guard let first = items.first else { continue }
+            let folder = try validatedDirectory(for: first)
+            try folder.checkCaptureOne()
+            for item in items {
+                try Task.checkCancellation()
+                guard item.status == .pending else { throw FileOperationError.invalidRecipe }
+                guard try folder.version(item.source.lastPathComponent) == item.sourceVersion else {
+                    throw FileOperationError.changed(item.source)
+                }
+                if item.source.path != item.destination.path, try folder.contains(item.destination.lastPathComponent) {
+                    throw FileOperationError.duplicateDestination(item.destination)
+                }
+            }
+            try captures.checkPlan(in: folder, kind: .rename, items: plan.items)
+            try folder.checkPathIdentity()
+        }
+        try Task.checkCancellation()
+        try persist(plan)
+    }
+
     public func persist(_ plan: FileJob) throws {
         try journal.insert(plan)
     }
@@ -904,7 +954,8 @@ public actor FileOperations {
     }
 
     private func makePlan(
-        groups: [[URL]], kind: FileJobKind, destinationFolders: [(FileJobRole, JobDirectory)], recipe: RenameRecipe?
+        groups: [[URL]], kind: FileJobKind, destinationFolders: [(FileJobRole, JobDirectory)], recipe: RenameRecipe?,
+        reviewedFiles: [URL: PhotoFile] = [:]
     ) throws -> FileJob {
         var items: [FileJobItem] = []
         var sources = Set<URL>()
@@ -913,7 +964,8 @@ public actor FileOperations {
 
         for (group, files) in groups.enumerated() {
             for original in files {
-                let (source, version) = try readPlannedSource(original, seen: &sources)
+                try Task.checkCancellation()
+                let (source, version) = try readPlannedSource(original, seen: &sources, reviewed: reviewedFiles[original])
                 let parent = source.deletingLastPathComponent()
                 let name = try recipe?.filename(groupOffset: group, extension: source.pathExtension)
                     ?? source.lastPathComponent
@@ -954,6 +1006,7 @@ public actor FileOperations {
         guard !items.isEmpty else { throw FileOperationError.noFiles }
         var captures = DestinationCaptureIndex(items: items)
         for directory in captures.directories {
+            try Task.checkCancellation()
             let folder = destinationFolders.first { $0.1.url.path == directory }?.1
             let url = URL(filePath: directory, directoryHint: .isDirectory)
             let opened = try folder ?? openedRenameFolders[url] ?? JobDirectory(url: url, writable: true)
@@ -962,7 +1015,9 @@ public actor FileOperations {
         return FileJob(id: UUID(), kind: kind, createdAt: Date(), items: items)
     }
 
-    private func readPlannedSource(_ original: URL, seen: inout Set<URL>) throws -> (URL, FileVersion) {
+    private func readPlannedSource(
+        _ original: URL, seen: inout Set<URL>, reviewed: PhotoFile? = nil
+    ) throws -> (URL, FileVersion) {
         guard original.isFileURL, !original.lastPathComponent.isEmpty,
               !original.lastPathComponent.utf8.contains(0) else {
             throw FileOperationError.unavailable(original, "Choose a local file.")
@@ -970,7 +1025,7 @@ public actor FileOperations {
         let parent = original.deletingLastPathComponent().resolvingSymlinksInPath()
         let source = parent.appendingPathComponent(original.lastPathComponent, isDirectory: false)
         guard seen.insert(source).inserted else { throw FileOperationError.duplicateSource(source) }
-        return (source, try FileVersion.read(source))
+        return (source, try FileVersion.read(source, matching: reviewed))
     }
 
     private func preparePhotoCopy(
@@ -1874,10 +1929,13 @@ private struct DestinationCaptureIndex {
         byDirectory = Dictionary(grouping: items.indices) { items[$0].destination.deletingLastPathComponent().path }
     }
 
-    private mutating func groups(at path: String, in folder: JobDirectory, items: [FileJobItem]) -> [String: [Int]] {
+    private mutating func groups(
+        at path: String, in folder: JobDirectory, items: [FileJobItem], checkingCancellation: Bool = false
+    ) throws -> [String: [Int]] {
         if let groups = byStem[path] { return groups }
         var groups: [String: [Int]] = [:]
         for index in byDirectory[path, default: []] {
+            if checkingCancellation { try Task.checkCancellation() }
             if let stem = folder.captureStem(items[index].destination.lastPathComponent) {
                 groups[stem, default: []].append(index)
             }
@@ -1887,11 +1945,15 @@ private struct DestinationCaptureIndex {
     }
 
     mutating func checkPlan(in folder: JobDirectory, kind: FileJobKind, items: [FileJobItem]) throws {
-        let groups = groups(at: folder.url.path, in: folder, items: items)
-        let sourceGroups = kind == .rename ? renameSources(in: folder, items: items) : [:]
+        let groups = try groups(at: folder.url.path, in: folder, items: items, checkingCancellation: true)
+        let sourceGroups = kind == .rename ? try renameSources(in: folder, items: items) : [:]
         guard !groups.isEmpty || !sourceGroups.isEmpty else { return }
-        for group in groups.values { try checkGroup(group, items: items) }
+        for group in groups.values {
+            try Task.checkCancellation()
+            try checkGroup(group, items: items)
+        }
         try folder.forEachLeaf { leaf in
+            try Task.checkCancellation()
             guard let stem = folder.captureStem(leaf), groups[stem] != nil || sourceGroups[stem] != nil,
                   try folder.regularState(leaf) != nil else { return }
             if let source = sourceGroups[stem], !source.leaves.contains(folder.normalizedName(leaf)) {
@@ -1914,13 +1976,15 @@ private struct DestinationCaptureIndex {
     }
 
     private func renameSources(in folder: JobDirectory, items: [FileJobItem])
-        -> [String: (representative: URL, leaves: Set<String>)] {
+        throws -> [String: (representative: URL, leaves: Set<String>)] {
         var byStem: [String: [FileJobItem]] = [:]
         for index in byDirectory[folder.url.path, default: []] {
+            try Task.checkCancellation()
             let item = items[index]
             if let stem = folder.captureStem(item.source.lastPathComponent) { byStem[stem, default: []].append(item) }
         }
-        return byStem.compactMapValues { members in
+        return try byStem.compactMapValues { members in
+            try Task.checkCancellation()
             guard let moving = members.first(where: { $0.source != $0.destination }) else { return nil }
             let leaves = members.lazy.filter { $0.group == moving.group }.map {
                 folder.normalizedName($0.source.lastPathComponent)
@@ -1934,7 +1998,7 @@ private struct DestinationCaptureIndex {
         let leaf = item.destination.lastPathComponent
         guard let stem = folder.captureStem(leaf) else { return }
         let path = item.destination.deletingLastPathComponent().path
-        guard let group = groups(at: path, in: folder, items: job.items)[stem] else {
+        guard let group = try groups(at: path, in: folder, items: job.items)[stem] else {
             throw FileOperationError.changed(folder.url)
         }
         try checkGroup(group, items: job.items)
@@ -2228,8 +2292,24 @@ private struct FileVersion: Codable, Equatable {
     }
 
     static func read(_ url: URL) throws -> FileVersion {
+        try read(url, matching: nil)
+    }
+
+    static func read(_ url: URL, matching reviewed: PhotoFile?) throws -> FileVersion {
         var state = stat()
-        guard lstat(url.path, &state) == 0 else { throw ioError(url) }
+        guard lstat(url.path, &state) == 0 else {
+            if reviewed != nil, errno == ENOENT || errno == ENOTDIR {
+                throw FileOperationError.changedRenameSelection(url)
+            }
+            throw ioError(url)
+        }
+        // Bind the frozen review identity and the worker's persisted version to the same filesystem observation.
+        if let reviewed {
+            guard state.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+                  PhotoFile(url: url, kind: reviewed.kind, fileState: state).revision == reviewed.revision else {
+                throw FileOperationError.changedRenameSelection(url)
+            }
+        }
         return try FileVersion(state: state, url: url)
     }
 

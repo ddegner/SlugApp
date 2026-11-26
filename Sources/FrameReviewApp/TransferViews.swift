@@ -112,7 +112,7 @@ struct TransferSheet: View {
     }
 
     private var options: some View {
-        let count = draft.groups.count
+        let count = draft.renameCaptures.count
         let selection = "\(count) selected \(count == 1 ? "frame" : "frames") in view"
         return VStack(alignment: .leading, spacing: 12) {
             if draft.purpose == .ingest {
@@ -169,8 +169,11 @@ struct TransferSheet: View {
                         Stepper("Digits: \(draft.padding)", value: $draft.padding, in: 1...12)
                     }
                 }
-                if let name = try? RenameRecipe(prefix: draft.prefix, start: draft.start, padding: draft.padding).filename(groupOffset: 0, extension: "ARW") {
-                    Text(name).monospaced().font(.caption).foregroundStyle(.secondary)
+                ForEach(draft.renameExamples) { example in
+                    let names = example.source.lastPathComponent + " → " + example.destination
+                    Text(verbatim: names)
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(names)
                 }
             }
         }
@@ -414,8 +417,9 @@ struct TransferSheet: View {
     }
 
     private func planSummary(_ plan: FileJob) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("\(plan.items.count) file \(plan.items.count == 1 ? "action" : "actions") · \(draft.groups.count) \(draft.groups.count == 1 ? "capture" : "captures")")
+        let count = draft.rename ? draft.renameCaptures.count : draft.groups.count
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("\(plan.items.count) file \(plan.items.count == 1 ? "action" : "actions") · \(count) \(count == 1 ? "capture" : "captures")")
                 .foregroundStyle(.secondary)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {

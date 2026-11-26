@@ -16,7 +16,7 @@ final class DroppedFileURL: NSObject, NSItemProviderReading {
     }
 }
 
-struct FolderReference: Codable, Identifiable, Equatable {
+struct FolderReference: Codable, Identifiable, Equatable, Sendable {
     let path: String
     let bookmark: Data?
 
@@ -100,8 +100,8 @@ final class FolderAccess {
         return lease
     }
 
-    func remember(_ lease: FolderLease, asRecent: Bool) {
-        let path = lease.url.path
+    func remember(_ lease: FolderLease, asRecent: Bool, recordedPath: String? = nil) {
+        let path = recordedPath ?? lease.url.path
         let renewed = try? lease.bookmarkData()
         // A destination opened through its parent's scope may be unable to renew its own bookmark.
         let previousRecent = renewed == nil ? recent.first { $0.path == path }?.bookmark : nil
@@ -120,27 +120,28 @@ final class FolderAccess {
         }
     }
 
-    func open(_ reference: FolderReference) throws -> FolderLease {
-        if let data = reference.bookmark {
-            let (lease, stale) = try Self.resolveBookmark(data)
-            guard FileManager.default.isReadableFile(atPath: lease.url.path) else {
-                throw FolderAccessError.reconnect(reference.name)
+    func open(_ reference: FolderReference) async throws -> FolderLease {
+        let url = URL(filePath: reference.path, directoryHint: .isDirectory)
+        let resolved = try await Task.detached(priority: .userInitiated) { () throws -> (FolderLease?, Data?) in
+            if let bookmark = reference.bookmark {
+                let (lease, stale) = try Self.resolveBookmark(bookmark)
+                guard lease.url.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path else {
+                    throw FolderAccessError.reconnect(reference.name)
+                }
+                try Self.requireReadableDirectory(lease.url)
+                let renewal = stale ? try? lease.bookmarkData() : nil
+                return (lease.url.path == url.path ? lease : FolderLease(url, parent: lease), renewal)
             }
-            if stale {
-                refreshSavedBookmark(reference, at: lease.url.path, bookmark: try? lease.bookmarkData())
-            }
+            return ((try? Self.requireReadableDirectory(url)).map { FolderLease(url) }, nil)
+        }.value
+        try Task.checkCancellation()
+        if let lease = resolved.0 {
+            refreshSavedBookmark(reference, at: reference.path, bookmark: resolved.1)
             return lease
         }
-        let url = URL(filePath: reference.path, directoryHint: .isDirectory)
-        if !FileManager.default.isReadableFile(atPath: url.path),
-           let parent = try? authorization(for: url.deletingLastPathComponent()),
-           FileManager.default.isReadableFile(atPath: url.path) {
-            return FolderLease(url, parent: parent)
-        }
-        guard FileManager.default.isReadableFile(atPath: url.path) else {
-            throw FolderAccessError.reconnect(reference.name)
-        }
-        return FolderLease(url)
+        let parent = try authorization(for: url.deletingLastPathComponent())
+        try Self.requireReadableDirectory(url)
+        return FolderLease(url, parent: parent)
     }
 
     func authorization(for url: URL) throws -> FolderLease {
@@ -179,14 +180,14 @@ final class FolderAccess {
     private func openExactAuthorization(_ reference: FolderReference) throws -> FolderLease {
         let url = URL(filePath: reference.path, directoryHint: .isDirectory)
         guard let bookmark = reference.bookmark else {
-            try requireReadableDirectory(url)
+            try Self.requireReadableDirectory(url)
             return FolderLease(url)
         }
         let (lease, stale) = try Self.resolveBookmark(bookmark)
         guard lease.url.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path else {
             throw FolderAccessError.reconnect(reference.name)
         }
-        try requireReadableDirectory(lease.url)
+        try Self.requireReadableDirectory(lease.url)
         if stale { refreshSavedBookmark(reference, at: reference.path, bookmark: try? lease.bookmarkData()) }
         return lease
     }
@@ -194,7 +195,7 @@ final class FolderAccess {
     func restoredDestination(at path: String) throws -> FolderLease {
         let folder = URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL
         let authorized = try authorization(for: folder)
-        try requireReadableDirectory(folder)
+        try Self.requireReadableDirectory(folder)
         return FolderLease.reusing(authorized, for: folder)
     }
 
@@ -206,11 +207,11 @@ final class FolderAccess {
               lease.url.resolvingSymlinksInPath().path == expected.resolvingSymlinksInPath().path else {
             throw FolderAccessError.reconnect(reference.name)
         }
-        try requireReadableDirectory(lease.url)
+        try Self.requireReadableDirectory(lease.url)
         return (lease, stale ? try? lease.bookmarkData() : nil)
     }
 
-    private func requireReadableDirectory(_ folder: URL) throws {
+    private nonisolated static func requireReadableDirectory(_ folder: URL) throws {
         var isDirectory: ObjCBool = false
         let files = FileManager.default
         guard files.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue,
@@ -238,17 +239,18 @@ final class FolderAccess {
         return lease
     }
 
-    private static func resolveBookmark(_ bookmark: Data) throws -> (lease: FolderLease, stale: Bool) {
+    private nonisolated static func resolveBookmark(_ bookmark: Data) throws -> (lease: FolderLease, stale: Bool) {
         var stale = false
         let url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
                           relativeTo: nil, bookmarkDataIsStale: &stale)
         return (FolderLease(url), stale)
     }
 
-    func toggleFavorite(_ url: URL) {
+    func setFavorite(_ favorite: Bool, at url: URL) {
         let path = url.standardizedFileURL.path
         var items = favorites
-        if items.contains(where: { $0.path == path }) {
+        guard favorite != items.contains(where: { $0.path == path }) else { return }
+        if !favorite {
             items.removeAll { $0.path == path }
             save(items, key: "favoriteFolders")
         } else {

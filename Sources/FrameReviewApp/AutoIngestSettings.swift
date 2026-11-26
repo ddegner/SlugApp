@@ -1,5 +1,64 @@
 import SwiftUI
 
+struct AutoIngestRuleDetails {
+    struct Detail: Identifiable, Equatable {
+        let title: String
+        let value: String
+        var id: String { title }
+
+        init(_ title: String, _ value: String) {
+            self.title = title
+            self.value = value
+        }
+    }
+
+    let locations: [Detail]
+    let options: [Detail]
+
+    init(_ rule: AutoIngestRule) {
+        var locations: [Detail] = [
+            Detail("Source", rule.source.path),
+            Detail("Volume UUID", rule.sourceVolumeUUID),
+            Detail("Primary", rule.primary.path)
+        ]
+        if let backup = rule.backup { locations.append(Detail("Backup", backup.path)) }
+        self.locations = locations
+
+        let approved = rule.options
+        var options: [Detail] = [
+            Detail("Folder layout", approved.layout.rawValue),
+            Detail("File type", approved.fileFilter.rawValue),
+            Detail("Lock status", approved.lockFilter.rawValue)
+        ]
+        if approved.separateSources && approved.layout != .sourceFolder {
+            options.append(Detail("Source folders", "Use the source folder name"))
+        }
+        let jobName = approved.jobName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folderPattern = approved.jobFolderPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filenamePattern = approved.filenamePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !jobName.isEmpty { options.append(Detail("Job name", jobName)) }
+        if !folderPattern.isEmpty { options.append(Detail("Folder name pattern", folderPattern)) }
+        if approved.usesJobSequence {
+            options.append(Detail("Job sequence", "\(approved.jobSequence) (\(approved.jobSequenceDigits) digits)"))
+        }
+        options.append(Detail("Filenames", filenamePattern.isEmpty ? "Keep original names" : filenamePattern))
+        if approved.usesFilenameSequence { options.append(Detail("Filename sequence starts at", approved.filenameSequenceValue)) }
+        options.append(Detail("Repeated ingest", approved.incremental ? "Skip verified copies" : "Copy all matching captures"))
+
+        let fields = approved.metadata == .job ? approved.jobTemplate.appliedFields.map(\.title) : []
+        let metadata = fields.isEmpty ? approved.metadata.rawValue : fields.joined(separator: ", ")
+        options.append(Detail("Metadata", metadata))
+        let completion = switch (approved.completion, approved.openInBackground) {
+        case (.firstVerified, true): "Open in the background when the first capture verifies"
+        case (.finished, true): "Open in the background after ingest completes"
+        default: approved.completion.rawValue
+        }
+        options.append(Detail("Contact Sheet", completion))
+        if approved.ejectWhenComplete { options.append(Detail("Card", "Eject after all copies verify")) }
+        self.options = options
+    }
+}
+
 struct AutoIngestSettings: View {
     let rules: [AutoIngestRule]
     let presets: [IngestPreset]
@@ -44,19 +103,32 @@ struct AutoIngestSettings: View {
     }
 
     private func ruleRow(_ rule: AutoIngestRule) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Toggle(rule.cardName, isOn: Binding(
+                Label(rule.cardName, systemImage: "sdcard")
+                    .fontWeight(.medium)
+                Spacer()
+                Toggle("Enable Auto Ingest for \(rule.cardName)", isOn: Binding(
                     get: { rule.enabled },
                     set: { setEnabled(rule.id, $0) }
                 ))
-                Spacer()
-                Button("Remove", role: .destructive) { remove(rule.id) }
-                    .accessibilityLabel("Remove Auto Ingest for \(rule.cardName)")
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
             }
-            approvedLocations(for: rule)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 8) {
+                    approvedDetails(for: rule)
+                    Button("Remove Card", systemImage: "minus.circle", role: .destructive) { remove(rule.id) }
+                        .accessibilityLabel("Remove Auto Ingest for \(rule.cardName)")
+                }
+                .padding(.vertical, 5)
+            } label: {
+                Text(verbatim: rule.presetName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Approved Ingest preset, \(rule.presetName)")
+            }
         }
     }
 
@@ -64,30 +136,18 @@ struct AutoIngestSettings: View {
         VStack(alignment: .leading, spacing: 15) {
             Text("Enable Auto Ingest for \(rule.cardName)?")
                 .font(.headline)
-            VStack(alignment: .leading, spacing: 7) {
-                Text("While Frame Review is open, mounting this card starts copying photos using the locations below.")
-                Text("Frame Review skips a capture only when the source and every requested copy match the recorded checksums.")
-                    .foregroundStyle(.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 6) {
-                approvedLocations(for: rule)
-                detail("File type", rule.options.fileFilter.rawValue)
-                detail("Lock status", rule.options.lockFilter.rawValue)
-                if !rule.options.jobFolderPattern.isEmpty {
-                    detail("Job folder pattern", rule.options.jobFolderPattern)
+            Text("Mounting this card while Frame Review is open starts copying photos using the approved folders and preset below.")
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    detail(.init("Preset", rule.presetName))
+                    approvedDetails(for: rule)
                 }
-                if !rule.options.filenamePattern.isEmpty {
-                    detail("Filename pattern", rule.options.filenamePattern)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 8)
             }
-            .font(.callout)
-            if rule.options.ejectWhenComplete {
-                Text("Frame Review will eject the card after every requested copy verifies.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .frame(maxHeight: 320)
+            .scrollBounceBehavior(.basedOnSize)
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { pendingRule = nil }
@@ -104,22 +164,22 @@ struct AutoIngestSettings: View {
         .frame(width: 440)
     }
 
-    private func approvedLocations(for rule: AutoIngestRule) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            detail("Preset", rule.presetName)
-            detail("Source", rule.source.path)
-            detail("Primary", rule.primary.path)
-            if let backup = rule.backup { detail("Backup", backup.path) }
+    private func approvedDetails(for rule: AutoIngestRule) -> some View {
+        let details = AutoIngestRuleDetails(rule)
+        return VStack(alignment: .leading, spacing: 5) {
+            ForEach(details.locations, content: detail)
+            Divider().padding(.vertical, 2)
+            ForEach(details.options, content: detail)
         }
+        .font(.caption)
     }
 
-    private func detail(_ title: String, _ value: String) -> some View {
-        LabeledContent(title) {
-            Text(value)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(value)
-                .accessibilityValue(value)
+    private func detail(_ detail: AutoIngestRuleDetails.Detail) -> some View {
+        LabeledContent(detail.title) {
+            Text(verbatim: detail.value)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
     }
 

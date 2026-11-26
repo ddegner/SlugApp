@@ -233,6 +233,7 @@ private struct PreviewView: View {
                 .truncationMode(.middle)
                 .help(tab.lease.url.path)
             frameNavigation
+            ReviewFilterStatus(workspace: workspace, tab: tab)
             if !tab.selection.isEmpty {
                 let selected = tab.selection.count { tab.position[$0] != nil }
                 let hidden = tab.selection.count - selected

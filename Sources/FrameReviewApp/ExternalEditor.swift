@@ -2,8 +2,38 @@ import AppKit
 import FrameReviewCore
 import UniformTypeIdentifiers
 
+struct ExternalEditorSelection {
+    let url: URL
+
+    var availableURL: URL? {
+        let resolved = url.resolvingSymlinksInPath()
+        guard resolved.path != Bundle.main.bundleURL.resolvingSymlinksInPath().path,
+              (try? resolved.resourceValues(forKeys: [.isApplicationKey]).isApplication) == true,
+              let executable = Bundle(url: resolved)?.executableURL?.resolvingSymlinksInPath(),
+              (try? executable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              FileManager.default.isExecutableFile(atPath: executable.path) else {
+            return nil
+        }
+        return url
+    }
+
+    var displayName: String {
+        if let bundle = Bundle(url: url) {
+            for key in ["CFBundleDisplayName", "CFBundleName"] {
+                if let name = bundle.object(forInfoDictionaryKey: key) as? String, !name.isEmpty { return name }
+            }
+        }
+        return url.deletingPathExtension().lastPathComponent
+    }
+}
+
 extension Workspace {
     var canOpenInEditor: Bool { !hasReviewModal && !isQuitting && focusedCapture != nil }
+    var canChooseExternalEditor: Bool { lastPicker == nil && !hasReviewModal && !isQuitting }
+
+    var externalEditor: ExternalEditorSelection? {
+        saved.externalEditorPath.map { ExternalEditorSelection(url: URL(filePath: $0, directoryHint: .isDirectory)) }
+    }
 
     func openInEditor() {
         openInEditor { [weak self] source, application, lease in
@@ -31,12 +61,9 @@ extension Workspace {
             launch(photo.url, application, lease)
         }
 
-        if let path = saved.externalEditorPath {
-            var isDirectory = ObjCBool(false)
-            if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue {
-                open(URL(filePath: path, directoryHint: .isDirectory))
-                return
-            }
+        if let application = externalEditor?.availableURL {
+            open(application)
+            return
         }
         pickExternalEditor(prompt: "Open Photo", onChoice: open)
     }
@@ -44,11 +71,12 @@ extension Workspace {
     func chooseExternalEditor() { pickExternalEditor(prompt: "Choose Editor") }
 
     private func pickExternalEditor(prompt: String, onChoice: (@MainActor (URL) -> Void)? = nil) {
-        guard lastPicker == nil, !hasReviewModal, !isQuitting else { return }
+        guard canChooseExternalEditor else { return }
         let picker = NSOpenPanel()
         picker.title = "Choose an external editor"
         picker.prompt = prompt
-        picker.directoryURL = URL(filePath: "/Applications", directoryHint: .isDirectory)
+        picker.directoryURL = externalEditor?.availableURL?.deletingLastPathComponent()
+            ?? URL(filePath: "/Applications", directoryHint: .isDirectory)
         picker.allowedContentTypes = [.applicationBundle]
         picker.canChooseFiles = true
         picker.canChooseDirectories = false
@@ -59,9 +87,9 @@ extension Workspace {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.lastPicker = nil
-                guard response == .OK, let application = picker?.url else { return }
-                guard application.resolvingSymlinksInPath() != Bundle.main.bundleURL.resolvingSymlinksInPath() else {
-                    self.notice = "Choose another application as the external editor."
+                guard response == .OK, let chosen = picker?.url else { return }
+                guard let application = ExternalEditorSelection(url: chosen).availableURL else {
+                    self.notice = "Choose an installed application other than Frame Review."
                     return
                 }
                 self.saved.externalEditorPath = application.path

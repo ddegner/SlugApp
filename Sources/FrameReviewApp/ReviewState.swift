@@ -1144,6 +1144,15 @@ final class ReviewTab: Identifiable {
 
     var title: String { lease.url.lastPathComponent }
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
+    var filterSummary: String? {
+        var filters: [String] = []
+        if scope != .all { filters.append(scope == .picks ? "Tagged" : "Selected") }
+        if minimumRating > 0 { filters.append("\(minimumRating)★ and up") }
+        if let label { filters.append(label.title) }
+        let query = filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty { filters.append("“\(query)”") }
+        return filters.isEmpty ? nil : filters.joined(separator: " · ")
+    }
     var focused: PhotoCapture? {
         let frames = visible
         return focus.flatMap { id in position[id].map { frames[$0] } }
@@ -1163,8 +1172,8 @@ final class ReviewTab: Identifiable {
             reverse = session.reverse
             minimumRating = min(5, max(0, session.minimumRating))
             label = session.label
-            filenameQuery = session.query
-            showsFilenameFind = !session.query.isEmpty
+            filenameQuery = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            showsFilenameFind = !filenameQuery.isEmpty
             if scope == .selected { selection = session.selectedIDs ?? [] }
             pendingReviewPosition = session.position
         }
@@ -1209,7 +1218,7 @@ final class ReviewTab: Identifiable {
     }
 
     func replaceLease(_ lease: FolderLease) {
-        precondition(lease.url == self.lease.url)
+        precondition(lease.url.path == self.lease.url.path)
         self.lease = lease
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
     }

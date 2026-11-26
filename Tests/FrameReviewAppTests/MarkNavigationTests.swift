@@ -6,14 +6,43 @@ import Testing
 
 @MainActor
 struct MarkNavigationTests {
+    @Test func externalEditorSettingsShowsTheSavedAppEvenIfItGoesMissing() async throws {
+        try await withReview { workspace, tab, _ in
+            #expect(workspace.externalEditor == nil)
+            let parent = tab.lease.url.deletingLastPathComponent()
+            let editor = try makeTestEditor(in: parent)
+            workspace.saved.externalEditorPath = editor.path
+
+            let selection = try #require(workspace.externalEditor)
+            #expect(selection.displayName == "Review Editor")
+            #expect(selection.availableURL == editor)
+
+            let moved = editor.deletingLastPathComponent().appending(path: "Moved Editor.app", directoryHint: .isDirectory)
+            try FileManager.default.moveItem(at: editor, to: moved)
+            #expect(workspace.externalEditor?.url == editor)
+            #expect(workspace.externalEditor?.availableURL == nil)
+
+            let emptyApp = parent.appending(path: "Empty.app", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: emptyApp, withIntermediateDirectories: false)
+            for invalid in [parent, emptyApp, Bundle.main.bundleURL] {
+                workspace.saved.externalEditorPath = invalid.path
+                #expect(workspace.externalEditor?.availableURL == nil)
+            }
+            workspace.saved.externalEditorPath = moved.path
+            #expect(workspace.externalEditor?.availableURL == moved)
+            try FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                   ofItemAtPath: moved.appending(path: "Contents/MacOS/TestEditor").path)
+            #expect(workspace.externalEditor?.availableURL == nil)
+        }
+    }
+
     @Test func externalEditorOpensOnlyTheFocusedSourceWithoutStartingATransfer() async throws {
         try await withReview(files: ["A.ARW", "A.JPG", "A.XMP", "B.JPG", "C.JPG", "D.JPG"]) { workspace, tab, captures in
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             tab.choose(captures[0].id, extending: false, toggling: false)
             tab.choose(captures[1].id, extending: true, toggling: false)
             tab.focus = captures[0].id
-            let editor = tab.lease.url.deletingLastPathComponent().appending(path: "Test Editor.app", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: editor, withIntermediateDirectories: false)
+            let editor = try makeTestEditor(in: tab.lease.url.deletingLastPathComponent())
             workspace.saved.externalEditorPath = editor.path
 
             var opened: [URL] = []
@@ -35,8 +64,7 @@ struct MarkNavigationTests {
         try await withReview { workspace, tab, captures in
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             tab.choose(captures[1].id, extending: false, toggling: false)
-            let editor = tab.lease.url.deletingLastPathComponent().appending(path: "Test Editor.app", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: editor, withIntermediateDirectories: false)
+            let editor = try makeTestEditor(in: tab.lease.url.deletingLastPathComponent())
             workspace.saved.externalEditorPath = editor.path
             try Data([4, 5]).write(to: captures[1].primary.url, options: .atomic)
 
@@ -209,6 +237,20 @@ struct MarkNavigationTests {
             #expect(tab.focused == expected)
             #expect(tab.selection == [scenario == .lastDowngrade ? focused.id : expected.id])
         }
+    }
+
+    private func makeTestEditor(in parent: URL) throws -> URL {
+        let editor = parent.appending(path: "Editor File.app", directoryHint: .isDirectory)
+        let contents = editor.appending(path: "Contents", directoryHint: .isDirectory)
+        let executable = contents.appending(path: "MacOS/TestEditor", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let info = ["CFBundleIdentifier": "test.frame-review.editor", "CFBundlePackageType": "APPL",
+                    "CFBundleName": "Editor Bundle", "CFBundleDisplayName": "Review Editor", "CFBundleExecutable": "TestEditor"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: contents.appending(path: "Info.plist"))
+        return editor
     }
 
     private func showPicks(in workspace: Workspace, tab: ReviewTab, captures: [PhotoCapture]) {

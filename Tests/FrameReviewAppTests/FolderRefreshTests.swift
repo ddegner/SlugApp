@@ -374,22 +374,23 @@ struct FolderRefreshTests {
 
         workspace.beginRename()
         let draft = try #require(workspace.dialog)
-        let service = try #require(workspace.operations)
-        draft.plan = try await service.previewRename(groups: draft.groups, recipe: RenameRecipe(prefix: "Renamed_"))
+        draft.prefix = "Renamed_"
+        await workspace.previewTransfer(draft)?.value
+        try #require(draft.plan != nil)
         workspace.refresh()
         let stale = try #require(tab.scanTask)
         try #require(await eventually { feed.requests.count == 2 })
         feed.requests[1].stream.yield(intermediate)
         feed.requests[1].stream.finish()
-        workspace.commitTransfer(draft)
-        let transfer = try #require(workspace.transferTask)
+        let confirmation = try #require(workspace.commitTransfer(draft))
 
         workspace.scheduleRefresh(tab)
         workspace.refresh()
         #expect(tab.isRenaming)
         #expect(stale.isCancelled)
         await stale.value
-        await transfer.value
+        await confirmation.value
+        await workspace.transferTask?.value
         try #require(await eventually { feed.requests.count == 3 })
         #expect(feed.requests[2].previous == original.captures)
         #expect(!tab.isRenaming)

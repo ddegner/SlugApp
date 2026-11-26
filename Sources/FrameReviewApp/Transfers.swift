@@ -100,6 +100,13 @@ final class TransferProgressMailbox: Sendable {
     }
 }
 
+struct RenameFilenameExample: Identifiable, Equatable {
+    let source: URL
+    let destination: String
+
+    var id: URL { source }
+}
+
 @MainActor @Observable
 final class TransferDraft: Identifiable {
     let id = UUID()
@@ -108,11 +115,12 @@ final class TransferDraft: Identifiable {
     var primary: FolderLease?
     var backup: FolderLease?
     var groups: [[URL]] = []
-    var rename = false
+    let renameCaptures: [PhotoCapture]
     var prefix: String
     var start = 1
     var padding = 4
     var plan: FileJob?
+    fileprivate var reviewedRenameRecipe: RenameRecipe?
     var error: String?
     var copyOptions = CopyPhotoOptions()
     var copyCaptures: [PhotoCapture] = []
@@ -130,6 +138,27 @@ final class TransferDraft: Identifiable {
     @ObservationIgnored private var previewTask: Task<Void, Never>?
 
     var preparing: Bool { previewRequest != nil }
+    var rename: Bool { purpose == .rename }
+    var renameRecipe: RenameRecipe { RenameRecipe(prefix: prefix, start: start, padding: padding) }
+
+    var renameExamples: [RenameFilenameExample] {
+        let recipe = renameRecipe
+        return renameCaptures.prefix(2).enumerated().flatMap { offset, capture in
+            let primary = capture.primary
+            var files = [primary]
+            if primary.kind == .raw, let raster = capture.raster { files.append(raster) }
+            return files.compactMap { file -> RenameFilenameExample? in
+                guard let destination = try? recipe.filename(groupOffset: offset, extension: file.url.pathExtension) else {
+                    return nil
+                }
+                return RenameFilenameExample(source: file.url, destination: destination)
+            }
+        }
+    }
+
+    fileprivate func matchesRenameRecipe(_ recipe: RenameRecipe) -> Bool {
+        prefix == recipe.prefix && start == recipe.start && padding == recipe.padding
+    }
 
     var copyDestinationRoot: FolderLease? {
         copyOptions.destination.usesFolderPicker ? primary : source
@@ -141,6 +170,7 @@ final class TransferDraft: Identifiable {
 
     var qualifies: Bool {
         guard !preparing, !committing else { return false }
+        if rename { return !renameCaptures.isEmpty }
         if purpose == .copyPhotos {
             return !copyCaptures.isEmpty && copyDestinationRoot != nil
         }
@@ -151,14 +181,13 @@ final class TransferDraft: Identifiable {
                 && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
                 && ingestSources.contains { !$0.captures.isEmpty }
         }
-        guard !groups.isEmpty else { return false }
-        return purpose == .rename || primary != nil
+        return !groups.isEmpty && primary != nil
     }
 
-    init(purpose: TransferPurpose, prefix: String) {
+    init(purpose: TransferPurpose, prefix: String, renameCaptures: [PhotoCapture] = []) {
         self.purpose = purpose
         self.prefix = prefix
-        rename = purpose == .rename
+        self.renameCaptures = renameCaptures
     }
 
     func preparePreview(_ operation: @escaping @MainActor (UUID) async throws -> Void) -> Task<Void, Never> {
@@ -196,6 +225,7 @@ final class TransferDraft: Identifiable {
     func invalidatePlan() {
         cancelPreview()
         plan = nil
+        reviewedRenameRecipe = nil
         copyPreview = nil
         ingestPreview = nil
         previewCaptionTemplateName = nil
@@ -227,15 +257,8 @@ extension Workspace {
 
     func beginRename() {
         guard !hasReviewModal, canRename, let tab = activeTab else { return }
-        let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix)
+        let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix, renameCaptures: currentSelection)
         draft.source = tab.lease
-        draft.groups = currentSelection.map { capture in
-            var urls = capture.files.map(\.url)
-            if !urls.contains(capture.sidecar), FileManager.default.fileExists(atPath: capture.sidecar.path) {
-                urls.append(capture.sidecar)
-            }
-            return urls
-        }
         dialog = draft
     }
 
@@ -271,22 +294,30 @@ extension Workspace {
         if draft.purpose == .ingest, !draft.ingestSources.isEmpty {
             return previewIngest(draft, operations: operations)
         }
+        if draft.rename { return previewRename(draft, operations: operations) }
         let groups = draft.groups
-        let recipe = draft.rename ? RenameRecipe(prefix: draft.prefix, start: draft.start, padding: draft.padding) : nil
         let source = draft.source
         let primary = draft.primary
         let backup = draft.backup
         return draft.preparePreview { request in
             defer { withExtendedLifetime([source, primary, backup]) {} }
-            let result: FileJob
-            if draft.purpose == .rename, let recipe {
-                result = try await operations.previewRename(groups: groups, recipe: recipe)
-            } else if let primary {
-                result = try await operations.previewCopy(groups: groups, primary: primary.url, backup: backup?.url, rename: recipe)
-            } else {
-                return
-            }
+            guard let primary else { return }
+            let result = try await operations.previewCopy(groups: groups, primary: primary.url, backup: backup?.url)
             guard draft.isCurrentPreview(request) else { return }
+            draft.plan = result
+        }
+    }
+
+    private func previewRename(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
+        guard dialog === draft, !isQuitting, let source = draft.source else { return nil }
+        let recipe = draft.renameRecipe
+        let captures = draft.renameCaptures
+        return draft.preparePreview { request in
+            defer { withExtendedLifetime(source) {} }
+            let result = try await operations.previewRename(captures: captures, recipe: recipe)
+            guard draft.isCurrentPreview(request), self.dialog === draft, draft.source === source,
+                  draft.matchesRenameRecipe(recipe) else { return }
+            draft.reviewedRenameRecipe = recipe
             draft.plan = result
         }
     }
@@ -301,8 +332,57 @@ extension Workspace {
         }
         if draft.purpose == .copyPhotos { return commitCopyPhotos(draft, operations: operations) }
         if draft.purpose == .ingest, draft.ingestPreview != nil { return commitIngest(draft, operations: operations) }
+        if draft.rename { return commitRename(draft, operations: operations) }
         guard let job = draft.plan else { return nil }
         return startConfirmedTransfer(draft, job: job)
+    }
+
+    private func commitRename(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
+        guard dialog === draft, !draft.preparing, let recipe = draft.reviewedRenameRecipe,
+              draft.matchesRenameRecipe(recipe), let job = draft.plan, let source = draft.source else { return nil }
+        if let block = transferPlanBlock(for: job) {
+            draft.error = block
+            return nil
+        }
+        historyTask?.cancel()
+        historyTask = nil
+        let tab = tabs.first { $0.lease === source }
+        if let tab { holdReviewForRename(tab) }
+        draft.committing = true
+        draft.error = nil
+        let task = Task {
+            var started = false
+            defer {
+                if !started {
+                    if let tab {
+                        tab.isRenaming = false
+                        scan(tab)
+                    }
+                    refreshHistory()
+                }
+                draft.committing = false
+                transferCommitTask = nil
+                withExtendedLifetime(source) {}
+            }
+            do {
+                try await operations.confirmRename(job)
+                started = startConfirmedTransfer(draft, job: job, alreadyPersisted: true) != nil
+            } catch {
+                draft.invalidatePlan()
+                draft.error = error.localizedDescription
+            }
+        }
+        transferCommitTask = task
+        return task
+    }
+
+    private func holdReviewForRename(_ tab: ReviewTab) {
+        // Keep the last complete snapshot until all companions have settled.
+        tab.isRenaming = true
+        tab.pendingFolderRefresh = nil
+        tab.scanTask?.cancel()
+        tab.debounce?.cancel()
+        tab.debounce = nil
     }
 
     @discardableResult
@@ -551,12 +631,7 @@ extension Workspace {
                 ?? tabs.first { reviewDirectory(for: $0.lease.url).path == renameDirectory?.path }
         }
         if let renameTab {
-            // Keep the last complete snapshot until all companions have settled.
-            renameTab.isRenaming = true
-            renameTab.pendingFolderRefresh = nil
-            renameTab.scanTask?.cancel()
-            renameTab.debounce?.cancel()
-            renameTab.debounce = nil
+            holdReviewForRename(renameTab)
         }
         historyTask?.cancel()
         historyTask = nil

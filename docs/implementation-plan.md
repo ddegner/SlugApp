@@ -150,6 +150,14 @@ Transfer History lives in a resizable window. Its job list keeps the running tra
 
 Read lightweight job summaries and load file details for the selected job on a separate read-only SQLite connection. Startup restores only unfinished jobs needed for reservations and automatic Ingest recovery. SQLite records durable progress. The worker verifies the photo files and preserves completed copies when a transfer stops or a volume becomes unavailable.
 
+### Folders, filters, and Settings
+
+Use a native sidebar list for Open Folders, Favorites, and Recent. Give duplicate names enough parent path to distinguish them. Keep the full path in the tooltip and accessibility value. An unavailable row offers Reconnect, which checks the chosen folder against the recorded path and refreshes the existing tab with its filters, selection, and focus. Keep Favorites and Recent visible when their folder opens. Folder selection stays separate from photo selection.
+
+Show the active filters and the option to clear them in the existing review footer. Clear filters together and keep the sort and photo selection. Indicate background rating and label reads while photos remain visible. Review Settings shows the current external editor. Auto Ingest Settings exposes the approved card, destinations, and saved rule options in a disclosure. `⌘E` opens the focused original in the selected editor.
+
+Open the Rename setup using the visible selection and actual filenames. Resolve late companions when the photographer asks to review the plan, then validate the same sources and destination names again at execution.
+
 ### Ingest naming and metadata
 
 Photo Mechanic allows literal text and variables in both filename and folder patterns. It supports nested folders, a folder counter that advances by ingest, and a filename counter that advances by image. Ingest offers a job-local IPTC template as well as the shared template. [Camera Bits Ingest guide](https://docs.camerabits.com/support/solutions/articles/48000207409-ingesting-photos) · [Camera Bits variable guide](https://docs.camerabits.com/support/solutions/articles/48000207639-introduction-to-variables-in-photo-mechanic)

@@ -176,119 +176,7 @@ struct WorkspaceView: View {
     }
 
     private var sidebar: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 15) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Button("Open Folder…", systemImage: "folder.badge.plus", action: workspace.openFolder)
-                        .help("Open Folder (⌘O)")
-                    folderMenu
-                }
-                .controlSize(.small)
-                .padding(.horizontal, 8)
-
-                if !workspace.tabs.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        sidebarTitle("Open Folders")
-                        ForEach(workspace.tabs) { tab in
-                            openFolderRow(tab)
-                        }
-                    }
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    Button("Transfer History", systemImage: "tray.full", action: workspace.showHistory)
-                        .buttonStyle(.borderless)
-                        .padding(.horizontal, 9)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 12)
-        }
-        .frame(width: 206)
-        .background(.regularMaterial)
-    }
-
-    private var folderMenu: some View {
-        let listedPaths = Set(workspace.tabs.map { $0.lease.url.path } + workspace.favorites.map(\.path))
-        let recentFolders = workspace.recents.filter { !listedPaths.contains($0.path) }.prefix(8)
-        return Menu("Switch Folder", systemImage: "folder") {
-            if !workspace.tabs.isEmpty {
-                Section("Open Folders") {
-                    ForEach(workspace.tabs) { tab in
-                        Button {
-                            workspace.activate(tab)
-                        } label: {
-                            if workspace.activeID == tab.id {
-                                Label(tab.title, systemImage: "checkmark")
-                            } else {
-                                Text(tab.title)
-                            }
-                        }
-                    }
-                }
-            }
-            if !workspace.favorites.isEmpty {
-                Section("Favorites") {
-                    ForEach(workspace.favorites) { folder in
-                        Button(folder.name) { workspace.open(folder) }
-                    }
-                }
-            }
-            if !recentFolders.isEmpty {
-                Section("Recent") {
-                    ForEach(recentFolders) { folder in
-                        Button(folder.name) { workspace.open(folder) }
-                    }
-                }
-            }
-        }
-        .disabled(workspace.tabs.isEmpty && workspace.favorites.isEmpty && workspace.recents.isEmpty)
-    }
-
-    private func openFolderRow(_ tab: ReviewTab) -> some View {
-        HStack(spacing: 5) {
-            Button {
-                workspace.activate(tab)
-            } label: {
-                Label(tab.title, systemImage: tab.canWrite ? "folder" : "folder.badge.questionmark")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .help(tab.lease.url.path)
-            if workspace.activeID == tab.id {
-                let isFavorite = workspace.activeFolderIsFavorite
-                let action = isFavorite ? "Remove from Favorites" : "Add to Favorites"
-                Button(action, systemImage: isFavorite ? "star.fill" : "star", action: workspace.toggleFavorite)
-                    .labelStyle(.iconOnly)
-                    .help(action)
-            }
-            Button {
-                workspace.close(tab)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .semibold))
-                    .padding(4)
-            }
-            .accessibilityLabel("Close \(tab.title)")
-        }
-        .buttonStyle(.borderless)
-        .padding(.vertical, 4)
-        .padding(.horizontal, 8)
-        .background {
-            if workspace.activeID == tab.id {
-                RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.17))
-            }
-        }
-    }
-
-    private func sidebarTitle(_ text: String) -> some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 9)
-            .padding(.bottom, 2)
-            .accessibilityAddTraits(.isHeader)
+        FolderSidebarView(workspace: workspace)
     }
 
     private var landing: some View {
@@ -324,7 +212,7 @@ struct WorkspaceView: View {
                     ContentUnavailableView {
                         Label("Folder unavailable", systemImage: "externaldrive.badge.exclamationmark")
                     } description: { Text(error) } actions: {
-                        Button("Recheck Folder", action: workspace.refresh)
+                        Button("Reconnect Folder…") { workspace.reconnectSidebarFolder(at: tab.lease.url.path) }
                     }
                 } else {
                     ContentUnavailableView(
@@ -344,13 +232,11 @@ struct WorkspaceView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: workspace.preferences.thumbnailSize) { _, _ in workspace.savePreferences() }
-        .onChange(of: tab.sort) { _, _ in workspace.changeFilters() }
-        .onChange(of: tab.scope) { _, _ in workspace.changeFilters() }
-        .onChange(of: tab.minimumRating) { _, _ in workspace.changeFilters() }
-        .onChange(of: tab.label) { _, _ in workspace.changeFilters() }
-        .onChange(of: tab.reverse) { _, _ in workspace.changeFilters() }
         .onChange(of: tab.showsFilenameFind) { _, showing in
-            guard showing else { return }
+            guard showing else {
+                if filenameField == tab.id { filenameField = nil }
+                return
+            }
             DispatchQueue.main.async {
                 guard workspace.activeID == tab.id, tab.showsFilenameFind else { return }
                 filenameField = tab.id
@@ -359,31 +245,34 @@ struct WorkspaceView: View {
     }
 
     private func filters(_ tab: ReviewTab?) -> some View {
-        let filtersActive = tab.map { $0.scope != .all || $0.minimumRating > 0 || $0.label != nil } ?? false
+        let summary = tab?.filterSummary
         return Menu {
             if let tab { filterChoices(tab) }
         } label: {
-            ReviewToolbarLabel("Filter", systemImage: filtersActive
+            ReviewToolbarLabel("Filter", systemImage: summary != nil
                                ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
         }
-        .help(filtersActive ? "Filters active" : "Filter photos")
+        .help(summary.map { "Filters: \($0)" } ?? "Filter photos")
     }
 
     @ViewBuilder
     private func filterChoices(_ tab: ReviewTab) -> some View {
-        @Bindable var tab = tab
-        Picker("Show", selection: $tab.scope) {
+        Picker("Show", selection: reviewSetting(\.scope, in: tab)) {
             ForEach(ReviewScope.allCases) { scope in
                 Text(scope == .picks ? "Tagged" : scope.rawValue).tag(scope)
             }
         }
-        Picker("Rating", selection: $tab.minimumRating) {
+        Picker("Rating", selection: reviewSetting(\.minimumRating, in: tab)) {
             Text("Any rating").tag(0)
             ForEach(1...5, id: \.self) { Text("\($0)★ and up").tag($0) }
         }
-        Picker("Label", selection: $tab.label) {
+        Picker("Label", selection: reviewSetting(\.label, in: tab)) {
             Text("All labels").tag(Optional<LocalLabel>.none)
             ForEach(LocalLabel.allCases) { Text($0.title).tag(Optional($0)) }
+        }
+        if tab.filterSummary != nil {
+            Divider()
+            Button("Clear Filters", systemImage: "xmark.circle") { workspace.clearReviewFilters(in: tab) }
         }
     }
 
@@ -398,13 +287,20 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func sortChoices(_ tab: ReviewTab) -> some View {
-        @Bindable var tab = tab
-        Picker("Sort By", selection: $tab.sort) {
+        Picker("Sort By", selection: reviewSetting(\.sort, in: tab)) {
             ForEach(ReviewSort.allCases) { Text($0.rawValue).tag($0) }
         }
         .pickerStyle(.inline)
         Divider()
-        Toggle("Reverse Order", isOn: $tab.reverse)
+        Toggle("Reverse Order", isOn: reviewSetting(\.reverse, in: tab))
+    }
+
+    private func reviewSetting<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<ReviewTab, Value>, in tab: ReviewTab) -> Binding<Value> {
+        Binding(get: { tab[keyPath: keyPath] }, set: { value in
+            guard tab.id == workspace.activeID, tab[keyPath: keyPath] != value else { return }
+            tab[keyPath: keyPath] = value
+            workspace.changeFilters()
+        })
     }
 
     private func filenameFind(_ tab: ReviewTab) -> some View {
@@ -456,12 +352,13 @@ struct WorkspaceStatusBar: View {
                 Text(hidden > 0 ? "\(summary) · \(hidden) selected outside view" : summary)
                     .monospacedDigit()
                     .lineLimit(1)
+                ReviewFilterStatus(workspace: workspace, tab: tab)
                 if !tab.canWrite {
                     Label("Browse only", systemImage: "lock")
                         .fixedSize()
                 }
                 if let problem = tab.scanError, !tab.visible.isEmpty {
-                    Label(problem, systemImage: "exclamationmark.triangle")
+                    Label("Folder unavailable", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                         .lineLimit(1)
                         .help(problem)
@@ -475,6 +372,34 @@ struct WorkspaceStatusBar: View {
         .padding(.horizontal, 13)
         .frame(height: 29)
         .background(.bar)
+    }
+}
+
+struct ReviewFilterStatus: View {
+    let workspace: Workspace
+    let tab: ReviewTab
+
+    var body: some View {
+        if tab.filterSummary != nil || tab.metadataLoading {
+            HStack(spacing: 6) {
+                if let summary = tab.filterSummary {
+                    Button {
+                        workspace.clearReviewFilters(in: tab)
+                    } label: {
+                        Label(summary, systemImage: "xmark.circle.fill").lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear Filters")
+                    .accessibilityValue(summary)
+                    .help("Clear Filters (\(summary))")
+                }
+                if tab.metadataLoading {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel("Reading ratings and labels")
+                        .help("Reading ratings and labels…")
+                }
+            }
+        }
     }
 }
 
@@ -573,6 +498,7 @@ struct SettingsView: View {
                 Toggle("Use paired JPEG for fit previews and thumbnails", isOn: $workspace.preferences.preferPairedJPEG)
                 Toggle("Show the metadata inspector", isOn: $workspace.preferences.showInspector)
             }
+            externalEditorSetting
             Section("Preview Zoom") {
                 Text("Double-click a detail to view it at 100%. Double-click again to fit the image. Drag to pan while zoomed in.")
                     .foregroundStyle(.secondary)
@@ -581,5 +507,30 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .onChange(of: workspace.preferences) { _, _ in workspace.savePreferences() }
+    }
+
+    private var externalEditorSetting: some View {
+        let editor = workspace.externalEditor
+        return LabeledContent {
+            HStack(spacing: 10) {
+                if let editor {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(verbatim: editor.displayName).lineLimit(1).truncationMode(.middle)
+                        if editor.availableURL == nil {
+                            Text("Unavailable").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .help(editor.url.path)
+                } else {
+                    Text("None").foregroundStyle(.secondary)
+                }
+                Button(editor == nil ? "Choose…" : "Change…", action: workspace.chooseExternalEditor)
+                    .fixedSize()
+                    .accessibilityLabel(editor == nil ? "Choose External Editor" : "Change External Editor")
+                    .disabled(!workspace.canChooseExternalEditor)
+            }
+        } label: {
+            Label("External Editor", systemImage: "arrow.up.right.square")
+        }
     }
 }

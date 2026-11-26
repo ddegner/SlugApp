@@ -452,3 +452,7 @@ Seven warm passes alternated read order against one synthetic APFS journal with 
 | Load unfinished jobs for recovery | 10.57 ms |
 
 These timings cover warm journal reads. First-time migration, status writes, and window rendering have separate costs. Run `Build/Benchmarks/transfer-history-summaries-2026-11-26/run.sh` from the repository to build the harness, generate a disposable journal, and print the result JSON. [Reproduction script](../Build/Benchmarks/transfer-history-summaries-2026-11-26/run.sh)
+
+## Rename setup
+
+Seven alternating warm runs used 5,000 disposable paired captures in the Debug application model. The current Rename command published its draft in a median of 14.87 ms. A replay of the former setup body, which discovered companions before showing the draft, took 152.69 ms. One asynchronous Review Plan run took 933.99 ms and produced 10,002 actions. The first and last NEF, JPEG, and XMP names matched the expected case. All original names, bytes, and file revisions matched afterward, and the transfer journal contained no new jobs. The measurement ends at model publication and does not include native window paint. [Benchmark, raw runs, and reproduction](../Build/Benchmarks/rename-setup-model-2026-11-26/README.md)

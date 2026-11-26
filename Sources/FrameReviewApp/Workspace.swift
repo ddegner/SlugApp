@@ -71,6 +71,7 @@ final class Workspace {
     var activeID: UUID?
     var recents: [FolderReference] = []
     var favorites: [FolderReference] = []
+    var folderReconnectProblems: [String: String] = [:]
     var preferences: ReviewPreferences
     var saved: SavedWorkspace
     var ratings: [String: Int] = [:]
@@ -149,6 +150,7 @@ final class Workspace {
     @ObservationIgnored var historyTask: Task<Void, Never>?
     @ObservationIgnored var historyIndexTask: Task<Void, Never>?
     @ObservationIgnored var historyDetailTask: Task<Void, Never>?
+    @ObservationIgnored var sidebarFolderTask: Task<Void, Never>?
     @ObservationIgnored var jobLeases: [UUID: [FolderLease]] = [:]
     @ObservationIgnored var ratingVersions: [String: String] = [:]
     @ObservationIgnored var draftVersions: [String: String] = [:]
@@ -554,6 +556,7 @@ final class Workspace {
 
     func pickFolders(
         _ title: String, prompt: String, startingAt: URL? = nil, multiple: Bool = false,
+        allowingNewFolders: Bool = true,
         profile: FolderOpenProfile? = nil, transferDraft: TransferDraft? = nil, onCancel: (@MainActor () -> Void)? = nil,
         onChoice: @escaping @MainActor ([URL]) -> Void
     ) {
@@ -565,7 +568,7 @@ final class Workspace {
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
         picker.allowsMultipleSelection = multiple
-        picker.canCreateDirectories = true
+        picker.canCreateDirectories = allowingNewFolders
         let presentingWindow: NSWindow?
         if let transferDraft {
             guard let owner = registerTransferPicker(picker, for: transferDraft) else { onCancel?(); return }
@@ -652,16 +655,9 @@ final class Workspace {
         addTab(lease, profile: profile, reauthorizing: true)
     }
 
-    func open(_ reference: FolderReference) {
-        do {
-            addTab(try access.open(reference))
-        } catch {
-            notice = error.localizedDescription
-        }
-    }
-
     func addTab(_ lease: FolderLease, profile: FolderOpenProfile? = nil, reauthorizing: Bool = false, activateTab: Bool = true) {
-        if let existing = tabs.first(where: { $0.lease.url == lease.url }) {
+        if activateTab { cancelSidebarFolderOpen() }
+        if let existing = tabs.first(where: { $0.lease.url.path == lease.url.path }) {
             if reauthorizing {
                 cancelMetadataEmbedding(for: existing)
                 existing.replaceLease(lease)
@@ -705,6 +701,7 @@ final class Workspace {
     }
 
     func activate(_ tab: ReviewTab) {
+        cancelSidebarFolderOpen()
         activeID = tab.id
         loadFocusedMetadata()
     }
@@ -731,8 +728,7 @@ final class Workspace {
 
     func toggleFavorite() {
         if let tab = activeTab {
-            access.toggleFavorite(tab.lease.url)
-            syncReferences()
+            setFolderFavorite(!activeFolderIsFavorite, at: tab.lease.url)
         }
     }
 
@@ -811,8 +807,10 @@ final class Workspace {
         tab.pendingFolderRefresh = nil
         let changedNames: Set<String>? = if case let .files(names) = change, canRefreshChangedNames(in: tab) { names } else { nil }
         let expectedRoot = tab.scanRootIdentity
-        tab.scanError = nil
-        if !tab.completedOnce { tab.isLoading = true }
+        if !tab.completedOnce {
+            tab.scanError = nil
+            tab.isLoading = true
+        }
         let lease = tab.lease
         let profile = tab.folderOpenProfile
         let observer = profile?.observeScan()
@@ -856,6 +854,8 @@ final class Workspace {
                         tab.focus = tab.visible.first?.id
                     }
                     if result.isComplete {
+                        tab.scanError = nil
+                        folderReconnectProblems[lease.url.path] = nil
                         tab.scanRootIdentity = result.rootIdentity
                         if completedReauthorization, !changed { tab.layoutGeneration += 1 }
                         if changed, tab.sort == .captured { loadCaptureDates(tab) }
@@ -880,10 +880,31 @@ final class Workspace {
     func changeFilters() {
         guard let tab = activeTab else { return }
         tab.cancelPendingReviewPosition()
-        if tab.sort == .captured { loadCaptureDates(tab) }
-        if tab.minimumRating > 0 || tab.sort == .rating || tab.label != nil { loadAllReviewMarks(tab) }
+        if tab.sort == .captured {
+            loadCaptureDates(tab)
+        } else if let dateTask = tab.dateTask {
+            dateTask.cancel()
+            tab.dateTask = nil
+        }
+        if tab.minimumRating > 0 || tab.sort == .rating || tab.label != nil {
+            loadAllReviewMarks(tab)
+        } else if tab.metadataLoading {
+            tab.allRatingsTask?.cancel()
+            tab.allRatingsTask = nil
+            tab.metadataLoading = false
+        }
         tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
         loadFocusedMetadata()
+    }
+
+    func clearReviewFilters(in tab: ReviewTab) {
+        guard tab.id == activeID, tab.filterSummary != nil else { return }
+        tab.scope = .all
+        tab.minimumRating = 0
+        tab.label = nil
+        tab.filenameQuery = ""
+        tab.showsFilenameFind = false
+        changeFilters()
     }
 
     func setFilenameQuery(_ query: String, in tab: ReviewTab) {

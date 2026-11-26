@@ -2,6 +2,14 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Folder sidebar, filters, and editor
+
+The signed Contact Sheet opened two folders named To Edit with the same immediate parent name. The sidebar showed Local/Session and Cards/Session, kept a card folder in Favorites, and retained a closed folder in Recent. Up and Down switched between the open folders. After disconnecting the disposable APFS volume, the card row offered Reconnect. Choosing the other To Edit folder preserved the current tab. Reconnecting the original kept the active filename filter and selected photo. Review Settings showed Apple Preview as the chosen editor. `⌘E` opened the selected JPEG at its exact original path in Apple Preview.
+
+At 1,028 points wide, the final build kept the duplicate folder labels and Filter menu visible. The accessibility tree distinguished the saved rows by parent and full path. Moving to a saved row with an arrow kept the active photos in view until Return opened the folder. Clear Filters closed Find and showed both photos while retaining the selected one. The native Rename sheet showed `Card Detail 01.JPG → 0001.JPG`. Canceling the reviewed plan left the original hash unchanged and created no renamed file. The complete Swift suite passed 580 tests. [Signed candidate](<../Build/Release/FrameReview Sidebar QA.app>)
+
+Rename setup examples use the visible selection and original extension spelling. Tests replace a selected JPEG or existing XMP with a different file at the same path and verify that Review Plan refuses it. A late XMP after review prevents confirmation without a move, job, or reservation. The worker still verifies names and revisions immediately before publication. [Neon review](antigravity-review.md#folders-find-rename-and-settings-review) · [Rename timing evidence](../Build/Benchmarks/rename-setup-model-2026-11-26/README.md)
+
 ## Transfer History
 
 A signed candidate opened a journal in the previous alpha schema. Transfer History showed an interrupted Ingest above an older verified Copy Photos result. Contact Sheet still accepted Right Arrow and `T`, and Preview accepted Left Arrow while History stayed open. Returning to History preserved the selected older job. The Backup reconnect picker accepted the recorded folder. Resume verified 4 of 4 files across two APFS destinations. Independent SHA-256 readback matched the originals and both destinations. The originals and verified primary copies retained their inodes and modification times.
