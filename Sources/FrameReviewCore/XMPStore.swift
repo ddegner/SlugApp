@@ -1692,11 +1692,20 @@ public actor XMPStore {
         let sidecarContents = try MetadataFileDirectory(sidecar).read()
         try Task.checkCancellation()
         let sourcePacket = try XMPPacket(sidecarContents.data)
-        let saved = try sourcePacket.snapshot(version: sidecarContents.version)
-        let patch = saved.embeddingPatch
+        let saved = try sourcePacket.snapshot(version: sidecarContents.version, forEmbedding: true)
+        let localized = try sourcePacket.languagesForEmbedding()
+        var patch = saved.embeddingPatch
+        for property in localized where property.defaultText == nil {
+            switch property.field {
+            case .caption: patch.caption = .clear
+            case .copyright: patch.copyright = .clear
+            case .editorial(let field): patch.iptc[field] = .clear
+            }
+        }
         let fields = try SavedEmbeddingFields(fractionalRating: saved.metadata.fractionalRating,
-                                              creatorSequence: sourcePacket.creatorSequenceForEmbedding())
-        guard patch != XMPPatch() || fields.fractionalRating != nil else { return image }
+                                              creatorSequence: sourcePacket.creatorSequenceForEmbedding(),
+                                              localized: localized)
+        guard patch != XMPPatch() || fields.fractionalRating != nil || fields.creatorSequence != nil else { return image }
         return try embedImageXMP(patch, in: image, kind: kind, expected: nil, sourceFiles: sourceFiles,
                                  expectedSidecar: (sidecar, saved.version), savedFields: fields,
                                  willExchange: willExchange).image
@@ -1705,6 +1714,7 @@ public actor XMPStore {
     private struct SavedEmbeddingFields {
         let fractionalRating: String?
         let creatorSequence: [String]?
+        let localized: [SavedLanguageProperty]
     }
 
     private func readImageXMP(_ image: PhotoFile, kind: MetadataFileDirectory.Kind) throws -> XMPSnapshot {
@@ -1756,7 +1766,7 @@ public actor XMPStore {
             creatorSequence = try Self.replacingFirstJPEGCreator(effectivePatch.creator, in: jpeg.legacyCreators(in: data))
         }
         var legacyCreatorSequence = creatorSequence
-        if case .jpeg = layout, let creatorSequence {
+        if case .jpeg = layout, let creatorSequence, !creatorSequence.isEmpty {
             let recorded = try packet.creatorNames()
             if recorded.count == creatorSequence.count, recorded.dropFirst().elementsEqual(creatorSequence.dropFirst()) {
                 // A preserved XMP tail leaves independently stored legacy coauthors and titles in place.
@@ -1765,7 +1775,8 @@ public actor XMPStore {
         }
         let replacement = try Self.replacementPacket(
             effectivePatch, packet: packet, before: before, forTIFF: kind.writesRAWPacket,
-            fractionalRating: savedFields?.fractionalRating, creatorSequence: creatorSequence
+            fractionalRating: savedFields?.fractionalRating, creatorSequence: creatorSequence,
+            localized: savedFields?.localized ?? []
         )?.data
         let output: Data?
         switch layout {
@@ -1871,10 +1882,17 @@ public actor XMPStore {
 
     private static func replacementPacket(
         _ patch: XMPPatch, packet: XMPPacket, before: XMPSnapshot, forTIFF: Bool = false,
-        fractionalRating: String? = nil, creatorSequence: [String]? = nil
+        fractionalRating: String? = nil, creatorSequence: [String]? = nil, localized: [SavedLanguageProperty] = []
     ) throws -> XMPPacketReplacement? {
         var edits = patch
         if creatorSequence != nil { edits.creator = .unchanged }
+        for property in localized {
+            switch property.field {
+            case .caption: edits.caption = .unchanged
+            case .copyright: edits.copyright = .unchanged
+            case .editorial(let field): edits.iptc.removeValue(forKey: field)
+            }
+        }
         var after = try packet.apply(edits, to: before.metadata, fractionalRating: fractionalRating)
         let changedByline: Bool
         if let creatorSequence {
@@ -1883,17 +1901,34 @@ public actor XMPStore {
         } else {
             changedByline = false
         }
+        var changedLanguages = false
+        var expectedLanguages: [SavedLanguageProperty] = []
+        for property in localized {
+            let result = try packet.mergeEmbeddingLanguages(property)
+            changedLanguages = changedLanguages || result.changed
+            expectedLanguages.append(result.property)
+            switch property.field {
+            case .caption: after.caption = property.defaultText
+            case .copyright: after.copyright = property.defaultText
+            case .editorial(let field): after.iptc[field] = property.defaultText.map(IPTCValue.text)
+            }
+        }
         let intended = try XMPSnapshot(
             metadata: after, version: before.version,
             hasExplicitKeywords: packet.hasExplicitKeywords(), hasExplicitLabel: packet.hasExplicitLabel()
         )
-        guard before != intended || changedByline else { return nil }
+        guard before != intended || changedByline || changedLanguages else { return nil }
         let data = forTIFF ? packet.tiffData() : packet.document.xmlData(options: [.nodePreserveAll])
         let verified = try XMPPacket(data)
         guard try verified.snapshot(version: before.version) == intended else {
             throw XMPStoreError.invalidPacket
         }
-        if let creatorSequence, try verified.creatorNames() != creatorSequence { throw XMPStoreError.invalidPacket }
+        if let creatorSequence {
+            guard try verified.hasExplicitCreator(), try verified.creatorNames() == creatorSequence else {
+                throw XMPStoreError.invalidPacket
+            }
+        }
+        try verified.verifyEmbeddingLanguages(expectedLanguages)
         return XMPPacketReplacement(data: data, snapshot: intended)
     }
 }
@@ -1926,6 +1961,34 @@ extension XMPProperty {
     }
 }
 
+private struct SavedLanguageProperty {
+    enum Field {
+        case caption
+        case copyright
+        case editorial(IPTCField)
+
+        var key: XMPProperty {
+            switch self {
+            case .caption: .caption
+            case .copyright: .copyright
+            case .editorial(let field): XMPProperty(field.descriptor.property)
+            }
+        }
+    }
+
+    struct Text: Equatable {
+        let language: String
+        let value: String
+
+        var identifier: String { language.lowercased() }
+    }
+
+    let field: Field
+    let entries: [Text]
+
+    var defaultText: String? { entries.first { $0.identifier == "x-default" }?.value }
+}
+
 struct XMPPacket {
     private static let rdfNamespace = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
     private static let xmlNamespace = "http://www.w3.org/XML/1998/namespace"
@@ -1939,6 +2002,8 @@ struct XMPPacket {
         }
         return fields
     }()
+    private static let embeddingLanguageFields: [SavedLanguageProperty.Field] = [.caption, .copyright] +
+        IPTCField.allCases.filter { $0.kind == .localizedText }.map(SavedLanguageProperty.Field.editorial)
     private static let packetStart = "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
     private static let packetEnd = "<?xpacket end=\"w\"?>"
 
@@ -2025,9 +2090,17 @@ struct XMPPacket {
 
     func labelText() throws -> String? { try literal(.label) }
 
-    func metadata(normalizesEmptyLabel: Bool = true) throws -> XMPMetadata {
+    func metadata(normalizesEmptyLabel: Bool = true, forEmbedding: Bool = false) throws -> XMPMetadata {
         let label = try labelText()
         let rating = try imageRating()
+        if forEmbedding {
+            for key in [XMPProperty.rating, .label, .headline, .credit] {
+                if let node = try property(key) { try validateDetachableLiteral(node, key: key) }
+            }
+            if let node = try property(.keywords) {
+                try validateReplaceableArray(node, key: .keywords, kind: .unorderedList, listUsesResources: false)
+            }
+        }
         var metadata = try XMPMetadata(
             rating: rating?.integer,
             label: normalizesEmptyLabel && label == "" ? nil : label,
@@ -2037,7 +2110,7 @@ struct XMPPacket {
             creator: creatorNames().first,
             credit: literal(.credit),
             copyright: languageDefault(.copyright),
-            iptc: editorialMetadata()
+            iptc: forEmbedding ? editorialMetadataForEmbedding() : editorialMetadata()
         )
         if case .fractional(let text) = rating { metadata.fractionalRating = text }
         return metadata
@@ -2223,7 +2296,7 @@ struct XMPPacket {
         _ = try setEditorialValue(.set(.text(value)), field: field)
     }
 
-    func templateRecords(_ field: IPTCField) throws -> [IPTCRecord]? {
+    func templateRecords(_ field: IPTCField, forEmbedding: Bool = false) throws -> [IPTCRecord]? {
         let key = XMPProperty(field.descriptor.property)
         guard field.kind == .orderedRecords || field.kind == .unorderedRecords else { throw key.unsupported }
         guard let node = try property(key) else { return nil }
@@ -2249,7 +2322,7 @@ struct XMPPacket {
                     try validateTemplateContainer(collection, key: key)
                 }
             }
-            let record = Self.populatedTemplateRecord(try readRecord(item, key: key, field: field))
+            let record = Self.populatedTemplateRecord(try readRecord(item, key: key, field: field, forEmbedding: forEmbedding))
             if !record.fields.isEmpty { records.append(record) }
         }
         guard records.count <= (field.maximumRecordCount ?? .max) else { throw key.unsupported }
@@ -2336,9 +2409,9 @@ struct XMPPacket {
         return fields
     }
 
-    func snapshot(version: XMPVersion) throws -> XMPSnapshot {
+    func snapshot(version: XMPVersion, forEmbedding: Bool = false) throws -> XMPSnapshot {
         try XMPSnapshot(
-            metadata: metadata(), version: version,
+            metadata: metadata(forEmbedding: forEmbedding), version: version,
             hasExplicitKeywords: hasExplicitKeywords(), hasExplicitLabel: hasExplicitLabel()
         )
     }
@@ -2464,7 +2537,7 @@ struct XMPPacket {
             || (0x10000...0x10FFFF).contains(code)
     }
 
-    private func editorialMetadata() -> [IPTCField: IPTCValue] {
+    private func storedEditorialCandidates() -> Set<IPTCField> {
         var candidates: Set<IPTCField> = []
         for subject in subjects {
             for node in (subject.attributes ?? []) + Self.elements(subject) {
@@ -2473,14 +2546,46 @@ struct XMPPacket {
                 }
             }
         }
+        return candidates
+    }
+
+    private func editorialMetadata() -> [IPTCField: IPTCValue] {
         var result: [IPTCField: IPTCValue] = [:]
-        for field in candidates {
+        for field in storedEditorialCandidates() {
             result[field] = try? editorialValue(field)
         }
         return result
     }
 
-    fileprivate func editorialValue(_ field: IPTCField) throws -> IPTCValue? {
+    private func editorialMetadataForEmbedding() throws -> [IPTCField: IPTCValue] {
+        let candidates = storedEditorialCandidates()
+        var result: [IPTCField: IPTCValue] = [:]
+        var validatedGroups: Set<String> = []
+        for field in IPTCField.allCases where candidates.contains(field) {
+            if let parent = field.descriptor.parent, validatedGroups.insert(parent.qualifiedName).inserted {
+                try validateEditorialGroupForEmbedding(parent, fields: candidates)
+            }
+            result[field] = try editorialValue(field, forEmbedding: true)
+        }
+        return result
+    }
+
+    private func validateEditorialGroupForEmbedding(_ parent: IPTCXMPName, fields: Set<IPTCField>) throws {
+        let key = XMPProperty(parent)
+        guard let container = try property(key) else { return }
+        let owner = try recordOwner(container, key: key)
+        if container !== owner { try validateDetachableContainer(container, key: key) }
+        try validateTemplateContainer(owner, key: key)
+        let members = fields.map(\.descriptor).filter { $0.parent == parent }.map(\.property)
+        for node in (owner.attributes ?? []) + Self.elements(owner) {
+            if Self.matches(node, name: "parseType", uri: Self.rdfNamespace) { continue }
+            guard members.contains(where: { Self.matches(node, name: $0.name, uri: $0.namespace) }) else {
+                throw key.unsupported
+            }
+        }
+    }
+
+    fileprivate func editorialValue(_ field: IPTCField, forEmbedding: Bool = false) throws -> IPTCValue? {
         let descriptor = field.descriptor
         let key = XMPProperty(descriptor.property)
         var owner: XMLElement?
@@ -2492,9 +2597,27 @@ struct XMPPacket {
         guard let node = try property(key, in: owner) else { return nil }
         switch field.kind {
         case .orderedRecords, .unorderedRecords:
+            if forEmbedding {
+                // A typed record projects only its known members and default-language values.
+                _ = try templateRecords(field, forEmbedding: true)
+            }
             let items = try recordItems(node, key: key)
             return .records(try items.map { try readRecord($0, key: key, field: field) })
         default:
+            if forEmbedding {
+                switch field.kind {
+                case .localizedText:
+                    break // Validated and merged with the full language alternatives.
+                case .orderedList, .unorderedList:
+                    try validateReplaceableArray(node, key: key, kind: field.kind, listUsesResources: false)
+                case .resource:
+                    try validateDetachableLiteral(node, key: key) {
+                        Self.matches($0, name: "resource", uri: Self.rdfNamespace)
+                    }
+                default:
+                    try validateDetachableLiteral(node, key: key)
+                }
+            }
             return try scalarValue(node, key: key, kind: field.kind)
         }
     }
@@ -2740,13 +2863,17 @@ struct XMPPacket {
         return Self.elements(list)
     }
 
-    private func readRecord(_ node: XMLElement, key: XMPProperty, field: IPTCField) throws -> IPTCRecord {
+    private func readRecord(
+        _ node: XMLElement, key: XMPProperty, field: IPTCField, forEmbedding: Bool = false
+    ) throws -> IPTCRecord {
         let owner = try recordOwner(node, key: key)
         var result = IPTCRecord()
         for member in field.recordFields {
             let memberKey = XMPProperty(member.property)
             if let value = try property(memberKey, in: owner) {
-                result.fields[member] = try scalarValue(value, key: memberKey, kind: member.kind, listUsesResources: member.listContainsResources)
+                let decoded = try scalarValue(value, key: memberKey, kind: member.kind, listUsesResources: member.listContainsResources)
+                if forEmbedding, member.kind == .localizedText, decoded == nil { throw memberKey.unsupported }
+                result.fields[member] = decoded
             }
         }
         return result
@@ -2947,6 +3074,126 @@ struct XMPPacket {
         return entries.first
     }
 
+    fileprivate func languagesForEmbedding() throws -> [SavedLanguageProperty] {
+        try Self.embeddingLanguageFields.compactMap { field in
+            guard let node = try property(field.key) else { return nil }
+            var entries = try languageTexts(node, key: field.key, isSource: true)
+            if let defaultIndex = entries.firstIndex(where: { $0.identifier == "x-default" }) {
+                let entry = entries.remove(at: defaultIndex)
+                entries.insert(.init(language: "x-default", value: entry.value), at: 0)
+            }
+            return SavedLanguageProperty(field: field, entries: entries)
+        }
+    }
+
+    fileprivate func verifyEmbeddingLanguages(_ expected: [SavedLanguageProperty]) throws {
+        for item in expected {
+            let key = item.field.key
+            guard let stored = try property(key), try languageTexts(stored, key: key) == item.entries else {
+                throw XMPStoreError.invalidPacket
+            }
+        }
+    }
+
+    fileprivate func mergeEmbeddingLanguages(
+        _ saved: SavedLanguageProperty
+    ) throws -> (property: SavedLanguageProperty, changed: Bool) {
+        let key = saved.field.key
+        if let existing = try property(key) {
+            if let list = try propertyArray(existing, key: key, kind: "Alt") {
+                let result = try mergeEmbeddingLanguageList(list, entries: saved.entries, key: key)
+                return (SavedLanguageProperty(field: saved.field, entries: result.entries), result.changed)
+            }
+            if try languageTexts(existing, key: key) == saved.entries { return (saved, false) }
+            try validateDetachableLiteral(existing, key: key)
+            existing.detach()
+        }
+        let list = newArray(key, kind: "Alt")
+        for entry in saved.entries {
+            list.addChild(languageItem(entry.value, language: entry.language))
+        }
+        return (saved, true)
+    }
+
+    private func mergeEmbeddingLanguageList(
+        _ list: XMLElement, entries: [SavedLanguageProperty.Text], key: XMPProperty
+    ) throws -> (entries: [SavedLanguageProperty.Text], changed: Bool) {
+        let current = try languageNodes(in: list, key: key, isSource: false)
+        var incoming = Dictionary(uniqueKeysWithValues: entries.map { ($0.identifier, $0.value) })
+        var merged: [SavedLanguageProperty.Text] = []
+        var existingDefault: XMLElement?
+        var changed = false
+        for (node, original) in current {
+            if let value = incoming.removeValue(forKey: original.identifier) {
+                if value != original.value {
+                    try validateDetachableLiteral(node, key: key, allowingAttribute: Self.isLanguageAttribute)
+                    node.stringValue = value
+                    changed = true
+                }
+                merged.append(.init(language: original.language, value: value))
+                if original.identifier == "x-default" { existingDefault = node }
+            } else if original.identifier == "x-default" {
+                try validateDetachableLiteral(node, key: key, allowingAttribute: Self.isLanguageAttribute)
+                node.detach()
+                changed = true
+            } else {
+                merged.append(original)
+            }
+        }
+        for entry in entries where incoming[entry.identifier] != nil {
+            let member = languageItem(entry.value, language: entry.language)
+            if entry.identifier == "x-default" {
+                list.insertChild(member, at: 0)
+                merged.insert(entry, at: 0)
+            } else {
+                list.addChild(member)
+                merged.append(entry)
+            }
+            changed = true
+        }
+        if let existingDefault, let index = merged.firstIndex(where: { $0.identifier == "x-default" }), index != 0 {
+            existingDefault.detach()
+            list.insertChild(existingDefault, at: 0)
+            let entry = merged.remove(at: index)
+            merged.insert(entry, at: 0)
+            changed = true
+        }
+        return (merged, changed)
+    }
+
+    private func languageTexts(
+        _ node: XMLNode, key: XMPProperty, isSource: Bool = false
+    ) throws -> [SavedLanguageProperty.Text] {
+        guard let list = try propertyArray(node, key: key, kind: "Alt") else {
+            if isSource { try validateDetachableLiteral(node, key: key) }
+            return [.init(language: "x-default", value: try value(node, key: key))]
+        }
+        if isSource {
+            try validateDetachableContainer(node, key: key)
+            try validateDetachableContainer(list, key: key)
+        }
+        return try languageNodes(in: list, key: key, isSource: isSource).map(\.1)
+    }
+
+    private func languageNodes(
+        in list: XMLElement, key: XMPProperty, isSource: Bool
+    ) throws -> [(XMLElement, SavedLanguageProperty.Text)] {
+        var seen: Set<String> = []
+        return try Self.elements(list).map { node in
+            let attribute = node.attribute(forLocalName: "lang", uri: Self.xmlNamespace) ?? node.attribute(forName: "xml:lang")
+            guard let language = attribute?.stringValue, !language.isEmpty,
+                  !language.contains(where: \.isWhitespace), seen.insert(language.lowercased()).inserted else {
+                throw key.unsupported
+            }
+            if isSource { try validateDetachableLiteral(node, key: key, allowingAttribute: Self.isLanguageAttribute) }
+            return (node, .init(language: language, value: try value(node, key: key)))
+        }
+    }
+
+    private static func isLanguageAttribute(_ attribute: XMLNode) -> Bool {
+        Self.matches(attribute, name: "lang", uri: Self.xmlNamespace) || attribute.name == "xml:lang"
+    }
+
     private func setLanguageDefault(_ key: XMPProperty, _ replacement: String?, in owner: XMLElement? = nil) throws {
         let existing = try property(key, in: owner)
         if let existing, let list = try propertyArray(existing, key: key, kind: "Alt") {
@@ -2993,16 +3240,18 @@ struct XMPPacket {
     }
 
     fileprivate func creatorSequenceForEmbedding() throws -> [String]? {
+        guard let node = try property(.creator) else { return nil }
         let names = try creatorNames()
-        guard names.count > 1, let node = try property(.creator) else { return nil }
-        guard names.allSatisfy({ !$0.isEmpty }) else { throw XMPProperty.creator.unsupported }
         try validateReplaceableArray(node, key: .creator, kind: .orderedList, listUsesResources: false)
+        guard names.count != 1 else { return nil }
+        guard names.allSatisfy({ !$0.isEmpty }) else { throw XMPProperty.creator.unsupported }
         return names
     }
 
     fileprivate func replaceCreatorSequence(_ names: [String]) throws -> Bool {
-        guard try creatorNames() != names else { return false }
-        if let node = try property(.creator) {
+        let original = try property(.creator)
+        if let node = original {
+            guard try creatorNames() != names else { return false }
             try validateReplaceableArray(node, key: .creator, kind: .orderedList, listUsesResources: false)
             node.detach()
         }
@@ -3095,9 +3344,9 @@ struct XMPPacket {
         return element
     }
 
-    private func languageItem(_ content: String) -> XMLElement {
+    private func languageItem(_ content: String, language: String = "x-default") -> XMLElement {
         let element = item(content)
-        element.addAttribute(XMLNode.attribute(withName: "xml:lang", stringValue: "x-default") as! XMLNode)
+        element.addAttribute(XMLNode.attribute(withName: "xml:lang", stringValue: language) as! XMLNode)
         return element
     }
 }

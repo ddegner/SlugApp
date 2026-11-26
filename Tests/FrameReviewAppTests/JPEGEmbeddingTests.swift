@@ -506,6 +506,49 @@ struct JPEGEmbeddingTests {
         await workspace.focusedMetadataTask?.value
     }
 
+    @Test func mixedEmbeddingReportsMalformedIPTCAndPublishesTheHealthyPhoto() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let malformed = try fixture.makeJPEG("A malformed.jpg")
+        let healthy = try fixture.makeJPEG("B healthy.jpg")
+        let malformedSidecar = fixture.sidecar(for: malformed)
+        let healthySidecar = fixture.sidecar(for: healthy)
+        try Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Headline="Unpublishable headline">
+            <dc:title><rdf:Seq><rdf:li>Title in the wrong container</rdf:li></rdf:Seq></dc:title>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8).write(to: malformedSidecar)
+        try await fixture.writeSidecar(
+            XMPPatch(headline: .set("Healthy sidecar headline"), iptc: [.objectTitle: .set(.text("Healthy title"))]),
+            for: healthy
+        )
+        let preserved = [malformed, malformedSidecar, healthySidecar]
+        let originalBytes = try preserved.map { try Data(contentsOf: $0) }
+        let originalHealthy = try Data(contentsOf: healthy)
+
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.requestMetadataEmbedding(in: .jpeg)
+        let request = try #require(workspace.metadataEmbeddingRequest)
+        try #require(request.captures.map(\.filename) == ["A malformed.jpg", "B healthy.jpg"])
+        let embedding = try #require(workspace.embedMetadata(request))
+        await embedding.value
+
+        let error = XMPStoreError.unsupportedProperty("dc:title").localizedDescription
+        #expect(workspace.notice == "1 JPEG updated, 0 unchanged, 1 couldn’t be updated.\n\nA malformed.jpg. \(error)")
+        #expect(workspace.metadataPending.isEmpty)
+        #expect(workspace.metadataEmbeddingProgress == nil)
+        #expect(try preserved.map { try Data(contentsOf: $0) } == originalBytes)
+        #expect(try Data(contentsOf: healthy) != originalHealthy)
+        let saved = try await workspace.metadata.readEmbedded(healthy)
+        #expect(saved.headline == "Healthy sidecar headline")
+        #expect(saved.iptc[.objectTitle] == .text("Healthy title"))
+    }
+
     @Test func confirmationRefusesSelectionThatChangedWhenAFrameWasFilteredOut() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

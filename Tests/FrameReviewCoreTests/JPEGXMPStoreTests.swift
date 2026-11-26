@@ -946,6 +946,260 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
+    func testSavedMetadataEmbeddingRefusesMalformedEditorialFieldsWithoutWriting() async throws {
+        let fixtures: [(property: String, shorthand: String, xml: String, xpath: String, values: [String])] = [
+            ("dc:title", "", "<dc:title><rdf:Seq><rdf:li>Wrong title container</rdf:li></rdf:Seq></dc:title>",
+             "//*[local-name()='title']/*[local-name()='Seq']/*[local-name()='li']", ["Wrong title container"]),
+            ("photoshop:City", "photoshop:City=\"Shorthand city\"", "<photoshop:City>Element city</photoshop:City>",
+             "//@*[local-name()='City'] | //*[local-name()='City']", ["Element city", "Shorthand city"]),
+            ("Iptc4xmpExt:LocationShown", "",
+             "<Iptc4xmpExt:LocationShown><rdf:Alt><rdf:li>Wrong location container</rdf:li></rdf:Alt></Iptc4xmpExt:LocationShown>",
+             "//*[local-name()='LocationShown']/*[local-name()='Alt']/*[local-name()='li']", ["Wrong location container"])
+        ]
+        for fixture in fixtures {
+            try await withJPEG { image in
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let saved = Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+                    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+                    xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+                    photoshop:Headline="Do not embed a partial result" \(fixture.shorthand)>
+                    \(fixture.xml)
+                  </rdf:Description>
+                </rdf:RDF>
+                """.utf8)
+                try saved.write(to: sidecar)
+                let original = try Data(contentsOf: image.url)
+                let store = XMPStore()
+                let before = try await store.read(sidecar)
+                XCTAssertEqual(before.metadata.headline, "Do not embed a partial result")
+
+                do {
+                    _ = try await store.embedSavedMetadata(from: sidecar, in: image)
+                    XCTFail("Expected Embed Saved Metadata to refuse \(fixture.property)")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .unsupportedProperty(fixture.property))
+                }
+                XCTAssertTrue(image.isCurrent())
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+                XCTAssertEqual(try Data(contentsOf: sidecar), saved)
+                let names = try FileManager.default.contentsOfDirectory(atPath: image.url.deletingLastPathComponent().path)
+                XCTAssertEqual(Set(names), [image.url.lastPathComponent, sidecar.lastPathComponent])
+
+                let edited = try await store.apply(
+                    XMPPatch(credit: .set("Independent credit")), to: sidecar, expected: before.version
+                )
+                XCTAssertEqual(edited.metadata.headline, before.metadata.headline)
+                XCTAssertEqual(edited.metadata.credit, "Independent credit")
+                let document = try XMLDocument(contentsOf: sidecar, options: [.nodeLoadExternalEntitiesNever])
+                let values = try document.nodes(forXPath: fixture.xpath).compactMap(\.stringValue).sorted()
+                XCTAssertEqual(values, fixture.values)
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+            }
+        }
+    }
+
+    func testSavedMetadataEmbeddingRefusesToFlattenUnrepresentableLocationMembers() async throws {
+        let members = [
+            ("<qa:AssignmentCode>EXT-410</qa:AssignmentCode>", "Iptc4xmpExt:LocationShown"),
+            ("<Iptc4xmpExt:LocationName><rdf:Alt/></Iptc4xmpExt:LocationName>", "Iptc4xmpExt:LocationName")
+        ]
+        for (member, field) in members {
+            try await withJPEG { image in
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let original = try Data(contentsOf: image.url)
+                let saved = Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                  <rdf:Description rdf:about="" xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+                    xmlns:qa="urn:frame-review:fixture">
+                    <Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li rdf:parseType="Resource">
+                      <Iptc4xmpExt:City>Cambridge</Iptc4xmpExt:City>
+                      \(member)
+                    </rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown>
+                  </rdf:Description>
+                </rdf:RDF>
+                """.utf8)
+                try saved.write(to: sidecar)
+                let store = XMPStore()
+                let before = try await store.read(sidecar)
+                XCTAssertEqual(before.metadata.iptc[.locationsShown], .records([
+                    IPTCRecord(fields: [.locationCity: .text("Cambridge")])
+                ]))
+
+                do {
+                    _ = try await store.embedSavedMetadata(from: sidecar, in: image)
+                    XCTFail("Expected Embed Saved Metadata to refuse a partial location row")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .unsupportedProperty(field))
+                }
+                XCTAssertTrue(image.isCurrent())
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+                XCTAssertEqual(try Data(contentsOf: sidecar), saved)
+            }
+        }
+    }
+
+    func testSavedLanguageAlternativesReplaceMatchingLanguagesAndKeepOtherImageLanguages() async throws {
+        let previous = languagePacket("""
+            <dc:description><rdf:Alt>
+              <rdf:li xml:lang="x-default">Old caption</rdf:li><rdf:li xml:lang="fr-CA">Old French</rdf:li>
+              <rdf:li xml:lang="es" qa:credit="Image desk">Image Spanish</rdf:li>
+            </rdf:Alt></dc:description>
+            <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Old title</rdf:li></rdf:Alt></dc:title>
+            """)
+        let saved = languagePacket("""
+            <dc:description><rdf:Alt>
+              <rdf:li xml:lang="x-default">New caption</rdf:li><rdf:li xml:lang="FR-ca">New French</rdf:li>
+              <rdf:li xml:lang="de">New German</rdf:li>
+            </rdf:Alt></dc:description>
+            <dc:title><rdf:Alt>
+              <rdf:li xml:lang="fr">French title</rdf:li><rdf:li xml:lang="X-DEFAULT">New title</rdf:li>
+            </rdf:Alt></dc:title>
+            """)
+        let oldIIM = resource(0x0404, data: dataset(5, "Old title") + dataset(120, "Old caption"))
+        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(previous)], resources: oldIIM) { image in
+            let source = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            try saved.write(to: source)
+            let originalImage = try Data(contentsOf: image.url)
+            let store = XMPStore()
+            let updated = try await store.embedSavedMetadata(from: source, in: image)
+            XCTAssertNotEqual(updated, image)
+            let updatedBytes = try Data(contentsOf: image.url)
+            let updatedXMP = try splitXMP(from: updatedBytes)
+            XCTAssertEqual(try languageValues("description", packet: updatedXMP.packet), [
+                "x-default": "New caption", "fr-ca": "New French", "es": "Image Spanish", "de": "New German"
+            ])
+            XCTAssertEqual(try languageValues("title", packet: updatedXMP.packet), [
+                "x-default": "New title", "fr": "French title"
+            ])
+            let document = try XMLDocument(data: updatedXMP.packet)
+            let firstTitleLanguage = try document.nodes(forXPath: "//*[local-name()='title']/*[local-name()='Alt']/*[1]/@xml:lang")
+            XCTAssertEqual(firstTitleLanguage.first?.stringValue, "x-default")
+            let credit = try document.nodes(forXPath: "//*[@xml:lang='es']/@*[local-name()='credit']")
+            XCTAssertEqual(credit.compactMap(\.stringValue), ["Image desk"])
+            let originalXMP = try splitXMP(from: originalImage)
+            XCTAssertEqual(try splitLegacy(from: updatedXMP.remainder).remainder,
+                           try splitLegacy(from: originalXMP.remainder).remainder)
+            XCTAssertEqual(try splitLegacy(from: updatedXMP.remainder).payload,
+                           Self.photoshopIdentifier + resource(0x0404, data: dataset(5, "New title") + dataset(120, "New caption")))
+            let refusingPublication = XMPStore(beforePublish: { throw XMPStoreError.conflict })
+            let repeated = try await refusingPublication.embedSavedMetadata(from: source, in: updated)
+            XCTAssertEqual(repeated, updated)
+            XCTAssertEqual(try Data(contentsOf: image.url), updatedBytes)
+            XCTAssertEqual(try Data(contentsOf: source), saved)
+        }
+    }
+
+    func testSavedDefaultlessAndEmptyLanguagesSuppressOldDefaultAndLegacyValues() async throws {
+        let previous = languagePacket("""
+            <dc:description><rdf:Alt>
+              <rdf:li xml:lang="x-default">Old caption</rdf:li><rdf:li xml:lang="es">Image Spanish</rdf:li>
+            </rdf:Alt></dc:description>
+            <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Old title</rdf:li></rdf:Alt></dc:title>
+            """)
+        let saved = languagePacket("""
+            <dc:description><rdf:Alt><rdf:li xml:lang="fr">French only</rdf:li></rdf:Alt></dc:description>
+            <dc:title><rdf:Alt/></dc:title>
+            """)
+        let previousIIM = dataset(5, "Old title") + dataset(25, "Keep keyword") + dataset(120, "Old caption")
+        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(previous)], resources: resource(0x0404, data: previousIIM)) { image in
+            let source = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            try saved.write(to: source)
+            let store = XMPStore()
+            let updated = try await store.embedSavedMetadata(from: source, in: image)
+            let bytes = try Data(contentsOf: updated.url)
+            let split = try splitXMP(from: bytes)
+            XCTAssertEqual(try languageValues("description", packet: split.packet), ["es": "Image Spanish", "fr": "French only"])
+            XCTAssertEqual(try languageValues("title", packet: split.packet), [:])
+            let document = try XMLDocument(data: split.packet)
+            XCTAssertEqual(try document.nodes(forXPath: "//*[local-name()='title']/*[local-name()='Alt']").count, 1)
+            XCTAssertEqual(try splitLegacy(from: split.remainder).payload,
+                           Self.photoshopIdentifier + resource(0x0404, data: dataset(25, "Keep keyword")))
+            let reviewed = try await store.readEmbedded(updated.url)
+            XCTAssertNil(reviewed.caption)
+            XCTAssertNil(reviewed.iptc[.objectTitle])
+            let refusingPublication = XMPStore(beforePublish: { throw XMPStoreError.conflict })
+            let repeated = try await refusingPublication.embedSavedMetadata(from: source, in: updated)
+            XCTAssertEqual(repeated, updated)
+            XCTAssertEqual(try Data(contentsOf: updated.url), bytes)
+            XCTAssertEqual(try Data(contentsOf: source), saved)
+        }
+    }
+
+    func testSavedDuplicateOrQualifiedLanguageAlternativesRefuseLossyProjection() async throws {
+        for entries in [
+            #"<rdf:li xml:lang="fr">First</rdf:li><rdf:li xml:lang="FR">Second</rdf:li>"#,
+            #"<rdf:li xml:lang="fr" qa:credit="Author">French</rdf:li>"#
+        ] {
+            try await withJPEG { image in
+                let source = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let saved = languagePacket("<dc:description><rdf:Alt>\(entries)</rdf:Alt></dc:description>")
+                try saved.write(to: source)
+                let original = try Data(contentsOf: image.url)
+                do {
+                    _ = try await XMPStore().embedSavedMetadata(from: source, in: image)
+                    XCTFail("Expected lossless embedding to reject unsupported alternatives")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .unsupportedProperty("dc:description"))
+                }
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+                XCTAssertEqual(try Data(contentsOf: source), saved)
+            }
+        }
+    }
+
+    func testSavedEmbeddingRefusesToDiscardQualifiersOnModeledSourceFields() async throws {
+        let fields = [
+            (#"<photoshop:Headline qa:agency="Desk">News</photoshop:Headline>"#, "photoshop:Headline"),
+            (#"<photoshop:City qa:agency="Desk">Cambridge</photoshop:City>"#, "photoshop:City"),
+            (#"<dc:subject><rdf:Bag><rdf:li qa:agency="Desk">Assignment</rdf:li></rdf:Bag></dc:subject>"#, "dc:subject"),
+            ("""
+                <Iptc4xmpCore:CreatorContactInfo rdf:parseType="Resource">
+                  <Iptc4xmpCore:CiAdrCity>Cambridge</Iptc4xmpCore:CiAdrCity><qa:StudioID>Desk 42</qa:StudioID>
+                </Iptc4xmpCore:CreatorContactInfo>
+                """, "Iptc4xmpCore:CreatorContactInfo")
+        ]
+        for (property, field) in fields {
+            try await withJPEG { image in
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let source = languagePacket(property)
+                try source.write(to: sidecar)
+                let original = try Data(contentsOf: image.url)
+                do {
+                    _ = try await XMPStore().embedSavedMetadata(from: sidecar, in: image)
+                    XCTFail("Expected an unsupported field before publication")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .unsupportedProperty(field))
+                }
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+                XCTAssertEqual(try Data(contentsOf: sidecar), source)
+            }
+        }
+    }
+
+    private func languagePacket(_ properties: String) -> Data {
+        Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:qa="https://example.test/qa"
+                xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/">
+                \(properties)
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+    }
+
+    private func languageValues(_ field: String, packet: Data) throws -> [String: String] {
+        let document = try XMLDocument(data: packet)
+        let items = try document.nodes(forXPath: "//*[local-name()='\(field)']/*[local-name()='Alt']/*[local-name()='li']")
+        var result: [String: String] = [:]
+        for item in items {
+            let language = try XCTUnwrap((item as? XMLElement)?.attribute(forName: "xml:lang")?.stringValue)
+            XCTAssertNil(result.updateValue(item.stringValue ?? "", forKey: language.lowercased()))
+        }
+        return result
+    }
+
     func testInspectorAndEmbedKeepLegacyJPEGCoauthorAndTitles() async throws {
         let newFirst = "Edited First Author"
         let authors = [newFirst, "Second Author"]
@@ -1110,6 +1364,45 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
+    func testSavedEmptyBylineIsExplicitAndClearsExistingCreators() async throws {
+        let unrelatedLegacy = dataset(90, "Independent City") + extendedDataset(200, "Unknown dataset")
+        let saved = bylinePacket([])
+        let oldAuthors = ["Old Author", "Coauthor"]
+        let targets: [(embedded: Data?, legacyAuthors: [String])] =
+            [(nil, []), (nil, oldAuthors), (bylinePacket(oldAuthors), oldAuthors)]
+        for target in targets {
+            let segments = try target.embedded.map { [try JPEGTestFixture.xmpSegment($0)] } ?? []
+            let byline = target.legacyAuthors.map { dataset(80, $0) }.reduce(into: Data()) { $0.append($1) }
+            let resources = resource(0x0404, data: byline + unrelatedLegacy)
+            try await withJPEG(segments: segments, resources: resources) { image in
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                try saved.write(to: sidecar)
+                let original = try Data(contentsOf: image.url)
+                let originalWithoutXMP = target.embedded == nil ? original : try splitXMP(from: original).remainder
+
+                let store = XMPStore()
+                let updated = try await store.embedSavedMetadata(from: sidecar, in: image)
+                XCTAssertNotEqual(updated, image)
+                let written = try Data(contentsOf: image.url)
+                let output = try splitXMP(from: written)
+                let document = try XMLDocument(data: output.packet, options: [.nodeLoadExternalEntitiesNever])
+                let path = "//*[local-name()='creator']/*[local-name()='Seq']"
+                XCTAssertEqual(try document.nodes(forXPath: path).count, 1)
+                XCTAssertEqual(try authorNames(in: output.packet), [])
+                XCTAssertEqual(try splitLegacy(from: written).payload,
+                               Self.photoshopIdentifier + resource(0x0404, data: unrelatedLegacy))
+                XCTAssertEqual(try splitLegacy(from: output.remainder).remainder,
+                               try splitLegacy(from: originalWithoutXMP).remainder)
+
+                let refusingPublication = XMPStore(beforePublish: { throw XMPStoreError.conflict })
+                let repeated = try await refusingPublication.embedSavedMetadata(from: sidecar, in: updated)
+                XCTAssertEqual(repeated, updated)
+                XCTAssertEqual(try Data(contentsOf: image.url), written)
+                XCTAssertEqual(try Data(contentsOf: sidecar), saved)
+            }
+        }
+    }
+
     func testSavedOrderedBylineUpdatesStaleTailAndLegacyBylineExactlyOnce() async throws {
         let authors = ["First Author", "New Second Author"]
         let oldXMP = bylinePacket([authors[0], "Stale XMP Author"])
@@ -1202,7 +1495,7 @@ final class JPEGXMPStoreTests: XCTestCase {
         let legacy = dataset(80, "Ada") + dataset(85, "Staff") + dataset(80, "Bela")
             + dataset(85, "Freelancer") + dataset(120, oldCaption)
         let resources = resource(0x0404, data: legacy)
-        for authors in [["Bela", "Ada"], ["Ada", "Cleo"]] {
+        for authors in [["Bela", "Ada"], ["Ada", "Cleo"], []] {
             try await withJPEG(segments: [JPEGTestFixture.xmpSegment(originalXMP)], resources: resources) { image in
                 let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
                 let saved = bylinePacket(authors, caption: "Do not publish")
