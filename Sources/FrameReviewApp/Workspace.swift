@@ -252,11 +252,19 @@ final class Workspace {
         return tab.selection.compactMap { tab.position[$0] }.sorted().map { visible[$0] }
     }
     var canHandoff: Bool {
+        canHandoff(ignoringStoppedCopies: false)
+    }
+
+    var canCopyPhotos: Bool {
+        canHandoff(ignoringStoppedCopies: true)
+    }
+
+    private func canHandoff(ignoringStoppedCopies: Bool) -> Bool {
         guard let tab = activeTab, !tab.isLoading, !runningTransfer else { return false }
         let selection = currentSelection
         return !selection.isEmpty && selection.allSatisfy {
             !$0.hasAmbiguousCompanions && !metadataPending.contains($0.id) && drafts[$0.id]?.isDirty != true
-                && metadataErrors[$0.id] == nil && transferBlock(for: $0) == nil
+                && metadataErrors[$0.id] == nil && transferBlock(for: $0, ignoringStoppedCopies: ignoringStoppedCopies) == nil
         }
     }
     var canRename: Bool {

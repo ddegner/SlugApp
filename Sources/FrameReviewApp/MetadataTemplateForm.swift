@@ -58,18 +58,24 @@ struct MetadataTemplateForm: View {
     @State private var defaultsExpanded = false
 
     var body: some View {
-        Form {
-            section(.assignment, isExpanded: $assignmentExpanded)
-            section(.savedDefaults, isExpanded: $defaultsExpanded)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                section(.assignment, isExpanded: $assignmentExpanded)
+                Divider()
+                section(.savedDefaults, isExpanded: $defaultsExpanded)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
         }
-        .formStyle(.grouped)
+        .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0))
+        .scrollBounceBehavior(.basedOnSize)
         .frame(height: 440)
     }
 
     private func section(_ section: MetadataTemplateSection, isExpanded: Binding<Bool>) -> some View {
         let fields = layout.fields(in: section)
-        return Section {
-            DisclosureGroup(isExpanded: isExpanded) {
+        return DisclosureGroup(isExpanded: isExpanded) {
+            VStack(alignment: .leading, spacing: 5) {
                 if fields.isEmpty {
                     Text("Use Customize Fields to add fields.")
                         .foregroundStyle(.secondary)
@@ -77,9 +83,10 @@ struct MetadataTemplateForm: View {
                 ForEach(fields) { field in
                     MetadataTemplateFieldRow(template: $template, field: field)
                 }
-            } label: {
-                Text(section.title).font(.headline)
             }
+            .padding(.vertical, 4)
+        } label: {
+            Text(section.title).font(.headline)
         }
     }
 }

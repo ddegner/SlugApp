@@ -146,6 +146,10 @@ Photo Mechanic allows literal text and variables in both filename and folder pat
 
 Use a native variable picker beside each Ingest pattern. Show the job, date, original stem, and counters where each variable applies. Resolve capture-dependent patterns off the main thread, using one date and filename stem for the capture and its companions. Accept safe relative folder components, then show exactly what will be created under each approved destination in Review Plan. The setup example can stay provisional while the exact plan reads camera metadata. Let a photographer choose a shared template or open the full IPTC/XMP editor. Stage edits to a shared template as a copy for this Ingest so job-specific changes do not change the reusable template.
 
+Use the Preview inspector’s disclosure style in Ingest and Copy Photos. Give destination paths and naming fields the full usable width. Separate sections with dividers. Keep sources and job naming prominent in Ingest and lead with the selected photos and destination in Copy Photos.
+
+When Copy Photos stops, the photographer can select the whole batch again and use the same destination and naming. Verify the actual destination files, including any published companions, against the bytes the current copy would produce. Keep verified files in place and copy missing members. Show differences as ordinary destination conflicts. Test repeating a partially completed copy in a fresh workspace with its photo files and a separate transfer history.
+
 ### Metadata template layout
 
 Use the Assignment First layout in Ingest and Batch Template. Put the template selector and apply summary in the lower left. Use the same pencil as Frame Details in the upper right to open the field chooser. Start with Assignment open and Saved Defaults collapsed. Keep caption, headline, title, keywords, and event in the first group. Put creator, credit, copyright, and commonly used contact and rights fields in the second group. The chooser searches the current IPTC/XMP catalog and puts each field in either group or hides it. Remember the layout separately from the template, so loading an assignment or naming a preset preserves the photographer's layout.
@@ -160,7 +164,7 @@ Start with **Apply to N Frames** in the template editor. Freeze the visible sele
 
 Keep outcomes per capture, including success, unchanged, conflicting, failed, and uncertain publication. Retry only a target whose prior write did not publish, using its current versions. Test an unchanged visible selection whose file is replaced, a sidecar edited during file checks, an interrupted write after publication, and a mixed result with an append. Verify the sidecar values and the original image bytes.
 
-Keep an accepted batch and its per-target progress in durable recovery storage. On relaunch, present confirmed outcomes and identify an interrupted write for verification before offering to retry known-unwritten files. Preserve the template draft independently of the saved default.
+Keep the batch in its editor until the writes finish. Show the filename and cause when a write fails. Allow an in-session retry only after the writer can establish that the earlier attempt did not publish. After an interruption, use the actual sidecars and current selection to decide which metadata still needs to be applied.
 
 ### Export extension design
 

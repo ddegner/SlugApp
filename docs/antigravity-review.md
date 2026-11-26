@@ -29,7 +29,7 @@ Neon then completed a second review of the production diff for the first templat
 
 Orchestrator with Gemini 4 Neon Extra High completed a read-only review of `6b7ab65` in the same conversation. The review called for freezing all sidecar versions, including unsampled targets, and checking the selected folder lease, photo and companion membership, and write reservations. Its publication review distinguished a failed write before exchange from a verification or sync error after publication. It also recommended freezing the timezone and short-date locale for Photo Mechanic variables, sharing the writer's metadata resolver, and preserving results for a fresh review of only verified unwritten targets.
 
-The production review of `ceb1e25` completed in the same conversation. It flagged the modal results and unsaved-draft path, classification of a restored sidecar after an atomic exchange, and potentially different embedded caption fallback between Batch Template and Frame Details for Nikon NEF. The single-step editor now displays batch failures inline. Draft recovery, verified rollback classification, and a fixture for the Nikon fallback remain open.
+The production review of `ceb1e25` completed in the same conversation. It flagged the modal results and unsaved-draft path, classification of a restored sidecar after an atomic exchange, and potentially different embedded caption fallback between Batch Template and Frame Details for Nikon NEF. The single-step editor now displays batch failures inline. Verified rollback classification and a fixture for the Nikon fallback remain open.
 
 ## Neon Orchestrator
 

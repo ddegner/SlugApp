@@ -82,7 +82,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         if isWaitingToQuit { return .terminateLater }
         guard let workspace else { return .terminateNow }
         isWaitingToQuit = true
-        let preparation = workspace.prepareToQuit { Self.confirmStoppingTransfer() }
+        let preparation = workspace.prepareToQuit { Self.confirmStoppingTransfer(isPhotoCopy: workspace.currentJob?.isPhotoCopy == true) }
         Task { @MainActor in
             let finished = await preparation.value
             isWaitingToQuit = false
@@ -91,10 +91,12 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    private static func confirmStoppingTransfer() -> Bool {
+    private static func confirmStoppingTransfer(isPhotoCopy: Bool) -> Bool {
         let alert = NSAlert()
         alert.messageText = "A transfer is in progress."
-        alert.informativeText = "Stop safely and keep the verified files. Resume unfinished work from Transfer History."
+        alert.informativeText = isPhotoCopy
+            ? "Verified copies stay where they are. Repeat Copy Photos with the same selection and destination to finish."
+            : "Stop safely and keep the verified files. Resume unfinished work from Transfer History."
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn
@@ -330,7 +332,7 @@ private struct ReviewCommands: Commands {
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(!workspace.canRename)
             Button("Copy Photos…", action: workspace.beginCopyPhotos)
-                .disabled(!workspace.canHandoff)
+                .disabled(workspace.hasReviewModal || !workspace.canCopyPhotos)
             Button("Open in Editor", action: workspace.openInEditor)
                 .keyboardShortcut("e")
                 .disabled(!workspace.canOpenInEditor)

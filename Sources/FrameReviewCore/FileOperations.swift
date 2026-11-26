@@ -59,8 +59,10 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     fileprivate var stageToken: UUID?
     fileprivate var stageVerified: Bool?
     fileprivate var copyMetadata: PreparedCopyMetadata?
+    fileprivate var reviewedCopyOutput: ReviewedCopyOutput?
     fileprivate var expectedNoSidecar: URL?
     fileprivate var verifiedOutputByteCount: Int64?
+    fileprivate var manualPhotoCopy: Bool?
     fileprivate var copyFinishAction: PhotoCopyFinishAction?
     fileprivate var ingestFinishAction: IngestFinishAction?
     fileprivate var autoIngestRuleID: UUID?
@@ -111,6 +113,11 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
             try folder.checkPathIdentity()
         })
     }
+}
+
+fileprivate struct ReviewedCopyOutput: Codable, Sendable {
+    let version: FileVersion
+    let digest: String
 }
 
 fileprivate struct PreparedCopyMetadata: Codable, Sendable {
@@ -190,6 +197,7 @@ public struct FileJob: Identifiable, Sendable {
     public var isComplete: Bool { items.allSatisfy { $0.status == .complete } }
     public var completedCount: Int { items.count { $0.status == .complete } }
     public var failedCount: Int { items.filter { $0.status == .failed }.count }
+    public var isPhotoCopy: Bool { items.first?.manualPhotoCopy == true || copyFinishAction != nil }
     public var copyFinishAction: PhotoCopyFinishAction? { items.first?.copyFinishAction }
     public var ingestFinishAction: IngestFinishAction? { items.first?.ingestFinishAction }
     public var autoIngestRuleID: UUID? { items.first?.autoIngestRuleID }
@@ -298,6 +306,7 @@ public struct PhotoCopyItem: Identifiable, Sendable {
     public let group: Int
     public let source: URL
     public let destination: URL
+    public let isAlreadyPresent: Bool
 }
 
 public struct PhotoCopyNameConflict: Identifiable, Sendable {
@@ -310,6 +319,7 @@ public struct PhotoCopyNameConflict: Identifiable, Sendable {
 
 public struct PhotoCopyPreview: Sendable {
     public let items: [PhotoCopyItem]
+    public var alreadyPresentFileCount: Int { items.count(where: \.isAlreadyPresent) }
     /// Contiguous ranges of file actions that belong to one capture, in plan order.
     public let captureRanges: [Range<Int>]
     public let destination: URL
@@ -476,7 +486,8 @@ public actor FileOperations {
         }
         return PhotoCopyPreview(
             items: job.items.map {
-                PhotoCopyItem(id: $0.id, group: $0.group, source: $0.source, destination: $0.destination)
+                PhotoCopyItem(id: $0.id, group: $0.group, source: $0.source, destination: $0.destination,
+                              isAlreadyPresent: $0.reviewedCopyOutput != nil)
             },
             captureRanges: captureRanges(in: job.items),
             destination: target, skippedGroups: skipped, nameConflicts: nameConflicts,
@@ -521,8 +532,13 @@ public actor FileOperations {
         guard output.url.path == preview.destination.path,
               output.volumeUUID == preview.volumeUUID else { throw FileOperationError.changed(preview.destination) }
         for index in job.items.indices {
-            let destination = job.items[index].destination
-            if try output.contains(destination.lastPathComponent) { throw FileOperationError.duplicateDestination(destination) }
+            let item = job.items[index]
+            let name = item.destination.lastPathComponent
+            if let reviewed = item.reviewedCopyOutput {
+                guard try output.version(name) == reviewed.version else { throw FileOperationError.changed(item.destination) }
+            } else if try output.contains(name) {
+                throw FileOperationError.duplicateDestination(item.destination)
+            }
             job.items[index].folderIdentity = output.identity
             job.items[index].volumeUUID = output.volumeUUID
         }
@@ -534,6 +550,7 @@ public actor FileOperations {
 
     public func confirmPhotoCopy(_ preview: PhotoCopyPreview, after finish: PhotoCopyFinishAction?) throws -> FileJob {
         var job = try materializePhotoCopy(preview)
+        job.items[0].manualPhotoCopy = true
         job.items[0].copyFinishAction = finish
         try persist(job)
         return job
@@ -867,41 +884,108 @@ public actor FileOperations {
         var skipped: [Int] = []
         var nameConflicts: [PhotoCopyNameConflict] = []
         var items: [FileJobItem] = []
-
         for (index, group) in groups.enumerated() {
             try Task.checkCancellation()
             guard let input = try prepareCopyCapture(group, seen: &seen, templateDate: templateDate) else { continue }
-            let targetNames = try copyNames(
+            var destinations = try copyNames(
                 for: input.members, stem: input.stem(for: group.outputStem, caseSensitive: output?.caseSensitive ?? root.caseSensitive)
             )
-            let destinations: [String]
-            if let conflict = try names.conflict(targetNames) {
+            let alternateStem = group.outputStem ?? input.imageStem
+            let extensionBytes = input.members.map { $0.pathExtension.utf8.count }.max() ?? 0
+            var metadata = input.metadata
+            var sourceProofs: [Int: IngestSourceProof] = [:]
+
+            func planItems(_ leaves: [String]) throws -> [FileJobItem] {
+                metadata = try metadata?.plannedOutput()
+                var planned: [FileJobItem] = []
+                appendCopyFiles(input, names: leaves, group: index, role: .primary, at: destination,
+                                identity: identity, volumeUUID: root.volumeUUID, metadata: metadata, items: &planned)
+                return planned
+            }
+
+            func check(_ leaves: [String]) throws -> (items: [FileJobItem], conflict: FileOperationError?) {
+                if let conflict = try names.conflict(leaves, allowsMatchingLeaves: true) { return ([], conflict) }
+                var planned = try planItems(leaves)
+                let conflict = try output.flatMap { try matchExistingCopyOutputs(&planned, in: $0, sourceProofs: &sourceProofs) }
+                return (planned, conflict)
+            }
+
+            var (groupItems, conflict) = try check(destinations)
+            if conflict != nil {
+                var bestCount = 0
+                // A previous Unique Names copy may have used a numbered stem. Search existing names
+                // before allocating any free suffix, including one below a verified alternate.
+                for number in names.existingSuffixNumbers(for: alternateStem, extensionBytes: extensionBytes) {
+                    try Task.checkCancellation()
+                    let alternate = try numberedCopyNames(for: input.members, stem: alternateStem,
+                                                          extensionBytes: extensionBytes, number: number)
+                    let candidate = try check(alternate)
+                    guard candidate.conflict == nil else { continue }
+                    let count = candidate.items.count { $0.reviewedCopyOutput != nil }
+                    guard count > bestCount else { continue }
+                    destinations = alternate
+                    groupItems = candidate.items
+                    conflict = nil
+                    bestCount = count
+                    if count == groupItems.count { break }
+                }
+                if case .unique = conflicts, conflict != nil {
+                    destinations = try uniqueCopyNames(for: input.members, stem: alternateStem,
+                                                       extensionBytes: extensionBytes, checking: names)
+                    groupItems = try planItems(destinations)
+                    conflict = nil
+                }
+            }
+            if let conflict {
                 switch conflicts {
-                case .fail: throw conflict
+                case .fail, .unique: throw conflict
                 case .skip:
                     skipped.append(index)
                     continue
                 case .review:
                     nameConflicts.append(PhotoCopyNameConflict(
-                        group: index, proposedDestinations: targetNames.map { destination.appendingPathComponent($0, isDirectory: false) },
+                        group: index, proposedDestinations: destinations.map { destination.appendingPathComponent($0, isDirectory: false) },
                         reason: conflict
                     ))
                     continue
-                case .unique:
-                    let stem = group.outputStem ?? input.imageStem
-                    destinations = try uniqueCopyNames(for: input.members, stem: stem, checking: names)
                 }
-            } else {
-                destinations = targetNames
             }
             names.reserve(destinations)
-            let metadata = try input.metadata?.plannedOutput()
-            appendCopyFiles(input, names: destinations, group: index, role: .primary, at: destination,
-                            identity: identity, volumeUUID: root.volumeUUID, metadata: metadata, items: &items)
+            items.append(contentsOf: groupItems)
         }
 
         guard !items.isEmpty || !skipped.isEmpty || !nameConflicts.isEmpty else { throw FileOperationError.noFiles }
         return (FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items), skipped, nameConflicts)
+    }
+
+    private func matchExistingCopyOutputs(
+        _ items: inout [FileJobItem], in folder: JobDirectory, sourceProofs: inout [Int: IngestSourceProof]
+    ) throws -> FileOperationError? {
+        for index in items.indices {
+            try Task.checkCancellation()
+            let item = items[index]
+            let name = item.destination.lastPathComponent
+            guard let state = try folder.state(name) else { continue }
+            let byteCount = item.copyMetadata?.plannedByteCount ?? item.sourceVersion.byteCount
+            let conflict = FileOperationError.duplicateDestination(item.destination)
+            guard state.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), state.st_size == byteCount else { return conflict }
+            if FileIdentity(state) == item.sourceVersion.identity {
+                var source = stat()
+                guard lstat(item.source.path, &source) == 0 else { throw ioError(item.source) }
+                if source.st_dev == folder.device { return conflict }
+            }
+
+            let file = try ReadFile(folder: folder, name: name)
+            let version = try FileVersion(state: state, url: item.destination)
+            guard file.version == version else { throw FileOperationError.changed(item.destination) }
+            let proof = try sourceProofs[index] ?? item.ingestSourceProof()
+            sourceProofs[index] = proof
+            guard try file.consume() == proof.digest else { return conflict }
+            try proof.revalidate()
+            guard try folder.version(name) == version else { throw FileOperationError.changed(item.destination) }
+            items[index].reviewedCopyOutput = ReviewedCopyOutput(version: version, digest: proof.digest)
+        }
+        return nil
     }
 
     private struct CopyTemplateDate {
@@ -1034,20 +1118,21 @@ public actor FileOperations {
     }
 
     private func uniqueCopyNames(
-        for members: [URL], stem: String, checking names: PhotoCopyNameIndex
+        for members: [URL], stem: String, extensionBytes: Int, checking names: PhotoCopyNameIndex
     ) throws -> [String] {
-        let extensionBytes = members.map { $0.pathExtension.utf8.count }.max() ?? 0
         var number = 2
         while true {
             try Task.checkCancellation()
-            let suffix = "_\(number)"
-            let available = Int(NAME_MAX) - extensionBytes - 1 - suffix.utf8.count
-            var prefix = stem
-            while prefix.utf8.count > available, !prefix.isEmpty { prefix.removeLast() }
-            let candidate = try copyNames(for: members, stem: prefix + suffix)
+            let candidate = try numberedCopyNames(for: members, stem: stem, extensionBytes: extensionBytes, number: number)
             if try names.conflict(candidate) == nil { return candidate }
             number += 1
         }
+    }
+
+    private func numberedCopyNames(for members: [URL], stem: String, extensionBytes: Int, number: Int) throws -> [String] {
+        let digits = String(number)
+        let prefix = numberedCopyPrefix(stem, extensionBytes: extensionBytes, digitCount: digits.utf8.count)
+        return try copyNames(for: members, stem: prefix + "_" + digits)
     }
 
     private func validCopyLeaf(_ name: String) -> Bool {
@@ -1186,6 +1271,15 @@ public actor FileOperations {
     ) throws -> Bool {
         let item = job.items[index]
         let outputName = item.destination.lastPathComponent
+        if let reviewed = item.reviewedCopyOutput {
+            try item.checkPhotoCopySourceVersion()
+            try captures.check(index, in: folder, job: job)
+            guard try folder.version(outputName) == reviewed.version else { throw FileOperationError.changed(item.destination) }
+            try folder.checkPathIdentity()
+            job.items[index].verifiedSHA256 = reviewed.digest
+            try markComplete(index, in: &job, reporter: &reporter)
+            return true
+        }
         if try folder.contains(outputName) {
             guard item.stageVerified != false, let digest = item.verifiedSHA256, let identity = item.stageIdentity else {
                 throw FileOperationError.duplicateDestination(item.destination)
@@ -1534,11 +1628,20 @@ private struct CreatedIngestFolder {
     }
 }
 
+private func numberedCopyPrefix(_ stem: String, extensionBytes: Int, digitCount: Int) -> String {
+    // Leave room for the underscore, suffix number, dot, and longest extension in this group.
+    let available = Int(NAME_MAX) - extensionBytes - 2 - digitCount
+    var prefix = stem
+    while prefix.utf8.count > available, !prefix.isEmpty { prefix.removeLast() }
+    return prefix
+}
+
 private struct PhotoCopyNameIndex {
     private let output: JobDirectory?
     private let destination: URL
     private let caseSensitive: Bool
     private var existingCompanions: [String: [String]] = [:]
+    private var existingNumbersByPrefix: [String: [Int]] = [:]
     private var reservedLeaves: Set<String> = []
     private var reservedCompanions: [String: URL] = [:]
 
@@ -1551,23 +1654,54 @@ private struct PhotoCopyNameIndex {
                 try Task.checkCancellation()
                 if let stem = output.captureStem(name) { existingCompanions[stem, default: []].append(name) }
             }
+            for stem in existingCompanions.keys {
+                try Task.checkCancellation()
+                guard let separator = stem.lastIndex(of: "_") else { continue }
+                let suffix = stem[stem.index(after: separator)...]
+                guard let number = Int(suffix), number >= 2, String(number) == String(suffix) else { continue }
+                existingNumbersByPrefix[String(stem[..<separator]), default: []].append(number)
+            }
         }
     }
 
-    func conflict(_ leaves: [String]) throws -> FileOperationError? {
+    func existingSuffixNumbers(for stem: String, extensionBytes: Int) -> [Int] {
+        guard !existingNumbersByPrefix.isEmpty else { return [] }
+        let maxDigits = String(Int.max).utf8.count
+        if stem.utf8.count <= Int(NAME_MAX) - extensionBytes - 2 - maxDigits {
+            let key = PhotoLibrary.identifierComponent(stem, caseSensitive: caseSensitive)
+            return existingNumbersByPrefix[key, default: []].sorted()
+        }
+        var prefixes = Set<String>()
+        var numbers = Set<Int>()
+        for digitCount in 1...maxDigits {
+            let prefix = numberedCopyPrefix(stem, extensionBytes: extensionBytes, digitCount: digitCount)
+            let key = PhotoLibrary.identifierComponent(prefix, caseSensitive: caseSensitive)
+            if prefixes.insert(key).inserted {
+                numbers.formUnion(existingNumbersByPrefix[key, default: []])
+            }
+        }
+        return numbers.sorted()
+    }
+
+    func conflict(_ leaves: [String], allowsMatchingLeaves: Bool = false) throws -> FileOperationError? {
+        let matchingLeaves = allowsMatchingLeaves ? Set(leaves.map {
+            PhotoLibrary.identifierComponent($0, caseSensitive: caseSensitive)
+        }) : []
         for leaf in leaves {
             let target = destination.appendingPathComponent(leaf)
             if reservedLeaves.contains(folded(leaf)) { return .duplicateDestination(target) }
-            if let output, try output.contains(leaf) { return .duplicateDestination(target) }
+            if !allowsMatchingLeaves, let output, try output.contains(leaf) { return .duplicateDestination(target) }
             guard let stem = stem(for: leaf) else { continue }
             if let existing = reservedCompanions[stem] {
                 return .companionDestinationConflict(destination: target, existing: existing)
             }
             if let output, let candidates = existingCompanions[stem] {
-                for candidate in candidates where try output.regularState(candidate) != nil {
-                    return .companionDestinationConflict(
-                        destination: target, existing: output.url.appendingPathComponent(candidate)
-                    )
+                for candidate in candidates where !matchingLeaves.contains(output.normalizedName(candidate)) {
+                    if try output.regularState(candidate) != nil {
+                        return .companionDestinationConflict(
+                            destination: target, existing: output.url.appendingPathComponent(candidate)
+                        )
+                    }
                 }
             }
         }
@@ -1631,6 +1765,9 @@ private struct DestinationCaptureIndex {
                 let item = items[$0]
                 return item.source.path == item.destination.path && folder.matches(leaf, item.destination.lastPathComponent)
             }) { return }
+            if kind == .copy, let owner = group.first(where: { folder.matches(leaf, items[$0].destination.lastPathComponent) }),
+               let reviewed = items[owner].reviewedCopyOutput,
+               try folder.version(leaf) == reviewed.version { return }
             throw FileOperationError.companionDestinationConflict(
                 destination: items[first].destination, existing: folder.url.appendingPathComponent(leaf)
             )
@@ -1663,6 +1800,15 @@ private struct DestinationCaptureIndex {
         }
         try checkGroup(group, items: job.items)
         if job.kind == .rename, isUnchanged(group, items: job.items) { return }
+        for index in group {
+            let member = job.items[index]
+            if let reviewed = member.reviewedCopyOutput {
+                try member.checkPhotoCopySourceVersion()
+                guard try folder.version(member.destination.lastPathComponent) == reviewed.version else {
+                    throw FileOperationError.changed(member.destination)
+                }
+            }
+        }
         func checkCandidate(_ candidate: String) throws {
             guard let state = try folder.regularState(candidate) else { return }
             if let owner = group.first(where: { folder.matches(candidate, job.items[$0].destination.lastPathComponent) }) {
@@ -1670,6 +1816,9 @@ private struct DestinationCaptureIndex {
                 if job.kind == .rename {
                     let version = try FileVersion(state: state, url: expected.destination)
                     if version.matchesAfterRename(expected.sourceVersion) { return }
+                } else if let reviewed = expected.reviewedCopyOutput {
+                    let version = try FileVersion(state: state, url: expected.destination)
+                    if version == reviewed.version { return }
                 } else if expected.stageVerified != false, expected.verifiedSHA256 != nil,
                           FileIdentity(state) == expected.stageIdentity,
                           state.st_size == (expected.verifiedOutputByteCount ?? expected.sourceVersion.byteCount),
@@ -2171,7 +2320,7 @@ private final class JobDirectory {
         PhotoLibrary.identifierComponent(name, caseSensitive: caseSensitive)
     }
 
-    private func state(_ name: String) throws -> stat? {
+    func state(_ name: String) throws -> stat? {
         var state = stat()
         if fstatat(descriptor, name, &state, AT_SYMLINK_NOFOLLOW) == 0 { return state }
         let code = errno

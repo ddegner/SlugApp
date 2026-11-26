@@ -34,6 +34,10 @@ The later signed QA build used a nested job folder with capture year and date, a
 
 The default Swift test run passed. Coverage includes an obsolete preflight completing while its replacement is active, an offline remembered destination through ordinary edits and explicit retry, reviewed collision blocking before publication or journaling, a pinned Ingest destination across a one-off transfer and relaunch, and transfer-window close ownership. External camera and separate-volume fixture cases remain conditional.
 
+The flat Ingest and Copy Photos windows use the Preview inspector’s disclosure style and give naming fields and paths the full usable width. In the signed Copy candidate, three JPEG/XMP captures had three files already in the destination, including a JPEG whose XMP was missing. The plan counted three verified files and three to copy. Copy produced exactly all six expected files. The three existing files kept their inodes and modification times, and every source hash matched. The Ingest window showed its resolved example with both naming patterns visible and created no files during setup. [Signed candidate](<../Build/Release/FrameReview Copy from Disk Candidate.app>)
+
+App tests interrupt a Copy, relaunch, and repeat the entire selection. A separate fixture starts with matching outputs and an empty history. Core tests cover RAW/JPEG and XMP companions, numbered names, generated XMP, same-size files with different contents, and edits after planning and before publication.
+
 The installed release passed strict code-signature verification. Its executable SHA-256 is `e91d0b6ac04e3137dd6084868415eaf7501c5beb6b9f89c96c1a5fb758ea4584`. The verified bundle replaced the previous closed copy at the same path. [Installed Frame Review](../Build/Release/FrameReview.app)
 
 The **Nikon NEF** candidate passed strict code-signature verification with executable SHA-256 `c9e8fe7efe3c5e5ea7b732743e5877cf0eecbe7b2ccd596e5ae1816656721a59`. Its source passed 432 tests in both debug and optimized builds. [Signed Nikon candidate](<../Build/Release/FrameReview Nikon Candidate.app>)

@@ -128,7 +128,10 @@ struct TransferSheet: View {
         switch draft.purpose {
         case .ingest: return keepsMetadata ? "Keep Metadata and Ingest" : "Start Ingest"
         case .rename: return "Rename Files"
-        case .copyPhotos: return keepsMetadata ? "Keep Metadata and Copy" : "Copy Photos"
+        case .copyPhotos:
+            if let preview = draft.copyPreview, !preview.items.isEmpty, preview.nameConflicts.isEmpty,
+               preview.alreadyPresentFileCount == preview.items.count { return "Finish Copy" }
+            return keepsMetadata ? "Keep Metadata and Copy" : "Copy Photos"
         }
     }
 
@@ -271,10 +274,8 @@ struct TransferSheet: View {
                             Divider()
                         }
                     }
-                    .padding(8)
                 }
                 .frame(height: min(300, CGFloat(preview.items.count * 42)))
-                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
             }
         }
     }
@@ -290,45 +291,71 @@ struct TransferSheet: View {
 
     private func copySummary(_ preview: PhotoCopyPreview) -> some View {
         let skipped = preview.skippedGroups.count
-        let count = preview.captureRanges.count
+        let present = preview.alreadyPresentFileCount
+        let toCopy = preview.items.count - present
         let names = preview.skippedGroups.prefix(5).map { draft.copyCaptures[$0].filename }
         return VStack(alignment: .leading, spacing: 8) {
             Text(preview.destination.path)
                 .lineLimit(2).truncationMode(.middle)
                 .help(preview.destination.path)
-            if preview.nameConflicts.isEmpty {
-                Text("\(preview.items.count) files · \(count) \(count == 1 ? "capture" : "captures")")
-                    .foregroundStyle(.secondary)
-            } else {
-                copyConflicts(preview.nameConflicts, readyCount: count)
-            }
+                .textSelection(.enabled)
+            Text(copyFileCounts(present: present, toCopy: toCopy))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if !preview.nameConflicts.isEmpty { copyConflicts(preview.nameConflicts) }
             if skipped > 0 {
                 Text("\(skipped) \(skipped == 1 ? "capture has" : "captures have") a name conflict and will be skipped.")
                     .foregroundStyle(.orange)
                 Text(names.joined(separator: ", ") + (skipped > names.count ? ", …" : ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            captionTemplateSummary
+            if toCopy > 0 { captionTemplateSummary }
             if !preview.items.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(preview.captureRanges, id: \.lowerBound) { range in
+                            let items = preview.items[range]
+                            let present = items.count { $0.isAlreadyPresent }
+                            let source = items[range.lowerBound].source.deletingPathExtension().lastPathComponent
                             DisclosureGroup {
-                                ForEach(preview.items[range]) { item in
-                                    plannedFile(item.source, to: item.destination)
-                                }
+                                ForEach(items) { plannedCopyFile($0) }
                             } label: {
-                                captureHeading(preview.items[range.lowerBound].source, actions: range.count)
+                                LabeledContent(source) {
+                                    Text(copyFileCounts(present: present, toCopy: range.count - present))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             Divider()
                         }
                     }
-                    .padding(8)
                 }
                 .frame(height: min(300, CGFloat(preview.items.count * 44)))
-                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
+    }
+
+    private func copyFileCounts(present: Int, toCopy: Int) -> String {
+        if present == 0 { return "\(toCopy) \(toCopy == 1 ? "file" : "files") to copy" }
+        return "\(present) verified at destination · \(toCopy) to copy"
+    }
+
+    private func plannedCopyFile(_ item: PhotoCopyItem) -> some View {
+        let source = item.source.lastPathComponent
+        let destination = item.destination.lastPathComponent
+        return HStack(spacing: 6) {
+            Text(verbatim: source == destination ? destination : source + " → " + destination)
+                .font(.callout)
+                .lineLimit(2)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            Text(item.isAlreadyPresent ? "Already present" : "To copy")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 3)
+        .help(item.destination.path)
     }
 
     @ViewBuilder private var captionTemplateSummary: some View {
@@ -343,13 +370,12 @@ struct TransferSheet: View {
         }
     }
 
-    private func copyConflicts(_ conflicts: [PhotoCopyNameConflict], readyCount: Int) -> some View {
+    private func copyConflicts(_ conflicts: [PhotoCopyNameConflict]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 let count = conflicts.count
                 Label("\(count) \(count == 1 ? "capture needs" : "captures need") attention", systemImage: "exclamationmark.triangle")
                     .font(.callout.weight(.medium)).foregroundStyle(.orange)
-                Text("\(readyCount) ready").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Menu("Resolve Conflicts") {
                     Button("Choose Unique Names") { reviewCopyConflicts(using: .unique) }
@@ -374,10 +400,9 @@ struct TransferSheet: View {
                         Divider()
                     }
                 }
-                .padding(8)
             }
             .frame(height: min(180, CGFloat(conflicts.count * 66 + 12)))
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -464,7 +489,8 @@ struct TransferHistoryView: View {
                     List(selection: $jobID) {
                         ForEach(jobs) { job in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(job.kind.rawValue.capitalized + " · " + job.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                Text((job.isPhotoCopy ? "Copy Photos" : job.kind.rawValue.capitalized)
+                                     + " · " + job.createdAt.formatted(date: .abbreviated, time: .shortened))
                                 TransferHistoryCount(workspace: workspace, job: job)
                             }
                             .tag(job.id)
@@ -495,8 +521,14 @@ struct TransferHistoryView: View {
                 if running {
                     Button("Stop", action: workspace.stopTransfer)
                 } else if !job.isComplete {
-                    Button("Resume Unfinished Files") { workspace.retry(job) }
-                        .disabled(workspace.runningTransfer)
+                    if job.isPhotoCopy {
+                        Text("Repeat Copy Photos with the same selection and destination.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button("Resume Unfinished Files") { workspace.retry(job) }
+                            .disabled(workspace.runningTransfer)
+                    }
                 }
                 Spacer()
             }

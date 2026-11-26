@@ -156,7 +156,7 @@ struct WorkspaceView: View {
         }
         ToolbarItem(id: "contact-sheet.copy-photos", placement: .secondaryAction) {
             ReviewToolbarButton("Copy Photos", systemImage: "document.on.document", help: "Copy the selected photos in view", action: workspace.beginCopyPhotos)
-                .disabled(commandsBlocked || !workspace.canHandoff)
+                .disabled(commandsBlocked || !workspace.canCopyPhotos)
         }
         ToolbarItem(id: "contact-sheet.external-editor", placement: .secondaryAction) {
             ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square", help: "Open in Editor (⌘E)", action: workspace.openInEditor)
@@ -505,10 +505,14 @@ struct WorkspaceOperationStatus: View {
                 }
                 .buttonStyle(.plain)
             } else if let message = workspace.operationMessage {
-                Button(message, action: workspace.showHistory)
-                    .buttonStyle(.plain)
-                    .lineLimit(1)
-                    .help(message)
+                if workspace.currentJob?.isPhotoCopy == true {
+                    Text(message).lineLimit(1).help(message)
+                } else {
+                    Button(message, action: workspace.showHistory)
+                        .buttonStyle(.plain)
+                        .lineLimit(1)
+                        .help(message)
+                }
             }
         }
         .font(.caption)

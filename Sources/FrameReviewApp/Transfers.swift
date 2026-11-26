@@ -302,7 +302,7 @@ extension Workspace {
     func startConfirmedTransfer(
         _ draft: TransferDraft, job: FileJob, copyDestination: FolderLease? = nil, alreadyPersisted: Bool = false
     ) -> Task<Void, Never>? {
-        if let block = transferPlanBlock(for: job) {
+        if let block = transferPlanBlock(for: job, ignoringStoppedCopies: draft.purpose == .copyPhotos) {
             draft.error = block
             return nil
         }
@@ -411,7 +411,7 @@ extension Workspace {
                 let jobs = try await operations.jobs()
                 let reservations = await Task.detached(priority: .utility) {
                     var reservations: [UUID: TransferReservation] = [:]
-                    for job in jobs where !job.isComplete {
+                    for job in jobs where !job.isComplete && !job.isPhotoCopy {
                         reservations[job.id] = TransferReservation(job: job)
                     }
                     return reservations
@@ -437,19 +437,23 @@ extension Workspace {
         operationsError == nil ? "Checking transfer history." : "The transfer journal is unavailable."
     }
 
-    func transferBlock(for capture: PhotoCapture) -> String? {
+    func transferBlock(for capture: PhotoCapture, ignoringStoppedCopies: Bool = false) -> String? {
         guard let transferReservations else { return transferHistoryBlock }
         guard !transferReservations.isEmpty else { return nil }
         let file = capture.directory.resolvingSymlinksInPath().appendingPathComponent(capture.filename)
-        return transferBlock(for: file, in: transferReservations)
+        return transferBlock(for: file, in: transferReservations, ignoringStoppedCopies: ignoringStoppedCopies)
     }
 
-    private func transferBlock(for file: URL, in reservations: [UUID: TransferReservation]) -> String? {
+    private func transferBlock(
+        for file: URL, in reservations: [UUID: TransferReservation], ignoringStoppedCopies: Bool = false
+    ) -> String? {
         let id = CopyDestinations.captureID(for: file)
-        return reservations.values.first { $0.captureIDs.contains(id) }?.message
+        return reservations.values.first {
+            (!ignoringStoppedCopies || $0.kind == .rename) && $0.captureIDs.contains(id)
+        }?.message
     }
 
-    private func transferPlanBlock(for job: FileJob) -> String? {
+    private func transferPlanBlock(for job: FileJob, ignoringStoppedCopies: Bool = false) -> String? {
         guard let transferReservations else {
             if historyTask == nil { refreshHistory() }
             return transferHistoryBlock
@@ -460,7 +464,7 @@ extension Workspace {
         let incompleteGroups = Set(job.items.lazy.filter { $0.status != .complete }.map(\.group))
         for item in job.items where incompleteGroups.contains(item.group) {
             for path in [item.source, item.destination] {
-                if let message = transferBlock(for: path, in: otherReservations) {
+                if let message = transferBlock(for: path, in: otherReservations, ignoringStoppedCopies: ignoringStoppedCopies) {
                     return "\(path.lastPathComponent): \(message)"
                 }
             }
@@ -469,17 +473,17 @@ extension Workspace {
     }
 
     func copyPlanBlock(for preview: PhotoCopyPreview) -> String? {
-        newTransferPlanBlock(for: preview.items.lazy.flatMap { [$0.source, $0.destination] })
+        newTransferPlanBlock(for: preview.items.lazy.flatMap { [$0.source, $0.destination] }, ignoringStoppedCopies: true)
     }
 
-    func newTransferPlanBlock(for paths: some Sequence<URL>) -> String? {
+    func newTransferPlanBlock(for paths: some Sequence<URL>, ignoringStoppedCopies: Bool = false) -> String? {
         guard let transferReservations else {
             if historyTask == nil { refreshHistory() }
             return transferHistoryBlock
         }
         guard !transferReservations.isEmpty else { return nil }
         for path in paths {
-            if let message = transferBlock(for: path, in: transferReservations) {
+            if let message = transferBlock(for: path, in: transferReservations, ignoringStoppedCopies: ignoringStoppedCopies) {
                 return "\(path.lastPathComponent). \(message)"
             }
         }
@@ -608,25 +612,38 @@ extension Workspace {
                 continuation.finish()
                 await listener.value
                 currentJob = latest
-                transferReservations?[latest.id] = TransferReservation(job: latest, copyDestinations: destinations)
+                transferReservations?[latest.id] = latest.isPhotoCopy ? nil : TransferReservation(job: latest, copyDestinations: destinations)
                 if let renameDirectory {
                     updateMarksAfterRename(latest, directory: renameDirectory, tab: renameTab)
                 }
                 onCompletion(latest, destinations)
-                operationMessage = latest.isComplete ? "Operation verified." : "Some files need attention. Review the results in Transfer History."
+                if latest.isComplete {
+                    operationMessage = "Operation verified."
+                } else if latest.isPhotoCopy {
+                    let failed = latest.items.first { $0.error != nil }
+                    let reason = failed.flatMap { item in item.error.map { "\(item.destination.lastPathComponent). \($0)" } }
+                    operationMessage = [reason, "Repeat Copy Photos to finish."].compactMap { $0 }.joined(separator: " ")
+                } else {
+                    operationMessage = "Some files need attention. Review the results in Transfer History."
+                }
             } catch {
                 continuation.finish()
                 await listener.value
                 if let latest = try? await operations.job(id: job.id) {
                     currentJob = latest
-                    transferReservations?[latest.id] = TransferReservation(job: latest)
+                    transferReservations?[latest.id] = latest.isPhotoCopy ? nil : TransferReservation(job: latest)
                     if let renameDirectory {
                         updateMarksAfterRename(latest, directory: renameDirectory, tab: renameTab)
                     }
                 }
-                operationMessage = error is CancellationError
-                    ? "Stopped. Verified files have been kept. Continue from Transfer History."
-                    : error.localizedDescription
+                if job.isPhotoCopy {
+                    let reason = error is CancellationError ? "Copy stopped." : error.localizedDescription
+                    operationMessage = "\(reason) Repeat Copy Photos to finish."
+                } else {
+                    operationMessage = error is CancellationError
+                        ? "Stopped. Verified files have been kept. Continue from Transfer History."
+                        : error.localizedDescription
+                }
                 if job.autoIngestRuleID != nil { autoIngestStatus = operationMessage }
             }
         }

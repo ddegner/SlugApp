@@ -175,6 +175,157 @@ struct PhotoCopyPlanningTests {
         #expect(try await service.jobs().map(\.id) == [job.id])
     }
 
+    @Test func freshCopyUsesOnlyDiskContentsToFinishAPartialCapture() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpeg = try fixture.write("Frame.JPG", to: fixture.source, contents: "jpeg")
+        let raw = try fixture.write("Frame.ARW", to: fixture.source, contents: "raw")
+        let xmp = try fixture.write("Frame.xmp", to: fixture.source, contents: "sidecar")
+        let outputJPEG = try fixture.write("Frame.JPG", to: fixture.output, contents: "jpeg")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 946_684_800)],
+                                              ofItemAtPath: outputJPEG.path)
+        let originalAttributes = try FileManager.default.attributesOfItem(atPath: outputJPEG.path)
+        let service = try FileOperations(journalURL: fixture.journal) { item, _ in
+            if item.destination == outputJPEG { throw CocoaError(.fileWriteUnknown) }
+        }
+        let groups = [PhotoCopyGroup(files: [jpeg, raw, xmp])]
+        #expect(try await service.jobs().isEmpty)
+
+        let preview = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(preview.nameConflicts.isEmpty)
+        #expect(preview.alreadyPresentFileCount == 1)
+        #expect(preview.items.map(\.isAlreadyPresent) == [true, false, false])
+        #expect(preview.captureRanges == [0..<3])
+        let plan = try await service.confirmPhotoCopy(preview, after: nil)
+        #expect(plan.isPhotoCopy)
+        let completed = try await service.run(jobID: plan.id)
+        #expect(completed.isComplete)
+        #expect(completed.isPhotoCopy)
+        let attributes = try FileManager.default.attributesOfItem(atPath: outputJPEG.path)
+        #expect(attributes[.systemFileNumber] as? NSNumber == originalAttributes[.systemFileNumber] as? NSNumber)
+        #expect(attributes[.modificationDate] as? Date == originalAttributes[.modificationDate] as? Date)
+        for source in [raw, xmp] {
+            let destination = fixture.output.appendingPathComponent(source.lastPathComponent)
+            #expect(try Data(contentsOf: destination) == Data(contentsOf: source))
+        }
+
+        let secondService = try FileOperations(journalURL: fixture.journal.deletingLastPathComponent().appendingPathComponent("fresh.sqlite")) { _, _ in
+            throw CocoaError(.fileWriteUnknown)
+        }
+        #expect(try await secondService.jobs().isEmpty)
+        let verified = try await secondService.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(verified.alreadyPresentFileCount == 3)
+        let noWrites = try await secondService.confirmPhotoCopy(verified, after: .open)
+        let unchanged = try await secondService.run(jobID: noWrites.id)
+        #expect(unchanged.isComplete)
+        #expect(unchanged.copyFinishAction == .open)
+    }
+
+    @Test func sameSizeDifferentBytesAndOriginalPathsAreStillCopyConflicts() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let source = try fixture.write("Frame.JPG", to: fixture.source, contents: "abc")
+        let output = try fixture.write("Frame.JPG", to: fixture.output, contents: "def")
+        let service = try FileOperations(journalURL: fixture.journal)
+        let groups = [PhotoCopyGroup(files: [source])]
+        let conflict = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(conflict.items.isEmpty)
+        #expect(conflict.nameConflicts.count == 1)
+        #expect(try Data(contentsOf: output) == Data("def".utf8))
+
+        let original = try await service.previewPhotoCopy(groups: groups, destination: fixture.source, conflicts: .review)
+        #expect(original.alreadyPresentFileCount == 0)
+        #expect(original.nameConflicts.count == 1)
+        try Data("abc".utf8).write(to: output)
+        let verified = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .unique)
+        #expect(verified.alreadyPresentFileCount == 1)
+        #expect(verified.items.map(\.destination.lastPathComponent) == ["Frame.JPG"])
+    }
+
+    @Test func freshCopyReusesANumberedCaptureAcrossAnUnusedSuffix() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpeg = try fixture.write("Frame.JPG", to: fixture.source, contents: "jpeg")
+        let raw = try fixture.write("Frame.ARW", to: fixture.source, contents: "raw")
+        let originalConflict = try fixture.write("Frame.JPG", to: fixture.output, contents: "edit")
+        let alternateJPEG = try fixture.write("Frame_3.JPG", to: fixture.output, contents: "jpeg")
+        _ = try fixture.write("Frame_4.JPG", to: fixture.output, contents: "jpeg")
+        _ = try fixture.write("Frame_4.WAV", to: fixture.output, contents: "unrelated")
+        let service = try FileOperations(journalURL: fixture.journal)
+        let groups = [PhotoCopyGroup(files: [jpeg, raw])]
+
+        let preview = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(preview.nameConflicts.isEmpty)
+        #expect(preview.alreadyPresentFileCount == 1)
+        #expect(preview.items.map(\.destination.lastPathComponent) == ["Frame_3.JPG", "Frame_3.ARW"])
+        let plan = try await service.confirmPhotoCopy(preview, after: nil)
+        #expect(try await service.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: alternateJPEG) == Data("jpeg".utf8))
+        #expect(try Data(contentsOf: originalConflict) == Data("edit".utf8))
+        #expect(try Data(contentsOf: fixture.output.appendingPathComponent("Frame_3.ARW")) == Data("raw".utf8))
+        #expect(!FileManager.default.fileExists(atPath: fixture.output.appendingPathComponent("Frame_2.JPG").path))
+
+        let unique = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .unique)
+        #expect(unique.alreadyPresentFileCount == 2)
+        #expect(unique.items.map(\.destination.lastPathComponent) == ["Frame_3.JPG", "Frame_3.ARW"])
+    }
+
+    @Test func changedExistingCopyStopsConfirmationAndMissingCompanionPublication() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpeg = try fixture.write("Frame.JPG", to: fixture.source, contents: "jpeg")
+        let raw = try fixture.write("Frame.ARW", to: fixture.source, contents: "raw")
+        let outputJPEG = try fixture.write("Frame.JPG", to: fixture.output, contents: "jpeg")
+        let outputRAW = fixture.output.appendingPathComponent("Frame.ARW")
+        let service = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.destination == outputRAW, checkpoint == .beforePublish {
+                try Data("edit".utf8).write(to: outputJPEG)
+            }
+        }
+        let groups = [PhotoCopyGroup(files: [jpeg, raw])]
+        let stale = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        try Data("edit".utf8).write(to: outputJPEG)
+        await #expect(throws: FileOperationError.self) { _ = try await service.confirmPhotoCopy(stale, after: nil) }
+        #expect(!FileManager.default.fileExists(atPath: outputRAW.path))
+
+        try Data("jpeg".utf8).write(to: outputJPEG)
+        let fresh = try await service.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        let plan = try await service.confirmPhotoCopy(fresh, after: nil)
+        let result = try await service.run(jobID: plan.id)
+        #expect(result.failedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: outputRAW.path))
+        #expect(try Data(contentsOf: outputJPEG) == Data("edit".utf8))
+    }
+
+    @Test func freshCopyRecognizesTheExactRenderedXMPAndProtectsLaterEdits() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let photo = try fixture.write("Frame.JPG", to: fixture.source, contents: "jpeg")
+        let sourceXMP = fixture.source.appendingPathComponent("Frame.xmp")
+        let destinationXMP = fixture.output.appendingPathComponent("Frame.xmp")
+        let patch = XMPPatch(caption: .set("For release"))
+        let group = PhotoCopyGroup(files: [photo],
+                                   metadata: PhotoCopyMetadata(image: photo, sidecar: sourceXMP, patch: patch))
+        let writer = try FileOperations(journalURL: fixture.journal)
+        let first = try await writer.previewPhotoCopy(groups: [group], destination: fixture.output, conflicts: .review)
+        let job = try await writer.confirmPhotoCopy(first, after: nil)
+        #expect(try await writer.run(jobID: job.id).isComplete)
+        #expect(!FileManager.default.fileExists(atPath: sourceXMP.path))
+
+        let verifier = try FileOperations(journalURL: fixture.journal.deletingLastPathComponent().appendingPathComponent("fresh.sqlite"))
+        let repeatPreview = try await verifier.previewPhotoCopy(groups: [group], destination: fixture.output, conflicts: .review)
+        #expect(repeatPreview.alreadyPresentFileCount == 2)
+        #expect(repeatPreview.items.first(where: { $0.destination == destinationXMP })?.isAlreadyPresent == true)
+
+        let store = XMPStore()
+        let original = try await store.read(destinationXMP)
+        _ = try await store.apply(XMPPatch(caption: .set("Later edit.")), to: destinationXMP, expected: original.version)
+        let conflict = try await verifier.previewPhotoCopy(groups: [group], destination: fixture.output, conflicts: .review)
+        #expect(conflict.items.isEmpty)
+        #expect(conflict.nameConflicts.count == 1)
+        #expect(try await store.read(destinationXMP).metadata.caption == "Later edit.")
+    }
+
     @Test func appearedSubfolderOrLateCompanionCannotChangeTheReviewedOutput() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

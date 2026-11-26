@@ -70,6 +70,13 @@ struct CopyPhotosTests {
         let next = try #require(workspace.dialog)
         #expect(next.copyOptions.collision == .review)
         try await #require(workspace.previewTransfer(next)).value
+        let repeated = try #require(next.copyPreview)
+        #expect(repeated.nameConflicts.isEmpty)
+        #expect(repeated.alreadyPresentFileCount == 1)
+        #expect(repeated.items.first?.destination == copy)
+
+        try Data("edited alternate".utf8).write(to: copy)
+        try await #require(workspace.previewTransfer(next)).value
         #expect(next.copyPreview?.nameConflicts.count == 1)
         workspace.cancelTransferDraft(next)
     }
@@ -113,6 +120,106 @@ struct CopyPhotosTests {
         let planning = try #require(workspace.previewTransfer(draft))
         await planning.value
         #expect(draft.copyPreview?.destination.path == folder.resolvingSymlinksInPath().path)
+    }
+
+    @Test func repeatingTheWholeCopyAfterRelaunchUsesFilesDespiteTheIncompleteAttempt() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals = ["First.JPG": try jpeg(.red), "Second.JPG": try jpeg(.green), "Third.JPG": try jpeg(.blue)]
+        try fixture.writeSources(originals)
+        let output = fixture.photos.appending(path: "Edit", directoryHint: .isDirectory)
+        let firstOutput = output.appending(path: "First.JPG")
+        let stoppedJob: UUID
+        let firstIdentity: NSNumber
+
+        do {
+            let (workspace, tab) = try await fixture.open { item, checkpoint in
+                if item.source.lastPathComponent == "Second.JPG", case .beforePublish = checkpoint {
+                    throw FileOperationError.journal("Injected interruption before the second photo")
+                }
+            }
+            defer { workspace.close(tab) }
+            workspace.selectAll()
+            workspace.beginCopyPhotos()
+            let first = try #require(workspace.dialog)
+            try await #require(workspace.previewTransfer(first)).value
+            try await #require(workspace.commitTransfer(first)).value
+            await workspace.transferTask?.value
+            await workspace.historyTask?.value
+            if let save = workspace.flushPendingSaves() { #expect(await save.value) }
+
+            let operations = try #require(workspace.operations)
+            let job = try #require(try await operations.jobs().first)
+            stoppedJob = job.id
+            #expect(!job.isComplete)
+            #expect(job.completedCount == 1)
+            #expect(try Data(contentsOf: firstOutput) == originals["First.JPG"])
+            #expect(!FileManager.default.fileExists(atPath: output.appending(path: "Second.JPG").path))
+            #expect(!FileManager.default.fileExists(atPath: output.appending(path: "Third.JPG").path))
+            firstIdentity = try fileIdentity(firstOutput)
+        }
+
+        let (reopened, tab) = try await fixture.open()
+        defer { reopened.close(tab) }
+        let operations = try #require(reopened.operations)
+        let previous = try #require(try await operations.job(id: stoppedJob))
+        #expect(!previous.isComplete)
+        reopened.selectAll()
+        reopened.beginCopyPhotos()
+        let repeatCopy = try #require(reopened.dialog)
+        #expect(Set(repeatCopy.copyCaptures.map(\.filename)) == Set(originals.keys))
+        try await #require(reopened.previewTransfer(repeatCopy)).value
+        let preview = try #require(repeatCopy.copyPreview)
+        #expect(preview.nameConflicts.isEmpty)
+        #expect(preview.alreadyPresentFileCount == 1)
+        #expect(preview.items.filter(\.isAlreadyPresent).map(\.destination.lastPathComponent) == ["First.JPG"])
+
+        try await #require(reopened.commitTransfer(repeatCopy)).value
+        await reopened.transferTask?.value
+        await reopened.historyTask?.value
+        let latest = try #require(reopened.currentJob)
+        #expect(latest.isComplete)
+        #expect(latest.id != stoppedJob)
+        #expect(try fileIdentity(firstOutput) == firstIdentity)
+        #expect(try visibleFiles(in: output) == originals)
+        for (name, bytes) in originals {
+            #expect(try Data(contentsOf: fixture.photos.appending(path: name)) == bytes)
+        }
+    }
+
+    @Test func matchingCopiesWithNoTransferHistoryLeaveAllExistingFilesInPlace() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals = ["First.JPG": try jpeg(.red), "Second.JPG": try jpeg(.blue)]
+        try fixture.writeSources(originals)
+        let output = fixture.photos.appending(path: "Edit", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+        for (name, bytes) in originals { try bytes.write(to: output.appending(path: name)) }
+        let originalIDs = try originals.keys.map { try fileIdentity(output.appending(path: $0)) }
+        let publicationCount = OSAllocatedUnfairLock(initialState: 0)
+        let (workspace, tab) = try await fixture.open { _, checkpoint in
+            if case .beforePublish = checkpoint { publicationCount.withLock { $0 += 1 } }
+        }
+        defer { workspace.close(tab) }
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
+
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        try await #require(workspace.previewTransfer(draft)).value
+        let preview = try #require(draft.copyPreview)
+        #expect(preview.nameConflicts.isEmpty)
+        #expect(preview.alreadyPresentFileCount == originals.count)
+        let allPresent = preview.items.allSatisfy(\.isAlreadyPresent)
+        #expect(allPresent)
+
+        try await #require(workspace.commitTransfer(draft)).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        #expect(publicationCount.withLock { $0 } == 0)
+        #expect(try originals.keys.map { try fileIdentity(output.appending(path: $0)) } == originalIDs)
+        #expect(try visibleFiles(in: output) == originals)
     }
 
     @Test func resumingCopyToAnOpenAuthorizedRootKeepsItsExactDestinationLease() async throws {
@@ -378,7 +485,7 @@ struct CopyPhotosTests {
         #expect(try await holding.value.isComplete)
         #expect(workspace.transferCommitTask == nil)
         #expect(workspace.transferTask == nil)
-        #expect(workspace.operationMessage?.contains("Stopped") == true)
+        #expect(workspace.operationMessage?.contains("Copy stopped. Repeat Copy Photos") == true)
         #expect(!FileManager.default.fileExists(atPath: published.path))
 
         let reopened = Workspace(supportDirectory: fixture.support)
@@ -626,6 +733,25 @@ struct CopyPhotosTests {
         #expect(latest.saved.copyPhotoPresets?.isEmpty ?? true)
         let operations = try #require(latest.operations)
         #expect(try await operations.jobs().isEmpty)
+    }
+
+    private func jpeg(_ color: NSColor) throws -> Data {
+        let image = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 3,
+            hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        image.setColor(color, atX: 0, y: 0)
+        return try #require(image.representation(using: .jpeg, properties: [:]))
+    }
+
+    private func fileIdentity(_ file: URL) throws -> NSNumber {
+        try #require(FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber)
+    }
+
+    private func visibleFiles(in directory: URL) throws -> [String: Data] {
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                                                                options: [.skipsHiddenFiles])
+        return try Dictionary(uniqueKeysWithValues: files.map { ($0.lastPathComponent, try Data(contentsOf: $0)) })
     }
 
     private static let sidecar = """

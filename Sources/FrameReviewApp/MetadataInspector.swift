@@ -630,7 +630,7 @@ struct MetadataInspector: View {
     }
 }
 
-private struct InspectorDisclosureStyle: DisclosureGroupStyle {
+struct InspectorDisclosureStyle: DisclosureGroupStyle {
     let labelInset: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {

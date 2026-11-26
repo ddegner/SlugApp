@@ -4,7 +4,7 @@ import FrameReviewCore
 
 extension Workspace {
     func beginCopyPhotos() {
-        guard canHandoff, !hasReviewModal, let tab = activeTab else { return }
+        guard canCopyPhotos, !hasReviewModal, let tab = activeTab else { return }
         let draft = TransferDraft(purpose: .copyPhotos, prefix: "")
         draft.source = tab.lease
         draft.copyCaptures = currentSelection
