@@ -613,12 +613,15 @@ public actor XMPStore {
         if let packet {
             if rating == nil { rating = try? packet.imageRating() }
             if readsLabel, label == nil { label = try? packet.labelText() }
-            if rating != nil, !readsLabel || label != nil { return (rating?.integer, label) }
         }
-        if container == nil {
-            try Self.fillImageIOReviewMarks(in: image, rating: &rating, label: &label, readsLabel: readsLabel)
+        let hasJPEGPacket = JPEGXMPLayout.hasJPEGExtension(image) && packet != nil
+        let needsNativeRating = rating == nil && (!hasJPEGPacket || packet?.owns(.rating) != true)
+        let needsNativeLabel = readsLabel && label == nil && (!hasJPEGPacket || packet?.owns(.label) != true)
+        if container == nil, needsNativeRating || needsNativeLabel {
+            try Self.fillImageIOReviewMarks(in: image, rating: &rating, label: &label,
+                                            readsRating: needsNativeRating, readsLabel: needsNativeLabel)
         }
-        if readsLabel, label == nil, let pairedJPEG, pairedJPEG != image {
+        if needsNativeLabel, label == nil, let pairedJPEG, pairedJPEG != image {
             label = try readEmbeddedLabel(pairedJPEG)
         }
         try Task.checkCancellation()
@@ -633,7 +636,7 @@ public actor XMPStore {
         }
         let packet = try? Self.standardJPEGPacket(JPEGXMPLayout.readHeaderPacket(image))
         try Task.checkCancellation()
-        if let packet, let label = try? packet.labelText() { return label }
+        if let packet, packet.owns(.label) { return try? packet.labelText() }
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(image as CFURL, options) else {
             try Self.requireReadableImage(image)
@@ -649,7 +652,7 @@ public actor XMPStore {
     }
 
     private static func fillImageIOReviewMarks(
-        in image: URL, rating: inout XMPPacket.ImageRating?, label: inout String?, readsLabel: Bool
+        in image: URL, rating: inout XMPPacket.ImageRating?, label: inout String?, readsRating: Bool, readsLabel: Bool
     ) throws {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(image as CFURL, options) else {
@@ -660,12 +663,12 @@ public actor XMPStore {
         try Task.checkCancellation()
         let metadata = CGImageSourceCopyMetadataAtIndex(source, index, options)
         if let metadata {
-            let embedded = embeddedMarks(in: metadata, needsRating: rating == nil, needsLabel: readsLabel && label == nil)
+            let embedded = embeddedMarks(in: metadata, needsRating: readsRating, needsLabel: readsLabel)
             rating = rating ?? embedded.rating
             label = label ?? embedded.label
         }
         try Task.checkCancellation()
-        let properties = rating == nil
+        let properties = readsRating && rating == nil
             ? CGImageSourceCopyPropertiesAtIndex(source, index, options) as? [String: Any] : nil
         if let iptc = properties?[kCGImagePropertyIPTCDictionary as String] as? [String: Any] {
             rating = decodedRating(iptc[kCGImagePropertyIPTCStarRating as String])?.integer.map(XMPPacket.ImageRating.whole)
@@ -783,10 +786,16 @@ public actor XMPStore {
         }
     }
 
+    private struct JPEGInheritedFields {
+        let caption: Bool
+        let keywords: Bool
+        let editorial: Set<IPTCField>
+    }
+
     private static func readEmbeddedValues(
         _ image: URL, metadataReaderVersion: ImageMetadataReaderVersion,
         requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil,
-        requiresReadableMetadata: Bool = false
+        requiresReadableMetadata: Bool = false, inheritingJPEG: JPEGInheritedFields? = nil
     ) throws -> XMPMetadata {
         try Task.checkCancellation()
         if metadataReaderVersion.usesStoredContainerEditorial, let container = BMFFCaptureMetadata(image: image) {
@@ -806,9 +815,15 @@ public actor XMPStore {
         var hasStoredKeywords = false
         var hasDecodedMetadata = false
         let readsAllLegacyJPEGFields = metadataReaderVersion.readsAllLegacyJPEGFields
+        let usesAuthoritativeJPEGFields = metadataReaderVersion.usesAuthoritativeJPEGFields
         let jpegHeader = try? JPEGXMPLayout.readHeaderMetadata(
-            image, version: metadataReaderVersion.jpegHeaders, includesAllLegacyFields: readsAllLegacyJPEGFields
+            image, version: metadataReaderVersion.jpegHeaders, includesAllLegacyFields: readsAllLegacyJPEGFields,
+            usesAuthoritativeLegacyFields: usesAuthoritativeJPEGFields
         )
+        if usesAuthoritativeJPEGFields, let jpegHeader {
+            return try readAuthoritativeJPEGValues(jpegHeader, source: source, index: index, options: options,
+                                                   inheriting: inheritingJPEG)
+        }
         // Prefer stored Nikon XMP because ImageIO can substitute the camera's EXIF Artist.
         let rawPacket = storedNikonPacket ?? (try? Self.standardJPEGPacket(jpegHeader?.packet))
         let rawMetadata = storedNikonMetadata ?? (try? rawPacket?.metadata(normalizesEmptyLabel: false))
@@ -901,36 +916,150 @@ public actor XMPStore {
         for (field, key, parentKey, kind) in IPTCField.imageIOFields where editorial[field] == nil {
             if usesStoredJPEGDate, field == .dateCreated { continue }
             if jpegHeader != nil, field == .subjectCodes || field == .intellectualGenre { continue }
-            let source = parentKey.map { iptc[$0] as? [String: Any] ?? [:] } ?? iptc
-            let strings = (source[key] as? [String]) ?? (source[key] as? String).map { [$0] } ?? []
-            if field == .subjectCodes {
-                var seen = Set<String>()
-                let codes = strings.compactMap(JPEGIPTC.subjectCode(from:)).filter { seen.insert($0).inserted }
-                if !codes.isEmpty { editorial[field] = .list(codes) }
+            editorial[field] = imageIOEditorialValue(field, key: key, parentKey: parentKey, kind: kind, in: iptc)
+        }
+        result.iptc = editorial
+        return result
+    }
+
+    private static func imageIOValue(_ key: String, parentKey: String? = nil, in iptc: [String: Any]) -> Any? {
+        let source = parentKey.map { iptc[$0] as? [String: Any] ?? [:] } ?? iptc
+        return source[key]
+    }
+
+    private static func imageIOStrings(_ value: Any?) -> [String] {
+        (value as? [String]) ?? (value as? String).map { [$0] } ?? []
+    }
+
+    private static func imageIOEditorialValue(
+        _ field: IPTCField, key: String, parentKey: String?, kind: IPTCFieldKind, in iptc: [String: Any]
+    ) -> IPTCValue? {
+        let value = imageIOValue(key, parentKey: parentKey, in: iptc)
+        let strings = imageIOStrings(value)
+        switch field {
+        case .subjectCodes:
+            var seen = Set<String>()
+            let codes = strings.compactMap(JPEGIPTC.subjectCode(from:)).filter { seen.insert($0).inserted }
+            return codes.isEmpty ? nil : .list(codes)
+        case .intellectualGenre:
+            let genres = Set(strings.compactMap(JPEGIPTC.intellectualGenre(from:)))
+            return genres.count == 1 ? genres.first.map(IPTCValue.text) : nil
+        case .captionWriter:
+            return strings.isEmpty ? nil : .text(strings.joined(separator: "; "))
+        default:
+            break
+        }
+        switch kind {
+        case .orderedList, .unorderedList:
+            return strings.isEmpty ? nil : .list(strings)
+        case .dateTime:
+            let time = iptc[kCGImagePropertyIPTCTimeCreated as String] as? String
+            return strings.first.flatMap { IPTCLegacyDate.xmpValue(date: $0, time: time) }.map(IPTCValue.text)
+        default:
+            return (strings.first ?? (value as? NSNumber)?.stringValue).map(IPTCValue.text)
+        }
+    }
+
+    private static func readAuthoritativeJPEGValues(
+        _ header: JPEGXMPLayout.HeaderMetadata, source: CGImageSource, index: Int, options: CFDictionary,
+        inheriting: JPEGInheritedFields?
+    ) throws -> XMPMetadata {
+        let packet = try? standardJPEGPacket(header.packet)
+        if let packet, let inheriting {
+            try packet.validateJPEGInheritance(caption: inheriting.caption, keywords: inheriting.keywords,
+                                               editorial: inheriting.editorial)
+        }
+        let stored = packet?.readableAuthoritativeJPEGFields() ?? XMPMetadata()
+        var fallback = XMPMetadata()
+        if packet == nil, let native = CGImageSourceCopyMetadataAtIndex(source, index, options) {
+            if let data = CGImageMetadataCreateXMPData(native, nil), let xmp = try? XMPPacket(data as Data),
+               let parsed = try? xmp.metadata(normalizesEmptyLabel: false) {
+                fallback = parsed
+            } else {
+                fallback.label = embeddedMarks(in: native, needsRating: false, needsLabel: true).label
+            }
+        }
+        try Task.checkCancellation()
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, options) as? [String: Any]
+        let iptc = properties?[kCGImagePropertyIPTCDictionary as String] as? [String: Any] ?? [:]
+
+        func permitsImageIO(_ id: UInt8, strings: [String], inheriting: Bool) throws -> Bool {
+            if header.legacyOwnedDatasets.contains(id) {
+                if inheriting, header.legacyUnreadableDatasets.contains(id) { throw XMPStoreError.invalidText }
+                return false
+            }
+            guard let count = header.legacyImageIORecordCounts[id] else { return true }
+            let values = strings.filter { !$0.isEmpty }
+            let complete = values.count == count && values.allSatisfy { $0.unicodeScalars.allSatisfy(XMPPacket.isXMLCharacter) }
+            if inheriting, !complete { throw XMPStoreError.invalidText }
+            return complete
+        }
+
+        func choose<T>(
+            _ property: XMPProperty, _ id: UInt8, _ stored: T?, _ legacy: T?, _ normalized: T?,
+            _ imageIOKey: CFString, inheriting: Bool = false, values: ([String]) -> T?
+        ) throws -> T? {
+            if packet?.owns(property) == true { return stored }
+            if let legacy { return legacy }
+            let strings = imageIOStrings(iptc[imageIOKey as String])
+            guard try permitsImageIO(id, strings: strings, inheriting: inheriting) else { return nil }
+            if header.legacyImageIORecordCounts[id] != nil { return values(strings.filter { !$0.isEmpty }) }
+            // With a standard packet, a caption or creator outside XMP and physical IIM can be synthesized from EXIF.
+            if packet != nil, id == 120 || id == 80 { return nil }
+            return normalized ?? values(strings)
+        }
+
+        let legacy = header.legacy
+        var result = stored
+        if packet?.owns(.rating) != true {
+            result.rating = fallback.rating ?? decodedRating(iptc[kCGImagePropertyIPTCStarRating as String])?.integer
+            result.fractionalRating = fallback.fractionalRating
+        }
+        if packet?.owns(.label) != true { result.label = fallback.label }
+
+        result.caption = try choose(.caption, 120, stored.caption, legacy.caption, fallback.caption,
+                                    kCGImagePropertyIPTCCaptionAbstract, inheriting: inheriting?.caption == true) { $0.first }
+        result.headline = try choose(.headline, 105, stored.headline, legacy.headline, fallback.headline,
+                                  kCGImagePropertyIPTCHeadline) { $0.first }
+        result.creator = try choose(.creator, 80, stored.creator, legacy.creator, fallback.creator,
+                                 kCGImagePropertyIPTCByline) { $0.first }
+        result.credit = try choose(.credit, 110, stored.credit, legacy.credit, fallback.credit,
+                                kCGImagePropertyIPTCCredit) { $0.first }
+        result.copyright = try choose(.copyright, 116, stored.copyright, legacy.copyright, fallback.copyright,
+                                   kCGImagePropertyIPTCCopyrightNotice) { $0.first }
+        let legacyKeywords = legacy.keywords.isEmpty ? nil : legacy.keywords
+        let normalizedKeywords = fallback.keywords.isEmpty ? nil : fallback.keywords
+        result.keywords = try choose(.keywords, 25, stored.keywords, legacyKeywords, normalizedKeywords,
+                                     kCGImagePropertyIPTCKeywords, inheriting: inheriting?.keywords == true) {
+            $0.filter { !$0.isEmpty }
+        } ?? []
+
+        var editorial = stored.iptc
+        let legacyEditorial = legacy.iptc
+        let nativeEditorial = fallback.iptc
+        for (field, key, parentKey, kind) in IPTCField.imageIOFields
+            where editorial[field] == nil && packet?.ownsEditorialField(field) != true {
+            if let value = legacyEditorial[field] {
+                editorial[field] = value
                 continue
             }
-            if field == .intellectualGenre {
-                let genres = Set(strings.compactMap(JPEGIPTC.intellectualGenre(from:)))
-                if genres.count == 1, let genre = genres.first { editorial[field] = .text(genre) }
-                continue
-            }
-            if field == .captionWriter {
-                if !strings.isEmpty { editorial[field] = .text(strings.joined(separator: "; ")) }
-                continue
-            }
-            switch kind {
-            case .orderedList, .unorderedList:
-                if !strings.isEmpty { editorial[field] = .list(strings) }
-            case .dateTime:
-                let time = iptc[kCGImagePropertyIPTCTimeCreated as String] as? String
-                if let value = strings.first, let date = IPTCLegacyDate.xmpValue(date: value, time: time) {
-                    editorial[field] = .text(date)
+            // ImageIO can substitute the EXIF capture date for a missing editorial date.
+            if field == .dateCreated { continue }
+            if let id = field.descriptor.legacyDataset?.dataset {
+                let strings = imageIOStrings(imageIOValue(key, parentKey: parentKey, in: iptc))
+                guard try permitsImageIO(id, strings: strings, inheriting: inheriting?.editorial.contains(field) == true)
+                else { continue }
+                if header.legacyImageIORecordCounts[id] != nil {
+                    let filtered = [key: strings.filter { !$0.isEmpty }]
+                    editorial[field] = imageIOEditorialValue(field, key: key, parentKey: nil, kind: kind, in: filtered)
+                    continue
                 }
-            default:
-                if let value = strings.first ?? (source[key] as? NSNumber)?.stringValue {
-                    editorial[field] = .text(value)
-                }
             }
+            editorial[field] = nativeEditorial[field]
+                ?? imageIOEditorialValue(field, key: key, parentKey: parentKey, kind: kind, in: iptc)
+        }
+        for (field, value) in nativeEditorial where editorial[field] == nil && field.descriptor.imageIOKey == nil {
+            editorial[field] = value
         }
         result.iptc = editorial
         return result
@@ -967,6 +1096,11 @@ public actor XMPStore {
         output.captionPlacement = nil
         let replacements = patch.iptc
         let variables = try patch.templateVariableReferences(version: metadataReaderVersion)
+        let usesJPEGOwnership = metadataReaderVersion.usesAuthoritativeJPEGFields &&
+            sourceImage.map(JPEGXMPLayout.hasJPEGExtension) == true
+        func canInheritEditorial(_ field: IPTCField) -> Bool {
+            !usesJPEGOwnership || !packet.ownsEditorialField(field)
+        }
         // A template can ask for both date modes and capture variables. Read the clock at most once.
         var cachedCaptureTime: String??
         func captureTime() -> String? {
@@ -1013,7 +1147,7 @@ public actor XMPStore {
         }
         let addsCaption: Bool = if case .set(let text) = patch.caption { patch.captionPlacement != nil && !text.isEmpty }
                                else { false }
-        let inheritsCaption = addsCaption && before.caption == nil
+        let inheritsCaption = addsCaption && before.caption == nil && (!usesJPEGOwnership || !packet.owns(.caption))
         let inheritsNikonReviewCaption = inheritsCaption && prefersNikonReviewCaption &&
             sourceImage?.pathExtension.caseInsensitiveCompare("nef") == .orderedSame
         let appendedKeywords: [String]?
@@ -1023,12 +1157,15 @@ public actor XMPStore {
             appendedKeywords = nil
         }
         let embedded: XMPMetadata?
-        let needsEmbeddedIPTC = output.iptcAppends.keys.contains { before.iptc[$0] == nil }
+        let inheritedIPTC = Set(output.iptcAppends.keys.filter {
+            before.iptc[$0] == nil && canInheritEditorial($0)
+        })
         let needsEmbeddedVariableIPTC = variables.compactMap(\.iptcField).contains {
-            replacements[$0] == nil && before.iptc[$0] == nil
+            replacements[$0] == nil && before.iptc[$0] == nil && canInheritEditorial($0)
         }
-        if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || appendedKeywords != nil || needsEmbeddedIPTC {
-            embedded = try readEmbeddedValues(sourceImage, metadataReaderVersion: metadataReaderVersion)
+        if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || appendedKeywords != nil || !inheritedIPTC.isEmpty {
+            let fields = JPEGInheritedFields(caption: inheritsCaption, keywords: appendedKeywords != nil, editorial: inheritedIPTC)
+            embedded = try readEmbeddedValues(sourceImage, metadataReaderVersion: metadataReaderVersion, inheritingJPEG: fields)
         } else if let sourceImage, needsEmbeddedVariableIPTC {
             embedded = try readEmbeddedIfAvailable(sourceImage, metadataReaderVersion: metadataReaderVersion)
         } else {
@@ -1052,9 +1189,9 @@ public actor XMPStore {
                 switch change {
                 case .set(.text(let date)): editorialDate = date
                 case .unchanged:
-                    let stored = before.iptc[field] ?? sourceImage.flatMap {
+                    let stored = before.iptc[field] ?? (canInheritEditorial(field) ? sourceImage.flatMap {
                         embeddedEditorialDate(in: $0, metadataReaderVersion: metadataReaderVersion)
-                    }
+                    } : nil)
                     if case .text(let date)? = stored { editorialDate = date }
                     else { editorialDate = day ?? photoDay() }
                 default: editorialDate = nil
@@ -1064,7 +1201,7 @@ public actor XMPStore {
             }
             let values = templateVariableValues(
                 variables, replacements: replacements, sidecar: before, embedded: embedded,
-                captureDay: day, shortCaptureDate: shortDate, editorialDate: editorialDate,
+                canInheritEditorial: canInheritEditorial, captureDay: day, shortCaptureDate: shortDate, editorialDate: editorialDate,
                 filenameBase: sourceImage?.deletingPathExtension().lastPathComponent
             )
             try output.expandTemplateVariables(values, version: metadataReaderVersion)
@@ -1073,10 +1210,12 @@ public actor XMPStore {
             if text.isEmpty {
                 output.caption = .unchanged
             } else {
-                let inheritedCaption = if inheritsNikonReviewCaption, let sourceImage {
+                let inheritedCaption: String? = if inheritsNikonReviewCaption, let sourceImage {
                     try readEmbeddedForReview(sourceImage, requiresReadableMetadata: true).caption
-                } else {
+                } else if inheritsCaption {
                     embedded?.caption
+                } else {
+                    nil
                 }
                 let oldCaption = before.caption ?? inheritedCaption ?? ""
                 output.caption = .set(placement == .prefix ? text + oldCaption : oldCaption + text)
@@ -1085,8 +1224,8 @@ public actor XMPStore {
         if let appendedKeywords, let embedded {
             output.keywords = .replace(embedded.keywords + appendedKeywords)
         }
-        if let embedded, needsEmbeddedIPTC {
-            for (field, addition) in output.iptcAppends where before.iptc[field] == nil {
+        if let embedded, !inheritedIPTC.isEmpty {
+            for (field, addition) in output.iptcAppends where inheritedIPTC.contains(field) {
                 guard let inherited = embedded.iptc[field] else { continue }
                 let joined = try XMPPacket.mergedEditorialAppend(addition, field: field, after: inherited)
                 if joined != inherited { output.iptcAppends[field] = joined }
@@ -1098,7 +1237,8 @@ public actor XMPStore {
 
     private static func templateVariableValues(
         _ variables: Set<PhotoMechanicTemplateVariables.Variable>, replacements: [IPTCField: XMPChange<IPTCValue>],
-        sidecar: XMPMetadata, embedded: XMPMetadata?, captureDay: String?, shortCaptureDate: String?,
+        sidecar: XMPMetadata, embedded: XMPMetadata?, canInheritEditorial: (IPTCField) -> Bool,
+        captureDay: String?, shortCaptureDate: String?,
         editorialDate: String?, filenameBase: String?
     ) -> [PhotoMechanicTemplateVariables.Variable: String] {
         let dayParts: [Substring] = if let day = captureDay, XMPDateCreatedSource.isValidFixedDay(day) {
@@ -1108,7 +1248,7 @@ public actor XMPStore {
         }
         return variables.reduce(into: [:]) { values, variable in
             if let field = variable.iptcField {
-                let persisted = sidecar.iptc[field] ?? embedded?.iptc[field]
+                let persisted = sidecar.iptc[field] ?? (canInheritEditorial(field) ? embedded?.iptc[field] : nil)
                 let value = (replacements[field] ?? .unchanged).apply(to: persisted)
                 if case .text(let text)? = value { values[variable] = text }
                 return
@@ -1150,10 +1290,14 @@ public actor XMPStore {
 
     private static func embeddedEditorialDate(in image: URL, metadataReaderVersion: ImageMetadataReaderVersion) -> IPTCValue? {
         if JPEGXMPLayout.hasJPEGExtension(image) {
-            guard let header = try? JPEGXMPLayout.readHeaderMetadata(image, version: metadataReaderVersion.jpegHeaders)
-            else { return nil }
+            let usesOwnership = metadataReaderVersion.usesAuthoritativeJPEGFields
+            guard let header = try? JPEGXMPLayout.readHeaderMetadata(
+                image, version: metadataReaderVersion.jpegHeaders, usesAuthoritativeLegacyFields: usesOwnership
+            ) else { return nil }
             let packet = try? standardJPEGPacket(header.packet)
-            return (try? packet?.editorialValue(.dateCreated)) ?? header.legacyEditorial[.dateCreated]
+            let date = try? packet?.editorialValue(.dateCreated)
+            if usesOwnership, packet?.ownsEditorialField(.dateCreated) == true { return date }
+            return date ?? header.legacyEditorial[.dateCreated]
         }
         if metadataReaderVersion != .original, let container = BMFFCaptureMetadata(image: image, version: metadataReaderVersion) {
             return packetEditorialDate(container.editorialPacket(from: image, version: metadataReaderVersion))
@@ -1877,6 +2021,43 @@ struct XMPPacket {
         if metadata.caption == nil, lacksXMP(.caption) { metadata.caption = attribution.caption }
         if metadata.creator == nil, lacksXMP(.creator) { metadata.creator = attribution.creator }
         if metadata.copyright == nil, lacksXMP(.copyright) { metadata.copyright = attribution.copyright }
+        return metadata
+    }
+
+    fileprivate func owns(_ key: XMPProperty, in owner: XMLElement? = nil) -> Bool {
+        // A duplicate is still stored metadata, even though it cannot be read unambiguously.
+        (try? property(key, in: owner) == nil) != true
+    }
+
+    fileprivate func ownsEditorialField(_ field: IPTCField) -> Bool {
+        let descriptor = field.descriptor
+        let key = XMPProperty(descriptor.property)
+        guard let parent = descriptor.parent else { return owns(key) }
+        let parentKey = XMPProperty(parent)
+        do {
+            guard let container = try property(parentKey) else { return false }
+            return owns(key, in: try recordOwner(container, key: parentKey))
+        } catch {
+            return true
+        }
+    }
+
+    fileprivate func validateJPEGInheritance(caption: Bool, keywords: Bool, editorial: Set<IPTCField>) throws {
+        if caption { _ = try languageDefault(.caption) }
+        if keywords { _ = try values(.keywords, as: "Bag") }
+        for field in editorial { _ = try editorialValue(field) }
+    }
+
+    fileprivate func readableAuthoritativeJPEGFields() -> XMPMetadata {
+        let rating = try? imageRating()
+        var metadata = XMPMetadata(
+            rating: rating?.integer, label: try? labelText(),
+            caption: try? languageDefault(.caption), headline: try? literal(.headline),
+            keywords: (try? values(.keywords, as: "Bag").filter { !$0.isEmpty }) ?? [],
+            creator: try? creatorNames().first, credit: try? literal(.credit),
+            copyright: try? languageDefault(.copyright), iptc: editorialMetadata()
+        )
+        if case .fractional(let text) = rating { metadata.fractionalRating = text }
         return metadata
     }
 

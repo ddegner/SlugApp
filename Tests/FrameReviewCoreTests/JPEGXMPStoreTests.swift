@@ -430,6 +430,288 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
+    func testStoredLanguageAlternativesBlockStaleLegacyValuesAndAppendKeepsFrench() async throws {
+        let legacy = extendedDataset(5, "Old title") + extendedDataset(116, "Old rights")
+            + extendedDataset(120, "Old caption")
+        let french = "Légende française"
+        for hasFrench in [true, false] {
+            let caption = hasFrench ? "<rdf:li xml:lang=\"fr\">\(french)</rdf:li>" : ""
+            let packet = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:description><rdf:Alt>\(caption)</rdf:Alt></dc:description>
+                <dc:rights><rdf:Alt/></dc:rights>
+                <dc:title><rdf:Alt/></dc:title>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+            try await withJPEG(
+                segments: [JPEGTestFixture.xmpSegment(packet)], resources: resource(0x0404, data: legacy)
+            ) { image in
+                let store = XMPStore()
+                let metadata = try await store.readEmbedded(image.url)
+                XCTAssertNil(metadata.caption)
+                XCTAssertNil(metadata.copyright)
+                XCTAssertNil(metadata.iptc[.objectTitle])
+
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let append = XMPPatch(caption: .set(" updated"), captionPlacement: .append)
+                let oldCopy = try XCTUnwrap(XMPStore.renderCopySidecar(
+                    append, sourceSidecar: sidecar, sourceImage: image.url,
+                    metadataReaderVersion: .physicalJPEGLegacyFields
+                ))
+                XCTAssertEqual(try XMPPacket(oldCopy).metadata().caption, "Old caption updated")
+                let newCopy = try XCTUnwrap(XMPStore.renderCopySidecar(
+                    append, sourceSidecar: sidecar, sourceImage: image.url
+                ))
+                XCTAssertEqual(try XMPPacket(newCopy).metadata().caption, " updated")
+
+                let original = try Data(contentsOf: image.url)
+                let before = try await store.readJPEG(image)
+                let after = try await store.embedJPEG(append, in: image, expected: before.version)
+                XCTAssertEqual(after.snapshot.metadata.caption, " updated")
+                let written = try splitXMP(from: Data(contentsOf: image.url))
+                let document = try XMLDocument(data: written.packet, options: [.nodeLoadExternalEntitiesNever])
+                let frenchXPath = "//*[local-name()='description']/*[local-name()='Alt']/*[@xml:lang='fr']"
+                XCTAssertEqual(try document.nodes(forXPath: frenchXPath).compactMap(\.stringValue), hasFrench ? [french] : [])
+                let expectedIIM = extendedDataset(5, "Old title") + extendedDataset(116, "Old rights")
+                    + dataset(120, " updated")
+                let writtenIIM = try splitLegacy(from: written.remainder)
+                XCTAssertEqual(writtenIIM.payload, Self.photoshopIdentifier + resource(0x0404, data: expectedIIM))
+                XCTAssertEqual(writtenIIM.remainder, try splitLegacy(from: splitXMP(from: original).remainder).remainder)
+            }
+        }
+    }
+
+    func testFrenchOnlySidecarCaptionBlocksEmbeddedCaptionInheritance() async throws {
+        let frenchSidecar = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:description><rdf:Alt><rdf:li xml:lang="fr">Légende</rdf:li></rdf:Alt></dc:description>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+        let legacy = dataset(120, "Embedded caption") + dataset(25, "Embedded keyword")
+        try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            try frenchSidecar.write(to: sidecar)
+            let append = XMPPatch(
+                caption: .set(" updated"), captionPlacement: .append, keywords: .append(["New keyword"])
+            )
+            let oldCopy = try XCTUnwrap(XMPStore.renderCopySidecar(
+                append, sourceSidecar: sidecar, sourceImage: image.url,
+                metadataReaderVersion: .physicalJPEGLegacyFields
+            ))
+            let oldMetadata = try XMPPacket(oldCopy).metadata()
+            XCTAssertEqual(oldMetadata.caption, "Embedded caption updated")
+            XCTAssertEqual(oldMetadata.keywords, ["Embedded keyword", "New keyword"])
+            let newCopy = try XCTUnwrap(XMPStore.renderCopySidecar(
+                append, sourceSidecar: sidecar, sourceImage: image.url
+            ))
+            let newMetadata = try XMPPacket(newCopy).metadata()
+            XCTAssertEqual(newMetadata.caption, " updated")
+            XCTAssertEqual(newMetadata.keywords, ["Embedded keyword", "New keyword"])
+            let document = try XMLDocument(data: newCopy, options: [.nodeLoadExternalEntitiesNever])
+            let frenchXPath = "//*[local-name()='description']/*[local-name()='Alt']/*[@xml:lang='fr']"
+            XCTAssertEqual(try document.nodes(forXPath: frenchXPath).compactMap(\.stringValue), ["Légende"])
+            XCTAssertEqual(try Data(contentsOf: sidecar), frenchSidecar)
+        }
+    }
+
+    func testAuthoritativeLegacyReadStripsTrailingNULWhileKeepingPreviousCopyVersion() async throws {
+        let utf8 = dataset(90, "\u{1b}%G", record: 1)
+        for charset in [Data(), utf8] {
+            let legacy = dataset(0, "\u{0}\u{4}") + charset + dataset(120, "Old caption\u{0}")
+            try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+                let metadata = try await XMPStore().readEmbedded(image.url)
+                XCTAssertEqual(metadata.caption, "Old caption")
+
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let append = XMPPatch(caption: .set(" updated"), captionPlacement: .append)
+                XCTAssertThrowsError(try XMPStore.renderCopySidecar(
+                    append, sourceSidecar: sidecar, sourceImage: image.url,
+                    metadataReaderVersion: .physicalJPEGLegacyFields
+                )) { error in
+                    XCTAssertEqual(error as? XMPStoreError, .invalidText)
+                }
+                let oldCopy = try XCTUnwrap(XMPStore.renderCopySidecar(
+                    append, sourceSidecar: sidecar, sourceImage: image.url,
+                    metadataReaderVersion: .expandedTemplateVariables
+                ))
+                XCTAssertEqual(try XMPPacket(oldCopy).metadata().caption, "Old caption updated")
+                let newCopy = try XCTUnwrap(XMPStore.renderCopySidecar(
+                    append, sourceSidecar: sidecar, sourceImage: image.url
+                ))
+                XCTAssertEqual(try XMPPacket(newCopy).metadata().caption, "Old caption updated")
+            }
+        }
+    }
+
+    func testAuthoritativeLegacyReadIgnoresEmptyEntriesAndAcceptsMatchingCharsets() async throws {
+        let utf8 = dataset(90, "\u{1b}%G", record: 1)
+        let fields = extendedDataset(120, "Report from Zürich")
+            + dataset(20, "") + extendedDataset(20, "Desk") + dataset(10, "high")
+            + dataset(5, "") + extendedDataset(5, "Report title")
+        for charsets in [utf8, utf8 + utf8] {
+            let legacy = dataset(0, "\u{0}\u{4}") + charsets + fields
+            try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+                let metadata = try await XMPStore().readEmbedded(image.url)
+                XCTAssertEqual(metadata.caption, "Report from Zürich")
+                XCTAssertEqual(metadata.iptc[.objectTitle], .text("Report title"))
+                XCTAssertEqual(metadata.iptc[.supplementalCategories], .list(["Desk"]))
+                XCTAssertNil(metadata.iptc[.urgency])
+            }
+        }
+    }
+
+    func testAuthoritativeLegacyReaderKeepsEmptyAuthorAndTitlePositions() async throws {
+        let legacy = dataset(0, "\u{0}\u{4}") + dataset(90, "\u{1b}%G", record: 1)
+            + dataset(80, "") + dataset(85, "") + extendedDataset(80, "Second author") + extendedDataset(85, "Staff")
+        try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+            let header = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(image.url, usesAuthoritativeLegacyFields: true))
+            XCTAssertEqual(header.legacyCreators, ["", "Second author"])
+            let metadata = try await XMPStore().readEmbedded(image.url)
+            XCTAssertEqual(metadata.creator, "")
+            XCTAssertEqual(metadata.iptc[.creatorJobTitle], .text(""))
+        }
+    }
+
+    func testAuthoritativeLegacyReadWithholdsUndecodableFieldsFromImageIODerivatives() async throws {
+        let legacy = dataset(0, "\u{0}\u{4}") + dataset(90, "\u{1b}%G", record: 1)
+            + dataset(120, "Old\u{0}caption") + dataset(25, "First") + extendedDataset(25, bytes: Data([0xff]))
+            + dataset(105, "Valid headline")
+        try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+            let metadata = try await XMPStore().readEmbedded(image.url)
+            XCTAssertNil(metadata.caption)
+            XCTAssertTrue(metadata.keywords.isEmpty)
+            XCTAssertEqual(metadata.headline, "Valid headline")
+
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let caption = XMPPatch(caption: .set(" updated"), captionPlacement: .append)
+            XCTAssertThrowsError(try XMPStore.renderCopySidecar(
+                caption, sourceSidecar: sidecar, sourceImage: image.url
+            ))
+            let keywords = XMPPatch(keywords: .append(["Second"]))
+            XCTAssertThrowsError(try XMPStore.renderCopySidecar(
+                keywords, sourceSidecar: sidecar, sourceImage: image.url
+            ))
+            let replacement = try XCTUnwrap(XMPStore.renderCopySidecar(
+                XMPPatch(caption: .set("Replacement"), keywords: .replace(["Second"])),
+                sourceSidecar: sidecar, sourceImage: image.url
+            ))
+            let copy = try XMPPacket(replacement).metadata()
+            XCTAssertEqual(copy.caption, "Replacement")
+            XCTAssertEqual(copy.keywords, ["Second"])
+            try assertDirectoryContainsOnlyJPEG(image.url)
+        }
+    }
+
+    func testMalformedStoredMarksDoNotDeriveValuesFromImageIO() async throws {
+        let caption = Data("Camera Description\0".utf8)
+        let creator = Data("Camera Owner\0".utf8)
+        let attributes = Data([
+            0x4d, 0x4d, 0, 42, 0, 0, 0, 8, // Big-endian TIFF, IFD0 at byte 8.
+            0, 3,
+            1, 0x0e, 0, 2, 0, 0, 0, UInt8(caption.count), 0, 0, 0, 50, // ImageDescription.
+            1, 0x3b, 0, 2, 0, 0, 0, UInt8(creator.count), 0, 0, 0, UInt8(50 + caption.count), // Artist.
+            0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, UInt8(50 + caption.count + creator.count), // ExifIFD.
+            0, 0, 0, 0
+        ]) + caption + creator + Data([
+            0, 2, 0xa0, 2, 0, 4, 0, 0, 0, 1, 0, 0, 0, 16, // PixelXDimension.
+            0xa0, 3, 0, 4, 0, 0, 0, 1, 0, 0, 0, 8, // PixelYDimension.
+            0, 0, 0, 0
+        ])
+        let exif = try JPEGTestFixture.segment(0xE1, payload: Data("Exif\0\0".utf8) + attributes)
+        let labels: [(xml: String, expected: String?)] = [
+            ("Editorial", "Editorial"),
+            ("<rdf:Bag><rdf:li>Malformed label</rdf:li></rdf:Bag>", nil)
+        ]
+        for label in labels {
+            let packet = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+                xmlns:xmp="http://ns.adobe.com/xap/1.0/" photoshop:Headline="Report headline" xmp:Rating="2e0">
+                <xmp:Label>\(label.xml)</xmp:Label>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+            try await withJPEG(segments: [JPEGTestFixture.xmpSegment(packet)], resources: Data(), exif: exif) { image in
+                let tiff = try XCTUnwrap(JPEGXMPLayout.readHeaderExifTIFF(image.url))
+                let attribution = TIFFCaptureMetadata.attribution(inTIFF: tiff)
+                XCTAssertEqual(attribution.creator, "Camera Owner")
+                XCTAssertEqual(attribution.caption, "Camera Description")
+
+                let store = XMPStore()
+                let metadata = try await store.readEmbedded(image.url)
+                XCTAssertNil(metadata.rating)
+                XCTAssertEqual(metadata.label, label.expected)
+                XCTAssertNil(metadata.caption)
+                XCTAssertNil(metadata.creator)
+                XCTAssertEqual(metadata.headline, "Report headline")
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let marks = try await store.readReviewMarks(sidecar: sidecar, embedded: image.url)
+                XCTAssertEqual(marks.rating, metadata.rating)
+                XCTAssertEqual(marks.label, metadata.label)
+            }
+        }
+    }
+
+    func testMalformedStoredEditorialDateDoesNotBorrowLegacyClock() async throws {
+        let packet = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+            <photoshop:DateCreated><rdf:Seq><rdf:li>2024-01-02T03:04:05</rdf:li></rdf:Seq></photoshop:DateCreated>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+        let legacy = dataset(55, "20201125") + dataset(60, "123055-0330")
+        try await withJPEG(
+            segments: [JPEGTestFixture.xmpSegment(packet)], resources: resource(0x0404, data: legacy)
+        ) { image in
+            let metadata = try await XMPStore().readEmbedded(image.url)
+            XCTAssertNil(metadata.iptc[.dateCreated])
+
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let fixedDay = XMPPatch(dateCreatedSource: .fixedDay("2027-12-31"))
+            let oldCopy = try XCTUnwrap(XMPStore.renderCopySidecar(
+                fixedDay, sourceSidecar: sidecar, sourceImage: image.url,
+                metadataReaderVersion: .physicalJPEGLegacyFields
+            ))
+            XCTAssertEqual(try XMPPacket(oldCopy).metadata().iptc[.dateCreated], .text("2027-12-31T12:30:55-03:30"))
+            let freshCopy = try XCTUnwrap(XMPStore.renderCopySidecar(
+                fixedDay, sourceSidecar: sidecar, sourceImage: image.url
+            ))
+            XCTAssertEqual(try XMPPacket(freshCopy).metadata().iptc[.dateCreated], .text("2027-12-31T06:28:17"))
+        }
+    }
+
+    func testMalformedStoredCreatorAndKeywordsDoNotReinstateStaleLegacyValues() async throws {
+        let legacy = extendedDataset(25, "Old keyword") + extendedDataset(80, "Old author")
+            + extendedDataset(120, "Valid legacy caption")
+        let packet = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:creator><rdf:Bag><rdf:li>Malformed creator</rdf:li></rdf:Bag></dc:creator>
+            <dc:subject><rdf:Seq><rdf:li>Malformed keyword</rdf:li></rdf:Seq></dc:subject>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+        try await withJPEG(
+            segments: [JPEGTestFixture.xmpSegment(packet)], resources: resource(0x0404, data: legacy)
+        ) { image in
+            let metadata = try await XMPStore().readEmbedded(image.url)
+            XCTAssertNil(metadata.creator)
+            XCTAssertTrue(metadata.keywords.isEmpty)
+            XCTAssertEqual(metadata.caption, "Valid legacy caption")
+
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            XCTAssertThrowsError(try XMPStore.renderCopySidecar(
+                XMPPatch(keywords: .append(["New keyword"])), sourceSidecar: sidecar, sourceImage: image.url
+            ))
+            try assertDirectoryContainsOnlyJPEG(image.url)
+        }
+    }
+
     func testMixedIIMUsesCompletePhysicalFieldsBeforeImageIODerivatives() async throws {
         var legacy = dataset(0, "\u{0}\u{4}") + dataset(90, "\u{1b}%G", record: 1)
         let shortRecords: [(UInt8, String)] = [(20, "Desk"), (25, "First"), (80, "First Author"), (85, "Staff")]
@@ -1151,7 +1433,7 @@ final class JPEGXMPStoreTests: XCTestCase {
     }
 
     private func withJPEG(
-        segments: [Data] = [], progressive: Bool = false, resources: Data? = nil,
+        segments: [Data] = [], progressive: Bool = false, resources: Data? = nil, exif: Data? = nil,
         _ body: (PhotoFile) async throws -> Void
     ) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReview-JPEG-\(UUID().uuidString)", isDirectory: true)
@@ -1174,8 +1456,14 @@ final class JPEGXMPStoreTests: XCTestCase {
         CGImageDestinationAddImage(destination, image, properties)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
 
-        let base = try Data(contentsOf: url)
-        XCTAssertNotNil(base.range(of: Data("Exif\0\0".utf8)))
+        var base = try Data(contentsOf: url)
+        let exifIdentifier = try XCTUnwrap(base.range(of: Data("Exif\0\0".utf8)))
+        if let exif {
+            let start = exifIdentifier.lowerBound - 4
+            XCTAssertEqual(base[start..<(start + 2)], Data([0xFF, 0xE1]))
+            let length = Int(base[start + 2]) << 8 | Int(base[start + 3])
+            base.replaceSubrange(start..<(start + 2 + length), with: exif)
+        }
         let frameMarker: UInt8 = progressive ? 0xC2 : 0xC0
         XCTAssertNotNil(base.range(of: Data([0xFF, frameMarker])))
         XCTAssertNotNil(base.range(of: Data([0xFF, 0xDA])))
@@ -1220,8 +1508,11 @@ final class JPEGXMPStoreTests: XCTestCase {
     }
 
     private func extendedDataset(_ id: UInt8, _ value: String) -> Data {
-        let data = Data(value.utf8)
-        return Data([0x1C, 2, id, 0x80, 1, UInt8(data.count)]) + data
+        extendedDataset(id, bytes: Data(value.utf8))
+    }
+
+    private func extendedDataset(_ id: UInt8, bytes: Data) -> Data {
+        Data([0x1C, 2, id, 0x80, 1, UInt8(bytes.count)]) + bytes
     }
 
     private func resource(_ id: UInt16, data: Data, name: Data = Data()) -> Data {

@@ -33,9 +33,19 @@ enum JPEGIPTC {
         try metadata(in: payloads, includesAllMappedFields: false).fields.iptc
     }
 
+    struct Metadata {
+        let fields: XMPMetadata
+        var creators: [String] = []
+        var hasPhotoshopXMP = false
+        var ownedDatasets: Set<UInt8> = []
+        var unreadableDatasets: Set<UInt8> = []
+        func preservesPosition(_ id: UInt8) -> Bool { id == 80 || id == 85 }
+        var imageIORecordCounts: [UInt8: Int] = [:]
+    }
+
     static func metadata(
-        in payloads: [Data], includesAllMappedFields: Bool
-    ) throws -> (fields: XMPMetadata, creators: [String], hasPhotoshopXMP: Bool) {
+        in payloads: [Data], includesAllMappedFields: Bool, usesAuthoritativeLegacyFields: Bool = false
+    ) throws -> Metadata {
         var iim: Data?
         var hasPhotoshopXMP = false
         for (segmentIndex, payload) in payloads.enumerated() {
@@ -47,9 +57,11 @@ enum JPEGIPTC {
                 }
             }
         }
-        guard let iim else { return (XMPMetadata(), [], hasPhotoshopXMP) }
-        let parsed = try metadata(inIIM: iim, includesAllMappedFields: includesAllMappedFields)
-        return (parsed.fields, parsed.creators, hasPhotoshopXMP)
+        guard let iim else { return Metadata(fields: XMPMetadata(), hasPhotoshopXMP: hasPhotoshopXMP) }
+        var parsed = try metadata(inIIM: iim, includesAllMappedFields: includesAllMappedFields,
+                                  usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields)
+        parsed.hasPhotoshopXMP = hasPhotoshopXMP
+        return parsed
     }
 
     static func editorialFields(inIIM iim: Data, wordPadding: Bool = false) throws -> [IPTCField: IPTCValue] {
@@ -57,25 +69,54 @@ enum JPEGIPTC {
     }
 
     private static func metadata(
-        inIIM iim: Data, includesAllMappedFields: Bool, wordPadding: Bool = false
-    ) throws -> (fields: XMPMetadata, creators: [String]) {
+        inIIM iim: Data, includesAllMappedFields: Bool, wordPadding: Bool = false,
+        usesAuthoritativeLegacyFields: Bool = false
+    ) throws -> Metadata {
         let datasets = try readDatasets(iim, wordPadding: wordPadding)
         let application = Dictionary(grouping: datasets.filter { $0.record == 2 }, by: \.id)
         let charsets = datasets.filter(\.designatesCharset)
-        let charset = charsets.count == 1 ? iim[charsets[0].value] : nil
-        func values(_ id: UInt8) -> [Data] { (application[id] ?? []).map { iim[$0.value] } }
+        // Older transfer recipes used exactly one designation. The new reader also accepts identical duplicates.
+        let designations = usesAuthoritativeLegacyFields ? Set(charsets.map { iim[$0.value] }) : []
+        let charset = usesAuthoritativeLegacyFields
+            ? (designations.count == 1 ? designations.first : nil)
+            : (charsets.count == 1 ? iim[charsets[0].value] : nil)
+        func value(for dataset: Dataset) -> Data {
+            let bytes = iim[dataset.value]
+            guard usesAuthoritativeLegacyFields, bytes.last == 0 else { return bytes }
+            let end = bytes.lastIndex(where: { $0 != 0 }).map { bytes.index(after: $0) } ?? bytes.startIndex
+            return bytes[..<end]
+        }
+        func values(_ id: UInt8) -> [Data] { (application[id] ?? []).map(value(for:)) }
         func compatibleText(_ bytes: Data) -> Bool {
             charset == utf8Designation || ((charsets.isEmpty || charset == asciiDesignation) && isUnmarkedASCII(bytes))
         }
+        var unreadableDatasets: Set<UInt8> = []
+        func preservesPosition(_ id: UInt8) -> Bool { id == 80 || id == 85 }
         func decodedValues(_ id: UInt8) -> [String] {
             let stored = values(id)
-            let decoded = stored.filter(compatibleText).compactMap { String(data: $0, encoding: .utf8) }
-            return decoded.count == stored.count ? decoded : []
+            let decoded = stored.compactMap { compatibleText($0) ? String(data: $0, encoding: .utf8) : nil }
+            let canRead = decoded.count == stored.count
+                && (!usesAuthoritativeLegacyFields || decoded.allSatisfy { $0.unicodeScalars.allSatisfy(XMPPacket.isXMLCharacter) })
+            guard canRead else {
+                if usesAuthoritativeLegacyFields, stored.contains(where: { !$0.isEmpty }) { unreadableDatasets.insert(id) }
+                return []
+            }
+            // Byline titles are tied to the author in the same position, including empty slots.
+            if usesAuthoritativeLegacyFields, !preservesPosition(id) { return decoded.filter { !$0.isEmpty } }
+            return decoded
+        }
+        func calendarValue(_ id: UInt8) -> String? {
+            let stored = values(id)
+            let ascii = stored.filter(isASCII)
+            if usesAuthoritativeLegacyFields {
+                guard stored.count == ascii.count else { return nil }
+                return uniqueText(ascii.filter { !$0.isEmpty })
+            }
+            return uniqueText(ascii)
         }
 
         var fields: [IPTCField: IPTCValue] = [:]
-        if let date = uniqueText(values(55).filter(isASCII)),
-           let value = IPTCLegacyDate.read(date: date, time: uniqueText(values(60).filter(isASCII))) {
+        if let date = calendarValue(55), let value = IPTCLegacyDate.read(date: date, time: calendarValue(60)) {
             fields[.dateCreated] = .text(value)
         }
         if let subject = Field.byID[12] {
@@ -83,12 +124,13 @@ enum JPEGIPTC {
             let codes = values(12).compactMap { try? subjectCode($0, field: subject) }.filter { seen.insert($0).inserted }
             if !codes.isEmpty { fields[.subjectCodes] = .list(codes) }
         }
-        let compatibleGenres = values(4).filter(compatibleText)
-        let genres = Set(compatibleGenres.compactMap { String(data: $0, encoding: .utf8) }.compactMap(intellectualGenre(from:)))
+        let genreReferences = usesAuthoritativeLegacyFields ? decodedValues(4)
+            : values(4).filter(compatibleText).compactMap { String(data: $0, encoding: .utf8) }
+        let genres = Set(genreReferences.compactMap(intellectualGenre(from:)))
         if genres.count == 1, let value = genres.first { fields[.intellectualGenre] = .text(value) }
         let writers = decodedValues(122)
         if !writers.isEmpty { fields[.captionWriter] = .text(writers.joined(separator: "; ")) }
-        guard includesAllMappedFields else { return (XMPMetadata(iptc: fields), []) }
+        guard includesAllMappedFields || usesAuthoritativeLegacyFields else { return Metadata(fields: XMPMetadata(iptc: fields)) }
 
         for field in IPTCField.allCases where fields[field] == nil && field != .captionWriter {
             guard let dataset = field.descriptor.legacyDataset, dataset.format == .text else { continue }
@@ -96,6 +138,7 @@ enum JPEGIPTC {
             guard let first = strings.first else { continue }
             switch field.kind {
             case .orderedList, .unorderedList: fields[field] = .list(strings)
+            case .integer where usesAuthoritativeLegacyFields && Int(first) == nil: unreadableDatasets.insert(dataset.dataset)
             default: fields[field] = .text(first)
             }
         }
@@ -105,7 +148,26 @@ enum JPEGIPTC {
             keywords: decodedValues(25).filter { !$0.isEmpty }, creator: creators.first,
             credit: decodedValues(110).first, copyright: decodedValues(116).first, iptc: fields
         )
-        return (metadata, creators)
+        var result = Metadata(fields: metadata, creators: creators)
+        if usesAuthoritativeLegacyFields {
+            for (id, entries) in application {
+                guard let field = Field.byID[id] else { continue }
+                // ImageIO can supply an encoding for unmarked short text. Never let it supply a partial list,
+                // reinterpret a declared encoding, or recover an incomplete subset of mixed length records.
+                if charsets.isEmpty, field.format == .text, entries.allSatisfy({ !$0.usesExtendedLength }) {
+                    let stored = entries.map(value(for:))
+                    if stored.contains(where: { !isASCII($0) }),
+                       !preservesPosition(id) || stored.allSatisfy({ !$0.isEmpty }),
+                       stored.allSatisfy({ $0.allSatisfy { $0 >= 0x20 || $0 == 9 || $0 == 10 || $0 == 13 } }) {
+                        result.imageIORecordCounts[id] = stored.count(where: { !$0.isEmpty })
+                        continue
+                    }
+                }
+                result.ownedDatasets.insert(id)
+            }
+            result.unreadableDatasets = unreadableDatasets.intersection(result.ownedDatasets)
+        }
+        return result
     }
 
     private static func uniqueText(_ values: [Data]) -> String? {
@@ -247,6 +309,7 @@ enum JPEGIPTC {
         let value: Range<Int>
 
         var designatesCharset: Bool { record == 1 && id == 90 }
+        var usesExtendedLength: Bool { value.lowerBound - whole.lowerBound > 5 }
     }
 
     private struct DatasetEdit {

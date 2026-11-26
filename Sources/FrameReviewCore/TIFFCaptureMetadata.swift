@@ -9,8 +9,9 @@ enum ImageMetadataReaderVersion: Int, Codable, Sendable {
     case physicalContainerEditorial
     case expandedTemplateVariables
     case physicalJPEGLegacyFields
+    case authoritativeJPEGFields
 
-    static let current = Self.physicalJPEGLegacyFields
+    static let current = Self.authoritativeJPEGFields
 
     var jpegHeaders: JPEGXMPLayout.HeaderVersion {
         rawValue >= Self.boundedJPEGAndHEIFXMP.rawValue ? .bounded : .original
@@ -22,6 +23,7 @@ enum ImageMetadataReaderVersion: Int, Codable, Sendable {
     var usesStoredContainerEditorial: Bool { rawValue >= Self.physicalContainerEditorial.rawValue }
     var expandsInstructionsVariables: Bool { rawValue >= Self.expandedTemplateVariables.rawValue }
     var readsAllLegacyJPEGFields: Bool { rawValue >= Self.physicalJPEGLegacyFields.rawValue }
+    var usesAuthoritativeJPEGFields: Bool { rawValue >= Self.authoritativeJPEGFields.rawValue }
 }
 
 struct TIFFCaptureMetadata {
