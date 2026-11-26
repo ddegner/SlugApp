@@ -224,6 +224,87 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func workflowFolderPickerBelongsToOneEditableVisibleWindowUntilItFinishes() async throws {
+        final class PickerOwnerWindow: NSWindow {
+            var shown = false
+            var openSheet: NSWindow?
+            var closeRequests = 0
+
+            override var isVisible: Bool { shown }
+            override var attachedSheet: NSWindow? { openSheet }
+            override func close() { closeRequests += 1 }
+        }
+
+        try await withReview { workspace, _, _ in
+            workspace.beginIngest()
+            let draft = try #require(workspace.dialog)
+            let owner = PickerOwnerWindow()
+            let picker = NSOpenPanel()
+            workspace.registerTransferWindow(owner, for: draft)
+
+            #expect(workspace.registerTransferPicker(picker, for: draft) == nil)
+            owner.shown = true
+            owner.openSheet = NSWindow()
+            #expect(workspace.registerTransferPicker(picker, for: draft) == nil)
+            owner.openSheet = nil
+            draft.committing = true
+            #expect(workspace.registerTransferPicker(picker, for: draft) == nil)
+            draft.committing = false
+            let preflight = draft.preparePreview { _ in }
+            #expect(workspace.registerTransferPicker(picker, for: draft) == nil)
+            draft.cancelPreview()
+            await preflight.value
+
+            #expect(workspace.registerTransferPicker(picker, for: draft) === owner)
+            #expect(workspace.hasTransferPicker(for: draft))
+            #expect(workspace.registerTransferPicker(picker, for: draft) == nil)
+            #expect(!workspace.canEditTransferDraft(draft))
+            #expect(workspace.previewTransfer(draft) == nil)
+            #expect(workspace.commitTransfer(draft) == nil)
+            workspace.cancelTransferDraft(draft, closeNativeWindow: false)
+            workspace.cancelTransferDraft(draft)
+            workspace.finishTransferDraft(draft)
+            #expect(workspace.dialog === draft)
+            #expect(owner.closeRequests == 0)
+
+            #expect(!workspace.finishFolderPicker(picker, for: nil))
+            #expect(workspace.lastPicker === picker)
+            #expect(workspace.finishFolderPicker(picker, for: draft))
+            #expect(workspace.lastPicker == nil)
+            #expect(workspace.canEditTransferDraft(draft))
+            workspace.cancelTransferDraft(draft)
+            #expect(workspace.dialog == nil)
+            #expect(owner.closeRequests == 1)
+
+            workspace.lastPicker = picker
+            #expect(workspace.finishFolderPicker(picker, for: nil))
+            #expect(workspace.lastPicker == nil)
+        }
+    }
+
+    @Test func aPickerCompletionCannotApplyToAReplacedTransferDraft() async throws {
+        final class VisiblePickerOwner: NSWindow {
+            override var isVisible: Bool { true }
+        }
+
+        try await withReview { workspace, _, _ in
+            workspace.beginIngest()
+            let original = try #require(workspace.dialog)
+            let owner = VisiblePickerOwner()
+            let picker = NSOpenPanel()
+            workspace.registerTransferWindow(owner, for: original)
+            try #require(workspace.registerTransferPicker(picker, for: original) === owner)
+
+            let replacement = TransferDraft(purpose: .copyPhotos, prefix: "")
+            workspace.dialog = replacement
+            #expect(!workspace.finishFolderPicker(picker, for: original))
+            #expect(workspace.lastPicker == nil)
+            #expect(!workspace.hasTransferPicker(for: original))
+            #expect(workspace.dialog === replacement)
+            workspace.cancelTransferDraft(replacement)
+        }
+    }
+
     @Test func hiddenContactSheetAppliesOnlyTheLatestPicksOnRestore() async throws {
         try await withReview { workspace, tab, captures in
             workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) })

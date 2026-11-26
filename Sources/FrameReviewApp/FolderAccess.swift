@@ -99,12 +99,7 @@ final class FolderAccess {
 
     func open(_ reference: FolderReference) throws -> FolderLease {
         if let data = reference.bookmark {
-            var stale = false
-            let url = try URL(
-                resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
-                relativeTo: nil, bookmarkDataIsStale: &stale
-            )
-            let lease = FolderLease(url)
+            let (lease, stale) = try Self.resolveBookmark(data)
             guard FileManager.default.isReadableFile(atPath: lease.url.path) else {
                 throw FolderAccessError.reconnect(reference.name)
             }
@@ -145,13 +140,29 @@ final class FolderAccess {
     func restoredDestination(at path: String) throws -> FolderLease {
         let folder = URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL
         let authorized = try authorization(for: folder)
+        try requireReadableDirectory(folder)
+        return FolderLease.reusing(authorized, for: folder)
+    }
+
+    func restoredPinnedDestination(_ reference: FolderReference) throws -> (lease: FolderLease, renewal: Data?) {
+        guard let bookmark = reference.bookmark else { throw FolderAccessError.reconnect(reference.name) }
+        let (lease, stale) = try Self.resolveBookmark(bookmark)
+        let expected = URL(filePath: reference.path, directoryHint: .isDirectory)
+        guard lease.hasSecurityScope,
+              lease.url.resolvingSymlinksInPath().path == expected.resolvingSymlinksInPath().path else {
+            throw FolderAccessError.reconnect(reference.name)
+        }
+        try requireReadableDirectory(lease.url)
+        return (lease, stale ? try? lease.bookmarkData() : nil)
+    }
+
+    private func requireReadableDirectory(_ folder: URL) throws {
         var isDirectory: ObjCBool = false
         let files = FileManager.default
         guard files.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue,
               files.isReadableFile(atPath: folder.path) else {
             throw FolderAccessError.reconnect(folder.lastPathComponent)
         }
-        return FolderLease.reusing(authorized, for: folder)
     }
 
     func autoIngestDestination(at path: String) throws -> (lease: FolderLease, bookmark: Data) {
@@ -167,13 +178,17 @@ final class FolderAccess {
     }
 
     static func openAutoIngestBookmark(_ bookmark: Data) throws -> FolderLease {
-        var stale = false
-        let url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
-                          relativeTo: nil, bookmarkDataIsStale: &stale)
-        let lease = FolderLease(url)
+        let (lease, _) = try resolveBookmark(bookmark)
         // A stale bookmark may still resolve to the reviewed directory, which the rule checks afterward.
         guard lease.hasSecurityScope else { throw FolderAccessError.reconnect(lease.url.lastPathComponent) }
         return lease
+    }
+
+    private static func resolveBookmark(_ bookmark: Data) throws -> (lease: FolderLease, stale: Bool) {
+        var stale = false
+        let url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
+                          relativeTo: nil, bookmarkDataIsStale: &stale)
+        return (FolderLease(url), stale)
     }
 
     func toggleFavorite(_ url: URL) {

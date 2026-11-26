@@ -17,6 +17,8 @@ Antigravity completed **Frame Review Alpha Code Review** with Orchestrator and G
 
 The first two preflight issues were checked in the alpha source and addressed on the workflow branch. Regression coverage forces a canceled request to finish during a replacement request, and exercises edit and explicit retry with an offline remembered destination. Further rows guide the corresponding milestones.
 
+Neon's second pass reviewed the separate transfer windows and preflight changes. The workflow now checks that an active folder picker belongs to the current draft before it accepts a selection. A pinned culling destination has a dedicated security-scoped bookmark and returns without an unrelated one-off backup. Resolving a copy conflict from the review applies only to that plan. Regression tests cover stale picker completion, authorization-list eviction, relaunch after a one-off ingest, and a second copy preserving its configured conflict policy.
+
 ## Neon Orchestrator
 
 Orchestrator Gemini 4 Neon Extra High completed **Frame Review Complexity Review** in the local PhotoMechanicSwiftUI project. It reviewed the preview, grid, media cache, and metadata paths. Its two recommendations focused on the interface.

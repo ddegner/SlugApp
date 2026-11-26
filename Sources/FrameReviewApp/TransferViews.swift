@@ -10,9 +10,10 @@ struct TransferCaptionTemplatePicker: View {
     let currentAvailable: Bool
     let named: [CaptionTemplatePreset]
     var allowsJobTemplate = false
+    var label = "Caption Template"
 
     var body: some View {
-        Picker("Caption Template", selection: $selection) {
+        Picker(label, selection: $selection) {
             Text("Keep existing metadata").tag(TransferCaptionTemplateChoice.none)
             Text("Current Template").tag(TransferCaptionTemplateChoice.current)
                 .disabled(!currentAvailable)
@@ -146,7 +147,7 @@ struct TransferSheet: View {
                     defaultPrimaryPath: workspace.defaultIngestDestinationPath,
                     saveDefaultPrimary: { workspace.setDefaultIngestDestination(from: draft) },
                     clearDefaultPrimary: workspace.clearDefaultIngestDestination,
-                    templateAvailable: workspace.saved.template.hasContent,
+                    currentTemplate: workspace.saved.template,
                     captionTemplates: workspace.saved.namedCaptionTemplates,
                     presets: workspace.saved.ingestPresets ?? [],
                     addFolder: { workspace.chooseIngestFolders(draft) },
@@ -169,7 +170,7 @@ struct TransferSheet: View {
                 CopyPhotoOptionsView(
                     options: Binding(get: { draft.copyOptions }, set: { workspace.setCopyPhotoOptions($0, for: draft) }),
                     captureCount: draft.copyCaptures.count, provisionalExample: copyExample,
-                    sourcePath: draft.source?.url.path, chosenPath: draft.primary?.url.path,
+                    chosenPath: draft.primary?.url.path,
                     needsDestinationReconnect: draft.copyNeedsDestinationReconnect,
                     templateAvailable: workspace.saved.template.hasContent,
                     captionTemplates: workspace.saved.namedCaptionTemplates,
@@ -204,14 +205,17 @@ struct TransferSheet: View {
         guard options.lockFilter == .all, options.layout != .preserveHierarchy,
               let image = options.fileFilter.files(in: capture).first(where: { $0.kind.isImage }) else { return nil }
         let date = Date()
+        let captureDay = options.usesCaptureDate ? "YYYY-MM-DD" : nil
         do {
             var folder = primary
-            if let job = try options.jobFolder(on: date) { folder.append(component: job, directoryHint: .isDirectory) }
+            for component in try options.jobFolderComponents(on: date, captureDay: captureDay) {
+                folder.append(component: component, directoryHint: .isDirectory)
+            }
             if options.separateSources || options.layout == .sourceFolder {
                 let name = source.lease.url.lastPathComponent
                 folder.append(component: name.isEmpty || name == "/" ? "Source" : name, directoryHint: .isDirectory)
             }
-            let stem = try options.outputStem(original: capture.storageStem, on: date, offset: 0)
+            let stem = try options.outputStem(original: capture.storageStem, on: date, offset: 0, captureDay: captureDay)
             return outputExample(folder: folder, image: image.url, stem: stem)
         } catch { return nil }
     }
@@ -371,10 +375,7 @@ struct TransferSheet: View {
     }
 
     private func reviewCopyConflicts(using policy: CopyPhotoCollision) {
-        var options = draft.copyOptions
-        options.collision = policy
-        workspace.setCopyPhotoOptions(options, for: draft)
-        workspace.previewTransfer(draft)
+        workspace.previewTransfer(draft, copyCollisionOverride: policy)
     }
 
     private func captureHeading(_ source: URL, actions: Int) -> some View {

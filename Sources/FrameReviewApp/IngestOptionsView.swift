@@ -1,3 +1,4 @@
+import FrameReviewCore
 import SwiftUI
 
 struct IngestSourceRow: Identifiable {
@@ -25,7 +26,7 @@ struct IngestOptionsView: View {
     let defaultPrimaryPath: String?
     let saveDefaultPrimary: () -> Void
     let clearDefaultPrimary: () -> Void
-    let templateAvailable: Bool
+    let currentTemplate: CaptionTemplate
     let captionTemplates: [CaptionTemplatePreset]
     let presets: [IngestPreset]
     let addFolder: () -> Void
@@ -41,7 +42,7 @@ struct IngestOptionsView: View {
 
     @State private var presetName = ""
     @State private var namingPreset = false
-    @State private var jobTemplateFieldsID = UUID()
+    @State private var editingTemplate = false
 
     var body: some View {
         Form {
@@ -67,6 +68,15 @@ struct IngestOptionsView: View {
         } message: {
             if let invalid = jobTemplateError {
                 Text(invalid.localizedDescription)
+            }
+        }
+        .sheet(isPresented: $editingTemplate) {
+            TransferMetadataTemplateEditor(title: "Ingest Metadata Template", template: templateForEditing) { template in
+                var updated = options
+                updated.metadata = .job
+                updated.captionTemplateID = nil
+                updated.jobTemplate = template
+                options = updated
             }
         }
     }
@@ -166,28 +176,35 @@ struct IngestOptionsView: View {
             }
             HStack {
                 TextField("Job Folder", text: $options.jobFolderPattern, prompt: Text("Copy directly to destination"))
-                variableMenu(["job", "date", "sequence"], pattern: $options.jobFolderPattern)
+                    .help("Use a relative path, such as Pictures/{year4}/{capturedate}.")
+                variableMenu(["job", "ingestdate", "todaysort", "capturedate", "year4", "month0", "day0", "datesort", "ingestsequence"],
+                             pattern: $options.jobFolderPattern)
                     .accessibilityLabel("Append Job Folder Variable")
             }
-            if options.jobFolderPattern.contains("{sequence}") {
+            if options.usesJobSequence {
                 numberRow("Job Number", value: $options.jobSequence, digits: $options.jobSequenceDigits)
             }
             HStack {
                 TextField("Filename Pattern", text: $options.filenamePattern, prompt: Text("Keep original names"))
-                if !options.filenamePattern.contains("{sequence}") {
+                if !options.usesFilenameSequence {
                     Button("Number Files", action: numberFiles)
                         .help("Add a sequence to the filename pattern")
                         .fixedSize()
                 }
-                variableMenu(["job", "date", "original", "sequence"], pattern: $options.filenamePattern)
+                variableMenu(["job", "ingestdate", "todaysort", "capturedate", "datesort", "original", "sequence"],
+                             pattern: $options.filenamePattern)
                     .accessibilityLabel("Append Filename Variable")
             }
-            if options.filenamePattern.contains("{sequence}") {
+            if options.usesFilenameSequence {
                 numberRow("Filename Start", value: $options.sequenceStart, digits: $options.sequenceDigits)
             }
             metadataFields
             if let provisionalExample {
                 TransferOutputExample(path: provisionalExample)
+            }
+            if options.usesCaptureDate {
+                Text("Review Plan replaces date placeholders with camera dates, or file dates when needed.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -198,21 +215,30 @@ struct IngestOptionsView: View {
     }
 
     @ViewBuilder private var metadataFields: some View {
-        TransferCaptionTemplatePicker(
-            selection: templateSelection, currentAvailable: templateAvailable,
-            named: captionTemplates, allowsJobTemplate: true
-        )
-        if options.metadata == .saved && options.captionTemplateID == nil && !templateAvailable {
+        HStack {
+            TransferCaptionTemplatePicker(
+                selection: templateSelection, currentAvailable: currentTemplate.hasContent,
+                named: captionTemplates, allowsJobTemplate: true, label: "Metadata Template"
+            )
+            Button("Edit Template…", systemImage: "pencil") { editingTemplate = true }
+                .help("Edit a copy of the metadata template for this ingest")
+                .fixedSize()
+        }
+        if options.metadata == .saved && options.captionTemplateID == nil && !currentTemplate.hasContent {
             Text("Save a caption template in Frame Details first.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        if options.metadata == .job {
-            TransferOptionSection("Edit Ingest Template", summary: jobTemplateError == nil ? "" : "Needs attention") {
-                CaptionTemplateFields(template: $options.jobTemplate)
-                TemplateReviewMarks(template: $options.jobTemplate)
-                IPTCTemplateFields(template: $options.jobTemplate)
-            }
-            .id(jobTemplateFieldsID)
+        if let invalid = jobTemplateError {
+            Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
+        }
+    }
+
+    private var templateForEditing: CaptionTemplate {
+        switch templateSelection.wrappedValue {
+        case .none: CaptionTemplate()
+        case .current: currentTemplate
+        case .named(let id): captionTemplates.first { $0.id == id }?.template ?? CaptionTemplate()
+        case .job: options.jobTemplate
         }
     }
 
@@ -255,10 +281,7 @@ struct IngestOptionsView: View {
     private var presetsMenu: some View {
         Menu(matchingPreset?.name ?? "Custom Settings") {
             ForEach(presets) { preset in
-                Button(preset.name) {
-                    loadPreset(preset)
-                    jobTemplateFieldsID = UUID()
-                }
+                Button(preset.name) { loadPreset(preset) }
             }
             if !presets.isEmpty { Divider() }
             Button("Save Ingest Preset…") {
@@ -362,9 +385,77 @@ struct IngestOptionsView: View {
         Menu("Append Variable") {
             ForEach(names, id: \.self) { name in
                 let token = "{\(name)}"
-                Button(token) { pattern.wrappedValue += token }
+                Button("\(variableTitle(name)) · \(token)") { pattern.wrappedValue += token }
             }
         }
         .fixedSize()
+    }
+
+    private func variableTitle(_ name: String) -> String {
+        switch name {
+        case "job": "Job Name"
+        case "ingestdate": "Ingest Date (YYYY-MM-DD)"
+        case "todaysort": "Ingest Date (YYYYMMDD)"
+        case "capturedate": "Capture Date (YYYY-MM-DD)"
+        case "datesort": "Capture Date (YYYYMMDD)"
+        case "year4": "Capture Year (YYYY)"
+        case "month0": "Capture Month (MM)"
+        case "day0": "Capture Day (DD)"
+        case "ingestsequence": "Ingest Number"
+        case "original": "Original Filename Without Extension"
+        case "sequence": "Photo Number"
+        default: name
+        }
+    }
+}
+
+struct TransferMetadataTemplateEditor: View {
+    let title: String
+    let onUse: (CaptionTemplate) -> Void
+    @State private var draft: CaptionTemplate
+    @Environment(\.dismiss) private var dismiss
+
+    init(title: String, template: CaptionTemplate, onUse: @escaping (CaptionTemplate) -> Void) {
+        self.title = title
+        self.onUse = onUse
+        _draft = State(initialValue: template)
+    }
+
+    var body: some View {
+        let patch = draft.xmpPatch
+        let summary = CaptionTemplateSummary(patch)
+        let invalid = draft.validationError
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.title2.bold())
+            Form {
+                Section {
+                    CaptionTemplateFields(template: $draft)
+                }
+                Section {
+                    TemplateReviewMarks(template: $draft, activeOperations: summary.reviewMarkCount)
+                    IPTCTemplateFields(template: $draft, activeOperations: summary.moreIPTCCount)
+                }
+            }
+            .formStyle(.grouped)
+            .frame(height: 440)
+            if let invalid {
+                Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
+            }
+            Divider()
+            HStack {
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Use Template") {
+                    onUse(draft)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(invalid != nil || patch == XMPPatch())
+            }
+        }
+        .padding(20)
+        .frame(width: 570)
     }
 }

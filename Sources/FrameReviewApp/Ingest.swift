@@ -37,25 +37,49 @@ struct IngestEjectVolume: Hashable, Sendable {
 }
 
 extension Workspace {
-    var defaultIngestDestinationPath: String? { saved.defaultIngestDestinationPath }
+    var defaultIngestDestinationPath: String? {
+        saved.defaultIngestDestination?.path ?? saved.defaultIngestDestinationPath
+    }
 
     var manualIngestDefaults: IngestOptions {
         var options = saved.ingestOptions ?? IngestOptions()
-        if let defaultIngestDestinationPath { options.primaryPath = defaultIngestDestinationPath }
+        if let defaultIngestDestinationPath {
+            if options.primaryPath != defaultIngestDestinationPath { options.backupPath = nil }
+            options.primaryPath = defaultIngestDestinationPath
+        }
         return options
     }
 
     func setDefaultIngestDestination(from draft: TransferDraft) {
         guard dialog === draft, draft.purpose == .ingest, let primary = draft.primary else { return }
-        guard PhotoLibrary.isLocalAPFS(primary.url) else {
-            draft.error = FileOperationError.requiresAPFS(primary.url).localizedDescription
+        rememberDefaultIngestDestinationAccess(from: primary, reportingTo: draft)
+    }
+
+    func refreshDefaultIngestDestination(from lease: FolderLease) {
+        guard defaultIngestDestinationPath == lease.url.path else { return }
+        rememberDefaultIngestDestinationAccess(from: lease, reportingTo: dialog)
+    }
+
+    private func rememberDefaultIngestDestinationAccess(from lease: FolderLease, reportingTo draft: TransferDraft?) {
+        guard PhotoLibrary.isLocalAPFS(lease.url) else {
+            draft?.error = FileOperationError.requiresAPFS(lease.url).localizedDescription
             return
         }
-        saved.defaultIngestDestinationPath = primary.url.path
+        do {
+            storeDefaultIngestDestination(path: lease.url.path, bookmark: try lease.bookmarkData())
+        } catch {
+            draft?.error = "Couldn’t remember access to “\(lease.url.lastPathComponent)”. Reconnect the folder and try again."
+        }
+    }
+
+    private func storeDefaultIngestDestination(path: String, bookmark: Data) {
+        saved.defaultIngestDestination = FolderReference(path: path, bookmark: bookmark)
+        saved.defaultIngestDestinationPath = nil
         saveWorkspace()
     }
 
     func clearDefaultIngestDestination() {
+        saved.defaultIngestDestination = nil
         saved.defaultIngestDestinationPath = nil
         saveWorkspace()
     }
@@ -80,9 +104,10 @@ extension Workspace {
     }
 
     func chooseIngestFolders(_ draft: TransferDraft, startingAt volume: URL? = nil) {
+        guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return }
         pickFolders("Choose card or source folders", prompt: "Add Sources", startingAt: volume, multiple: true,
-                    presentingWindow: transferWindow(for: draft)) { [weak self, weak draft] urls in
-            guard let self, let draft, dialog === draft else { return }
+                    transferDraft: draft) { [weak self, weak draft] urls in
+            guard let self, let draft, canEditTransferDraft(draft) else { return }
             addIngestFolders(urls.map { access.authorize($0) }, to: draft)
         }
     }
@@ -159,7 +184,23 @@ extension Workspace {
         func authorized(_ path: String?) -> FolderLease? {
             path.flatMap { try? access.restoredDestination(at: $0) }
         }
-        draft.primary = authorized(draft.ingestOptions.primaryPath)
+        if let path = defaultIngestDestinationPath, draft.ingestOptions.primaryPath == path {
+            if let pinned = saved.defaultIngestDestination {
+                let restored = try? access.restoredPinnedDestination(pinned)
+                draft.primary = restored?.lease
+                if let renewal = restored?.renewal {
+                    storeDefaultIngestDestination(path: path, bookmark: renewal)
+                }
+            } else {
+                // A workspace saved before the pin had its own bookmark can still use the old grant.
+                draft.primary = authorized(path)
+                if let lease = draft.primary, let bookmark = try? lease.bookmarkData() {
+                    storeDefaultIngestDestination(path: path, bookmark: bookmark)
+                }
+            }
+        } else {
+            draft.primary = authorized(draft.ingestOptions.primaryPath)
+        }
         draft.backup = authorized(draft.ingestOptions.backupPath)
     }
 
@@ -280,7 +321,7 @@ extension Workspace {
                 var next = options
                 next.primaryPath = draft.primary?.url.path
                 next.backupPath = draft.backup?.url.path
-                if next.jobFolderPattern.contains("{sequence}"), next.jobSequence < Int.max {
+                if next.usesJobSequence, next.jobSequence < Int.max {
                     next.jobSequence += 1
                 }
                 saved.ingestOptions = next
@@ -352,12 +393,14 @@ extension Workspace {
     nonisolated private static func makeIngestGroups(
         _ sources: [IngestSourceEntry], options: IngestOptions, patch: XMPPatch?, date: Date
     ) throws -> [IngestGroup] {
-        let jobDirectory = try options.jobFolder(on: date).map { [$0] } ?? []
+        let timeZone = TimeZone.current
+        let needsCaptureDate = options.usesCaptureDate
+        let jobDirectory = options.jobFolderUsesCaptureDate ? nil : try options.jobFolderComponents(on: date, timeZone: timeZone)
         var sourceNames = Set<String>()
         var groups: [IngestGroup] = []
         for source in sources {
             let root = source.lease.url.resolvingSymlinksInPath()
-            var base = jobDirectory
+            var sourceFolder: String?
             if options.separateSources || options.layout == .sourceFolder {
                 let name = root.lastPathComponent.isEmpty || root.lastPathComponent == "/" ? "Source" : root.lastPathComponent
                 var candidate = name
@@ -366,7 +409,7 @@ extension Workspace {
                     candidate = "\(name)_\(suffix)"
                     suffix += 1
                 }
-                base.append(candidate)
+                sourceFolder = candidate
             }
             for capture in source.captures {
                 try Task.checkCancellation()
@@ -378,7 +421,9 @@ extension Workspace {
                     guard options.lockFilter.includes(locked) else { continue }
                 }
                 guard !capture.hasAmbiguousCompanions else { throw IngestInputError.ambiguous(capture.filename) }
-                var destination = base
+                let captureDay = needsCaptureDate ? ingestCaptureDay(capture, ingestDate: date, timeZone: timeZone) : nil
+                var destination = try jobDirectory ?? options.jobFolderComponents(on: date, timeZone: timeZone, captureDay: captureDay)
+                if let sourceFolder { destination.append(sourceFolder) }
                 if options.layout == .preserveHierarchy {
                     let capturePath = capture.directory.resolvingSymlinksInPath().pathComponents
                     guard capturePath.starts(with: root.pathComponents) else { throw IngestInputError.outsideSource(capture.filename) }
@@ -391,7 +436,8 @@ extension Workspace {
                 let reference = images.contains(capture.primary) ? capture.primary : images[0]
                 groups.append(IngestGroup(
                     files: files, relativeDirectory: destination,
-                    outputStem: try options.outputStem(original: capture.storageStem, on: date, offset: groups.count),
+                    outputStem: try options.outputStem(original: capture.storageStem, on: date, offset: groups.count,
+                                                       timeZone: timeZone, captureDay: captureDay),
                     metadata: patch.map { PhotoCopyMetadata(image: reference.url, sidecar: capture.sidecar, patch: $0) },
                     expectedNoSidecar: patch == nil && !files.contains(capture.sidecar) ? capture.sidecar : nil,
                     sourceRoot: root
@@ -400,6 +446,15 @@ extension Workspace {
         }
         guard !groups.isEmpty else { throw IngestInputError.noMatchingFiles }
         return groups
+    }
+
+    nonisolated private static func ingestCaptureDay(_ capture: PhotoCapture, ingestDate: Date, timeZone: TimeZone) -> String {
+        let primary = capture.primary
+        if let clock = PhotoLibrary.originalCaptureText(for: primary.url) { return String(clock.prefix(10)) }
+        if let paired = capture.raster, paired.url != primary.url,
+           let clock = PhotoLibrary.originalCaptureText(for: paired.url) { return String(clock.prefix(10)) }
+        let created = try? primary.url.resourceValues(forKeys: [.creationDateKey]).creationDate
+        return IngestOptions.day(created ?? primary.modified ?? ingestDate, in: timeZone)
     }
 
     nonisolated private static func ingestImageIsLocked(_ url: URL) throws -> Bool {

@@ -166,8 +166,12 @@ final class Workspace {
     @ObservationIgnored var focusedMetadataTask: Task<Void, Never>?
     @ObservationIgnored var focusedMetadataRequest: FocusedMetadataRequest?
     var lastPicker: NSOpenPanel? {
-        didSet { if lastPicker == nil { startQueuedAutoIngest() } }
+        didSet {
+            if oldValue !== lastPicker { transferPickerDraftID = nil }
+            if lastPicker == nil { startQueuedAutoIngest() }
+        }
     }
+    private var transferPickerDraftID: UUID?
 
     var hasReviewModal: Bool {
         dialog != nil || notice != nil || lastPicker != nil || showTransferHistory || showTemplateEditor
@@ -187,13 +191,36 @@ final class Workspace {
         dialog === draft ? transferWindow : nil
     }
 
+    func hasTransferPicker(for draft: TransferDraft) -> Bool {
+        transferPickerDraftID == draft.id
+    }
+
+    func canEditTransferDraft(_ draft: TransferDraft) -> Bool {
+        dialog === draft && !isQuitting && !draft.preparing && !draft.committing && !hasTransferPicker(for: draft)
+            && draft.plan == nil && draft.copyPreview == nil && draft.ingestPreview == nil
+    }
+
+    func registerTransferPicker(_ picker: NSOpenPanel, for draft: TransferDraft) -> NSWindow? {
+        guard lastPicker == nil, canEditTransferDraft(draft), let window = transferWindow(for: draft),
+              window.isVisible, window.attachedSheet == nil else { return nil }
+        lastPicker = picker
+        transferPickerDraftID = draft.id
+        return window
+    }
+
+    func finishFolderPicker(_ picker: NSOpenPanel, for draft: TransferDraft?) -> Bool {
+        guard lastPicker === picker, transferPickerDraftID == draft?.id else { return false }
+        lastPicker = nil
+        return draft.map(canEditTransferDraft) ?? true
+    }
+
     func cancelTransferDraft(_ draft: TransferDraft, closeNativeWindow: Bool = true) {
         guard !draft.committing else { return }
         finishTransferDraft(draft, closeNativeWindow: closeNativeWindow)
     }
 
     func finishTransferDraft(_ draft: TransferDraft, closeNativeWindow: Bool = true) {
-        guard dialog === draft else { return }
+        guard dialog === draft, !hasTransferPicker(for: draft) else { return }
         let window = closeNativeWindow ? transferWindow(for: draft) : nil
         dialog = nil
         window?.close()
@@ -487,17 +514,17 @@ final class Workspace {
 
     func pickFolder(
         _ title: String, prompt: String = "Choose Folder", profile: FolderOpenProfile? = nil,
-        presentingWindow: NSWindow? = nil,
+        transferDraft: TransferDraft? = nil,
         onChoice: @escaping @MainActor (URL) -> Void
     ) {
-        pickFolders(title, prompt: prompt, profile: profile, presentingWindow: presentingWindow) { urls in
+        pickFolders(title, prompt: prompt, profile: profile, transferDraft: transferDraft) { urls in
             if let first = urls.first { onChoice(first) }
         }
     }
 
     func pickFolders(
         _ title: String, prompt: String, startingAt: URL? = nil, multiple: Bool = false,
-        profile: FolderOpenProfile? = nil, presentingWindow: NSWindow? = nil, onCancel: (@MainActor () -> Void)? = nil,
+        profile: FolderOpenProfile? = nil, transferDraft: TransferDraft? = nil, onCancel: (@MainActor () -> Void)? = nil,
         onChoice: @escaping @MainActor ([URL]) -> Void
     ) {
         guard lastPicker == nil else { onCancel?(); return }
@@ -509,12 +536,19 @@ final class Workspace {
         picker.canChooseFiles = false
         picker.allowsMultipleSelection = multiple
         picker.canCreateDirectories = true
-        lastPicker = picker
+        let presentingWindow: NSWindow?
+        if let transferDraft {
+            guard let owner = registerTransferPicker(picker, for: transferDraft) else { onCancel?(); return }
+            presentingWindow = owner
+        } else {
+            presentingWindow = nil
+            lastPicker = picker
+        }
         let finish: @Sendable (NSApplication.ModalResponse) -> Void = { [weak self, weak picker] response in
             MainActor.assumeIsolated {
+                guard let self, let picker, self.finishFolderPicker(picker, for: transferDraft) else { return }
                 if response == .OK { profile?.record(.pickerAccepted) }
-                let urls = picker?.urls ?? []
-                self?.lastPicker = nil
+                let urls = picker.urls
                 if response == .OK, !urls.isEmpty { onChoice(urls) }
                 else { onCancel?() }
             }

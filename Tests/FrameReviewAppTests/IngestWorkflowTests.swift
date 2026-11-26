@@ -1,13 +1,125 @@
 import Dispatch
 import Foundation
+import ImageIO
 import os
 import Testing
+import UniformTypeIdentifiers
 @testable import FrameReviewApp
 @testable import FrameReviewCore
 
 @MainActor
 struct IngestWorkflowTests {
-    @Test func defaultIngestFolderSurvivesAOneOffDestinationAndRelaunch() async throws {
+    @Test func ingestPatternsKeepLegacyNamesAndRejectPathsOutsideTheDestination() throws {
+        let day = try Date.ISO8601FormatStyle().parse("2026-11-25T12:00:00Z")
+        let utc = try #require(TimeZone(secondsFromGMT: 0))
+        var options = IngestOptions(jobFolderPattern: "{job}_{date}_{sequence}", jobName: "Desk", jobSequence: 7,
+                                    filenamePattern: "{original}_{date}_{sequence}", sequenceStart: 5)
+        #expect(try options.jobFolderComponents(on: day, timeZone: utc) == ["Desk_2026-11-25_007"])
+        #expect(try options.outputStem(original: "IMG", on: day, offset: 2, timeZone: utc) == "IMG_2026-11-25_0007")
+        #expect(!options.usesCaptureDate)
+
+        options.jobFolderPattern = "Pictures/{year4}/{month0}/{day0}/{job}_{ingestsequence}"
+        options.filenamePattern = "{filenamebase}_{datesort}_{todaysort}_{seqn}"
+        #expect(options.usesCaptureDate)
+        #expect(options.usesJobSequence)
+        #expect(options.usesFilenameSequence)
+        #expect(try options.jobFolderComponents(on: day, timeZone: utc, captureDay: "2024-02-29")
+                == ["Pictures", "2024", "02", "29", "Desk_007"])
+        #expect(try options.outputStem(original: "IMG", on: day, offset: 2, timeZone: utc, captureDay: "2024-02-29")
+                == "IMG_20240229_20261125_0007")
+
+        for pattern in ["/Pictures", "Pictures/", "Pictures//Review", "Pictures/../Review", "Pictures/./Review",
+                        "Pictures/   /Review", "Pictures/{original}", "Pictures/{fbas}", "Pictures/{seqn}"] {
+            options.jobFolderPattern = pattern
+            #expect(throws: (any Error).self, "Invalid job folder: \(pattern)") {
+                _ = try options.jobFolderComponents(on: day, timeZone: utc)
+            }
+        }
+        options.jobFolderPattern = "Pictures/{job}"
+        options.jobName = "../Review"
+        #expect(throws: (any Error).self) { _ = try options.jobFolderComponents(on: day, timeZone: utc) }
+        options.filenamePattern = "Nested/{original}"
+        #expect(throws: (any Error).self) { _ = try options.outputStem(original: "IMG", on: day, offset: 0, timeZone: utc) }
+    }
+
+    @Test func nestedIngestNamesUseThePairedCaptureClockOrFileBirthDateAndCommitThePreview() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let raw = try fixture.write("A.NEF", under: card, contents: "no original clock in RAW")
+        let paired = card.appending(path: "A.JPG")
+        try writeDatedJPEG(to: paired)
+        let sidecar = try fixture.write("A.xmp", under: card, contents: "existing sidecar")
+        let clockless = try fixture.write("B.JPG", under: card, contents: "no original clock")
+        let creationDate = try Date.ISO8601FormatStyle().parse("2021-07-11T12:00:00Z")
+        let modifiedDate = try Date.ISO8601FormatStyle().parse("2022-08-12T12:00:00Z")
+        try FileManager.default.setAttributes([.creationDate: creationDate, .modificationDate: modifiedDate], ofItemAtPath: clockless.path)
+        let local = TimeZone.current
+        let fallback = IngestOptions.day(creationDate, in: local)
+        let ingestDate = try Date.ISO8601FormatStyle().parse("2026-11-25T12:00:00Z")
+        let ingestDay = IngestOptions.day(ingestDate, in: local)
+
+        let (workspace, _) = try await fixture.open()
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        let primary = FolderLease(fixture.destination)
+        draft.primary = primary
+        draft.ingestOptions = IngestOptions(
+            jobFolderPattern: "Pictures/{year4}/{datesortdash}/{job}_{ingestsequence}", jobName: "Desk", jobSequence: 7,
+            filenamePattern: "{fbas}_{seqn}_{datesort}_{ingestdate}", completion: .closed
+        )
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        let operations = try #require(workspace.operations)
+        let preview = try await workspace.planIngest(
+            sources: draft.ingestSources, options: draft.ingestOptions, patch: nil, date: ingestDate,
+            primary: primary, backup: nil, operations: operations
+        )
+        draft.ingestPreview = preview
+        let pairGroup = preview.items.filter { $0.group == 0 }
+        #expect(pairGroup.count == 3)
+        #expect(Set(pairGroup.map { $0.source.resolvingSymlinksInPath().path })
+                == Set([raw, paired, sidecar].map { $0.resolvingSymlinksInPath().path }))
+        #expect(Set(pairGroup.map { Array($0.destination.pathComponents.suffix(5).dropLast()) })
+                == [["Pictures", "2024", "2024-02-29", "Desk_007"]])
+        #expect(Set(pairGroup.map { $0.destination.deletingPathExtension().lastPathComponent })
+                == ["A_0001_20240229_\(ingestDay)"])
+        let fallbackItem = try #require(preview.items.first { $0.group == 1 })
+        #expect(Array(fallbackItem.destination.pathComponents.suffix(5)) == [
+            "Pictures", String(fallback.prefix(4)), fallback, "Desk_007",
+            "B_0002_\(fallback.replacingOccurrences(of: "-", with: ""))_\(ingestDay).JPG",
+        ])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
+        #expect(try await operations.jobs().isEmpty)
+
+        let commit = try #require(workspace.commitTransfer(draft))
+        await commit.value
+        await workspace.transferTask?.value
+        let finished = try #require(workspace.currentJob)
+        #expect(finished.isComplete)
+        #expect(finished.items.map(\.destination) == preview.items.map(\.destination))
+        #expect(workspace.saved.ingestOptions?.jobSequence == 8)
+        for item in preview.items {
+            #expect(try Data(contentsOf: item.destination) == Data(contentsOf: item.source))
+        }
+        await workspace.historyTask?.value
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
+    private func writeDatedJPEG(to url: URL) throws {
+        let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try #require(context.makeImage())
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        let exif = [
+            kCGImagePropertyExifDateTimeOriginal: "2024:02:29 23:55:00",
+            kCGImagePropertyExifOffsetTimeOriginal: "+05:45",
+        ]
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyExifDictionary: exif] as CFDictionary)
+        try #require(CGImageDestinationFinalize(destination))
+    }
+
+    @Test func defaultIngestFolderSurvivesAOneOffDestinationGrantEvictionAndRelaunch() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
@@ -20,6 +132,7 @@ struct IngestWorkflowTests {
         draft.primary = defaultLease
         workspace.setDefaultIngestDestination(from: draft)
         #expect(workspace.defaultIngestDestinationPath == defaultLease.url.path)
+        #expect(workspace.saved.defaultIngestDestination?.bookmark != nil)
 
         let alternateLease = workspace.access.authorize(alternate)
         draft.primary = alternateLease
@@ -36,6 +149,11 @@ struct IngestWorkflowTests {
         #expect(FileManager.default.fileExists(atPath: alternate.appending(path: "Frame.JPG").path))
         #expect(!FileManager.default.fileExists(atPath: fixture.destination.appending(path: "Frame.JPG").path))
 
+        for index in 0..<100 {
+            _ = workspace.access.authorize(try fixture.folder("Other Folder \(index)"))
+        }
+        #expect(throws: FolderAccessError.self) { try workspace.access.restoredDestination(at: defaultLease.url.path) }
+
         let (reopened, _) = try await fixture.open()
         reopened.beginIngest()
         #expect(reopened.dialog?.primary?.url.path == defaultLease.url.path)
@@ -43,6 +161,71 @@ struct IngestWorkflowTests {
         reopened.clearDefaultIngestDestination()
         #expect(reopened.manualIngestDefaults.primaryPath == alternateLease.url.path)
         if let flush = reopened.flushPendingSaves() { #expect(await flush.value) }
+    }
+
+    @Test func pathOnlyDefaultRenewsItsBookmarkAndDoesNotAdoptTheOneOffBackup() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let alternate = try fixture.folder("One Off")
+        let backup = try fixture.folder("One Off Backup")
+        let (workspace, _) = try await fixture.open()
+        let pinned = workspace.access.authorize(fixture.destination)
+        let oneOff = workspace.access.authorize(alternate)
+        let oneOffBackup = workspace.access.authorize(backup)
+        workspace.saved.defaultIngestDestinationPath = pinned.url.path
+        workspace.saved.ingestOptions = IngestOptions(primaryPath: oneOff.url.path, backupPath: oneOffBackup.url.path)
+
+        workspace.beginIngest()
+        #expect(workspace.dialog?.primary?.url.path == pinned.url.path)
+        #expect(workspace.saved.defaultIngestDestination?.bookmark != nil)
+        #expect(workspace.saved.defaultIngestDestinationPath == nil)
+        #expect(workspace.dialog?.backup == nil)
+        #expect(workspace.dialog?.ingestOptions.backupPath == nil)
+
+        workspace.saved.ingestOptions?.primaryPath = pinned.url.path
+        #expect(workspace.manualIngestDefaults.backupPath == oneOffBackup.url.path)
+    }
+
+    @Test func unusablePinnedBookmarkShowsReconnectUntilThatFolderIsReauthorized() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let otherFolder = try fixture.folder("Other Folder")
+        let (workspace, _) = try await fixture.open()
+        let pinned = workspace.access.authorize(fixture.destination)
+        let invalid = FolderReference(path: pinned.url.path, bookmark: Data([0]))
+        workspace.saved.defaultIngestDestination = invalid
+
+        workspace.beginIngest()
+        #expect(workspace.dialog?.ingestOptions.primaryPath == pinned.url.path)
+        #expect(workspace.dialog?.primary == nil)
+        workspace.refreshDefaultIngestDestination(from: workspace.access.authorize(otherFolder))
+        #expect(workspace.saved.defaultIngestDestination == invalid)
+
+        workspace.refreshDefaultIngestDestination(from: workspace.access.authorize(fixture.destination))
+        #expect(workspace.defaultIngestDestinationPath == pinned.url.path)
+        #expect(workspace.saved.defaultIngestDestination?.bookmark != invalid.bookmark)
+        workspace.dialog = nil
+        workspace.beginIngest()
+        #expect(workspace.dialog?.primary?.url.path == pinned.url.path)
+    }
+
+    @Test func defaultIngestFolderDoesNotFollowABookmarkToAMovedFolder() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, _) = try await fixture.open()
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = workspace.access.authorize(fixture.destination)
+        workspace.setDefaultIngestDestination(from: draft)
+        let pinned = try #require(workspace.saved.defaultIngestDestination)
+        let moved = fixture.root.appending(path: "Moved Destination", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: fixture.destination, to: moved)
+
+        workspace.dialog = nil
+        workspace.beginIngest()
+        #expect(workspace.dialog?.ingestOptions.primaryPath == pinned.path)
+        #expect(workspace.dialog?.primary == nil)
+        #expect(workspace.saved.defaultIngestDestination == pinned)
     }
 
     @Test func coalescedProgressKeepsAllReleasesAndTheFirstVerifiedFolder() async throws {

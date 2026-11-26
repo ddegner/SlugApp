@@ -138,7 +138,7 @@ private struct TransferWindowScene: View {
     var body: some View {
         if let draft = workspace.dialog, draft.purpose.window == role {
             TransferSheet(workspace: workspace, draft: draft)
-                .windowDismissBehavior(draft.committing ? .disabled : .automatic)
+                .windowDismissBehavior(draft.committing || workspace.hasTransferPicker(for: draft) ? .disabled : .automatic)
                 .background {
                     TransferWindowRegistration(workspace: workspace, draft: draft)
                         .allowsHitTesting(false)

@@ -34,6 +34,46 @@ struct CopyPhotosTests {
         #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == bytes)
     }
 
+    @Test func resolvingOneConflictKeepsReviewAsTheNextCopyPolicy() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let sourceBytes = Data("prepared source".utf8)
+        let existingBytes = Data("existing destination".utf8)
+        try fixture.writeSources(["Frame.JPG": sourceBytes])
+        let editFolder = fixture.photos.appending(path: "Edit", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: editFolder, withIntermediateDirectories: false)
+        let existing = editFolder.appending(path: "Frame.JPG")
+        try existingBytes.write(to: existing)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+
+        try await #require(workspace.previewTransfer(draft)).value
+        #expect(draft.copyPreview?.nameConflicts.count == 1)
+        #expect(workspace.commitTransfer(draft) == nil)
+
+        try await #require(workspace.previewTransfer(draft, copyCollisionOverride: .unique)).value
+        let revised = try #require(draft.copyPreview)
+        let copy = try #require(revised.items.first?.destination)
+        #expect(revised.nameConflicts.isEmpty)
+        #expect(copy.lastPathComponent != existing.lastPathComponent)
+        #expect(!FileManager.default.fileExists(atPath: copy.path))
+
+        try await #require(workspace.commitTransfer(draft)).value
+        await workspace.transferTask?.value
+        #expect(try Data(contentsOf: copy) == sourceBytes)
+        #expect(try Data(contentsOf: existing) == existingBytes)
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let next = try #require(workspace.dialog)
+        #expect(next.copyOptions.collision == .review)
+        try await #require(workspace.previewTransfer(next)).value
+        #expect(next.copyPreview?.nameConflicts.count == 1)
+        workspace.cancelTransferDraft(next)
+    }
+
     @Test func rememberedCopyDestinationNeedsReconnectIfItsAuthorizedChildIsMissingOrAFile() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

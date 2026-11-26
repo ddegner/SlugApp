@@ -56,13 +56,20 @@ struct CopyPhotoOptions: Codable, Equatable {
         return try render(pattern, on: date, original: nil, offset: nil)
     }
 
-    func outputStem(original: String, on date: Date, offset: Int) throws -> String? {
+    func outputStem(
+        original: String, on date: Date, offset: Int, timeZone: TimeZone = .current,
+        additionalVariable: (String) throws -> String? = { _ in nil }
+    ) throws -> String? {
         let pattern = filenamePattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !pattern.isEmpty else { return nil }
-        return try render(pattern, on: date, original: original, offset: offset)
+        return try render(pattern, on: date, original: original, offset: offset, timeZone: timeZone,
+                          additionalVariable: additionalVariable)
     }
 
-    private func render(_ pattern: String, on date: Date, original: String?, offset: Int?) throws -> String {
+    private func render(
+        _ pattern: String, on date: Date, original: String?, offset: Int?, timeZone: TimeZone = .current,
+        additionalVariable: (String) throws -> String? = { _ in nil }
+    ) throws -> String {
         var remainder = pattern[...]
         var result = ""
         while let opening = remainder.firstIndex(where: { $0 == "{" || $0 == "}" }) {
@@ -78,7 +85,7 @@ struct CopyPhotoOptions: Codable, Equatable {
                 guard !name.isEmpty else { throw CopyPhotoPatternError.missingJobName }
                 result += name
             case "date":
-                result += Date.ISO8601FormatStyle(timeZone: .current)
+                result += Date.ISO8601FormatStyle(timeZone: timeZone)
                     .year().month().day().dateSeparator(.dash).format(date)
             case "original":
                 guard let original else { throw CopyPhotoPatternError.filenameVariableInSubfolder(name) }
@@ -91,7 +98,8 @@ struct CopyPhotoOptions: Codable, Equatable {
                 }
                 result += number
             default:
-                throw CopyPhotoPatternError.unknownVariable(name)
+                guard let value = try additionalVariable(name) else { throw CopyPhotoPatternError.unknownVariable(name) }
+                result += value
             }
             remainder = remainder[remainder.index(after: closing)...]
         }

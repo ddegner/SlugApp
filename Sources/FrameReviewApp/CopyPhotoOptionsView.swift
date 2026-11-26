@@ -4,7 +4,6 @@ struct CopyPhotoOptionsView: View {
     @Binding var options: CopyPhotoOptions
     let captureCount: Int
     let provisionalExample: String?
-    let sourcePath: String?
     let chosenPath: String?
     let needsDestinationReconnect: Bool
     let templateAvailable: Bool
@@ -20,17 +19,8 @@ struct CopyPhotoOptionsView: View {
 
     var body: some View {
         Form {
-            Section("Source") {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(captureCount) selected \(captureCount == 1 ? "capture" : "captures") in view")
-                    if let sourcePath {
-                        Text(sourcePath).font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle).help(sourcePath)
-                    }
-                }
-            }
-            Section("Destination") {
-                Picker("Destination", selection: $options.destination) {
+            Section {
+                Picker("Copy To", selection: $options.destination) {
                     ForEach(CopyPhotoDestination.allCases, id: \.self) { value in
                         Text(value.rawValue).tag(value)
                     }
@@ -54,6 +44,13 @@ struct CopyPhotoOptionsView: View {
                     ForEach(CopyPhotoCompletion.allCases, id: \.self) { value in
                         Text(value.rawValue).tag(value)
                     }
+                }
+            } header: {
+                HStack {
+                    Text("Destination")
+                    Spacer()
+                    Text("\(captureCount) selected \(captureCount == 1 ? "photo" : "photos")")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section {
@@ -141,8 +138,12 @@ struct CopyPhotoOptionsView: View {
     }
 
     private var namingSummary: String {
-        if !options.filenamePattern.isEmpty { return options.filenamePattern }
-        return "Keep original names"
+        let names = options.filenamePattern.isEmpty ? "Keep original names" : options.filenamePattern
+        switch options.collision {
+        case .review: return names
+        case .skip: return names + " · Skip conflicts"
+        case .unique: return names + " · Choose unique names"
+        }
     }
 
     private var metadataSummary: String {

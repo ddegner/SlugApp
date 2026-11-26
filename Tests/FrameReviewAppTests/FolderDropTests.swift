@@ -115,7 +115,8 @@ struct FolderDropTests {
             #expect(workspace.tabs.isEmpty)
             try #require(firstProvider.deliver(first))
 
-            try #require(await eventually { workspace.tabs.count == 3 })
+            // AppKit can share the main actor with other window tests while the typed provider resolves.
+            try #require(await eventually(timeout: .seconds(6)) { workspace.tabs.count == 3 })
             #expect(workspace.tabs.map { $0.lease.url.path } == [first.path, second.path, typed.path])
             #expect(workspace.activeTab?.lease.url.path == typed.path)
             #expect(workspace.recents.map(\.path) == [typed.path, second.path, first.path])
@@ -175,8 +176,8 @@ struct FolderDropTests {
         )
     }
 
-    private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(2)
+    private func eventually(timeout: Duration = .seconds(2), _ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
         while !condition(), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }

@@ -231,28 +231,33 @@ extension Workspace {
     }
 
     func chooseDestination(_ draft: TransferDraft, backup: Bool = false) {
+        guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return }
         let title = backup ? "Choose a backup folder on a second APFS volume" : "Choose an APFS destination folder"
-        pickFolder(title, presentingWindow: transferWindow(for: draft)) { [weak self, weak draft] url in
-            guard let self, let draft, dialog === draft else { return }
+        pickFolder(title, transferDraft: draft) { [weak self, weak draft] url in
+            guard let self, let draft, canEditTransferDraft(draft) else { return }
             let lease = access.authorize(url)
             draft.invalidatePlan()
-            if backup { draft.backup = lease } else { draft.primary = lease }
-            if draft.purpose == .ingest {
-                if backup { draft.ingestOptions.backupPath = lease.url.path }
-                else { draft.ingestOptions.primaryPath = lease.url.path }
+            if backup {
+                draft.backup = lease
+                draft.ingestOptions.backupPath = lease.url.path
+            } else {
+                draft.primary = lease
+                draft.ingestOptions.primaryPath = lease.url.path
+                refreshDefaultIngestDestination(from: lease)
             }
         }
     }
 
     @discardableResult
-    func previewTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
+    func previewTransfer(_ draft: TransferDraft, copyCollisionOverride: CopyPhotoCollision? = nil) -> Task<Void, Never>? {
+        guard !hasTransferPicker(for: draft) else { return nil }
         guard let operations else {
             draft.error = operationsError ?? "The transfer journal is unavailable."
             return nil
         }
         guard draft.qualifies else { return nil }
         if draft.purpose == .copyPhotos {
-            return previewCopyPhotos(draft, operations: operations)
+            return previewCopyPhotos(draft, operations: operations, collisionOverride: copyCollisionOverride)
         }
         if draft.purpose == .ingest, !draft.ingestSources.isEmpty {
             return previewIngest(draft, operations: operations)
@@ -279,7 +284,8 @@ extension Workspace {
 
     @discardableResult
     func commitTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
-        guard let operations, !isQuitting, !runningTransfer, !draft.committing, transferCommitTask == nil else { return nil }
+        guard let operations, !isQuitting, !runningTransfer, !draft.committing, !hasTransferPicker(for: draft),
+              transferCommitTask == nil else { return nil }
         guard metadataPending.isEmpty else {
             draft.error = "Wait for the current metadata saves to finish, then start the transfer."
             return nil

@@ -73,21 +73,81 @@ struct IngestOptions: Codable, Equatable {
     var openInBackground = false
     var ejectWhenComplete = false
 
-    func jobFolder(on date: Date) throws -> String? {
-        if jobFolderPattern.contains("{original}") {
-            throw IngestPatternError.originalNameInJobFolder
+    private static let captureDateVariables = ["capturedate", "datesortdash", "dtsd", "datesort", "dats", "year4", "yr4", "month0", "mn0", "day0"]
+    private static let jobSequenceVariables = ["sequence", "ingestsequence", "ingestseq", "iseq"]
+    private static let filenameSequenceVariables = ["sequence", "seqn"]
+
+    var jobFolderUsesCaptureDate: Bool { Self.uses(Self.captureDateVariables, in: jobFolderPattern) }
+    var usesCaptureDate: Bool { jobFolderUsesCaptureDate || Self.uses(Self.captureDateVariables, in: filenamePattern) }
+    var usesJobSequence: Bool { Self.uses(Self.jobSequenceVariables, in: jobFolderPattern) }
+    var usesFilenameSequence: Bool { Self.uses(Self.filenameSequenceVariables, in: filenamePattern) }
+
+    func jobFolderComponents(on date: Date, timeZone: TimeZone = .current, captureDay: String? = nil) throws -> [String] {
+        let pattern = jobFolderPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pattern.isEmpty else { return [] }
+        if pattern.contains("{original}") { throw IngestPatternError.filenameVariableInJobFolder("original") }
+        return try pattern.split(separator: "/", omittingEmptySubsequences: false).map { component in
+            let renderer = CopyPhotoOptions(
+                filenamePattern: String(component), jobName: jobName,
+                sequenceStart: jobSequence, sequenceDigits: jobSequenceDigits
+            )
+            guard let name = try renderer.outputStem(original: "", on: date, offset: 0, timeZone: timeZone, additionalVariable: {
+                try additionalVariable($0, date: date, timeZone: timeZone, captureDay: captureDay, original: nil, offset: nil)
+            }) else { throw IngestPatternError.invalidFolderPath }
+            return name
         }
-        return try CopyPhotoOptions(
-            filenamePattern: jobFolderPattern, jobName: jobName,
-            sequenceStart: jobSequence, sequenceDigits: jobSequenceDigits
-        ).outputStem(original: "", on: date, offset: 0)
     }
 
-    func outputStem(original: String, on date: Date, offset: Int) throws -> String? {
+    func outputStem(
+        original: String, on date: Date, offset: Int, timeZone: TimeZone = .current, captureDay: String? = nil
+    ) throws -> String? {
         try CopyPhotoOptions(
             filenamePattern: filenamePattern, jobName: jobName,
             sequenceStart: sequenceStart, sequenceDigits: sequenceDigits
-        ).outputStem(original: original, on: date, offset: offset)
+        ).outputStem(original: original, on: date, offset: offset, timeZone: timeZone) {
+            try additionalVariable($0, date: date, timeZone: timeZone, captureDay: captureDay, original: original, offset: offset)
+        }
+    }
+
+    static func day(_ date: Date, in timeZone: TimeZone) -> String {
+        Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day().dateSeparator(.dash).format(date)
+    }
+
+    private static func uses(_ variables: [String], in pattern: String) -> Bool {
+        variables.contains { pattern.contains("{\($0)}") }
+    }
+
+    private func additionalVariable(
+        _ name: String, date: Date, timeZone: TimeZone, captureDay: String?, original: String?, offset: Int?
+    ) throws -> String? {
+        switch name {
+        case "ingestdate":
+            return Self.day(date, in: timeZone)
+        case "todaysort", "tdys":
+            return Self.day(date, in: timeZone).replacingOccurrences(of: "-", with: "")
+        case "filenamebase", "fbas":
+            guard let original else { throw IngestPatternError.filenameVariableInJobFolder(name) }
+            return original
+        case "seqn":
+            guard let offset else { throw IngestPatternError.filenameVariableInJobFolder(name) }
+            return try RenameRecipe(prefix: "", start: sequenceStart, padding: sequenceDigits)
+                .filename(groupOffset: offset, extension: "")
+        case "ingestsequence", "ingestseq", "iseq":
+            guard offset == nil else { throw IngestPatternError.jobVariableInFilename(name) }
+            return try RenameRecipe(prefix: "", start: jobSequence, padding: jobSequenceDigits)
+                .filename(groupOffset: 0, extension: "")
+        case "capturedate", "datesortdash", "dtsd", "datesort", "dats", "year4", "yr4", "month0", "mn0", "day0":
+            guard let captureDay else { throw IngestPatternError.missingCaptureDate }
+            switch name {
+            case "datesort", "dats": return captureDay.replacingOccurrences(of: "-", with: "")
+            case "year4", "yr4": return String(captureDay.prefix(4))
+            case "month0", "mn0": return String(captureDay.dropFirst(5).prefix(2))
+            case "day0": return String(captureDay.suffix(2))
+            default: return captureDay
+            }
+        default:
+            return nil
+        }
     }
 }
 
@@ -98,9 +158,17 @@ struct IngestPreset: Codable, Equatable, Identifiable {
 }
 
 private enum IngestPatternError: LocalizedError {
-    case originalNameInJobFolder
+    case invalidFolderPath
+    case filenameVariableInJobFolder(String)
+    case jobVariableInFilename(String)
+    case missingCaptureDate
 
     var errorDescription: String? {
-        "Use “{original}” in filenames. A job folder has one name for the whole ingest."
+        switch self {
+        case .invalidFolderPath: "Enter a relative job folder path with a name between each slash."
+        case .filenameVariableInJobFolder(let name): "Use “{\(name)}” in filenames."
+        case .jobVariableInFilename(let name): "Use “{\(name)}” in the job folder path."
+        case .missingCaptureDate: "A capture date is needed to resolve this name."
+        }
     }
 }

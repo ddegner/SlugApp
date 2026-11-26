@@ -31,6 +31,7 @@ extension Workspace {
     }
 
     func chooseCopyPhotoFolder(_ draft: TransferDraft) {
+        guard draft.purpose == .copyPhotos, canEditTransferDraft(draft) else { return }
         let mode = draft.copyOptions.destination
         guard mode.usesFolderPicker else { return }
         let reconnect = draft.copyNeedsDestinationReconnect
@@ -39,8 +40,8 @@ extension Workspace {
         } : nil)
         pickFolders(reconnect ? "Reconnect the Copy Photos destination" : "Choose the Copy Photos destination",
                     prompt: reconnect ? "Reconnect" : "Choose Folder", startingAt: startingFolder,
-                    presentingWindow: transferWindow(for: draft)) { [weak self, weak draft] urls in
-            guard let self, let draft, dialog === draft, draft.copyOptions.destination == mode,
+                    transferDraft: draft) { [weak self, weak draft] urls in
+            guard let self, let draft, canEditTransferDraft(draft), draft.copyOptions.destination == mode,
                   let url = urls.first else { return }
             let lease = access.authorize(url)
             draft.primary = lease
@@ -73,7 +74,9 @@ extension Workspace {
         saveWorkspace()
     }
 
-    func previewCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
+    func previewCopyPhotos(
+        _ draft: TransferDraft, operations: FileOperations, collisionOverride: CopyPhotoCollision? = nil
+    ) -> Task<Void, Never>? {
         guard dialog === draft, let root = draft.copyDestinationRoot, let source = draft.source else { return nil }
         let options = draft.copyOptions
         let captures = draft.copyCaptures
@@ -93,7 +96,7 @@ extension Workspace {
             return nil
         }
         let templateName = patch.map { _ in saved.captionTemplateName(id: options.captionTemplateID) }
-        let policy: PhotoCopyCollisionPolicy = switch options.collision {
+        let policy: PhotoCopyCollisionPolicy = switch collisionOverride ?? options.collision {
         case .review: .review
         case .skip: .skip
         case .unique: .unique
