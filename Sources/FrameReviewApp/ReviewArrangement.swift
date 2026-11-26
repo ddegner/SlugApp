@@ -1,0 +1,134 @@
+import Foundation
+
+struct ReviewArrangement: Codable, Equatable, Sendable {
+    struct Capture: Equatable, Sendable {
+        let id: String
+        let imageIdentities: Set<String>
+    }
+
+    private struct Entry: Codable, Equatable, Sendable {
+        let id: String
+        let imageIdentities: [String]
+
+        init(_ capture: Capture) {
+            id = capture.id
+            imageIdentities = capture.imageIdentities.sorted()
+        }
+    }
+
+    private struct ResolvedEntry {
+        let entry: Entry
+        let currentID: String?
+    }
+
+    private var entries: [Entry]
+
+    init(captures: [Capture]) {
+        entries = captures.map(Entry.init).filter { !$0.imageIdentities.isEmpty }
+    }
+
+    func orderedIDs(in captures: [Capture]) -> [String] {
+        resolve(captures).compactMap(\.currentID)
+    }
+
+    @discardableResult
+    mutating func reconcile(with captures: [Capture]) -> [String] {
+        let resolved = resolve(captures)
+        remember(resolved)
+        return resolved.compactMap(\.currentID)
+    }
+
+    /// The destination is a boundary in the current visible list, including its two ends.
+    /// Returns the new forward order when the move changes what is displayed.
+    mutating func move(
+        _ ids: Set<String>, to destination: Int, visible visibleIDs: [String],
+        captures: [Capture], reversed: Bool
+    ) -> [String]? {
+        guard (0...visibleIDs.count).contains(destination) else { return nil }
+        let visible = Set(visibleIDs)
+        let moving = ids.intersection(visible)
+        guard !moving.isEmpty, moving.count < visible.count else { return nil }
+        let resolved = resolve(captures)
+        let displayed = reversed ? Array(resolved.reversed()) : resolved
+        guard displayed.compactMap(\.currentID).filter(visible.contains) == visibleIDs else { return nil }
+
+        let moves: (ResolvedEntry) -> Bool = { $0.currentID.map(moving.contains) == true }
+        let moved = displayed.filter(moves)
+        guard moved.allSatisfy({ !$0.entry.imageIdentities.isEmpty }) else { return nil }
+        var remaining = displayed.filter { !moves($0) }
+        if let next = visibleIDs.dropFirst(destination).first(where: { !moving.contains($0) }),
+           let index = remaining.firstIndex(where: { $0.currentID == next }) {
+            remaining.insert(contentsOf: moved, at: index)
+        } else if let previous = visibleIDs.prefix(destination).last(where: { !moving.contains($0) }),
+                  let index = remaining.firstIndex(where: { $0.currentID == previous }) {
+            remaining.insert(contentsOf: moved, at: index + 1)
+        }
+        guard remaining.compactMap(\.currentID).filter(visible.contains) != visibleIDs else { return nil }
+        let forward = reversed ? Array(remaining.reversed()) : remaining
+        remember(forward)
+        return forward.compactMap(\.currentID)
+    }
+
+    private mutating func remember(_ resolved: [ResolvedEntry]) {
+        let next = resolved.map(\.entry).filter { !$0.imageIdentities.isEmpty }
+        if entries != next { entries = next }
+    }
+
+    private func resolve(_ captures: [Capture]) -> [ResolvedEntry] {
+        let ambiguous = -1
+        var byID = [String: Int](minimumCapacity: captures.count)
+        for index in captures.indices { byID[captures[index].id] = index }
+        var exactEntries = [Int?](repeating: nil, count: captures.count)
+        for (index, entry) in entries.enumerated() {
+            // A matching path must still share a physical image. A replacement has a new identity.
+            guard let current = byID[entry.id],
+                  entry.imageIdentities.contains(where: captures[current].imageIdentities.contains) else { continue }
+            exactEntries[current] = exactEntries[current] == nil ? index : ambiguous
+        }
+        var currentByEntry = [Int?](repeating: nil, count: entries.count)
+        var assigned = [Bool](repeating: false, count: captures.count)
+        for index in captures.indices {
+            guard let previous = exactEntries[index], previous != ambiguous else { continue }
+            currentByEntry[previous] = index
+            assigned[index] = true
+        }
+
+        // An unambiguous shared image also identifies renamed or newly paired captures.
+        var remainingByImage = [String: Int]()
+        for index in entries.indices where currentByEntry[index] == nil {
+            for identity in entries[index].imageIdentities {
+                remainingByImage[identity] = remainingByImage[identity] == nil ? index : ambiguous
+            }
+        }
+        var candidates = [Int: Int]()
+        var claims = [Int: Int]()
+        for index in captures.indices where !assigned[index] {
+            var matches = Set(captures[index].imageIdentities.compactMap { remainingByImage[$0] })
+            let hasAmbiguousMatch = matches.remove(ambiguous) != nil
+            for match in matches { claims[match, default: 0] += 1 }
+            if !hasAmbiguousMatch, matches.count == 1, let match = matches.first { candidates[index] = match }
+        }
+        for (index, candidate) in candidates where claims[candidate] == 1 {
+            currentByEntry[candidate] = index
+            assigned[index] = true
+        }
+
+        let presentImages = currentByEntry.contains(nil) ? Set(captures.flatMap(\.imageIdentities)) : []
+        var ordered = entries.indices.compactMap { index -> ResolvedEntry? in
+            let previous = entries[index]
+            if let current = currentByEntry[index] {
+                let capture = captures[current]
+                let sameIdentity = previous.id == capture.id && previous.imageIdentities.count == capture.imageIdentities.count
+                    && previous.imageIdentities.allSatisfy(capture.imageIdentities.contains)
+                return ResolvedEntry(entry: sameIdentity ? previous : Entry(capture), currentID: capture.id)
+            }
+            let absentImages = Set(previous.imageIdentities).subtracting(presentImages)
+            guard !absentImages.isEmpty else { return nil }
+            return ResolvedEntry(entry: Entry(Capture(id: previous.id, imageIdentities: absentImages)), currentID: nil)
+        }
+        ordered.append(contentsOf: captures.indices.lazy.filter { !assigned[$0] }.map { index in
+            ResolvedEntry(entry: Entry(captures[index]), currentID: captures[index].id)
+        })
+        return ordered
+    }
+}

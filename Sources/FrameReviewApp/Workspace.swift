@@ -61,6 +61,7 @@ final class Workspace {
     @ObservationIgnored let readReviewMarkBatch: ReviewMarkBatchReader
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
     @ObservationIgnored let store: WorkspaceStore
+    @ObservationIgnored let arrangementStore: ReviewArrangementStore
     let exports: ExportWorkflow
     @ObservationIgnored let operations: FileOperations?
     @ObservationIgnored let operationsError: String?
@@ -266,6 +267,8 @@ final class Workspace {
     @ObservationIgnored var writeTask: Task<Void, Never>?
     @ObservationIgnored private var workspaceWriteRevision = 0
     @ObservationIgnored private var workspaceSaveError: String?
+    @ObservationIgnored var arrangementWrites: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var pendingArrangements: [String: ReviewArrangement] = [:]
     @ObservationIgnored private var reviewSessions: [SavedReviewSession]
     @ObservationIgnored private var reviewSessionsDirty = false
     @ObservationIgnored private var reviewSessionSaveTimer: Task<Void, Never>?
@@ -327,6 +330,7 @@ final class Workspace {
         let sessionsURL = support.appendingPathComponent("ReviewSessions.json")
         let draftsURL = support.appendingPathComponent("MetadataDrafts.json")
         store = WorkspaceStore(url: stateURL, sessionsURL: sessionsURL, draftsURL: draftsURL)
+        arrangementStore = ReviewArrangementStore(support: support)
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory))
         media = MediaPipeline(cacheDirectory: cache)
         saved = (try? JSONDecoder().decode(SavedWorkspace.self, from: Data(contentsOf: stateURL))) ?? SavedWorkspace()
@@ -431,7 +435,7 @@ final class Workspace {
         let workspace = writeTask
         let transferCommit = transferCommitTask
         guard sessions != nil || workspace != nil || transferCommit != nil || !focusedMetadataWrites.isEmpty
-                || draftRevision != checkpointRevision || draftCheckpoint != nil else { return nil }
+                || draftRevision != checkpointRevision || draftCheckpoint != nil || !pendingArrangements.isEmpty else { return nil }
         return Task {
             await sessions?.value
             await workspace?.value
@@ -444,6 +448,7 @@ final class Workspace {
                     return false
                 }
             } while writeTask != nil || !focusedMetadataWrites.isEmpty || draftRevision != checkpointRevision
+            guard await flushArrangementSaves() else { return false }
             if let workspaceSaveError {
                 notice = workspaceSaveError
                 return false
@@ -682,6 +687,7 @@ final class Workspace {
         if let existing = tabs.first(where: { $0.lease.url.path == lease.url.path }) {
             if reauthorizing {
                 cancelMetadataEmbedding(for: existing)
+                resetArrangement(in: existing)
                 existing.replaceLease(lease)
                 if activateTab { activeID = existing.id }
                 existing.isLoading = true
@@ -739,6 +745,7 @@ final class Workspace {
         tab.debounce?.cancel()
         tab.debounce = nil
         tab.dateTask?.cancel()
+        resetArrangement(in: tab)
         cancelAllReviewMarks(in: tab)
         tab.labelMigration?.cancel()
         tab.watcher = nil
@@ -766,6 +773,7 @@ final class Workspace {
     func reviewVolumeDidUnmount(at volume: URL) {
         for tab in reviewTabs(on: volume) {
             tab.markDriveDisconnected()
+            resetArrangement(in: tab)
             tab.isLoading = false
             tab.scanRootIdentity = nil
             tab.scanDirectoryRevision = nil
@@ -974,6 +982,9 @@ final class Workspace {
                         profile?.record(.firstBatch, count: captures.count)
                     }
                     let completedReauthorization = result.isComplete && tab.completedOnce && tab.isLoading
+                    if result.isComplete, tab.scanRootIdentity != result.rootIdentity, tab.arrangementFolder != nil {
+                        resetArrangement(in: tab)
+                    }
                     if result.isComplete, tab.isLoading { tab.isLoading = false }
                     if changed, let marks = tab.replaceCaptures(
                         captures, complete: result.isComplete, marks: saved.marks, ratings: ratings,
@@ -996,6 +1007,7 @@ final class Workspace {
                         if changed || completedReauthorization {
                             if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
                         }
+                        synchronizeArrangement(in: tab)
                         migrateLocalLabels(in: tab)
                     }
                     let restored = resolveReviewPosition(in: tab)
@@ -1014,6 +1026,7 @@ final class Workspace {
     func changeFilters() {
         guard let tab = activeTab else { return }
         let interruptedRestore = tab.cancelPendingReviewPosition()
+        synchronizeArrangement(in: tab)
         if tab.sort == .captured {
             loadCaptureDates(tab)
         } else if let dateTask = tab.dateTask {
@@ -1103,6 +1116,7 @@ final class Workspace {
     @discardableResult
     func resolveReviewPosition(in tab: ReviewTab) -> Bool {
         guard tab.isRestoringReviewPosition else { return false }
+        if tab.sort == .arrangement, tab.arrangementLoading { return false }
         // The progressive batch is a filename prefix. Other orders may move its items after the full scan.
         if tab.reverse || tab.sort != .filename || tab.hasRatingFilter || tab.hasColorFilter {
             guard tab.completedOnce, !tab.metadataLoading, tab.dateTask == nil else { return false }

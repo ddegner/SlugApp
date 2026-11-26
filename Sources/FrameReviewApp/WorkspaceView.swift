@@ -252,6 +252,8 @@ struct WorkspaceView: View {
         }
         .pickerStyle(.inline)
         Divider()
+        Button("Make Arrangement") { workspace.makeArrangement(in: tab) }
+            .disabled(!workspace.canMakeArrangement(in: tab))
         Toggle("Reverse Order", isOn: workspace.reviewSetting(\.reverse, in: tab))
     }
 

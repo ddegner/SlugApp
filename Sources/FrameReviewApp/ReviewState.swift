@@ -11,6 +11,7 @@ enum ReviewSort: String, Codable, CaseIterable, Identifiable {
     case modified = "Modification time"
     case colorClass = "Color Class"
     case rating = "Rating"
+    case arrangement = "Arrangement"
     var id: String { rawValue }
 }
 
@@ -1296,7 +1297,16 @@ final class ReviewTab: Identifiable {
     var scanError: String?
     private(set) var isDriveDisconnected = false
     var metadataLoading = false
+    var arrangementLoading = false
     var layoutGeneration = 0
+    @ObservationIgnored private(set) var captureGeneration = 0
+    @ObservationIgnored var arrangementTask: Task<Void, Never>?
+    @ObservationIgnored var arrangementFolder: String?
+    @ObservationIgnored var arrangementGeneration: Int?
+    @ObservationIgnored var requestedArrangementGeneration: Int?
+    @ObservationIgnored var arrangement: ReviewArrangement?
+    @ObservationIgnored var arrangementCaptures: [ReviewArrangement.Capture] = []
+    @ObservationIgnored var arrangementIDs: [String] = []
     @ObservationIgnored var byID: [String: PhotoCapture] = [:]
     @ObservationIgnored var position: [String: Int] = [:]
     @ObservationIgnored var scanTask: Task<Void, Never>?
@@ -1321,6 +1331,7 @@ final class ReviewTab: Identifiable {
 
     var title: String { lease.url.lastPathComponent }
     var canReviewPhotos: Bool { !isDriveDisconnected && scanError == nil }
+    var arrangementFolderIdentity: String? { scanRootIdentity?.physicalKey(volumeUUID: authorizedVolumeUUID) }
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
     var hasRatingFilter: Bool { enabledRatings != Self.allRatings }
     var hasColorFilter: Bool { enabledColors != Self.allColors }
@@ -1470,6 +1481,7 @@ final class ReviewTab: Identifiable {
             searchableFilenames = nil
         }
         self.captures = captures
+        captureGeneration &+= 1
         var capturesByID = [String: PhotoCapture](minimumCapacity: captures.count)
         for capture in captures {
             let previous = capturesByID.updateValue(capture, forKey: capture.id)
@@ -1552,6 +1564,13 @@ final class ReviewTab: Identifiable {
                 let b = ratings[rhs.id] ?? 0
                 if a == b { return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending }
                 return a > b
+            }
+        case .arrangement:
+            if !filtered.isEmpty, !arrangementIDs.isEmpty {
+                var remaining = [String: PhotoCapture](minimumCapacity: filtered.count)
+                for capture in filtered { remaining[capture.id] = capture }
+                let arranged = arrangementIDs.compactMap { remaining.removeValue(forKey: $0) }
+                filtered = remaining.isEmpty ? arranged : arranged + filtered.filter { remaining[$0.id] != nil }
             }
         }
         if reverse { filtered.reverse() }

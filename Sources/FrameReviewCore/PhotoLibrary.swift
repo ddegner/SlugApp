@@ -26,6 +26,27 @@ public struct PhotoFile: Codable, Hashable, Sendable {
     public let bytes: Int64
     public let modified: Date?
     public let revision: String
+    private var inodeBirth: PhysicalFileIdentity? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case url, kind, bytes, modified, revision
+    }
+
+    public static func == (lhs: PhotoFile, rhs: PhotoFile) -> Bool {
+        lhs.url == rhs.url && lhs.kind == rhs.kind && lhs.bytes == rhs.bytes
+            && lhs.modified == rhs.modified && lhs.revision == rhs.revision
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(url)
+        hasher.combine(kind)
+        hasher.combine(bytes)
+        hasher.combine(modified)
+        hasher.combine(revision)
+    }
+
+    /// An inode and birth time remain stable through renames. Scope this value to the verified folder volume.
+    public var physicalIdentity: String? { inodeBirth?.key }
 
     init?(url: URL, kind: Kind) {
         var info = stat()
@@ -42,6 +63,7 @@ public struct PhotoFile: Codable, Hashable, Sendable {
         bytes = info.st_size
         modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) * 1e-9)
         revision = "\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+        inodeBirth = PhysicalFileIdentity(info)
     }
 
     public func isCurrent() -> Bool {
@@ -51,6 +73,21 @@ public struct PhotoFile: Codable, Hashable, Sendable {
     fileprivate var revisionBeforeExchange: String {
         revision.split(separator: ":").dropLast(2).joined(separator: ":") + ":"
     }
+}
+
+private struct PhysicalFileIdentity: Equatable, Sendable {
+    let inode: UInt64
+    let birthSeconds: Int
+    let birthNanoseconds: Int
+
+    init?(_ state: stat) {
+        guard state.st_ino != 0, state.st_birthtimespec.tv_sec != 0 || state.st_birthtimespec.tv_nsec != 0 else { return nil }
+        inode = state.st_ino
+        birthSeconds = state.st_birthtimespec.tv_sec
+        birthNanoseconds = state.st_birthtimespec.tv_nsec
+    }
+
+    var key: String { "\(inode):\(birthSeconds):\(birthNanoseconds)" }
 }
 
 /// Identifies this writer's verified staging inode while the exchange is being checked.
@@ -102,17 +139,16 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
 
 public struct FolderScanRootIdentity: Equatable, Sendable {
     private let device: Int32
-    private let inode: UInt64
-    private let birthSeconds: Int
-    private let birthNanoseconds: Int
+    private let identity: PhysicalFileIdentity
 
     fileprivate init?(_ state: stat) {
-        guard state.st_mode & S_IFMT == S_IFDIR, state.st_ino != 0,
-              state.st_birthtimespec.tv_sec != 0 || state.st_birthtimespec.tv_nsec != 0 else { return nil }
+        guard state.st_mode & S_IFMT == S_IFDIR, let identity = PhysicalFileIdentity(state) else { return nil }
         device = state.st_dev
-        inode = state.st_ino
-        birthSeconds = state.st_birthtimespec.tv_sec
-        birthNanoseconds = state.st_birthtimespec.tv_nsec
+        self.identity = identity
+    }
+
+    public func physicalKey(volumeUUID: String?) -> String {
+        "\(volumeUUID ?? "device-\(device)")/\(identity.key)"
     }
 
     fileprivate init?(_ root: URL) {
