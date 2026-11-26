@@ -1,0 +1,153 @@
+import Foundation
+import Testing
+@testable import FrameReviewApp
+
+struct JobLogTests {
+    @Test func reopensReadableEventsAndFiltersByJobWorkflowSeverityTextAndTime() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path)
+            let ingest = UUID(), export = UUID()
+            let origin = Date(timeIntervalSince1970: 1_750_000_000)
+            log.record(.init(jobID: ingest, workflow: .ingest, step: "Start", message: "Opened three files",
+                             timestamp: origin))
+            log.record(.init(jobID: ingest, workflow: .ingest, severity: .warning, step: "Retry",
+                             message: "Backup took longer", timestamp: origin.addingTimeInterval(1)))
+            log.record(.init(jobID: ingest, workflow: .ingest, severity: .error, step: "Verify Backup",
+                             message: "Hash did not match\nOriginal kept.", affectedPath: "/Volumes/Test/Épreuves.JPG",
+                             timestamp: origin.addingTimeInterval(2)))
+            log.record(.init(jobID: export, workflow: .export, severity: .error, step: "Check Result",
+                             message: "The receipt was missing", timestamp: origin.addingTimeInterval(3)))
+            await log.flush()
+
+            let reopening = JobLog(fileURL: path)
+            let latest = await reopening.snapshot()
+            #expect(latest.storageError == nil)
+            #expect(latest.entries.map(\.step) == ["Check Result", "Verify Backup", "Retry", "Start"])
+            #expect(latest.jobs.map(\.id) == [export, ingest])
+            var query = JobLogQuery(jobID: ingest, workflow: .ingest, errorsOnly: true, search: "epreuves")
+            #expect(await reopening.snapshot(matching: query).entries.map(\.step) == ["Verify Backup"])
+            query = JobLogQuery(search: ingest.uuidString, order: .oldestFirst)
+            #expect(await reopening.snapshot(matching: query).entries.map(\.step) == ["Start", "Retry", "Verify Backup"])
+            #expect(await reopening.snapshot(matching: .init(workflow: .export)).entries.map(\.jobID) == [export])
+            let opened = try await reopening.openFile()
+            #expect(opened == path)
+
+            let raw = try String(contentsOf: path, encoding: .utf8)
+            #expect(raw.split(separator: "\n").count == 4)
+            #expect(raw.contains("2025-06-15T15:06:42.000Z"))
+            #expect(raw.contains("/Volumes/Test/Épreuves.JPG"))
+            #expect(raw.contains("Hash did not match\\nOriginal kept."))
+        }
+    }
+
+    @Test func retainsRecentRowsOnDiskAndRepairsAnIncompleteFinalLineOnNextWrite() async throws {
+        try await withLogPath { path in
+            let limits = JobLog.Limits(pending: 20, entries: 6, bytes: 3_000)
+            let initial = JobLog(fileURL: path, limits: limits)
+            let id = UUID()
+            let epoch = Date(timeIntervalSince1970: 1_750_000_010)
+            for index in 0..<16 {
+                initial.record(.init(jobID: id, workflow: .copyPhotos, step: "Verify \(index)",
+                                     message: String(repeating: "x", count: 245),
+                                     timestamp: epoch.addingTimeInterval(Double(index))))
+            }
+            await initial.flush()
+
+            let original = try Data(contentsOf: path)
+            #expect(original.count <= limits.bytes)
+            let truncated = original + Data("{\"step\":\"Interrupted".utf8)
+            try truncated.write(to: path)
+            let reopened = JobLog(fileURL: path, limits: limits)
+            let retained = await reopened.snapshot()
+            #expect(retained.entries.first?.step == "Verify 15")
+            #expect(retained.entries.count <= limits.entries && retained.entries.count > 1)
+            #expect(!retained.entries.contains { $0.step == "Verify 0" })
+            reopened.record(.init(jobID: id, workflow: .copyPhotos, step: "Done", message: "Verified"))
+            await reopened.flush()
+
+            let repaired = try Data(contentsOf: path)
+            #expect(repaired.last == 0x0a && repaired.count <= limits.bytes)
+            #expect(!String(decoding: repaired, as: UTF8.self).contains("Interrupted"))
+            let readback = await JobLog(fileURL: path, limits: limits).snapshot()
+            #expect(readback.entries.first?.step == "Done")
+            #expect(readback.entries.count <= limits.entries)
+        }
+    }
+
+    @Test func publishesBatchedUpdatesAndCreatesAnEmptyLogOnRequest() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path)
+            #expect(!FileManager.default.fileExists(atPath: path.path))
+            let opened = try await log.openFile()
+            let contents = try Data(contentsOf: opened)
+            #expect(opened == path && contents.isEmpty)
+            let observations = log.changes()
+            var iterator = observations.makeAsyncIterator()
+            #expect(await iterator.next() != nil)
+            log.record(.init(jobID: UUID(), workflow: .rename, step: "Finish", message: "Verified"))
+            await log.flush()
+            #expect(await iterator.next() != nil)
+            #expect(await log.snapshot().entries.map(\.step) == ["Finish"])
+        }
+    }
+
+    @Test func aSaturatedMailboxKeepsErrorsAndPersistsTheOmittedCount() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path, limits: .init(pending: 2, entries: 10, bytes: 10_000,
+                                                         coalescingMilliseconds: 10_000))
+            let id = UUID()
+            log.record(.init(jobID: id, workflow: .ingest, step: "Old Progress", message: "Working"))
+            log.record(.init(jobID: id, workflow: .ingest, severity: .error, step: "Primary Verify", message: "Unreadable"))
+            log.record(.init(jobID: id, workflow: .ingest, severity: .error, step: "Backup Verify", message: "Unreachable"))
+            log.record(.init(jobID: id, workflow: .ingest, step: "Latest Progress", message: "Working"))
+            await log.flush()
+            let snapshot = await JobLog(fileURL: path).snapshot()
+            #expect(Set(snapshot.entries.map(\.step)) == ["Primary Verify", "Backup Verify", "Log buffer"])
+            #expect(snapshot.entries.first { $0.workflow == .application }?.message == "2 events could not be logged.")
+        }
+    }
+
+    @Test func preservesAnOutsideFileIfTheLogPathIsASymbolicLink() async throws {
+        try await withLogPath { path in
+            let original = path.deletingLastPathComponent().appending(path: "Fixture.txt")
+            let bytes = Data("outside fixture".utf8)
+            try bytes.write(to: original)
+            try FileManager.default.createSymbolicLink(at: path, withDestinationURL: original)
+            let log = JobLog(fileURL: path)
+            log.record(.init(jobID: UUID(), workflow: .export, step: "Finish", message: "Logged"))
+            await log.flush()
+            #expect(await log.snapshot().storageError != nil)
+            await #expect(throws: (any Error).self) { try await log.openFile() }
+            let after = try Data(contentsOf: original)
+            #expect(after == bytes)
+        }
+    }
+
+    @MainActor @Test func footerCanFocusAJobAndWindowMenuRestoresAllJobs() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = Workspace(supportDirectory: root)
+        var opens = 0
+        workspace.presentJobLogWindow = { opens += 1 }
+        let id = UUID()
+        workspace.openJobLog(jobID: id)
+        #expect(workspace.jobLogRequest.jobID == id)
+        let firstRequest = workspace.jobLogRequest
+        workspace.openJobLog(jobID: id)
+        #expect(workspace.jobLogRequest != firstRequest)
+        workspace.openJobLog()
+        #expect(workspace.jobLogRequest.jobID == nil && opens == 3)
+        workspace.recordJobLog(jobID: id, workflow: .ingest, step: "Start", message: "Accepted")
+        await workspace.jobLog.flush()
+        #expect(await workspace.jobLog.snapshot(matching: .init(jobID: id)).entries.map(\.step) == ["Start"])
+        let opened = try await workspace.jobLog.openFile()
+        #expect(opened == root.appending(path: "Jobs.log"))
+    }
+
+    private func withLogPath(_ body: (URL) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await body(root.appending(path: "Jobs.log"))
+    }
+}

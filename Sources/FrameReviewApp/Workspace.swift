@@ -62,6 +62,7 @@ final class Workspace {
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
     @ObservationIgnored let store: WorkspaceStore
     @ObservationIgnored let arrangementStore: ReviewArrangementStore
+    @ObservationIgnored let jobLog: JobLog
     let exports: ExportWorkflow
     @ObservationIgnored let operations: FileOperations?
     @ObservationIgnored let operationsError: String?
@@ -183,6 +184,8 @@ final class Workspace {
     @ObservationIgnored var presentHistoryWindow: (() -> Void)?
     @ObservationIgnored var presentExportWindow: (() -> Void)?
     @ObservationIgnored var dismissExportWindow: (() -> Void)?
+    @ObservationIgnored var presentJobLogWindow: (() -> Void)?
+    var jobLogRequest = JobLogRequest(jobID: nil)
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
     @ObservationIgnored weak var contactSheetWindow: NSWindow?
     @ObservationIgnored weak var previewWindow: NSWindow?
@@ -349,6 +352,7 @@ final class Workspace {
         let draftsURL = support.appendingPathComponent("MetadataDrafts.json")
         store = WorkspaceStore(url: stateURL, sessionsURL: sessionsURL, draftsURL: draftsURL)
         arrangementStore = ReviewArrangementStore(support: support)
+        jobLog = JobLog(fileURL: support.appending(path: "Jobs.log"))
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory))
         media = MediaPipeline(cacheDirectory: cache)
         saved = (try? JSONDecoder().decode(SavedWorkspace.self, from: Data(contentsOf: stateURL))) ?? SavedWorkspace()
@@ -437,6 +441,7 @@ final class Workspace {
             await transferCommitTask?.value
             await transferTask?.value
             let saved = await flushPendingSaves()?.value ?? true
+            await jobLog.flush()
             if !saved { resumeAfterCancelledQuit() }
             return saved
         }

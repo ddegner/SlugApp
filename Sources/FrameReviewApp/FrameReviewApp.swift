@@ -39,6 +39,9 @@ struct FrameReviewApp: App {
         .commands {
             ToolbarCommands()
             ReviewToolbarCommands()
+            CommandGroup(after: .windowArrangement) {
+                Button("Log") { workspace.openJobLog() }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…", action: workspace.openFolder)
                     .keyboardShortcut("o")
@@ -89,6 +92,17 @@ struct FrameReviewApp: App {
             ExportWindowView(workspace: workspace)
         }
         .defaultSize(width: 590, height: 355)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
+        Window("Log", id: JobLogView.windowID) {
+            JobLogView(workspace: workspace)
+                .frame(minWidth: 660, minHeight: 350)
+                .focusedSceneValue(\.jobLogWindow, true)
+        }
+        .defaultSize(width: 900, height: 540)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentMinSize)
@@ -252,6 +266,7 @@ private struct ReviewScene: ViewModifier {
                 workspace.presentHistoryWindow = { [openWindow] in openWindow(id: "transfer-history") }
                 workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
                 workspace.dismissExportWindow = { [dismissWindow] in dismissWindow(id: "export") }
+                workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
                 workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
                 workspace.startReviewMonitoring()
             }
@@ -314,6 +329,7 @@ private struct ReviewCommands: Commands {
     @FocusedValue(\.reviewToolbarWindow) private var focusedReviewWindow
     @FocusedValue(\.previewPanels) private var previewPanels
     @FocusedValue(\.previewEyeZoom) private var previewEyeZoom
+    @FocusedValue(\.jobLogWindow) private var jobLogIsKey
 
     private var reviewWindow: ReviewWindow { focusedReviewWindow ?? workspace.keyReviewWindow }
 
@@ -325,7 +341,7 @@ private struct ReviewCommands: Commands {
     var body: some Commands {
         CommandMenu("Review") {
             reviewActions
-                .disabled(workspace.hasReviewModal || workspace.ingestWindowIsKey || workspace.historyWindowIsKey)
+                .disabled(workspace.hasReviewModal || workspace.ingestWindowIsKey || workspace.historyWindowIsKey || jobLogIsKey == true)
         }
     }
 
