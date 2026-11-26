@@ -1,0 +1,266 @@
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+@testable import FrameReviewCore
+
+struct ExportJobStagingTests {
+    @Test func publishesOnlyAcceptedMembersWithExactNamesAndIndependentBytes() async throws {
+        try await withFolders { source, jobs in
+            let rasterName = PhotoLibrary.caseSensitiveNames(at: source) ? "Résumé Frame.JpG" : "RÉSUMÉ frame.JpG"
+            let members = [
+                "Résumé Frame.ARW": Data(repeating: 0xAB, count: 2_097_163),
+                rasterName: Data([0xEF, 0xA3]),
+                "Résumé Frame.XMP": Data("<xmp>metadata</xmp>".utf8),
+                "Résumé Frame.WAV": Data([0x6E, 0x6F])
+            ]
+            for (name, bytes) in members { try bytes.write(to: source.appendingPathComponent(name)) }
+            try Data([0x36]).write(to: source.appendingPathComponent("Another Photo.JPG"))
+            let captures = try await readCaptures(source)
+            try #require(captures.count == 2)
+            let updates = Mutex<[Int]>([])
+            let jobID = UUID()
+            let stagedJob = try await stage(captures, jobs: jobs, jobID: jobID) { complete, total in
+                #expect(total == 2)
+                updates.withLock { $0.append(complete) }
+            }
+
+            let manifest = stagedJob.manifest
+            let job = jobs.appendingPathComponent(jobID.uuidString)
+            var jobState = stat()
+            try #require(lstat(job.path, &jobState) == 0)
+            #expect(stagedJob.directoryIdentity ==
+                    "\(jobState.st_dev):\(jobState.st_ino):\(jobState.st_birthtimespec.tv_sec):\(jobState.st_birthtimespec.tv_nsec)")
+            let manifestData = try Data(contentsOf: job.appendingPathComponent("manifest.json"))
+            let committed = try JSONDecoder().decode(ExportJobManifest.self, from: manifestData)
+            #expect(manifest == committed)
+            #expect(updates.withLock { $0 } == [0, 1, 2])
+            let attributes = try FileManager.default.attributesOfItem(atPath: job.path)
+            #expect((attributes[.posixPermissions] as? Int) == 0o700)
+            #expect(Set(try FileManager.default.contentsOfDirectory(atPath: job.path)) == ["files", "manifest.json"])
+            let manifestText = String(decoding: manifestData, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
+            #expect(!manifestText.contains(source.path))
+            #expect(Set(try FileManager.default.contentsOfDirectory(atPath: job.appendingPathComponent("files").path))
+                    == Set(manifest.captures.map { $0.id.uuidString }))
+
+            for (capture, prepared) in zip(captures, manifest.captures) {
+                let selected = capture.files.filter { $0.kind != .audio }
+                #expect(prepared.files.count == selected.count)
+                let relativeFolder = "files/\(prepared.id.uuidString)"
+                let contents = try FileManager.default.contentsOfDirectory(atPath: job.appendingPathComponent(relativeFolder).path)
+                #expect(Set(contents.map { Data($0.utf8) }) == Set(selected.map { Data($0.url.lastPathComponent.utf8) }))
+                for (original, output) in zip(selected, prepared.files) {
+                    #expect(Data(output.path.utf8) == Data("\(relativeFolder)/\(original.url.lastPathComponent)".utf8))
+                    let staged = job.appendingPathComponent(output.path)
+                    #expect(try Data(contentsOf: original.url) == Data(contentsOf: staged))
+                    #expect(output.byteCount == original.bytes)
+                    var sourceState = stat()
+                    var stagedState = stat()
+                    #expect(lstat(original.url.path, &sourceState) == 0)
+                    #expect(lstat(staged.path, &stagedState) == 0)
+                    #expect(sourceState.st_dev != stagedState.st_dev || sourceState.st_ino != stagedState.st_ino)
+                    #expect(original.isCurrent())
+                }
+            }
+            try FileManager.default.removeItem(at: source)
+            try stagedJob.revalidate()
+        }
+    }
+
+    @Test func staleImageCannotStartAJob() async throws {
+        try await withFolders { source, jobs in
+            let image = source.appendingPathComponent("Review.JPG")
+            try Data([1]).write(to: image)
+            let captures = try await readCaptures(source)
+            let jobID = UUID()
+            try Data([2, 3]).write(to: image, options: .atomic)
+            await #expect(throws: ExportJobStagingError.changedCapture("Review.JPG")) {
+                try await stage(captures, jobs: jobs, jobID: jobID)
+            }
+            #expect(!FileManager.default.fileExists(atPath: jobs.appendingPathComponent(jobID.uuidString).path))
+            #expect(try Data(contentsOf: image) == Data([2, 3]))
+        }
+    }
+
+    @Test(arguments: [false, true]) func newOrUpdatedSidecarStopsPublication(hadSidecar: Bool) async throws {
+        try await withFolders { source, jobs in
+            let image = source.appendingPathComponent("Review.JPG")
+            let sidecar = source.appendingPathComponent("Review.xmp")
+            let initialBytes = Data([0x4F, 0x4C, 0x44])
+            let changedBytes = Data([0x4E, 0x45, 0x57])
+            try Data([1]).write(to: image)
+            if hadSidecar { try initialBytes.write(to: sidecar) }
+            let captures = try await readCaptures(source)
+            let jobID = UUID()
+            await #expect(throws: ExportJobStagingError.changedCapture("Review.JPG")) {
+                try await stage(captures, jobs: jobs, jobID: jobID) { complete, _ in
+                    guard complete == 1 else { return }
+                    #expect(throws: Never.self) { try changedBytes.write(to: sidecar, options: .atomic) }
+                }
+            }
+            #expect(!FileManager.default.fileExists(atPath: jobs.appendingPathComponent(jobID.uuidString).path))
+            #expect(try Data(contentsOf: image) == Data([1]))
+            #expect(try Data(contentsOf: sidecar) == changedBytes)
+        }
+    }
+
+    @Test func unsupportedCaptureHasNoStageAndCancellationRemovesOnlyItsOwnJob() async throws {
+        try await withFolders { source, jobs in
+            let image = source.appendingPathComponent("Review.JPG")
+            try Data([1]).write(to: image)
+            let captures = try await readCaptures(source)
+            let rejectedID = UUID()
+            let unsupported = ExportPluginDescriptor(
+                identifier: "test.raw", displayName: "RAW only", destinationLabel: "Destination",
+                acceptedFileKinds: [.raw, .xmp]
+            )
+            await #expect(throws: ExportJobStagingError.unsupportedCapture("Review.JPG")) {
+                try await ExportJobStager.prepare(captures: captures, descriptor: unsupported, destination: "/target",
+                                                  options: [:], jobID: rejectedID, jobsRoot: jobs)
+            }
+            #expect(!FileManager.default.fileExists(atPath: jobs.appendingPathComponent(rejectedID.uuidString).path))
+
+            let occupiedID = UUID()
+            let occupied = jobs.appendingPathComponent(occupiedID.uuidString)
+            try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: occupied, withDestinationURL: source)
+            await #expect(throws: POSIXError(.EEXIST)) {
+                try await stage(captures, jobs: jobs, jobID: occupiedID)
+            }
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: occupied.path) == source.path)
+
+            let canceledID = UUID()
+            await #expect(throws: CancellationError.self) {
+                try await stage(captures, jobs: jobs, jobID: canceledID) { complete, _ in
+                    if complete == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+                }
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: jobs.path) == [occupiedID.uuidString])
+            #expect(try Data(contentsOf: image) == Data([1]))
+        }
+    }
+
+    @Test func replacementStagePathIsNeverDeletedOrPublished() async throws {
+        try await withFolders { source, jobs in
+            try Data([1]).write(to: source.appendingPathComponent("Review.JPG"))
+            let captures = try await readCaptures(source)
+            let jobID = UUID()
+            let previous = jobs.appendingPathComponent("moved-stage")
+            let current = jobs.appendingPathComponent(jobID.uuidString)
+            let marker = current.appendingPathComponent("unrelated")
+            await #expect(throws: ExportJobStagingError.invalidStagingFolder) {
+                try await stage(captures, jobs: jobs, jobID: jobID) { complete, _ in
+                    guard complete == 1 else { return }
+                    #expect(throws: Never.self) {
+                        try FileManager.default.moveItem(at: current, to: previous)
+                        try FileManager.default.createDirectory(at: current, withIntermediateDirectories: false)
+                        try Data([3]).write(to: marker)
+                    }
+                }
+            }
+            #expect(try Data(contentsOf: marker) == Data([3]))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: current.path) == ["unrelated"])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: previous.path) == ["files"])
+        }
+    }
+
+    enum PrelaunchChange: CaseIterable, Sendable {
+        case jobDirectory, filesDirectory, captureDirectory, manifest, captureMember
+    }
+
+    @Test(arguments: PrelaunchChange.allCases)
+    func postStageChangesAreRejectedBeforeLaunch(_ change: PrelaunchChange) async throws {
+        try await withFolders { source, jobs in
+            try Data([1]).write(to: source.appendingPathComponent("Review.JPG"))
+            let captures = try await readCaptures(source)
+            let jobID = UUID()
+            let staged = try await stage(captures, jobs: jobs, jobID: jobID)
+            try staged.revalidate()
+
+            let job = jobs.appendingPathComponent(jobID.uuidString)
+            let capture = try #require(staged.manifest.captures.first)
+            let prepared = try #require(capture.files.first)
+            let expected: ExportJobStagingError
+            switch change {
+            case .jobDirectory, .filesDirectory, .captureDirectory:
+                let directory: URL
+                switch change {
+                case .jobDirectory: directory = job
+                case .filesDirectory: directory = job.appendingPathComponent("files")
+                default: directory = job.appendingPathComponent(prepared.path).deletingLastPathComponent()
+                }
+                try FileManager.default.moveItem(at: directory, to: jobs.appendingPathComponent("moved"))
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                expected = .invalidStagingFolder
+            case .manifest:
+                let url = job.appendingPathComponent("manifest.json")
+                var bytes = try Data(contentsOf: url)
+                bytes[0] = 0x20
+                let handle = try FileHandle(forWritingTo: url)
+                try handle.write(contentsOf: bytes)
+                try handle.close()
+                expected = .couldNotVerify("manifest.json")
+            case .captureMember:
+                try Data([2]).write(to: job.appendingPathComponent(prepared.path))
+                expected = .couldNotVerify("Review.JPG")
+            }
+            #expect(throws: expected) { try staged.revalidate() }
+            if change == .jobDirectory {
+                let replacement = job.appendingPathComponent("unrelated")
+                try Data([3]).write(to: replacement)
+                staged.discardBeforeLaunch()
+                #expect(try Data(contentsOf: replacement) == Data([3]))
+                #expect(try Data(contentsOf: jobs.appendingPathComponent("moved").appendingPathComponent(prepared.path))
+                        == Data([1]))
+            }
+        }
+    }
+
+    @Test func discardClearsEveryPreparedCaptureAndKeepsUnrelatedJobs() async throws {
+        try await withFolders { source, jobs in
+            let originals = 192
+            for index in 0..<originals {
+                try Data([1]).write(to: source.appendingPathComponent("Frame-\(index).JPG"))
+            }
+            let captures = try await readCaptures(source)
+            let jobID = UUID()
+            let staged = try await stage(captures, jobs: jobs, jobID: jobID)
+            try #require(staged.manifest.captures.count == originals)
+            let unrelated = jobs.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: false)
+            let marker = unrelated.appendingPathComponent("unrelated")
+            try Data([3]).write(to: marker)
+
+            staged.discardBeforeLaunch()
+            staged.discardBeforeLaunch()
+
+            #expect(try FileManager.default.contentsOfDirectory(atPath: jobs.path) == [unrelated.lastPathComponent])
+            #expect(try Data(contentsOf: marker) == Data([3]))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: source.path).count == originals)
+        }
+    }
+
+    private func stage(
+        _ captures: [PhotoCapture], jobs: URL, jobID: UUID, progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
+    ) async throws -> StagedExportJob {
+        let descriptor = ExportPluginDescriptor(
+            identifier: "test.local-folder", displayName: "Local Folder", destinationLabel: "Destination",
+            destinationKind: .folder, acceptedFileKinds: [.raw, .raster, .xmp]
+        )
+        return try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "/target",
+                                                options: [:], jobID: jobID, jobsRoot: jobs, progress: progress)
+    }
+
+    private func readCaptures(_ source: URL) async throws -> [PhotoCapture] {
+        for try await scan in PhotoLibrary.scan(source) where scan.isComplete { return scan.captures }
+        return []
+    }
+
+    private func withFolders(_ test: (URL, URL) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let source = root.appendingPathComponent("Private Source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await test(source, root.appendingPathComponent("Export Jobs"))
+    }
+}

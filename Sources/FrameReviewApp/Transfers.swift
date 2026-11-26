@@ -217,7 +217,7 @@ extension Workspace {
             else { presentTransferWindow?(.ingest) }
             return
         }
-        guard dialog == nil, !runningTransfer, !hasReviewModal else { return }
+        guard dialog == nil, !runningTransfer, !hasReviewModal, !exports.isWorking else { return }
         let draft = TransferDraft(purpose: .ingest, prefix: saved.renamePrefix)
         draft.ingestOptions = manualIngestDefaults
         restoreIngestDestinations(in: draft)
@@ -293,7 +293,7 @@ extension Workspace {
 
     @discardableResult
     func commitTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
-        guard let operations, !isQuitting, !runningTransfer, !draft.committing, !hasTransferPicker(for: draft),
+        guard let operations, !isQuitting, !runningTransfer, !exports.isWorking, !draft.committing, !hasTransferPicker(for: draft),
               transferCommitTask == nil else { return nil }
         guard metadataPending.isEmpty else {
             draft.error = "Wait for the current metadata saves to finish, then start the transfer."
@@ -503,7 +503,7 @@ extension Workspace {
     }
 
     func retry(_ job: FileJob) {
-        guard dialog == nil, !isQuitting, !runningTransfer, transferCommitTask == nil else { return }
+        guard dialog == nil, !isQuitting, !runningTransfer, !exports.isWorking, transferCommitTask == nil else { return }
         guard metadataPending.isEmpty else {
             operationMessage = "Wait for the current metadata saves to finish, then resume the transfer."
             return

@@ -2,6 +2,12 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Export extensions
+
+The signed app found the independent Local Folder helper in Application Scripts. Contact Sheet showed a RAW/JPEG pair and a second frame. Export reviewed one selected frame and three files. The local destination contained exactly the selected RAW, JPEG, and XMP. All three SHA-256 hashes matched their originals. The saved receipt reported one accepted capture and reopened from Export Results after relaunch. A second export in the reviewed signed build repeated the checks in a fresh destination. Both jobs kept the manifest and receipt after releasing their verified staged copies. [Signed candidate](<../Build/Release/FrameReview Export QA.app>)
+
+The complete Swift suite passed 562 tests. Export regressions cover changed captures and late sidecars, replacement of the staging directory and its contents, cancellation before launch, missing or mismatched receipts, and cleanup limited to staged files. The independent Local Folder suite passed 15 tests for conflict handling, accepted receipt replay, unavailable destinations, and cooperative stopping. [Extension guide](export-extensions.md) · [Neon production review](antigravity-review.md#production-export-review)
+
 ## Standalone Ingest window
 
 The signed Ingest window resized from 680 × 640 to 1,028 × 1,290 points. The taller window displayed the sources, both destinations, expanded Options, and Review Plan without scrolling. Add Folder stayed at the upper right. The plus opened the second destination picker and each destination had its own minus. Removing the primary promoted the remaining destination and restored the singular heading. An applied job-local template displayed only the Apply Metadata checkbox and edit pencil in the main form.

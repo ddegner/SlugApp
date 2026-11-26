@@ -30,7 +30,7 @@ struct WorkspaceView: View {
                 }
             }
             if workspace.activeTab != nil || workspace.metadataEmbeddingProgress != nil
-                || workspace.runningTransfer || workspace.operationMessage != nil {
+                || workspace.runningTransfer || workspace.exports.isWorking || workspace.operationMessage != nil {
                 Divider()
                 WorkspaceStatusBar(workspace: workspace)
             }
@@ -77,7 +77,7 @@ struct WorkspaceView: View {
         }
         ToolbarItem(id: "contact-sheet.ingest", placement: .secondaryAction) {
             ReviewToolbarButton("Ingest", systemImage: "sdcard", help: "Ingest (⌘G)", action: workspace.beginIngest)
-                .disabled(commandsBlocked || workspace.runningTransfer)
+                .disabled(commandsBlocked || workspace.runningTransfer || workspace.exports.isWorking)
         }
     }
 
@@ -158,6 +158,11 @@ struct WorkspaceView: View {
             ReviewToolbarButton("Copy Photos", systemImage: "document.on.document", help: "Copy the selected photos in view", action: workspace.beginCopyPhotos)
                 .disabled(commandsBlocked || !workspace.canHandoff)
         }
+        ToolbarItem(id: "contact-sheet.export-photos", placement: .secondaryAction) {
+            ReviewToolbarButton("Export Photos", systemImage: "square.and.arrow.up", help: "Export the selected photos in view", action: workspace.beginExport)
+                .disabled(!workspace.canBeginExport)
+        }
+        .defaultCustomization(.hidden)
         ToolbarItem(id: "contact-sheet.external-editor", placement: .secondaryAction) {
             ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square", help: "Open in Editor (⌘E)", action: workspace.openInEditor)
                 .disabled(!workspace.canOpenInEditor)
@@ -484,6 +489,20 @@ struct WorkspaceOperationStatus: View {
                 Text("Embedding \(embedding.format.rawValue) metadata \(embedding.processed)/\(embedding.total)")
                     .monospacedDigit()
                     .lineLimit(1)
+            } else if let export = workspace.exports.activity {
+                Button { workspace.presentExportWindow?() } label: {
+                    HStack(spacing: 6) {
+                        switch export {
+                        case let .preparing(_, completed, total):
+                            ProgressView(value: Double(completed), total: Double(total)).frame(width: 58)
+                            Text("Preparing export \(completed)/\(total)").monospacedDigit()
+                        case let .sending(_, stopRequested):
+                            ProgressView().controlSize(.small)
+                            Text(stopRequested ? "Export stop requested" : "Exporting…")
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
             } else if workspace.runningTransfer {
                 Button { workspace.showHistory() } label: {
                     HStack(spacing: 6) {

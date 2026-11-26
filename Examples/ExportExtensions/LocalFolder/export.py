@@ -20,10 +20,15 @@ FILE_KINDS = {"raw", "raster", "xmp", "adjustment", "audio"}
 MANIFEST_LIMIT = 32 * 1024 * 1024
 CAPTURE_LIMIT = 50_000
 FILE_LIMIT = 16
+TEXT_LIMIT = 4_096
 CHUNK_SIZE = 1024 * 1024
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 DIRECTORY_FLAGS = READ_FLAGS | os.O_DIRECTORY
 WRITE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+
+
+class ExportStopped(Exception):
+    """A job-local cooperative stop was requested."""
 
 
 @dataclass(frozen=True)
@@ -184,13 +189,23 @@ def check_directory(parent, name, descriptor):
         raise ValueError("An export folder changed during export.")
 
 
-def verify_existing(source, destination, name, byte_count):
+def check_stop(job_directory):
+    try:
+        marker = os.stat("stop", dir_fd=job_directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(marker.st_mode):
+        raise ExportStopped
+
+
+def verify_existing(source, destination, name, byte_count, job_directory):
     with open_regular(destination, name) as (existing, info):
         if info.st_size != byte_count:
             raise ValueError(f"Different file already exists: {name}")
         source.seek(0)
         remaining = byte_count
         while remaining:
+            check_stop(job_directory)
             reference = source.read(min(remaining, CHUNK_SIZE))
             if not reference or existing.read(len(reference)) != reference:
                 raise ValueError(f"Different file already exists: {name}")
@@ -214,18 +229,20 @@ def temporary_file(directory):
             pass
 
 
-def copy_file(prepared, destination, file):
+def copy_file(prepared, destination, file, job_directory):
+    check_stop(job_directory)
     name, byte_count = file.name, file.byte_count
     with open_regular(prepared, name) as (source, info):
         if info.st_size != byte_count:
             raise ValueError(f"Prepared file size changed: {name}")
         try:
-            verify_existing(source, destination, name, byte_count)
+            verify_existing(source, destination, name, byte_count, job_directory)
         except FileNotFoundError:
             source.seek(0)
             with temporary_file(destination) as (temporary, output):
                 remaining = byte_count
                 while remaining:
+                    check_stop(job_directory)
                     data = source.read(min(remaining, CHUNK_SIZE))
                     if not data:
                         raise ValueError(f"Prepared file ended early: {name}")
@@ -236,20 +253,21 @@ def copy_file(prepared, destination, file):
                 output.flush()
                 os.fsync(output.fileno())
                 check_revision(prepared, name, info)
+                check_stop(job_directory)
                 try:
                     # A new link publishes the finished copy and fails if its name is occupied.
                     os.link(temporary, name, src_dir_fd=destination, dst_dir_fd=destination, follow_symlinks=False)
                 except FileExistsError:
-                    verify_existing(source, destination, name, byte_count)
+                    verify_existing(source, destination, name, byte_count, job_directory)
         check_revision(prepared, name, info)
 
 
-def perform_capture(capture, prepared_root, destination_job, job_name):
+def perform_capture(capture, prepared_root, destination_job, job_name, job_directory):
     capture_name = canonical_uuid(capture.identifier)
     with open_directory(capture.identifier, prepared_root) as prepared:
         with create_directory(destination_job, capture_name) as destination:
             for file in capture.files:
-                copy_file(prepared, destination, file)
+                copy_file(prepared, destination, file, job_directory)
             check_directory(destination_job, capture_name, destination)
         check_directory(prepared_root, capture.identifier, prepared)
     return {"id": capture.identifier, "status": "accepted", "outputIdentifier": f"{job_name}/{capture_name}"}
@@ -259,27 +277,40 @@ def failure(capture, error):
     return {"id": capture.identifier, "status": "failed", "message": str(error)[:512]}
 
 
-def perform(manifest, job_directory):
+def perform(manifest, job_directory, already_accepted):
     job_name = canonical_uuid(manifest.job_id)
-    outcomes = []
+    outcomes = dict(already_accepted)
+    remaining = [capture for capture in manifest.captures if capture.identifier not in outcomes]
+    if not remaining:
+        return manifest.receipt([outcomes[capture.identifier] for capture in manifest.captures])
+
     try:
+        check_stop(job_directory)
         with open_directory("files", job_directory) as prepared:
             with open_directory(manifest.destination) as destination:
                 with create_directory(destination, job_name) as destination_job:
-                    for capture in manifest.captures:
+                    for capture in remaining:
+                        check_stop(job_directory)
                         try:
-                            outcome = perform_capture(capture, prepared, destination_job, job_name)
+                            outcome = perform_capture(capture, prepared, destination_job, job_name, job_directory)
                             check_directory(destination, job_name, destination_job)
                             check_directory(None, manifest.destination, destination)
                         except (OSError, ValueError) as error:
                             outcome = failure(capture, error)
-                        outcomes.append(outcome)
-    except KeyboardInterrupt:
-        outcomes.extend({"id": capture.identifier, "status": "pending"}
-                        for capture in manifest.captures[len(outcomes):])
+                        outcomes[capture.identifier] = outcome
+    except (ExportStopped, KeyboardInterrupt):
+        for capture in remaining:
+            if capture.identifier not in outcomes:
+                outcomes[capture.identifier] = {"id": capture.identifier, "status": "pending"}
     except (OSError, ValueError) as error:
-        outcomes.extend(failure(capture, error) for capture in manifest.captures[len(outcomes):])
-    return manifest.receipt(outcomes)
+        for capture in remaining:
+            if capture.identifier not in outcomes:
+                outcomes[capture.identifier] = failure(capture, error)
+    return manifest.receipt([outcomes[capture.identifier] for capture in manifest.captures])
+
+
+def valid_receipt_text(value):
+    return value is None or (isinstance(value, str) and "\0" not in value and len(value.encode("utf-8")) <= TEXT_LIMIT)
 
 
 def existing_receipt(directory, name, manifest):
@@ -287,18 +318,43 @@ def existing_receipt(directory, name, manifest):
         previous = os.stat(name, dir_fd=directory, follow_symlinks=False)
         receipt = read_json(directory, name)
     except FileNotFoundError:
-        return None
-    if (not isinstance(receipt, dict) or receipt.get("protocolVersion") != VERSION
-            or receipt.get("jobID") != manifest.job_id or receipt.get("extensionIdentifier") != IDENTIFIER
-            or not isinstance(receipt.get("captures"), list)):
+        return None, {}
+    job_name = canonical_uuid(manifest.job_id)
+    if (not isinstance(receipt, dict) or type(receipt.get("protocolVersion")) is not int
+            or receipt["protocolVersion"] != VERSION or receipt.get("extensionIdentifier") != IDENTIFIER
+            or not isinstance(receipt.get("captures"), list) or not isinstance(receipt.get("jobID"), str)
+            or receipt["jobID"].lower() != job_name):
         raise ValueError("The result path already holds another file.")
     check_revision(directory, name, previous)
-    return previous
+    expected = {canonical_uuid(capture.identifier): capture.identifier for capture in manifest.captures}
+    if len(receipt["captures"]) > len(expected):
+        raise ValueError("The existing result has too many captures.")
+    accepted = {}
+    seen = set()
+    for outcome in receipt["captures"]:
+        if not isinstance(outcome, dict) or not isinstance(outcome.get("id"), str):
+            raise ValueError("The existing result has an invalid capture.")
+        identifier = canonical_uuid(outcome["id"])
+        status = outcome.get("status")
+        output = outcome.get("outputIdentifier")
+        if (identifier not in expected or identifier in seen or status not in ("accepted", "failed", "pending")
+                or not valid_receipt_text(output) or not valid_receipt_text(outcome.get("message"))):
+            raise ValueError("The existing result has an invalid capture.")
+        seen.add(identifier)
+        if status == "accepted":
+            if output != f"{job_name}/{identifier}":
+                raise ValueError("The existing result has an invalid accepted capture.")
+            accepted[expected[identifier]] = {key: outcome[key] for key in ("id", "status", "outputIdentifier", "message")
+                                              if key in outcome}
+    return previous, accepted
 
 
 def publish_receipt(directory, name, receipt, previous):
+    data = json.dumps(receipt, ensure_ascii=True).encode("utf-8") + b"\n"
+    if len(data) > MANIFEST_LIMIT:
+        raise ValueError("Protocol file is too large.")
     with temporary_file(directory) as (temporary, stream):
-        stream.write(json.dumps(receipt, ensure_ascii=True).encode("utf-8") + b"\n")
+        stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
         if previous is not None:
@@ -317,7 +373,8 @@ def main():
     manifest_path, result_path = arguments.manifest, arguments.result
     try:
         if (not manifest_path.is_absolute() or not result_path.is_absolute() or ".." in manifest_path.parts
-                or manifest_path.parent != result_path.parent or manifest_path.name == result_path.name):
+                or manifest_path.parent != result_path.parent or manifest_path.name == result_path.name
+                or "stop" in (manifest_path.name, result_path.name)):
             raise ValueError("Use two distinct absolute protocol file paths in the same job folder.")
         with open_directory(manifest_path.parent) as directory:
             try:
@@ -325,8 +382,8 @@ def main():
             except BlockingIOError as error:
                 raise ValueError("This export job is already running.") from error
             manifest = parse_manifest(read_json(directory, manifest_path.name))
-            previous = existing_receipt(directory, result_path.name, manifest)
-            receipt = perform(manifest, directory)
+            previous, already_accepted = existing_receipt(directory, result_path.name, manifest)
+            receipt = perform(manifest, directory, already_accepted)
             check_directory(None, manifest_path.parent, directory)
             publish_receipt(directory, result_path.name, receipt, previous)
     except (OSError, ValueError, RecursionError) as error:

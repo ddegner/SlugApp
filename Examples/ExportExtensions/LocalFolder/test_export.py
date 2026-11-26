@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -67,10 +68,29 @@ class LocalFolderPerformerTests(unittest.TestCase):
             "protocolVersion": 1,
             "identifier": self.document["extensionIdentifier"],
             "displayName": "Local Folder",
+            "destinationKind": "folder",
             "destinationLabel": "Folder",
             "acceptedFileKinds": ["raw", "raster", "xmp", "adjustment", "audio"],
             "options": [],
         })
+
+    @unittest.skipUnless(sys.platform == "darwin", "The native launcher uses macOS developer tools.")
+    def test_native_launcher_uses_system_python_with_no_path_lookup(self):
+        developer_tools = subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=10, check=False)
+        if developer_tools.returncode != 0:
+            self.skipTest("Xcode or the Command Line Tools are required for /usr/bin/python3.")
+        identifier, _, destination = self.prepare(("Frame With Spaces.jpg", "raster", b"JPEG"))
+        self.manifest.write_text(json.dumps(self.document), encoding="utf-8")
+        process = subprocess.run(
+            [str(EXAMPLE / "export"), str(self.manifest), str(self.result)],
+            env=dict(os.environ, PATH="/nonexistent"), cwd=self.root, capture_output=True,
+            text=True, timeout=10, check=False,
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        receipt = json.loads(self.result.read_text(encoding="utf-8"))
+        self.assertEqual(receipt["captures"][0]["id"], identifier)
+        self.assertEqual(receipt["captures"][0]["status"], "accepted")
+        self.assertEqual((destination / "Frame With Spaces.jpg").read_bytes(), b"JPEG")
 
     def test_repeated_process_keeps_all_verified_outputs(self):
         files = (
@@ -116,6 +136,103 @@ class LocalFolderPerformerTests(unittest.TestCase):
         self.assertEqual([item["status"] for item in self.invoke()], ["accepted", "accepted"])
         self.assertEqual(conflict.read_bytes(), b"NEW")
         self.assertEqual(finished_raw.stat().st_ino, raw_inode)
+
+    def test_moved_delivery_is_not_recreated_while_a_failed_capture_is_retried(self):
+        first, first_prepared, first_output = self.prepare(("One.jpg", "raster", b"FIRST"))
+        second, _, second_output = self.prepare(("Two.jpg", "raster", b"SECOND"))
+        second_output.mkdir(parents=True)
+        conflict = second_output / "Two.jpg"
+        conflict.write_bytes(b"CONFLICT")
+        first_result = self.invoke()
+        self.assertEqual([(item["id"], item["status"]) for item in first_result], [(first, "accepted"), (second, "failed")])
+
+        moved = self.root / "Moved Delivery"
+        first_output.rename(moved)
+        shutil.rmtree(first_prepared)
+        conflict.unlink()
+        repeated = self.invoke()
+
+        self.assertEqual(repeated[0], first_result[0])
+        self.assertEqual(repeated[1]["status"], "accepted")
+        self.assertFalse(first_output.exists())
+        self.assertEqual((moved / "One.jpg").read_bytes(), b"FIRST")
+        self.assertEqual(conflict.read_bytes(), b"SECOND")
+
+    def test_completed_receipt_survives_reclaimed_staging_and_removed_delivery(self):
+        _, _, destination = self.prepare(("One.jpg", "raster", b"FIRST"))
+        accepted = self.invoke()
+        self.assertEqual(accepted[0]["status"], "accepted")
+        shutil.rmtree(self.job / "files")
+        shutil.rmtree(destination)
+
+        self.assertEqual(self.invoke(), accepted)
+        self.assertFalse(destination.exists())
+        self.assertFalse((self.job / "files").exists())
+
+    def test_destination_open_failure_keeps_preceding_accepted_receipt(self):
+        first, _, first_output = self.prepare(("One.jpg", "raster", b"FIRST"))
+        second, _, second_output = self.prepare(("Two.jpg", "raster", b"SECOND"))
+        second_output.mkdir(parents=True)
+        (second_output / "Two.jpg").write_bytes(b"CONFLICT")
+        initial = self.invoke()
+        self.assertEqual([(item["id"], item["status"]) for item in initial], [(first, "accepted"), (second, "failed")])
+        moved = self.root / "Unplugged Destination"
+        self.output.rename(moved)
+
+        repeated = self.invoke()
+
+        self.assertEqual(repeated[0], initial[0])
+        self.assertEqual((repeated[1]["id"], repeated[1]["status"]), (second, "failed"))
+        self.assertIn(str(self.output), repeated[1]["message"])
+        self.assertEqual((moved / first_output.relative_to(self.output) / "One.jpg").read_bytes(), b"FIRST")
+        self.assertFalse(self.output.exists())
+
+    def test_malformed_previous_receipt_blocks_all_output(self):
+        first, _, _ = self.prepare(("One.jpg", "raster", b"FIRST"))
+        second, _, _ = self.prepare(("Two.jpg", "raster", b"SECOND"))
+        receipt = {key: self.document[key] for key in ("protocolVersion", "jobID", "extensionIdentifier")}
+        accepted = {"id": first, "status": "accepted", "outputIdentifier": f"{self.job_id}/{first.lower()}"}
+        receipt["captures"] = [accepted]
+        variants = [
+            dict(receipt, protocolVersion=True),
+            dict(receipt, jobID=str(uuid.uuid4())),
+            dict(receipt, extensionIdentifier="org.example.other"),
+            dict(receipt, captures=[accepted, {"id": first.lower(), "status": "failed"}]),
+            dict(receipt, captures=[accepted, {"id": str(uuid.uuid4()), "status": "pending"}]),
+            dict(receipt, captures=[accepted, {"id": second, "status": "unknown"}]),
+            dict(receipt, captures=[accepted, {"id": second, "status": "pending", "message": 1}]),
+            dict(receipt, captures=[dict(accepted, outputIdentifier="../different")]),
+        ]
+        for invalid in variants:
+            with self.subTest(receipt=invalid):
+                bytes_before = json.dumps(invalid).encode("utf-8")
+                self.result.write_bytes(bytes_before)
+                self.assertIn("result", self.invoke(success=False))
+                self.assertEqual(self.result.read_bytes(), bytes_before)
+                self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_stop_before_first_capture_reports_pending_without_writing_destination(self):
+        first, _, _ = self.prepare(("One.jpg", "raster", b"FIRST"))
+        second, _, _ = self.prepare(("Two.jpg", "raster", b"SECOND"))
+        (self.job / "stop").touch()
+
+        self.assertEqual(self.invoke(), [{"id": first, "status": "pending"}, {"id": second, "status": "pending"}])
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_stop_retains_accepted_receipts_when_repeating_a_partial_job(self):
+        first, _, first_output = self.prepare(("One.jpg", "raster", b"FIRST"))
+        second, _, second_output = self.prepare(("Two.jpg", "raster", b"SECOND"))
+        second_output.mkdir(parents=True)
+        conflict = second_output / "Two.jpg"
+        conflict.write_bytes(b"CONFLICT")
+        initial = self.invoke()
+        self.assertEqual([(item["id"], item["status"]) for item in initial], [(first, "accepted"), (second, "failed")])
+        first_inode = (first_output / "One.jpg").stat().st_ino
+        (self.job / "stop").touch()
+
+        self.assertEqual(self.invoke(), [initial[0], {"id": second, "status": "pending"}])
+        self.assertEqual((first_output / "One.jpg").stat().st_ino, first_inode)
+        self.assertEqual(conflict.read_bytes(), b"CONFLICT")
 
     def test_symlink_cannot_grant_access_to_unprepared_or_existing_destination_file(self):
         _, prepared, first_output = self.prepare(("One.jpg", "raster", b"PRIVATE"))

@@ -2,6 +2,7 @@
   "protocolVersion": 1,
   "identifier": "org.framereview.local-folder",
   "displayName": "Local Folder",
+  "destinationKind": "folder",
   "destinationLabel": "Folder",
   "acceptedFileKinds": ["raw", "raster", "xmp", "adjustment", "audio"],
   "options": []

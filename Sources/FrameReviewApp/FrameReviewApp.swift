@@ -45,7 +45,7 @@ struct FrameReviewApp: App {
                     .disabled(workspace.hasReviewModal)
                 Button("Ingest…", action: workspace.beginIngest)
                     .keyboardShortcut("g")
-                    .disabled(workspace.hasReviewModal)
+                    .disabled(workspace.hasReviewModal || workspace.exports.isWorking)
             }
             ReviewCommands(workspace: workspace)
         }
@@ -66,6 +66,15 @@ struct FrameReviewApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentSize)
+        .commandsRemoved()
+
+        Window("Export", id: "export") {
+            ExportWindowView(workspace: workspace)
+        }
+        .defaultSize(width: 590, height: 355)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentMinSize)
         .commandsRemoved()
 
         Settings {
@@ -203,6 +212,7 @@ private struct ReviewScene: ViewModifier {
                 applicationDelegate.workspace = workspace
                 workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
                 workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
+                workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
                 workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
                 workspace.startReviewMonitoring()
             }
@@ -335,6 +345,10 @@ private struct ReviewCommands: Commands {
                 .disabled(!workspace.canRename)
             Button("Copy Photos…", action: workspace.beginCopyPhotos)
                 .disabled(workspace.hasReviewModal || !workspace.canHandoff)
+            Button("Export Photos…", action: workspace.beginExport)
+                .disabled(!workspace.canBeginExport)
+            Button("Export Results…", action: workspace.showExportResults)
+                .disabled(workspace.isQuitting)
             Button("Open in Editor", action: workspace.openInEditor)
                 .keyboardShortcut("e")
                 .disabled(!workspace.canOpenInEditor)

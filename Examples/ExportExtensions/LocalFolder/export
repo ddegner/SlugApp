@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+case "$0" in
+    */*) exporter_directory=${0%/*} ;;
+    *) exporter_directory=. ;;
+esac
+exec /usr/bin/python3 -I -B "$exporter_directory/export.py" "$@"

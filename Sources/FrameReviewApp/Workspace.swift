@@ -60,6 +60,7 @@ final class Workspace {
     @ObservationIgnored let ratingReader = XMPStore(qos: .utility)
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
     @ObservationIgnored let store: WorkspaceStore
+    let exports: ExportWorkflow
     @ObservationIgnored let operations: FileOperations?
     @ObservationIgnored let operationsError: String?
     @ObservationIgnored let signposter = OSSignposter(subsystem: "com.degner.framereview", category: "Review")
@@ -150,6 +151,7 @@ final class Workspace {
     var requestedRatings: [String: RatingRequest] = [:]
     @ObservationIgnored var presentReviewWindow: ((ReviewWindow) -> Void)?
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
+    @ObservationIgnored var presentExportWindow: (() -> Void)?
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
     @ObservationIgnored weak var contactSheetWindow: NSWindow?
     @ObservationIgnored weak var previewWindow: NSWindow?
@@ -261,7 +263,7 @@ final class Workspace {
         return tab.selection.compactMap { tab.position[$0] }.sorted().map { visible[$0] }
     }
     var canHandoff: Bool {
-        guard dialog == nil, let tab = activeTab, !tab.isLoading, !runningTransfer else { return false }
+        guard dialog == nil, let tab = activeTab, !tab.isLoading, !runningTransfer, !exports.isWorking else { return false }
         let selection = currentSelection
         return !selection.isEmpty && selection.allSatisfy {
             !$0.hasAmbiguousCompanions && !metadataPending.contains($0.id) && drafts[$0.id]?.isDirty != true
@@ -294,6 +296,7 @@ final class Workspace {
         let sessionsURL = support.appendingPathComponent("ReviewSessions.json")
         let draftsURL = support.appendingPathComponent("MetadataDrafts.json")
         store = WorkspaceStore(url: stateURL, sessionsURL: sessionsURL, draftsURL: draftsURL)
+        exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory))
         media = MediaPipeline(cacheDirectory: cache)
         saved = (try? JSONDecoder().decode(SavedWorkspace.self, from: Data(contentsOf: stateURL))) ?? SavedWorkspace()
         reviewSessions = Array(((try? JSONDecoder().decode(
@@ -367,6 +370,7 @@ final class Workspace {
             }
             quitPhase = .stopping
             stopTransfer()
+            await exports.stop()
             // An accepted job may still be committing. Its worker starts cancelled while quitting.
             await transferCommitTask?.value
             await transferTask?.value

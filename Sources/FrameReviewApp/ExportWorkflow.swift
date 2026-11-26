@@ -1,0 +1,318 @@
+import Foundation
+import FrameReviewCore
+import Observation
+
+@MainActor @Observable
+final class ExportDraft: Identifiable {
+    struct Scope {
+        let includedFiles: Int
+        let omittedFiles: Int
+        let incompatibleCaptures: Int
+    }
+
+    let id = UUID()
+    let tabID: UUID
+    let source: FolderLease
+    let captures: [PhotoCapture]
+    var plugins: [InstalledExportPlugin] = []
+    var pluginIssues: [String] = []
+    var pluginID: String?
+    private(set) var destinationFolder: FolderLease?
+    private(set) var destinationSnapshot: IngestDirectorySnapshot?
+    var destinationText = ""
+    var options: [String: ExportOptionValue] = [:]
+    var scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
+    var error: String?
+
+    init(tabID: UUID, source: FolderLease, captures: [PhotoCapture]) {
+        self.tabID = tabID
+        self.source = source
+        self.captures = captures
+    }
+
+    var plugin: InstalledExportPlugin? { plugins.first { $0.id == pluginID } }
+
+    var destination: String {
+        if plugin?.descriptor.effectiveDestinationKind == .folder { return destinationSnapshot?.url.path ?? "" }
+        return destinationText
+    }
+
+    var canStart: Bool {
+        guard let descriptor = plugin?.descriptor, !destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              scope.includedFiles > 0, scope.incompatibleCaptures == 0 else { return false }
+        return (try? descriptor.validateOptions(options)) != nil
+    }
+
+    func select(_ id: String?) {
+        pluginID = id
+        destinationFolder = nil
+        destinationSnapshot = nil
+        destinationText = ""
+        error = nil
+        options = [:]
+        scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
+        guard let descriptor = plugin?.descriptor else { return }
+        options = Dictionary(uniqueKeysWithValues: descriptor.options.compactMap { definition in
+            let value = definition.defaultValue ?? (definition.isRequired && definition.kind == .boolean ? .flag(false) : nil)
+            return value.map { (definition.key, $0) }
+        })
+        let kinds = Set(descriptor.acceptedFileKinds)
+        var included = 0
+        var omitted = 0
+        var incompatible = 0
+        for capture in captures {
+            var hasImage = false
+            for file in capture.files {
+                if kinds.contains(ExportFileKind(file.kind)) {
+                    included += 1
+                    hasImage = hasImage || file.kind.isImage
+                } else {
+                    omitted += 1
+                }
+            }
+            if !hasImage { incompatible += 1 }
+        }
+        scope = Scope(includedFiles: included, omittedFiles: omitted, incompatibleCaptures: incompatible)
+    }
+
+    func setDestinationFolder(_ url: URL) throws {
+        let lease = FolderLease(url)
+        guard let snapshot = IngestDirectorySnapshot(lease.url) else { throw CocoaError(.fileReadNoSuchFile) }
+        destinationFolder = lease
+        destinationSnapshot = snapshot
+        error = nil
+    }
+}
+
+@MainActor @Observable
+final class ExportWorkflow {
+    enum Activity: Equatable {
+        case preparing(UUID, completed: Int, total: Int)
+        case sending(UUID, stopRequested: Bool)
+    }
+
+    let store: ExportJobStore
+    var draft: ExportDraft?
+    var activity: Activity?
+    var records: [ExportJobRecord] = []
+    var selectedRecordID: UUID?
+    var showsResults = false
+    private var loadingPluginDraftID: UUID?
+    var resultError: String?
+    var windowVisible = false
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    init(root: URL) { store = ExportJobStore(root: root) }
+
+    var isWorking: Bool { activity != nil }
+    var loadingPlugins: Bool { draft != nil && loadingPluginDraftID == draft?.id }
+    var selectedRecord: ExportJobRecord? { records.first { $0.id == selectedRecordID } }
+
+    func loadPlugins() async {
+        guard let draft, !loadingPlugins else { return }
+        loadingPluginDraftID = draft.id
+        defer { if loadingPluginDraftID == draft.id { loadingPluginDraftID = nil } }
+        let result = await Task.detached(priority: .utility) {
+            Result { try ExportPluginRunner.discover(in: ExportPluginRunner.scriptsDirectory()) }
+        }.value
+        guard self.draft === draft else { return }
+        switch result {
+        case .success(let discovery):
+            let previous = draft.plugin
+            let plugins = discovery.plugins
+            draft.plugins = plugins
+            draft.pluginIssues = discovery.issues
+            if let previous, let match = plugins.first(where: { $0.id == previous.id }),
+               match.descriptor == previous.descriptor { return }
+            draft.select(plugins.first?.id)
+        case .failure(let error):
+            draft.plugins = []
+            draft.pluginIssues = []
+            draft.select(nil)
+            draft.error = error.localizedDescription
+        }
+    }
+
+    func showResults() {
+        showsResults = true
+        resultError = nil
+        Task {
+            do {
+                let recent = try await store.recent()
+                for record in recent.reversed() { upsert(record) }
+                if selectedRecordID == nil { selectedRecordID = records.first?.id }
+                if !isWorking, let record = selectedRecord, record.pending > 0 {
+                    upsert(try await store.reconcile(record.id))
+                }
+            } catch {
+                resultError = error.localizedDescription
+            }
+        }
+    }
+
+    func checkResult() {
+        guard let id = selectedRecordID else { return }
+        resultError = nil
+        Task {
+            do { upsert(try await store.reconcile(id)) }
+            catch { resultError = error.localizedDescription }
+        }
+    }
+
+    func start(_ draft: ExportDraft, onSettled: @escaping @MainActor () -> Void) {
+        guard !isWorking, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
+        let jobID = UUID()
+        let destination = draft.destination
+        let options = draft.options
+        var source: FolderLease? = draft.source
+        let captures = draft.captures
+        let destinationFolder = draft.destinationFolder
+        let destinationSnapshot = draft.destinationSnapshot
+        if let destinationSnapshot {
+            let privatePaths = store.jobsRoot.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
+            if destinationSnapshot.url.pathComponents.starts(with: privatePaths) {
+                draft.error = "Choose a destination outside Frame Review’s export staging folder."
+                return
+            }
+        }
+        activity = .preparing(jobID, completed: 0, total: captures.count)
+        draft.error = nil
+        resultError = nil
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                activity = nil
+                task = nil
+                if !windowVisible { self.draft = nil }
+                onSettled()
+                withExtendedLifetime(destinationFolder) {}
+            }
+            do {
+                let staged: StagedExportJob
+                do {
+                    defer { source = nil }
+                    staged = try await prepare(captures, source: source, plugin: plugin, destination: destination,
+                                               options: options, jobID: jobID)
+                }
+                let record: ExportJobRecord
+                do {
+                    record = try await store.register(staged.manifest, exporterName: plugin.descriptor.displayName,
+                                                      expectedStagingIdentity: staged.directoryIdentity)
+                } catch {
+                    await Task.detached(priority: .utility) { staged.discardBeforeLaunch() }.value
+                    throw error
+                }
+                upsert(record)
+                selectedRecordID = jobID
+                showsResults = true
+                if Task.isCancelled {
+                    upsert(try await store.finishBeforeLaunch(jobID, message: "Stopped before the exporter started."))
+                    return
+                }
+                self.draft = nil
+                activity = .sending(jobID, stopRequested: false)
+                let directory = store.jobDirectory(jobID)
+                let issue: String?
+                do {
+                    try await ExportPluginRunner.launch(plugin, manifestURL: directory.appending(path: "manifest.json"),
+                                                        resultURL: directory.appending(path: "result.json")) {
+                        try staged.revalidate()
+                        if let destinationFolder, IngestDirectorySnapshot(destinationFolder.url) != destinationSnapshot {
+                            throw ExportProtocolError.invalidManifest("The destination changed. Choose it again before exporting.")
+                        }
+                    }
+                    issue = nil
+                } catch let error as ExportPluginRunner.BeforeLaunch {
+                    upsert(try await store.finishBeforeLaunch(jobID, message: error.localizedDescription))
+                    return
+                } catch {
+                    issue = error.localizedDescription
+                }
+                upsert(try await store.reconcile(jobID, runnerReturned: true, runnerIssue: issue))
+            } catch is CancellationError {
+                self.draft?.error = "Export preparation stopped."
+            } catch {
+                if let draft = self.draft { draft.error = error.localizedDescription }
+                else { resultError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func prepare(
+        _ captures: [PhotoCapture], source: FolderLease?, plugin: InstalledExportPlugin, destination: String,
+        options: [String: ExportOptionValue], jobID: UUID
+    ) async throws -> StagedExportJob {
+        defer { withExtendedLifetime(source) {} }
+        return try await ExportJobStager.prepare(captures: captures, descriptor: plugin.descriptor,
+                                                 destination: destination, options: options, jobID: jobID,
+                                                 jobsRoot: store.jobsRoot) { [weak self] completed, total in
+            Task { @MainActor in
+                if case let .preparing(id, previous, _) = self?.activity, id == jobID, completed > previous {
+                    self?.activity = .preparing(jobID, completed: completed, total: total)
+                }
+            }
+        }
+    }
+
+    func stop() async {
+        switch activity {
+        case .preparing:
+            task?.cancel()
+            await task?.value
+        case let .sending(id, false):
+            activity = .sending(id, stopRequested: true)
+            do { try await store.requestStop(id) }
+            catch {
+                if activity == .sending(id, stopRequested: true) { activity = .sending(id, stopRequested: false) }
+                resultError = error.localizedDescription
+            }
+        case .sending, nil:
+            break
+        }
+    }
+
+    private func upsert(_ record: ExportJobRecord) {
+        if let index = records.firstIndex(where: { $0.id == record.id }) {
+            if records[index].revision <= record.revision { records[index] = record }
+        } else {
+            let index = records.firstIndex { $0.createdAt < record.createdAt } ?? records.endIndex
+            records.insert(record, at: index)
+        }
+    }
+
+    func windowClosed() {
+        windowVisible = false
+        if !isWorking { draft = nil }
+    }
+}
+
+extension Workspace {
+    var canBeginExport: Bool { !isQuitting && !hasReviewModal && (exports.isWorking || canHandoff) }
+
+    func beginExport() {
+        guard canBeginExport else { return }
+        if !exports.isWorking, let tab = activeTab {
+            let selection = currentSelection
+            if exports.draft?.tabID != tab.id || exports.draft?.source !== tab.lease || exports.draft?.captures != selection {
+                exports.draft = ExportDraft(tabID: tab.id, source: tab.lease, captures: selection)
+            }
+            exports.showsResults = false
+            exports.resultError = nil
+        }
+        presentExportWindow?()
+    }
+
+    func showExportResults() {
+        exports.showResults()
+        presentExportWindow?()
+    }
+
+    func startExport(_ draft: ExportDraft) {
+        guard !isQuitting, !hasReviewModal, canHandoff, let tab = activeTab,
+              tab.id == draft.tabID, tab.lease === draft.source, currentSelection == draft.captures else {
+            draft.error = "The selection or its files changed. Choose Export again to review the current selection."
+            return
+        }
+        exports.start(draft) { [weak self] in self?.startQueuedAutoIngest() }
+    }
+}

@@ -115,7 +115,7 @@ extension Workspace {
     }
 
     private var canStartAutomaticTransfer: Bool {
-        !isQuitting && dialog == nil && !hasReviewModal && !runningTransfer && transferCommitTask == nil
+        !isQuitting && dialog == nil && !hasReviewModal && !runningTransfer && transferCommitTask == nil && !exports.isWorking
             && transferReservations != nil && metadataPending.isEmpty
     }
 
