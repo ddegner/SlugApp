@@ -158,22 +158,38 @@ final class ExportWorkflow {
         }
     }
 
+    private struct Issue {
+        let requestID = UUID()
+        var message: String?
+    }
+
     let store: ExportJobStore
+    private let jobLog: JobLog
     var draft: ExportDraft?
     var activity: Activity?
     var records: [ExportJobRecord] = []
     var selectedRecordID: UUID?
     var showsResults = false
     private var loadingPluginDraftID: UUID?
-    var resultError: String?
+    private var listIssue = Issue()
+    private var jobIssues: [UUID: Issue] = [:]
     var windowVisible = false
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    init(root: URL) { store = ExportJobStore(root: root) }
+    init(root: URL, jobLog: JobLog) {
+        store = ExportJobStore(root: root)
+        self.jobLog = jobLog
+    }
 
     var isWorking: Bool { activity != nil }
     var loadingPlugins: Bool { draft != nil && loadingPluginDraftID == draft?.id }
     var selectedRecord: ExportJobRecord? { records.first { $0.id == selectedRecordID } }
+    var resultError: String? {
+        guard showsResults else { return nil }
+        return selectedRecordID.flatMap { jobError(for: $0) } ?? (isWorking ? nil : listIssue.message)
+    }
+
+    func jobError(for jobID: UUID) -> String? { jobIssues[jobID]?.message }
 
     func loadPlugins() async {
         guard let draft, !loadingPlugins else { return }
@@ -202,33 +218,40 @@ final class ExportWorkflow {
 
     func showResults() {
         showsResults = true
-        resultError = nil
+        listIssue = Issue()
+        let requestID = listIssue.requestID
         Task {
             do {
                 let recent = try await store.recent()
                 for record in recent.reversed() { upsert(record) }
-                if selectedRecordID == nil { selectedRecordID = records.first?.id }
-                if !isWorking, let record = selectedRecord, record.accepted < record.manifest.captures.count {
-                    upsert(try await store.reconcile(record.id))
-                }
             } catch {
-                resultError = error.localizedDescription
+                let message = logFailure(error, step: "Load Export Results")
+                if listIssue.requestID == requestID { listIssue.message = message }
+                return
+            }
+            guard listIssue.requestID == requestID, showsResults else { return }
+            if selectedRecordID == nil { selectedRecordID = records.first?.id }
+            if !isWorking, let record = selectedRecord, record.accepted < record.manifest.captures.count {
+                checkResult(record.id)
             }
         }
     }
 
+    @discardableResult
     func checkResult(
-        _ id: UUID, onResult: @escaping @MainActor (Result<ExportJobRecord, any Error>) -> Void
-    ) {
-        resultError = nil
-        Task {
+        _ id: UUID, onSuccess: @escaping @MainActor (ExportJobRecord) -> Void = { _ in }
+    ) -> Task<Void, Never> {
+        let issue = Issue()
+        jobIssues[id] = issue
+        return Task {
+            guard jobIssues[id]?.requestID == issue.requestID else { return }
             do {
                 let record = try await store.reconcile(id)
                 upsert(record)
-                onResult(.success(record))
+                if jobIssues[id]?.requestID == issue.requestID { onSuccess(record) }
             } catch {
-                resultError = error.localizedDescription
-                onResult(.failure(error))
+                let message = logFailure(error, step: "Check Result", jobID: id)
+                if jobIssues[id]?.requestID == issue.requestID { jobIssues[id]?.message = message }
             }
         }
     }
@@ -257,7 +280,7 @@ final class ExportWorkflow {
         }
         activity = .preparing(jobID, completed: 0, total: captures.count)
         draft.error = nil
-        resultError = nil
+        resetIssues(for: jobID)
         task = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -322,7 +345,7 @@ final class ExportWorkflow {
                 self.draft?.error = "Export preparation stopped."
             } catch {
                 if let draft = self.draft { draft.error = error.localizedDescription }
-                else { resultError = error.localizedDescription }
+                else { jobIssues[jobID]?.message = logFailure(error, step: "Finish Export", jobID: jobID) }
             }
         }
     }
@@ -338,7 +361,7 @@ final class ExportWorkflow {
                        onSettled: @escaping @MainActor () -> Void) {
         guard !isWorking, let record = selectedRecord, record.canRetry, let retry = record.retry else { return }
         let id = record.id
-        resultError = nil
+        resetIssues(for: id)
         activity = .checkingRetry(id)
         task = Task { [weak self] in
             guard let self else { return }
@@ -374,10 +397,10 @@ final class ExportWorkflow {
                     upsert(try await store.finishRetryBeforeLaunch(id, message: error.localizedDescription))
                 }
             } catch is CancellationError {
-                resultError = "Retry stopped before the exporter started."
+                jobIssues[id]?.message = "Retry stopped before the exporter started."
             } catch {
                 if let current = try? await store.record(id) { upsert(current) }
-                resultError = error.localizedDescription
+                jobIssues[id]?.message = logFailure(error, step: "Retry Export", jobID: id)
             }
         }
     }
@@ -431,12 +454,7 @@ final class ExportWorkflow {
             task?.cancel()
             await task?.value
         case let .sending(id, false):
-            activity = .sending(id, stopRequested: true)
-            do { try await store.requestStop(id) }
-            catch {
-                if activity == .sending(id, stopRequested: true) { activity = .sending(id, stopRequested: false) }
-                resultError = error.localizedDescription
-            }
+            await requestStop(id, alreadyRequested: false, forQuit: false)
         case .sending, nil:
             break
         }
@@ -447,13 +465,36 @@ final class ExportWorkflow {
             await stop()
             return
         }
+        await requestStop(id, alreadyRequested: stopRequested, forQuit: true)
+    }
+
+    private func requestStop(_ id: UUID, alreadyRequested: Bool, forQuit: Bool) async {
+        guard activity == .sending(id, stopRequested: alreadyRequested) else { return }
+        let issueID = jobIssues[id]?.requestID
+        jobIssues[id]?.message = nil
         activity = .sending(id, stopRequested: true)
         do {
-            upsert(try await store.requestStop(id, interruptingForQuit: true))
+            let record = try await store.requestStop(id, interruptingForQuit: forQuit)
+            if forQuit { upsert(record) }
         } catch {
-            if activity == .sending(id, stopRequested: true) { activity = .sending(id, stopRequested: stopRequested) }
-            resultError = error.localizedDescription
+            let message = logFailure(error, step: forQuit ? "Stop Export for Quit" : "Stop Export", jobID: id)
+            guard jobIssues[id]?.requestID == issueID else { return }
+            if activity == .sending(id, stopRequested: true) { activity = .sending(id, stopRequested: alreadyRequested) }
+            jobIssues[id, default: Issue()].message = message
         }
+    }
+
+    private func resetIssues(for jobID: UUID) {
+        listIssue = Issue()
+        jobIssues[jobID] = Issue()
+    }
+
+    private func logFailure(_ error: any Error, step: String, jobID: UUID? = nil) -> String {
+        let message = error.localizedDescription
+        let destination = jobID.flatMap { id in records.first { $0.id == id }?.manifest.destination }
+        jobLog.record(.init(jobID: jobID, workflow: .export, severity: .error, step: step,
+                            message: message, affectedPath: destination))
+        return message
     }
 
     private func upsert(_ record: ExportJobRecord) {
@@ -483,7 +524,6 @@ extension Workspace {
                 exports.draft = ExportDraft(source: tab.lease, captures: currentSelection)
             }
             exports.showsResults = false
-            exports.resultError = nil
         }
         presentExportWindow?()
     }
@@ -527,21 +567,15 @@ extension Workspace {
 
     func checkExportResult(_ id: UUID? = nil) {
         guard let id = id ?? exports.selectedRecordID, !exports.isWorking else { return }
-        exports.checkResult(id) { [weak self] result in
+        exports.checkResult(id) { [weak self] record in
             guard let self else { return }
-            switch result {
-            case let .success(record):
-                let status = JobStatus.exportOutcome(record, stopRequested: false)
-                recordJobLog(jobID: id, workflow: .export,
-                             severity: status.phase == .needsAttention ? .error : .info,
-                             step: "Check Result", message: status.message ?? status.headline,
-                             affectedPath: record.manifest.destination)
-                if let retained = jobOutcomes.first(where: { $0.id == id }), retained != status {
-                    showJobOutcome(status)
-                }
-            case let .failure(error):
-                recordJobLog(jobID: id, workflow: .export, severity: .error, step: "Check Result",
-                             message: error.localizedDescription)
+            let status = JobStatus.exportOutcome(record, stopRequested: false)
+            recordJobLog(jobID: id, workflow: .export,
+                         severity: status.phase == .needsAttention ? .error : .info,
+                         step: "Check Result", message: status.message ?? status.headline,
+                         affectedPath: record.manifest.destination)
+            if let retained = jobOutcomes.first(where: { $0.id == id }), retained != status {
+                showJobOutcome(status)
             }
         }
     }

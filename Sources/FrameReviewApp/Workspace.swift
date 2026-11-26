@@ -381,7 +381,7 @@ final class Workspace {
         store = WorkspaceStore(url: stateURL, sessionsURL: sessionsURL, draftsURL: draftsURL)
         arrangementStore = ReviewArrangementStore(support: support)
         jobLog = JobLog(fileURL: support.appending(path: "Jobs.log"))
-        exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory))
+        exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory), jobLog: jobLog)
         media = MediaPipeline(cacheDirectory: cache)
         saved = (try? JSONDecoder().decode(SavedWorkspace.self, from: Data(contentsOf: stateURL))) ?? SavedWorkspace()
         reviewSessions = Array(((try? JSONDecoder().decode(

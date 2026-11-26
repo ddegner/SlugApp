@@ -678,6 +678,91 @@ struct ExportWorkflowTests {
         #expect(after.entries.contains { $0.step == "Check Result" && $0.message.hasPrefix("1 exported") })
     }
 
+    @Test func aFailedResultCheckDoesNotAppearOnTheNextExport() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
+        let workspace = Workspace(supportDirectory: support)
+        let workflow = workspace.exports
+        let previousID = fixture.manifest.jobID
+        let successorID = UUID()
+        let job = workflow.store.jobDirectory(previousID)
+        try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
+        let previous = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder")
+        workflow.records = [previous]
+        workflow.selectedRecordID = previousID
+        workflow.showsResults = true
+        let record = support.appending(path: "Export/Records/\(previousID.uuidString).json")
+        try FileManager.default.removeItem(at: record)
+
+        let check = workflow.checkResult(previousID)
+        workflow.activity = .sending(successorID, stopRequested: false)
+        workflow.selectedRecordID = successorID
+        await check.value
+
+        #expect(workspace.displayedJobStatus?.id == successorID)
+        #expect(workspace.displayedJobStatus?.message == nil)
+        #expect(workflow.resultError == nil)
+        workflow.selectedRecordID = previousID
+        #expect(workflow.resultError != nil)
+        await workspace.jobLog.flush()
+        let events = await workspace.jobLog.snapshot(matching: .init(errorsOnly: true))
+        #expect(events.entries.map(\.jobID) == [previousID])
+        #expect(events.entries.first?.step == "Check Result")
+        #expect(events.entries.first?.affectedPath == previous.manifest.destination)
+    }
+
+    @Test(arguments: [false, true])
+    func aDelayedStopFailureDoesNotAppearOnTheNextExport(forQuit: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
+        let workspace = Workspace(supportDirectory: support)
+        let workflow = workspace.exports
+        let previousID = fixture.manifest.jobID
+        let successorID = UUID()
+        let job = workflow.store.jobDirectory(previousID)
+        try FileManager.default.createDirectory(at: job.appending(path: "stop", directoryHint: .isDirectory),
+                                                withIntermediateDirectories: true)
+        let previous = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder")
+        workflow.records = [previous]
+        workflow.showsResults = true
+        workflow.selectedRecordID = previousID
+        workflow.activity = .sending(previousID, stopRequested: false)
+
+        let records = support.appending(path: "Export/Records", directoryHint: .isDirectory)
+        let lock = open(records.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        try #require(lock >= 0)
+        defer { close(lock) }
+        try #require(flock(lock, LOCK_EX | LOCK_NB) == 0)
+        let stop = Task {
+            if forQuit { await workflow.stopForQuit() }
+            else { await workflow.stop(jobID: previousID) }
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while workflow.activity != .sending(previousID, stopRequested: true), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let sawStop = workflow.activity == .sending(previousID, stopRequested: true)
+        workflow.activity = .sending(successorID, stopRequested: false)
+        workflow.selectedRecordID = successorID
+        try #require(flock(lock, LOCK_UN) == 0)
+        await stop.value
+
+        #expect(sawStop)
+        #expect(workflow.activity == .sending(successorID, stopRequested: false))
+        #expect(workspace.displayedJobStatus?.id == successorID)
+        #expect(workspace.displayedJobStatus?.message == nil)
+        #expect(workflow.resultError == nil)
+        workflow.selectedRecordID = previousID
+        #expect(workflow.resultError != nil)
+        await workspace.jobLog.flush()
+        let events = await workspace.jobLog.snapshot(matching: .init(errorsOnly: true))
+        #expect(events.entries.map(\.jobID) == [previousID])
+        #expect(events.entries.first?.step == (forQuit ? "Stop Export for Quit" : "Stop Export"))
+        #expect(events.entries.first?.affectedPath == previous.manifest.destination)
+    }
+
     private func openBatch(in fixture: Fixture) async throws -> (Workspace, ReviewTab, URL) {
         let source = fixture.root.appending(path: "Sources", directoryHint: .isDirectory)
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)

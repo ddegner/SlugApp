@@ -139,7 +139,7 @@ extension Workspace {
             case let .sending(id, stopRequested):
                 statuses.append(JobStatus(id: id, workflow: .export, phase: stopRequested ? .stopping : .running,
                                           destination: exports.records.first { $0.id == id }?.manifest.destination,
-                                          message: exports.resultError, canStop: !stopRequested))
+                                          message: exports.jobError(for: id), canStop: !stopRequested))
             }
         }
         if let embedding = metadataEmbeddingProgress { statuses.append(embedding.jobStatus) }
