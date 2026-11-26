@@ -47,7 +47,7 @@ extension Workspace {
         guard normalized != saved.reviewSortPresets else { return }
         saved.customSortPresets = normalized
         saveWorkspace()
-        if let tab = activeTab { synchronizeCustomSort(in: tab) }
+        for tab in tabs { synchronizeCustomSort(in: tab) }
     }
 
     func cancelCustomSort(in tab: ReviewTab, clearResult: Bool = false) {
@@ -59,13 +59,15 @@ extension Workspace {
     }
 
     func synchronizeCustomSort(in tab: ReviewTab, forceRefresh: Bool = false) {
-        guard tab.id == activeID, tab.canReviewPhotos, tab.sort == .custom, !tab.captures.isEmpty,
-              let preset = selectedCustomSort(in: tab) else {
+        let preset = tab.sort == .custom ? selectedCustomSort(in: tab) : nil
+        // Inactive tabs can rebuild visibility while they have no sort request.
+        tab.customSortPreset = preset
+        guard tab.id == activeID, tab.canReviewPhotos, !tab.captures.isEmpty, let preset else {
             if tab.customSortRequest != nil { cancelCustomSort(in: tab) }
             return
         }
-        if !forceRefresh, tab.customSortRequest?.preset == preset,
-           tab.customSortRequest?.captureRevision == tab.captureGeneration { return }
+        if !forceRefresh, let request = tab.customSortRequest, request.preset.hasSameOrdering(as: preset),
+           request.captureRevision == tab.captureGeneration { return }
         guard let sort = try? preset.compiled() else {
             cancelCustomSort(in: tab, clearResult: true)
             return
@@ -80,7 +82,7 @@ extension Workspace {
         let writeGenerations = metadataWriteGeneration
         let pending = metadataPending
         let cached = tab.customSortResult
-        let previous = cached?.preset == preset ? cached?.entries ?? [:] : [:]
+        let previous = cached.flatMap { $0.preset.hasSameOrdering(as: preset) ? $0.entries : nil } ?? [:]
         if let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
             // An edited preset can start here without going through changeFilters().
             tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)

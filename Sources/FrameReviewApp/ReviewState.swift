@@ -1332,6 +1332,7 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var arrangementIDs: [String] = []
     @ObservationIgnored var arrangementReplacements: [PhotoFile: PhotoFile] = [:]
     @ObservationIgnored var customSortTask: Task<Void, Never>?
+    @ObservationIgnored var customSortPreset: ReviewCustomSortPreset?
     @ObservationIgnored var customSortRequest: CustomSortRequest?
     @ObservationIgnored var customSortResult: CustomSortResult?
     var customSortPending = false
@@ -1637,8 +1638,8 @@ final class ReviewTab: Identifiable {
         case .arrangement:
             filtered = Self.orderCaptures(filtered, by: arrangementIDs)
         case .custom:
-            if let result = customSortResult, result.preset.slot == customSortSlot,
-               customSortRequest.map({ result.preset.hasSameOrdering(as: $0.preset) }) ?? true {
+            if let result = customSortResult, let preset = customSortPreset, preset.slot == customSortSlot,
+               result.preset.hasSameOrdering(as: preset) {
                 filtered = Self.orderCaptures(filtered, by: result.orderedIDs)
             }
         }

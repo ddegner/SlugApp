@@ -135,15 +135,61 @@ struct CustomSortWorkflowTests {
         await edited.value
         #expect(!tab.customSortPending)
         #expect(tab.visible.map(\.filename) == sizeOrder)
+        let requestBeforeRename = try #require(tab.customSortRequest)
         presets[customSlot].name = "Size with Normal Ties"
         try workspace.saveCustomSorts(presets)
-        let renamed = try #require(tab.customSortTask)
-        #expect(tab.customSortPending)
+        #expect(tab.customSortRequest == requestBeforeRename)
+        #expect(tab.customSortTask == nil)
+        #expect(!tab.customSortPending)
         #expect(tab.visible.map(\.filename) == sizeOrder)
-        await renamed.value
         #expect(workspace.reviewSortTitle(for: tab) == "Size with Normal Ties")
         #expect(tab.focused?.id == target.id)
         #expect(workspace.currentSelection.map(\.id) == [target.id])
+    }
+
+    @Test func aBackgroundProjectionRejectsAnEditedCustomSortOrder() async throws {
+        let (root, photos, support) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let otherFolder = root.appending(path: "Other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: false)
+        let workspace = Workspace(supportDirectory: support)
+        workspace.addTab(FolderLease(photos))
+        let inactive = try #require(workspace.activeTab)
+        defer { workspace.close(inactive) }
+        await inactive.scanTask?.value
+
+        var presets = workspace.saved.reviewSortPresets
+        let slotIndex = 3
+        let fileSize = presets[slotIndex]
+        workspace.selectCustomSort(fileSize, in: inactive)
+        await inactive.customSortTask?.value
+        #expect(inactive.visible.map(\.filename) == ["take B.jpg", "take C.jpg", "take A.jpg"])
+        let target = try #require(inactive.visible.first)
+        workspace.select(target.id)
+
+        workspace.addTab(FolderLease(otherFolder))
+        let active = try #require(workspace.activeTab)
+        defer { workspace.close(active) }
+        await active.scanTask?.value
+        #expect(active !== inactive)
+        #expect(inactive.customSortRequest == nil)
+
+        presets[slotIndex].secondary = "{filename}"
+        presets[slotIndex].reverseSecondary = true
+        try workspace.saveCustomSorts(presets)
+        // A background folder publication rebuilds visibility without starting a custom sort worker.
+        inactive.replaceCaptures(inactive.captures, complete: true, marks: [:], ratings: [:])
+        #expect(workspace.activeTab === active)
+        #expect(inactive.customSortTask == nil)
+        #expect(inactive.visible.map(\.filename) == ["take A.jpg", "take B.jpg", "take C.jpg"])
+        #expect(inactive.focus == target.id)
+        #expect(inactive.selection == [target.id])
+
+        workspace.activate(inactive)
+        await inactive.customSortTask?.value
+        #expect(inactive.visible.map(\.filename) == ["take C.jpg", "take B.jpg", "take A.jpg"])
+        #expect(inactive.focus == target.id)
+        #expect(inactive.selection == [target.id])
     }
 
     private func fixture() throws -> (root: URL, photos: URL, support: URL) {
