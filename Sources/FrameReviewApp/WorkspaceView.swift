@@ -233,12 +233,16 @@ struct WorkspaceView: View {
     }
 
     private func sortMenu(_ tab: ReviewTab?) -> some View {
-        Menu {
+        let activeOrder = tab.map { $0.reverse ? "\($0.sort.rawValue), reversed" : $0.sort.rawValue }
+        return Menu {
             if let tab { sortChoices(tab) }
         } label: {
-            ReviewToolbarLabel("Sort", systemImage: "arrow.up.arrow.down")
+            ReviewToolbarLabel("Sort", systemImage: "arrow.up.and.down.text.horizontal")
         }
-        .help(tab.map { $0.reverse ? "\($0.sort.rawValue), reversed" : $0.sort.rawValue } ?? "Sort photos")
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Sort")
+        .accessibilityValue(activeOrder ?? "")
+        .help(activeOrder.map { "Sort by \($0)" } ?? "Sort photos")
     }
 
     @ViewBuilder
@@ -439,11 +443,14 @@ struct ReviewToolbarFilters: View {
     @Environment(\.reviewToolbarSize) private var size
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             scopeMenu
-            ratingMenu
-            colorMenu
+            separator
+            ratingStrip
+            separator
+            colorStrip
             if let tab, !tab.filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                separator
                 Button(action: workspace.findFilename) {
                     Label(tab.filenameQuery, systemImage: "magnifyingglass")
                         .labelStyle(.titleAndIcon)
@@ -455,33 +462,50 @@ struct ReviewToolbarFilters: View {
                 .accessibilityValue(tab.filenameQuery)
                 .help("Filename filter (\(tab.filenameQuery))")
             }
-            Button {
-                if let tab { workspace.clearReviewFilters(in: tab) }
-            } label: {
-                Image(systemName: "xmark.circle")
-            }
-            .buttonStyle(.borderless)
-            .disabled(tab?.filterSummary == nil)
-            .accessibilityLabel("Clear Filters")
-            .help(tab?.filterSummary.map { "Clear Filters (\($0))" } ?? "Clear Filters")
+            clearButton
         }
         .controlSize(.small)
         .font(.caption)
         .fixedSize(horizontal: true, vertical: false)
     }
 
+    private var controlHeight: CGFloat { size.symbolSize + 9 }
+
+    private var clearButton: some View {
+        let summary = tab?.filterSummary
+        return Button {
+            if let tab { workspace.clearReviewFilters(in: tab) }
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: size.symbolSize))
+                .foregroundStyle(.secondary)
+                .frame(width: size.symbolSize + 6, height: controlHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(summary == nil ? 0 : 1)
+        .disabled(summary == nil)
+        .accessibilityHidden(summary == nil)
+        .accessibilityLabel("Clear Filters")
+        .help(summary.map { "Clear Filters (\($0))" } ?? "")
+    }
+
+    private var separator: some View {
+        Divider()
+            .frame(height: size.symbolSize)
+            .accessibilityHidden(true)
+    }
+
     private var scopeMenu: some View {
         let scope = tab?.scope ?? .all
         return Menu {
-            if let tab {
-                Picker("Show", selection: workspace.reviewSetting(\.scope, in: tab)) {
-                    ForEach(ReviewScope.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.inline)
+            Picker("Show", selection: Binding(get: { tab?.scope ?? .all }, set: { apply(.scope($0)) })) {
+                ForEach(ReviewScope.allCases) { Text($0.title).tag($0) }
             }
+            .pickerStyle(.inline)
         } label: {
-            filterLabel(scope == .all ? "All" : scope.title,
-                        symbol: scope == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+            Text(scope == .all ? "All" : scope.title)
+                .fontWeight(.medium)
                 .foregroundStyle(scope == .all ? Color.primary : Color.accentColor)
         }
         .menuStyle(.borderlessButton)
@@ -490,74 +514,89 @@ struct ReviewToolbarFilters: View {
         .help("Show \(scope.title.lowercased()) (F1–F4)")
     }
 
-    private var ratingMenu: some View {
+    private var ratingStrip: some View {
         let rating = tab?.minimumRating ?? 0
-        let title = rating == 0 ? "Any rating" : "\(rating) stars and up"
-        return Menu {
-            if let tab {
-                Picker("Rating", selection: workspace.reviewSetting(\.minimumRating, in: tab)) {
-                    Text("Any rating").tag(0)
-                    ForEach(1...5, id: \.self) { Text("\($0)★ and up").tag($0) }
+        return HStack(spacing: 0) {
+            ForEach(1...5, id: \.self) { threshold in
+                let selected = rating == threshold
+                let title = ReviewFilterCommand.rating(threshold).title
+                Button {
+                    apply(.rating(selected ? 0 : threshold))
+                } label: {
+                    Image(systemName: threshold <= rating ? "star.fill" : "star")
+                        .font(.system(size: size.symbolSize - 1, weight: .medium))
+                        .foregroundStyle(threshold <= rating ? Color.accentColor : Color.secondary)
+                        .frame(width: size.symbolSize + 2, height: controlHeight)
+                        .contentShape(Rectangle())
                 }
-                .pickerStyle(.inline)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(selected ? "Clear Rating Filter" : "Filter \(title) (⇧⌘F\(threshold))")
             }
-        } label: {
-            filterLabel(rating > 0 ? "\(rating)+" : nil, symbol: rating > 0 ? "star.fill" : "star")
-                .foregroundStyle(rating > 0 ? Color.accentColor : Color.primary)
+            Image(systemName: "plus")
+                .font(.system(size: size.symbolSize - 5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .opacity(rating == 0 ? 0 : 1)
+                .accessibilityHidden(true)
         }
-        .menuStyle(.borderlessButton)
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Rating Filter")
-        .accessibilityValue(title)
-        .help("Rating filter (\(title)). ⇧⌘F1–F5")
+        .accessibilityValue(ReviewFilterCommand.rating(rating).title)
     }
 
-    private var colorMenu: some View {
+    private var colorStrip: some View {
         let label = tab?.label
-        let title = label?.title ?? "All labels"
-        return Menu {
-            if let tab {
-                Picker("Color Class", selection: workspace.reviewSetting(\.label, in: tab)) {
-                    Text("All labels").tag(Optional<LocalLabel>.none)
-                    ForEach(LocalLabel.allCases) { option in
-                        Label {
-                            Text(option.title)
-                        } icon: {
-                            if let color = option.swatchColor {
-                                Image(systemName: "circle.fill").foregroundStyle(Color(nsColor: color))
-                            } else {
-                                Image(systemName: "circle.slash")
-                            }
-                        }
-                        .tag(Optional(option))
+        return HStack(spacing: 0) {
+            ForEach(LocalLabel.allCases.filter { $0 != .none }) { option in
+                colorButton(option, current: label)
+            }
+            colorButton(.none, current: label)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Color Class Filter")
+        .accessibilityValue(ReviewFilterCommand.label(label).title)
+    }
+
+    private func colorButton(_ option: LocalLabel, current: LocalLabel?) -> some View {
+        let selected = current == option
+        let shortcut = option == .none ? 9 : option.photoMechanicClass
+        let title = ReviewFilterCommand.label(option).title
+        let diameter = size.symbolSize - 3
+        return Button {
+            apply(.label(selected ? nil : option))
+        } label: {
+            ZStack {
+                Circle()
+                    .strokeBorder(.primary, lineWidth: 1)
+                    .frame(width: diameter + 4, height: diameter + 4)
+                    .opacity(selected ? 1 : 0)
+                Group {
+                    if let color = option.swatchColor {
+                        Circle()
+                            .fill(Color(nsColor: color))
+                            .overlay { Circle().strokeBorder(.primary.opacity(0.22)) }
+                            .frame(width: diameter, height: diameter)
+                    } else {
+                        Image(systemName: "circle.slash")
+                            .font(.system(size: diameter, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .pickerStyle(.inline)
+                .opacity(current == nil || selected ? 1 : 0.44)
             }
-        } label: {
-            if let color = label?.swatchColor {
-                Circle()
-                    .fill(Color(nsColor: color))
-                    .overlay { Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1) }
-                    .frame(width: size.symbolSize, height: size.symbolSize)
-            } else {
-                filterLabel(nil, symbol: label == .some(.none) ? "circle.slash" : "paintpalette")
-                    .foregroundStyle(label != nil ? Color.accentColor : Color.primary)
-            }
+            .frame(width: size.symbolSize + 1, height: controlHeight)
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .accessibilityLabel("Color Class Filter")
-        .accessibilityValue(title)
-        .help("Color class filter (\(title)). ⌃⌘F1–F9")
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(selected ? "Clear Color Filter" : "Filter \(title) (⌃⌘F\(shortcut))")
     }
 
-    private func filterLabel(_ title: String?, symbol: String) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: symbol)
-                .font(.system(size: size.symbolSize))
-            if let title {
-                Text(title).fontWeight(.medium)
-            }
-        }
+    private func apply(_ command: ReviewFilterCommand) {
+        guard let tab, tab.id == workspace.activeID else { return }
+        workspace.applyReviewFilter(command)
     }
 }
 

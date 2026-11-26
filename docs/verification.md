@@ -34,6 +34,12 @@ The signed review windows showed the active folder path at the left of the foote
 
 Rename setup examples use the visible selection and original extension spelling. Tests replace a selected JPEG or existing XMP with a different file at the same path and verify that Review Plan refuses it. A late XMP after review prevents confirmation without a move, job, or reservation. The worker still verifies names and revisions immediately before publication. [Neon review](antigravity-review.md#folders-find-rename-and-settings-review) · [Rename timing evidence](../Build/Benchmarks/rename-setup-model-2026-11-26/README.md)
 
+## Toolbar filtering and sorting
+
+The signed build shows five clickable rating stars and the color classes in both review toolbars. The filled stars and plus indicate the minimum rating. The selected color has an outline. On a five-photo folder, clicking the two-star filter and using the blue shortcut left one photo visible in Contact Sheet and Preview. Clicking the selected star cleared the rating. In a 1,028-point Preview window, the unlabeled shortcut selected the slash swatch, and clicking it cleared only the color filter. The Sort icon opened the native choices, and choosing Capture time and Reverse Order changed the grid order and the icon's help. All five original JPEG hashes matched and all 660 fixture-enabled Swift tests passed. [Contact Sheet](../Build/Benchmarks/toolbar-polish-2026-11-26/contact-sheet.png) · [Preview](../Build/Benchmarks/toolbar-polish-2026-11-26/preview.png) · [Swift test log](../Build/Benchmarks/toolbar-polish-2026-11-26/swift-tests.log)
+
+Frame Review uses Photo Mechanic's published macOS bindings for applying tags, stars, and color classes and for changing view scope, rating, and color filters. Contact Sheet and Preview both handle the view filters. The review-window shortcuts are ⌥⌘1–3. [Camera Bits shortcut guide](https://docs.camerabits.com/support/solutions/articles/48000317772-keyboard-shortcuts-macos)
+
 ## External edits and drive reconnect
 
 File events remain the usual refresh path. While the app is active and a review window is visible, a utility task also checks the directory revision and a rotating set of up to 64 captures every two seconds. It checks the focused and pinned photos first. A changed directory revision requests a full scan. Changes to known files request a refresh of the affected names.
