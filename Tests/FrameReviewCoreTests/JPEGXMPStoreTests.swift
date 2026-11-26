@@ -1178,11 +1178,84 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
+    func testSavedEmbeddingRefusesCommentsAndEntriesTheWriterWouldDiscard() async throws {
+        let fields: [(property: String, field: String)] = [
+            ("""
+                <Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li rdf:parseType="Resource">
+                  <Iptc4xmpExt:City>Cambridge<!-- Desk comment --></Iptc4xmpExt:City>
+                </rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown>
+                """, "Iptc4xmpExt:City"),
+            ("""
+                <Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li rdf:parseType="Resource">
+                  <Iptc4xmpExt:LocationName><rdf:Alt><rdf:li xml:lang="x-default">Bridge<!-- Desk comment --></rdf:li></rdf:Alt></Iptc4xmpExt:LocationName>
+                </rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown>
+                """, "Iptc4xmpExt:LocationName"),
+            ("""
+                <Iptc4xmpCore:CreatorContactInfo><rdf:Description rdf:parseType="Literal">
+                  <Iptc4xmpCore:CiAdrCity>Cambridge</Iptc4xmpCore:CiAdrCity>
+                </rdf:Description></Iptc4xmpCore:CreatorContactInfo>
+                """, "Iptc4xmpCore:CreatorContactInfo"),
+            ("""
+                <Iptc4xmpExt:LocationShown><rdf:Bag>
+                  <rdf:li rdf:parseType="Resource"><Iptc4xmpExt:City>Cambridge</Iptc4xmpExt:City></rdf:li>
+                  <rdf:li rdf:parseType="Resource"/>
+                </rdf:Bag></Iptc4xmpExt:LocationShown>
+                """, "Iptc4xmpExt:LocationShown"),
+            (#"<dc:subject><rdf:Bag><rdf:li>Assignment</rdf:li><rdf:li/></rdf:Bag></dc:subject>"#, "dc:subject"),
+            ("""
+                <photoshop:SupplementalCategories><rdf:Bag><rdf:li>Sports</rdf:li><rdf:li>   </rdf:li></rdf:Bag></photoshop:SupplementalCategories>
+                """, "photoshop:SupplementalCategories")
+        ]
+        for (property, field) in fields {
+            let existing = languagePacket(property)
+            try await withJPEG(segments: [JPEGTestFixture.xmpSegment(existing)]) { image in
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let source = languagePacket(property + "<photoshop:Headline>Updated headline</photoshop:Headline>")
+                try source.write(to: sidecar)
+                let original = try Data(contentsOf: image.url)
+                let store = XMPStore()
+                let saved = try await store.read(sidecar)
+                XCTAssertEqual(saved.metadata.headline, "Updated headline")
+                do {
+                    _ = try await store.embedSavedMetadata(from: sidecar, in: image)
+                    XCTFail("Expected Embed Saved Metadata to refuse \(field)")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .unsupportedProperty(field))
+                }
+                XCTAssertTrue(image.isCurrent())
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+                XCTAssertEqual(try Data(contentsOf: sidecar), source)
+            }
+        }
+    }
+
+    func testSavedEmbeddingAcceptsAnExplicitlyEmptyStructuredList() async throws {
+        let previous = languagePacket("""
+            <Iptc4xmpExt:LocationShown><rdf:Bag>
+              <rdf:li rdf:parseType="Resource"><Iptc4xmpExt:City>Cambridge</Iptc4xmpExt:City></rdf:li>
+            </rdf:Bag></Iptc4xmpExt:LocationShown>
+            """)
+        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(previous)]) { image in
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let cleared = languagePacket("<Iptc4xmpExt:LocationShown><rdf:Bag/></Iptc4xmpExt:LocationShown>")
+            try cleared.write(to: sidecar)
+            let store = XMPStore()
+            let updated = try await store.embedSavedMetadata(from: sidecar, in: image)
+            let readback = try await store.readJPEG(updated)
+            XCTAssertEqual(readback.metadata.iptc[.locationsShown], .records([]))
+            let denyingPublication = XMPStore(beforePublish: { throw XMPStoreError.conflict })
+            let repeated = try await denyingPublication.embedSavedMetadata(from: sidecar, in: updated)
+            XCTAssertEqual(repeated, updated)
+            XCTAssertEqual(try Data(contentsOf: sidecar), cleared)
+        }
+    }
+
     private func languagePacket(_ properties: String) -> Data {
         Data("""
             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
               <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:qa="https://example.test/qa"
-                xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/">
+                xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+                xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/">
                 \(properties)
               </rdf:Description>
             </rdf:RDF>

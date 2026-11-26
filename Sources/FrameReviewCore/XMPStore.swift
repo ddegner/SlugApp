@@ -2099,6 +2099,9 @@ struct XMPPacket {
             }
             if let node = try property(.keywords) {
                 try validateReplaceableArray(node, key: .keywords, kind: .unorderedList, listUsesResources: false)
+                guard try !values(.keywords, as: "Bag").contains(where: \.isEmpty) else {
+                    throw XMPProperty.keywords.unsupported
+                }
             }
         }
         var metadata = try XMPMetadata(
@@ -2322,7 +2325,9 @@ struct XMPPacket {
                     try validateTemplateContainer(collection, key: key)
                 }
             }
-            let record = Self.populatedTemplateRecord(try readRecord(item, key: key, field: field, forEmbedding: forEmbedding))
+            let decoded = try readRecord(item, key: key, field: field, forEmbedding: forEmbedding)
+            let record = forEmbedding ? decoded : Self.populatedTemplateRecord(decoded)
+            if forEmbedding, record.fields.isEmpty { throw key.unsupported }
             if !record.fields.isEmpty { records.append(record) }
         }
         guard records.count <= (field.maximumRecordCount ?? .max) else { throw key.unsupported }
@@ -2574,7 +2579,10 @@ struct XMPPacket {
         let key = XMPProperty(parent)
         guard let container = try property(key) else { return }
         let owner = try recordOwner(container, key: key)
-        if container !== owner { try validateDetachableContainer(container, key: key) }
+        if container !== owner {
+            try validateDetachableContainer(container, key: key)
+            guard owner.attribute(forLocalName: "parseType", uri: Self.rdfNamespace) == nil else { throw key.unsupported }
+        }
         try validateTemplateContainer(owner, key: key)
         let members = fields.map(\.descriptor).filter { $0.parent == parent }.map(\.property)
         for node in (owner.attributes ?? []) + Self.elements(owner) {
@@ -2599,7 +2607,7 @@ struct XMPPacket {
         case .orderedRecords, .unorderedRecords:
             if forEmbedding {
                 // A typed record projects only its known members and default-language values.
-                _ = try templateRecords(field, forEmbedding: true)
+                return try templateRecords(field, forEmbedding: true).map(IPTCValue.records)
             }
             let items = try recordItems(node, key: key)
             return .records(try items.map { try readRecord($0, key: key, field: field) })
@@ -2618,7 +2626,12 @@ struct XMPPacket {
                     try validateDetachableLiteral(node, key: key)
                 }
             }
-            return try scalarValue(node, key: key, kind: field.kind)
+            let decoded = try scalarValue(node, key: key, kind: field.kind)
+            if forEmbedding, case .list(let entries) = decoded,
+               entries.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                throw key.unsupported
+            }
+            return decoded
         }
     }
 
@@ -2871,6 +2884,18 @@ struct XMPPacket {
         for member in field.recordFields {
             let memberKey = XMPProperty(member.property)
             if let value = try property(memberKey, in: owner) {
+                if forEmbedding {
+                    switch member.kind {
+                    case .localizedText:
+                        _ = try languageTexts(value, key: memberKey, isSource: true)
+                    case .orderedList, .unorderedList:
+                        break // Validated when checking the structure.
+                    default:
+                        try validateDetachableLiteral(value, key: memberKey) {
+                            member.kind == .resource && Self.matches($0, name: "resource", uri: Self.rdfNamespace)
+                        }
+                    }
+                }
                 let decoded = try scalarValue(value, key: memberKey, kind: member.kind, listUsesResources: member.listContainsResources)
                 if forEmbedding, member.kind == .localizedText, decoded == nil { throw memberKey.unsupported }
                 result.fields[member] = decoded
