@@ -75,6 +75,12 @@ struct JobLogView: View {
                     .padding(.vertical, 8)
             }
         }
+        .background {
+            JobLogWindowRegistration(workspace: workspace)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .onDisappear(perform: workspace.jobLogWindowDidClose)
         .toolbar {
             ToolbarItem {
                 Button("Open Log File", systemImage: "doc.text", action: openFile)
@@ -169,22 +175,25 @@ struct JobLogView: View {
     }
 
     @ViewBuilder private func jobActions(_ job: JobLogSnapshot.Job) -> some View {
-        if [.ingest, .copyPhotos, .rename, .export].contains(job.workflow) {
+        switch job.workflow {
+        case .export:
             Divider()
             HStack {
                 Spacer()
-                if job.workflow == .export {
-                    Button("Check Result") { workspace.checkExportResult(job.id) }
-                        .disabled(workspace.exports.isWorking)
-                } else {
-                    Button("Transfer Details") {
-                        workspace.selectHistoryJob(job.id)
-                        workspace.showHistory()
-                    }
-                }
+                Button("Check Result") { workspace.checkExportResult(job.id) }
+                    .disabled(workspace.exports.isWorking)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
+        case .ingest, .copyPhotos, .rename:
+            Divider()
+            JobLogTransferActions(workspace: workspace, jobID: job.id) {
+                guard let snapshot, displayedRequest?.sharesScope(with: request) == true else { return false }
+                return activeJob(in: snapshot)?.id == job.id
+            }
+            .id(job.id)
+        case .application, .batchMetadata, .embedMetadata:
+            EmptyView()
         }
     }
 

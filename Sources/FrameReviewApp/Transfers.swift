@@ -612,14 +612,18 @@ extension Workspace {
             && transferBlock(for: capture) == nil && sidecarWriteProblem(for: capture) == nil
     }
 
-    func retry(_ job: FileJob) {
-        guard canResumeTransfers else { return }
+    func retry(_ job: FileJob, report: (String?) -> Void = { _ in }) {
+        guard canResumeTransfers, !job.isComplete,
+              currentJob?.id != job.id || currentJob?.isComplete == false else { return }
         guard metadataPending.isEmpty else {
-            reportResumeBlock("Wait for the current metadata saves to finish, then resume the transfer.", for: job.id)
+            let message = "Wait for the current metadata saves to finish, then resume the transfer."
+            reportResumeBlock(message, for: job.id)
+            report(message)
             return
         }
         if let block = transferPlanBlock(for: job) {
             reportResumeBlock(block, for: job.id)
+            report(block)
             return
         }
         let incompleteGroups = Set(job.items.lazy.filter { $0.status != .complete }.map(\.group))
@@ -630,6 +634,7 @@ extension Workspace {
         if historyDetailID == job.id {
             historyActionMessage = nil
         }
+        report(nil)
         transferTask = start(job: job, leases: leases, firstRun: false) { [weak self] folder in
             self?.openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: nil)
         } onCompletion: { [weak self] latest, destinations in

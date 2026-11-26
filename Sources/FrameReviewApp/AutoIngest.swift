@@ -116,7 +116,7 @@ extension Workspace {
 
     private var canStartAutomaticTransfer: Bool {
         !isQuitting && dialog == nil && !hasReviewModal && !runningTransfer && transferCommitTask == nil && !exports.isWorking
-            && historyReconnectPanel == nil && transferReservations != nil && metadataPending.isEmpty
+            && transferReconnectPanel == nil && transferReservations != nil && metadataPending.isEmpty
     }
 
     /// Returns false when a foreground operation needs to finish before trying this mount again.

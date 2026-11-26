@@ -9,11 +9,14 @@ extension Workspace {
     }
 
     var canResumeTransfers: Bool {
-        dialog == nil && historyReconnectPanel == nil && !isQuitting && !runningTransfer
+        dialog == nil && transferReconnectPanel == nil && !isQuitting && !runningTransfer
             && !exports.isWorking && transferCommitTask == nil
     }
 
-    var historyReconnectIsKey: Bool { historyWindowIsKey && historyReconnectPanel != nil }
+    var transferReconnectIsKey: Bool {
+        guard let panel = transferReconnectPanel, let key = NSApp?.keyWindow else { return false }
+        return key === panel || key === transferReconnectOwner
+    }
 
     func showHistory() {
         guard !isQuitting else { return }
@@ -30,7 +33,7 @@ extension Workspace {
     func historyWindowDidAppear() {
         guard !historyVisible else { return }
         historyVisible = true
-        if runningTransfer, let currentJob { selectHistoryJob(currentJob.id) }
+        if historyDetailID == nil, runningTransfer, let currentJob { selectHistoryJob(currentJob.id) }
         refreshHistoryIndex()
     }
 
@@ -45,10 +48,7 @@ extension Workspace {
         historyIndexTask = nil
         historyLoading = false
         selectHistoryJob(nil)
-        if let panel = historyReconnectPanel {
-            historyReconnectPanel = nil
-            panel.sheetParent?.endSheet(panel, returnCode: .cancel)
-        }
+        if let historyWindow { cancelTransferReconnect(in: historyWindow) }
         historyWindow = nil
         historyWindowIsKey = false
     }
@@ -116,22 +116,32 @@ extension Workspace {
     }
 
     func revealHistoryFolder(_ folder: URL) {
+        historyActionMessage = revealTransferFolder(folder)
+    }
+
+    func revealTransferFolder(_ folder: URL) -> String? {
         guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
-            historyActionMessage = "Reconnect “\(folder.lastPathComponent)” to reveal it in Finder."
-            return
+            return "Reconnect “\(folder.lastPathComponent)” to reveal it in Finder."
         }
-        historyActionMessage = nil
         NSWorkspace.shared.activateFileViewerSelecting([folder])
+        return nil
     }
 
     func reconnectHistoryFolder(_ folder: URL, for job: FileJob) {
-        guard !job.isComplete, canResumeTransfers, historyDetailID == job.id,
-              let window = historyWindow, window.attachedSheet == nil else { return }
-        let unfinishedGroups = Set(job.items.lazy.filter { $0.status != .complete }.map(\.group))
-        guard job.items.contains(where: { item in
-            unfinishedGroups.contains(item.group) && (item.source.deletingLastPathComponent().path == folder.path
-                || item.destination.deletingLastPathComponent().path == folder.path)
-        }) else { return }
+        guard let historyWindow else { return }
+        reconnectTransferFolder(folder, for: job, in: historyWindow) { [weak self] in
+            self?.historyDetailID == job.id
+        } report: { [weak self] message in
+            self?.historyActionMessage = message
+        }
+    }
+
+    func reconnectTransferFolder(
+        _ folder: URL, for job: FileJob, in window: NSWindow,
+        isSelected: @escaping @MainActor () -> Bool, report: @escaping @MainActor (String) -> Void
+    ) {
+        guard canResumeTransfers, isSelected(), job.canReconnectTransferFolder(folder),
+              window.attachedSheet == nil else { return }
 
         let panel = NSOpenPanel()
         panel.title = "Reconnect “\(folder.lastPathComponent)”"
@@ -140,30 +150,46 @@ extension Workspace {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
-        historyReconnectPanel = panel
-        panel.beginSheetModal(for: window) { [weak self, weak panel] response in
+        transferReconnectOwner = window
+        transferReconnectPanel = panel
+        panel.beginSheetModal(for: window) { [weak self, weak panel, weak window] response in
             MainActor.assumeIsolated {
-                guard let self, let panel, self.historyReconnectPanel === panel else { return }
-                self.historyReconnectPanel = nil
-                guard response == .OK, let url = panel.url, self.historyDetailID == job.id else { return }
-                self.reconnectHistoryGrant(url, covering: folder, jobID: job.id)
+                guard let self, let panel, self.transferReconnectPanel === panel else { return }
+                self.transferReconnectOwner = nil
+                self.transferReconnectPanel = nil
+                guard response == .OK, let url = panel.url, let window, window.isVisible,
+                      self.canResumeTransfers, isSelected(),
+                      self.currentJob?.id != job.id || self.currentJob?.isComplete == false
+                else { return }
+                report(self.reconnectTransferGrant(url, covering: folder, jobID: job.id))
             }
         }
     }
 
+    func cancelTransferReconnect(in window: NSWindow) {
+        guard transferReconnectOwner === window, let panel = transferReconnectPanel else { return }
+        transferReconnectOwner = nil
+        transferReconnectPanel = nil
+        panel.sheetParent?.endSheet(panel, returnCode: .cancel)
+    }
+
     func reconnectHistoryGrant(_ chosen: URL, covering folder: URL, jobID: UUID) {
-        guard chosen.isFileURL else { return }
+        historyActionMessage = reconnectTransferGrant(chosen, covering: folder, jobID: jobID)
+    }
+
+    func reconnectTransferGrant(_ chosen: URL, covering folder: URL, jobID: UUID) -> String {
+        let invalid = "Choose “\(folder.lastPathComponent)” or a folder that contains it."
+        guard chosen.isFileURL else { return invalid }
         let lease = FolderLease(chosen)
         let root = lease.url.resolvingSymlinksInPath().pathComponents
         let target = folder.resolvingSymlinksInPath().pathComponents
-        guard target.starts(with: root), (try? lease.url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
-            historyActionMessage = "Choose “\(folder.lastPathComponent)” or a folder that contains it."
-            return
-        }
+        guard target.starts(with: root),
+              (try? lease.url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        else { return invalid }
         access.remember(lease, asRecent: false)
         jobLeases[jobID, default: []].removeAll { $0.url == lease.url }
         jobLeases[jobID, default: []].append(lease)
-        historyActionMessage = "Folder access updated. Resume when ready."
+        return "Folder access updated. Resume when ready."
     }
 }
 

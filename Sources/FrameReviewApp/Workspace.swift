@@ -200,10 +200,12 @@ final class Workspace {
     @ObservationIgnored weak var previewWindow: NSWindow?
     @ObservationIgnored weak var exportWindow: NSWindow?
     @ObservationIgnored weak var historyWindow: NSWindow?
+    @ObservationIgnored weak var jobLogWindow: NSWindow?
+    @ObservationIgnored weak var transferReconnectOwner: NSWindow?
     var historyWindowIsKey = false
-    var historyReconnectPanel: NSOpenPanel? {
+    var transferReconnectPanel: NSOpenPanel? {
         didSet {
-            if historyReconnectPanel == nil { startQueuedAutoIngest() }
+            if transferReconnectPanel == nil { startQueuedAutoIngest() }
         }
     }
     @ObservationIgnored private weak var transferWindow: NSWindow?
@@ -238,7 +240,8 @@ final class Workspace {
     }
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
-        !hasReviewModal && window !== transferWindow && window !== historyWindow && window.attachedSheet == nil
+        !hasReviewModal && window !== transferWindow && window !== historyWindow && window !== jobLogWindow
+            && window.attachedSheet == nil
             && window.sheetParent == nil && NSApp?.modalWindow == nil
     }
 

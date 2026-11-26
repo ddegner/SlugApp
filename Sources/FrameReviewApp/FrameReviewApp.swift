@@ -45,10 +45,10 @@ struct FrameReviewApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…", action: workspace.openFolder)
                     .keyboardShortcut("o")
-                    .disabled(workspace.hasReviewModal || workspace.historyReconnectIsKey)
+                    .disabled(workspace.hasReviewModal || workspace.transferReconnectIsKey)
                 Button("Ingest…", action: workspace.beginIngest)
                     .keyboardShortcut("g")
-                    .disabled(workspace.hasReviewModal || workspace.historyReconnectIsKey || workspace.exports.isWorking)
+                    .disabled(workspace.hasReviewModal || workspace.transferReconnectIsKey || workspace.exports.isWorking)
             }
             ReviewCommands(workspace: workspace)
         }
@@ -340,7 +340,7 @@ private struct ReviewCommands: Commands {
         CommandMenu("Review") {
             Button("Show Contact Sheet", action: workspace.showGrid)
                 .keyboardShortcut("1", modifiers: [.command, .option])
-                .disabled(workspace.hasReviewModal || workspace.historyReconnectIsKey || workspace.isQuitting)
+                .disabled(workspace.hasReviewModal || workspace.transferReconnectIsKey || workspace.isQuitting)
             reviewActions.disabled(!canUseReviewCommands)
         }
     }
