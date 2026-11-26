@@ -30,12 +30,14 @@ struct PreviewWindowView: View {
         let focusCommandsBlocked = commandsBlocked || tab?.focused == nil
 
         VStack(spacing: 0) {
-            if let tab {
+            if let tab, tab.canReviewPhotos {
                 PreviewView(
                     workspace: workspace, tab: tab, mode: mode,
                     showsFilmstrip: showsFilmstrip, showsDetails: showsDetails
                 )
                 .id(tab.id)
+            } else if let tab {
+                ReviewFolderUnavailableView(workspace: workspace, tab: tab)
             } else {
                 ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -60,7 +62,7 @@ struct PreviewWindowView: View {
                 }
                 .toggleStyle(.button)
                 .help(showsFilmstrip ? "Hide Filmstrip" : "Show Filmstrip")
-                .disabled(commandsBlocked)
+                .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             ToolbarItem(id: "preview.details", placement: .secondaryAction) {
                 Toggle(isOn: $showsDetails) {
@@ -68,7 +70,7 @@ struct PreviewWindowView: View {
                 }
                 .toggleStyle(.button)
                 .help(showsDetails ? "Hide Details" : "Show Details")
-                .disabled(commandsBlocked)
+                .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             ToolbarItem(id: "preview.one-up", placement: .secondaryAction) {
@@ -196,6 +198,33 @@ private struct PreviewView: View {
 
     private var informationBar: some View {
         HStack(spacing: 10) {
+            ReviewFolderPath(url: tab.lease.url)
+            informationControls
+                .layoutPriority(1)
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .frame(minHeight: 34)
+        .background(.bar)
+    }
+
+    private var informationControls: some View {
+        HStack(spacing: 10) {
+            ReviewFilterStatus(workspace: workspace, tab: tab)
+            WorkspaceOperationStatus(workspace: workspace)
+                .lineLimit(1)
+            if mode == .compare {
+                Toggle("Link Zoom", isOn: Binding(get: { linked }, set: setLinked))
+                    .toggleStyle(.checkbox)
+                    .help("Link zoom and pan across both photos")
+            }
+            inspectionStatus
+            if eyeZoomRequest != nil {
+                ProgressView().controlSize(.mini).accessibilityLabel("Finding an eye")
+            } else if let eyeZoomStatus {
+                Text(eyeZoomStatus).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             HStack(spacing: 6) {
                 Button("Fit", action: fit)
                     .fontWeight(magnification == .fit ? .semibold : .regular)
@@ -213,43 +242,9 @@ private struct PreviewView: View {
                 .labelStyle(.iconOnly)
                 .help("Zoom to Eye (⇧⌘E)")
                 .disabled(!canZoomToEye)
-            if eyeZoomRequest != nil {
-                ProgressView().controlSize(.mini).accessibilityLabel("Finding an eye")
-            } else if let eyeZoomStatus {
-                Text(eyeZoomStatus).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            inspectionStatus
-            if mode == .compare {
-                Toggle("Link Zoom", isOn: Binding(get: { linked }, set: setLinked))
-                    .toggleStyle(.checkbox)
-                    .help("Link zoom and pan across both photos")
-            }
-
-            Spacer(minLength: 4)
-            Text(tab.title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(tab.lease.url.path)
             frameNavigation
-            ReviewFilterStatus(workspace: workspace, tab: tab)
-            if !tab.selection.isEmpty {
-                let selected = tab.selection.count { tab.position[$0] != nil }
-                let hidden = tab.selection.count - selected
-                Text(hidden == 0 ? "\(selected) selected" : "\(selected) selected · \(hidden) hidden")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            WorkspaceOperationStatus(workspace: workspace)
-                .lineLimit(1)
+            ReviewFooterSelection(tab: tab)
         }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .frame(minHeight: 34)
-        .background(.bar)
     }
 
     private var frameNavigation: some View {
@@ -266,11 +261,11 @@ private struct PreviewView: View {
             .disabled(index.map { $0 <= firstCandidate } ?? tab.visible.isEmpty)
             .help("Previous frame (←)")
 
-            Text(index.map { "\($0 + 1) / \(tab.visible.count)" } ?? "0 / \(tab.visible.count)")
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .help("\(tab.visible.count) of \(tab.captures.count) frames in view")
+            let frameNumber = index.map { $0 + 1 } ?? 0
+            ReviewFooterCount(
+                number: frameNumber, total: tab.visible.count, label: "Frame Position",
+                explanation: frameNumber > 0 ? "Frame \(frameNumber) of \(tab.visible.count) in view" : "No current frame, \(tab.visible.count) in view"
+            )
 
             Button("Next Frame", systemImage: "chevron.right") {
                 workspace.moveFocus(by: 1, surfaceMode: mode)
@@ -286,7 +281,6 @@ private struct PreviewView: View {
         guard tab.visible.isEmpty else { return nil }
         if tab.isLoading { return "Reading folder…" }
         if tab.metadataLoading { return "Reading ratings and labels…" }
-        if tab.scanError != nil { return "Folder unavailable" }
         return tab.captures.isEmpty ? "No supported photos" : "No frames match the current filters"
     }
 
@@ -315,6 +309,7 @@ private struct PreviewView: View {
             Text("Preview pixels")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
                 .help("The original resolution isn’t available for this view")
         } else if candidate == .loading || reference == .loading {
             ProgressView()

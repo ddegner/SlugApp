@@ -10,6 +10,8 @@ At 1,028 points wide, the final build kept the duplicate folder labels and Filte
 
 The compact sidebar uses a 194-point width and the Contact Sheet background. The signed build displayed both locations as `To Edit`. I reopened the card by clicking its Favorite and opened the local folder with Down and Return. Each row uses its own full path as its tooltip, and the accessibility tree reported both paths. All 22 focused sidebar, folder-drop, and review-window tests passed.
 
+The signed review windows showed the active folder path at the left of the footer. Contact Sheet showed an editable thumbnail-size slider and a visible/total count on the right. Preview showed Fit, 100%, and frame position in the same area. A long path and active Find stayed on one line beside the controls. Filtering two selected photos down to one updated the selection count to `1 / 2`. Clearing the filter in Preview restored both selections. Changing zoom and navigating to the next frame updated the right-hand controls. The 22 focused tests passed on the footer build.
+
 Rename setup examples use the visible selection and original extension spelling. Tests replace a selected JPEG or existing XMP with a different file at the same path and verify that Review Plan refuses it. A late XMP after review prevents confirmation without a move, job, or reservation. The worker still verifies names and revisions immediately before publication. [Neon review](antigravity-review.md#folders-find-rename-and-settings-review) · [Rename timing evidence](../Build/Benchmarks/rename-setup-model-2026-11-26/README.md)
 
 ## Transfer History

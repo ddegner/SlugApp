@@ -17,19 +17,23 @@ struct WorkspaceView: View {
                     Divider()
                 }
                 if let tab = workspace.activeTab {
-                    reviewArea(tab).id(tab.id)
-                    if workspace.preferences.showInspector {
-                        Divider()
-                        MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
-                                          onReordering: { reordersInspector = $0 })
-                            .frame(width: 294)
-                            .background(.regularMaterial)
+                    if tab.canReviewPhotos {
+                        reviewArea(tab).id(tab.id)
+                        if workspace.preferences.showInspector {
+                            Divider()
+                            MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
+                                              onReordering: { reordersInspector = $0 })
+                                .frame(width: 294)
+                                .background(.regularMaterial)
+                        }
+                    } else {
+                        ReviewFolderUnavailableView(workspace: workspace, tab: tab)
                     }
                 } else {
                     landing
                 }
             }
-            if workspace.activeTab != nil || workspace.metadataEmbeddingProgress != nil
+            if workspace.activeTab?.canReviewPhotos == true || workspace.metadataEmbeddingProgress != nil
                 || workspace.runningTransfer || workspace.exports.isWorking || workspace.operationMessage != nil {
                 Divider()
                 WorkspaceStatusBar(workspace: workspace)
@@ -84,24 +88,13 @@ struct WorkspaceView: View {
     @ToolbarContentBuilder
     private var browsingActions: some CustomizableToolbarContent {
         let tab = workspace.activeTab
-        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting || tab == nil
+        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
         ToolbarItem(id: "contact-sheet.filter", placement: .secondaryAction) {
             filters(tab).disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
         ToolbarItem(id: "contact-sheet.sort", placement: .secondaryAction) {
             sortMenu(tab).disabled(commandsBlocked)
-        }
-        .visibilityPriority(.high)
-        ToolbarItem(id: "contact-sheet.thumbnail-size", placement: .secondaryAction) {
-            Slider(value: $workspace.preferences.thumbnailSize, in: 106...300, step: 14) {
-                Text("Thumbnail Size")
-            }
-            .labelsHidden()
-            .frame(width: 76)
-            .accessibilityLabel("Thumbnail Size")
-            .help("Thumbnail Size")
-            .disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
         ToolbarItem(id: "contact-sheet.find-filename", placement: .secondaryAction) {
@@ -143,7 +136,7 @@ struct WorkspaceView: View {
             }
             .toggleStyle(.button)
             .help(workspace.preferences.showInspector ? "Hide Frame Details" : "Show Frame Details")
-            .disabled(commandsBlocked || workspace.activeTab == nil)
+            .disabled(commandsBlocked || workspace.activeTab?.canReviewPhotos != true)
         }
     }
 
@@ -208,12 +201,6 @@ struct WorkspaceView: View {
                         Text(tab.isLoading ? "Reading folder…" : "Reading ratings and labels…")
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = tab.scanError {
-                    ContentUnavailableView {
-                        Label("Folder unavailable", systemImage: "externaldrive.badge.exclamationmark")
-                    } description: { Text(error) } actions: {
-                        Button("Reconnect Folder…") { workspace.reconnectSidebarFolder(at: tab.lease.url.path) }
-                    }
                 } else {
                     ContentUnavailableView(
                         tab.captures.isEmpty ? "No supported photos" : "No frames match",
@@ -339,39 +326,148 @@ struct WorkspaceView: View {
     }
 }
 
-struct WorkspaceStatusBar: View {
+struct ReviewFolderUnavailableView: View {
     let workspace: Workspace
+    let tab: ReviewTab
+
+    var body: some View {
+        Group {
+            if tab.isDriveDisconnected {
+                Text("Drive disconnected.").font(.headline)
+            } else {
+                ContentUnavailableView {
+                    Label("Folder unavailable", systemImage: "externaldrive.badge.exclamationmark")
+                } description: {
+                    if let error = tab.scanError { Text(error) }
+                } actions: {
+                    Button("Reconnect Folder…") { workspace.reconnectSidebarFolder(at: tab.lease.url.path) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct WorkspaceStatusBar: View {
+    @Bindable var workspace: Workspace
 
     var body: some View {
         HStack(spacing: 12) {
-            if let tab = workspace.activeTab {
-                let shown = tab.visible.count
-                let selected = tab.selection.count { tab.position[$0] != nil }
-                let hidden = tab.selection.count - selected
-                let summary = "\(shown) shown · \(tab.captures.count) in folder · \(selected) selected in view"
-                Text(hidden > 0 ? "\(summary) · \(hidden) selected outside view" : summary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                ReviewFilterStatus(workspace: workspace, tab: tab)
-                if !tab.canWrite {
-                    Label("Browse only", systemImage: "lock")
-                        .fixedSize()
+            if let tab = workspace.activeTab, tab.canReviewPhotos {
+                ReviewFolderPath(url: tab.lease.url)
+            } else {
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 12) {
+                if let tab = workspace.activeTab, tab.canReviewPhotos {
+                    ReviewFilterStatus(workspace: workspace, tab: tab)
+                    if !tab.canWrite {
+                        Label("Browse only", systemImage: "lock")
+                            .fixedSize()
+                    }
                 }
-                if let problem = tab.scanError, !tab.visible.isEmpty {
-                    Label("Folder unavailable", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                        .help(problem)
+                WorkspaceOperationStatus(workspace: workspace)
+                    .lineLimit(1)
+                if let tab = workspace.activeTab, tab.canReviewPhotos {
+                    thumbnailSizeControl
+                    ReviewFooterCount(
+                        number: tab.visible.count, total: tab.captures.count,
+                        label: "Photos in View",
+                        explanation: "\(tab.visible.count) of \(tab.captures.count) photos in view"
+                    )
+                    ReviewFooterSelection(tab: tab)
                 }
             }
-            Spacer(minLength: 0)
-            WorkspaceOperationStatus(workspace: workspace)
+            .layoutPriority(1)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 13)
         .frame(height: 29)
         .background(.bar)
+    }
+
+    private var thumbnailSizeControl: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "photo")
+                .font(.system(size: 9))
+                .accessibilityHidden(true)
+            Slider(value: $workspace.preferences.thumbnailSize, in: 106...300, step: 14) {
+                Text("Thumbnail Size")
+            }
+            .labelsHidden()
+            .frame(width: 80)
+            .accessibilityLabel("Thumbnail Size")
+            Image(systemName: "photo")
+                .font(.system(size: 12))
+                .accessibilityHidden(true)
+        }
+        .controlSize(.small)
+        .help("Resize Contact Sheet photos")
+        .disabled(workspace.hasReviewModal || workspace.isQuitting)
+    }
+}
+
+struct ReviewFolderPath: View {
+    let url: URL
+
+    var body: some View {
+        let path = url.path
+        Text(verbatim: path)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .accessibilityLabel("Folder Path")
+            .accessibilityValue(path)
+            .accessibilityIdentifier("review-folder-path")
+            .help(path)
+            .frame(minWidth: 96, maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ReviewFooterCount: View {
+    let number: Int
+    let total: Int
+    let label: LocalizedStringKey
+    let explanation: String
+
+    var body: some View {
+        Text("\(number) / \(total)")
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel(label)
+            .accessibilityValue(explanation)
+            .help(explanation)
+    }
+}
+
+struct ReviewFooterSelection: View {
+    let tab: ReviewTab
+
+    var body: some View {
+        if !tab.selection.isEmpty {
+            // The position index changes with the visible layout and is not itself observed.
+            let _ = tab.layoutGeneration
+            let selected = tab.selection.count { tab.position[$0] != nil }
+            let hidden = tab.selection.count - selected
+            let summary = hidden == 0 ? "\(selected) selected" : "\(selected) selected in view, \(hidden) selected outside view"
+            Label {
+                Text(hidden == 0 ? "\(selected)" : "\(selected) / \(tab.selection.count)")
+                    .monospacedDigit()
+            } icon: {
+                Image(systemName: "checkmark.square")
+            }
+            .labelStyle(.titleAndIcon)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("Selection")
+            .accessibilityValue(summary)
+            .help(summary)
+        }
     }
 }
 
