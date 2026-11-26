@@ -105,6 +105,10 @@ public struct StagedMetadataEmbedding: Sendable {
         file.url == original.url && file.kind == original.kind && file.revision.hasPrefix(stagedRevisionPrefix)
     }
 
+    public func representsExchange(from source: PhotoFile, to published: PhotoFile) -> Bool {
+        source == original && source.revision != published.revision && matches(published)
+    }
+
     public func retainingOriginal(in capture: PhotoCapture, from previous: PhotoCapture) -> PhotoCapture? {
         guard previous.files.contains(original), let index = capture.files.firstIndex(where: matches) else { return nil }
         var files = capture.files

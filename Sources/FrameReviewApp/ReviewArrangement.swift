@@ -38,6 +38,21 @@ struct ReviewArrangement: Codable, Equatable, Sendable {
         return resolved.compactMap(\.currentID)
     }
 
+    @discardableResult
+    mutating func replaceVerifiedImage(in captureID: String, from original: String, to published: String) -> Bool {
+        guard original != published else { return false }
+        let matches = entries.indices.filter { entries[$0].imageIdentities.contains(original) }
+        let sameCapture = matches.filter { entries[$0].id == captureID }
+        let candidates = sameCapture.isEmpty ? matches : sameCapture
+        guard candidates.count == 1, let index = candidates.first,
+              !entries.contains(where: { $0.imageIdentities.contains(published) }) else { return false }
+        var images = Set(entries[index].imageIdentities)
+        images.remove(original)
+        images.insert(published)
+        entries[index] = Entry(Capture(id: captureID, imageIdentities: images))
+        return true
+    }
+
     /// The destination is a boundary in the current visible list, including its two ends.
     /// Returns the new forward order when the move changes what is displayed.
     mutating func move(

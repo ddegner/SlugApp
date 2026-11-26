@@ -114,11 +114,12 @@ extension Workspace {
             var written = 0
             var unchanged = 0
             var failures: [String] = []
+            await prepareArrangementForEmbedding(in: tab, lease: lease)
             for capture in request.captures {
                 guard !Task.isCancelled else { break }
                 guard let file = request.format.member(of: capture) else { continue }
                 do {
-                    let updated = try await embedSavedMetadata(from: capture, in: file)
+                    let updated = try await embedSavedMetadata(from: capture, in: file, tab: tab, lease: lease)
                     if updated == file {
                         unchanged += 1
                     } else {
@@ -152,7 +153,9 @@ extension Workspace {
         return task
     }
 
-    private func embedSavedMetadata(from capture: PhotoCapture, in file: PhotoFile) async throws -> PhotoFile {
+    private func embedSavedMetadata(
+        from capture: PhotoCapture, in file: PhotoFile, tab: ReviewTab, lease: FolderLease
+    ) async throws -> PhotoFile {
         let sourceFiles = capture.files.filter { $0.kind.isImage && $0 != file }
         let refresh = MetadataEmbeddingRefresh()
         metadataEmbeddingRefresh = refresh
@@ -168,6 +171,9 @@ extension Workspace {
         }
         if let staged = refresh.staged.withLock({ $0 }) {
             media.promoteCachedRenditions(from: staged, to: updated)
+            if staged.representsExchange(from: file, to: updated) {
+                retainArrangementAfterEmbedding(original: file, published: updated, capture: capture, in: tab, lease: lease)
+            }
         }
         return updated
     }

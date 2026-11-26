@@ -1307,6 +1307,7 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var arrangement: ReviewArrangement?
     @ObservationIgnored var arrangementCaptures: [ReviewArrangement.Capture] = []
     @ObservationIgnored var arrangementIDs: [String] = []
+    @ObservationIgnored var arrangementReplacements: [PhotoFile: PhotoFile] = [:]
     @ObservationIgnored var byID: [String: PhotoCapture] = [:]
     @ObservationIgnored var position: [String: Int] = [:]
     @ObservationIgnored var scanTask: Task<Void, Never>?

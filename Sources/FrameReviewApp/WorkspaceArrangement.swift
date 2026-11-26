@@ -11,6 +11,7 @@ extension Workspace {
         tab.arrangement = nil
         tab.arrangementCaptures = []
         tab.arrangementIDs = []
+        tab.arrangementReplacements = [:]
         tab.arrangementLoading = false
     }
 
@@ -28,6 +29,7 @@ extension Workspace {
         tab.arrangementLoading = true
         let lease = tab.lease
         let captures = tab.captures
+        let replacements = tab.arrangementReplacements
         let cached = tab.arrangement ?? pendingArrangements[folder]
         tab.arrangementTask = Task { [weak self, weak tab, arrangementStore] in
             guard let self, let tab else { return }
@@ -45,12 +47,12 @@ extension Workspace {
                 else { previous = try await arrangementStore.load(for: folder) }
                 try Task.checkCancellation()
                 let worker = Task.detached(priority: .utility) {
-                    let frames = Self.arrangementCaptures(captures)
+                    let (frames, stillObserved) = Self.arrangementCaptures(captures, replacing: replacements)
                     var arrangement = previous ?? ReviewArrangement(captures: frames)
                     let ids = previous == nil ? frames.map(\.id) : arrangement.reconcile(with: frames)
-                    return (arrangement, frames, ids)
+                    return (arrangement, frames, ids, stillObserved)
                 }
-                let (arrangement, frames, ids) = await withTaskCancellationHandler {
+                let (arrangement, frames, ids, stillObserved) = await withTaskCancellationHandler {
                     await worker.value
                 } onCancel: {
                     worker.cancel()
@@ -58,6 +60,7 @@ extension Workspace {
                 try Task.checkCancellation()
                 guard tab.lease === lease, tab.arrangementFolder == folder, tab.captureGeneration == generation,
                       tab.canReviewPhotos else { return }
+                tab.arrangementReplacements = stillObserved
                 installArrangement(arrangement, frames: frames, ids: ids, in: tab)
                 if previous != arrangement { saveArrangement(arrangement, for: folder) }
             } catch is CancellationError {
@@ -78,7 +81,7 @@ extension Workspace {
     func makeArrangement(in tab: ReviewTab) {
         guard canMakeArrangement(in: tab), let folder = tab.arrangementFolderIdentity else { return }
         let visible = tab.visible
-        let identities = Self.arrangementCaptures(tab.captures)
+        let identities = Self.arrangementCaptures(tab.captures, replacing: tab.arrangementReplacements).frames
         let idsByCapture = Dictionary(uniqueKeysWithValues: identities.map { ($0.id, $0) })
         let ordered = visible.map(\.id) + identities.lazy.filter { tab.position[$0.id] == nil }.map(\.id)
         let arrangement = ReviewArrangement(captures: ordered.compactMap { idsByCapture[$0] })
@@ -116,6 +119,49 @@ extension Workspace {
         return pendingArrangements.isEmpty
     }
 
+    // A saved arrangement can exist even when this tab opened using Filename.
+    func prepareArrangementForEmbedding(in tab: ReviewTab, lease: FolderLease) async {
+        guard tab.arrangement == nil, tab.canReviewPhotos, let folder = tab.arrangementFolderIdentity else { return }
+        await tab.arrangementTask?.value
+        guard !Task.isCancelled, tab.lease === lease, tab.arrangement == nil else { return }
+        let stored: ReviewArrangement?
+        if let pending = pendingArrangements[folder] {
+            stored = pending
+        } else {
+            stored = try? await arrangementStore.load(for: folder)
+        }
+        guard !Task.isCancelled, tab.lease === lease, tab.canReviewPhotos, tab.arrangementFolderIdentity == folder,
+              tabs.contains(where: { $0 === tab }), tab.arrangement == nil,
+              let arrangement = pendingArrangements[folder] ?? stored else { return }
+        tab.arrangementFolder = folder
+        tab.arrangement = arrangement
+    }
+
+    func retainArrangementAfterEmbedding(
+        original: PhotoFile, published: PhotoFile, capture: PhotoCapture, in tab: ReviewTab, lease: FolderLease
+    ) {
+        guard let folder = tab.arrangementFolder, folder == tab.arrangementFolderIdentity, tab.lease === lease,
+              tab.canReviewPhotos,
+              tabs.contains(where: { $0 === tab }), let current = tab.byID[capture.id],
+              var arrangement = tab.arrangement, original.kind.isImage,
+              published.url == original.url, published.kind == original.kind else { return }
+        let originals = capture.files.filter { $0.kind.isImage }
+        let currentImages = current.files.filter { $0.kind.isImage }
+        guard originals.contains(original),
+              currentImages == originals || currentImages == originals.map({ $0 == original ? published : $0 }),
+              arrangement.replaceVerifiedImage(in: capture.id, from: Self.arrangementIdentity(original),
+                                               to: Self.arrangementIdentity(published)) else { return }
+        tab.arrangementTask?.cancel()
+        tab.arrangementTask = nil
+        tab.requestedArrangementGeneration = nil
+        tab.arrangementGeneration = nil
+        tab.arrangementLoading = false
+        tab.arrangement = arrangement
+        // A scan already in flight can still carry the original descriptor.
+        tab.arrangementReplacements[original] = published
+        saveArrangement(arrangement, for: folder)
+    }
+
     private func installArrangement(
         _ arrangement: ReviewArrangement, frames: [ReviewArrangement.Capture], ids: [String], in tab: ReviewTab
     ) {
@@ -146,12 +192,26 @@ extension Workspace {
         }
     }
 
-    nonisolated private static func arrangementCaptures(_ captures: [PhotoCapture]) -> [ReviewArrangement.Capture] {
-        captures.map { capture in
-            let identities = capture.files.lazy.filter { $0.kind.isImage }.map { file in
-                file.physicalIdentity ?? "revision/\(file.revision)"
+    nonisolated private static func arrangementCaptures(
+        _ captures: [PhotoCapture], replacing replacements: [PhotoFile: PhotoFile]
+    ) -> (frames: [ReviewArrangement.Capture], stillObserved: [PhotoFile: PhotoFile]) {
+        var stillObserved = [PhotoFile: PhotoFile]()
+        let frames = captures.map { capture in
+            var identities = Set<String>()
+            for file in capture.files where file.kind.isImage {
+                var current = file
+                while let replacement = replacements[current] {
+                    stillObserved[current] = replacement
+                    current = replacement
+                }
+                identities.insert(arrangementIdentity(current))
             }
-            return ReviewArrangement.Capture(id: capture.id, imageIdentities: Set(identities))
+            return ReviewArrangement.Capture(id: capture.id, imageIdentities: identities)
         }
+        return (frames, stillObserved)
+    }
+
+    nonisolated private static func arrangementIdentity(_ file: PhotoFile) -> String {
+        file.physicalIdentity ?? "revision/\(file.revision)"
     }
 }

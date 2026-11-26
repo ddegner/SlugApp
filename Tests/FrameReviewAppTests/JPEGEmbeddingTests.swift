@@ -506,6 +506,61 @@ struct JPEGEmbeddingTests {
         await workspace.focusedMetadataTask?.value
     }
 
+    @Test(arguments: [false, true])
+    func verifiedStandaloneJPEGExchangeKeepsItsArrangementSlot(reopenInFilename: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        _ = try fixture.makeJPEG("A.jpg")
+        _ = try fixture.makeJPEG("B.jpg")
+        let image = try fixture.makeJPEG("C.jpg")
+        try await fixture.writeSidecar(XMPPatch(caption: .set("Saved arrangement caption")), for: image)
+
+        let (initial, firstTab) = try await fixture.open()
+        initial.makeArrangement(in: firstTab)
+        let capture = try #require(firstTab.captures.first { $0.filename == "C.jpg" })
+        #expect(initial.moveArrangement([capture.id], to: 0, in: firstTab))
+        let order = ["C.jpg", "A.jpg", "B.jpg"]
+        #expect(firstTab.visible.map(\.filename) == order)
+
+        let workspace: Workspace
+        let tab: ReviewTab
+        if reopenInFilename {
+            firstTab.sort = .filename
+            initial.changeFilters()
+            if let flush = initial.flushPendingSaves() { #expect(await flush.value) }
+            initial.close(firstTab)
+            (workspace, tab) = try await fixture.open(watchesFolder: true)
+            #expect(tab.sort == .filename)
+            #expect(tab.arrangement == nil)
+        } else {
+            (workspace, tab) = (initial, firstTab)
+        }
+        defer { workspace.close(tab) }
+
+        workspace.select(capture.id)
+        workspace.requestMetadataEmbedding(in: .jpeg)
+        let request = try #require(workspace.metadataEmbeddingRequest)
+        let embedding = try #require(workspace.embedMetadata(request))
+        await embedding.value
+        while let scan = tab.scanTask { await scan.value }
+        let published = try #require(tab.byID[capture.id])
+        let originalIdentity = try #require(capture.primary.physicalIdentity)
+        let publishedIdentity = try #require(published.primary.physicalIdentity)
+        #expect(publishedIdentity != originalIdentity)
+        #expect(try await workspace.metadata.readJPEG(published.primary).metadata.caption == "Saved arrangement caption")
+
+        tab.sort = .arrangement
+        workspace.changeFilters()
+        while let arrangement = tab.arrangementTask { await arrangement.value }
+        #expect(tab.visible.map(\.filename) == order)
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+
+        let (reopened, restored) = try await fixture.open(watchesFolder: true)
+        defer { reopened.close(restored) }
+        while let arrangement = restored.arrangementTask { await arrangement.value }
+        #expect(restored.visible.map(\.filename) == order)
+    }
+
     @Test func mixedEmbeddingReportsMalformedIPTCAndPublishesTheHealthyPhoto() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -575,15 +630,15 @@ struct JPEGEmbeddingTests {
         await workspace.focusedMetadataTask?.value
     }
 
-    @Test(arguments: [false, true])
+    @Test(arguments: [(false, false), (true, true), (true, false)])
     func refreshDuringJPEGPublicationKeepsDecodedPixelsAndRefreshesOtherCaptures(
-        replaceDuringPublication: Bool
+        replaceDuringPublication: Bool, recursive: Bool
     ) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let original = try fixture.makeJPEG("A.jpg")
         let jpeg: URL
-        if replaceDuringPublication {
+        if recursive {
             let nested = fixture.photos.appending(path: "Nested", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
             jpeg = nested.appending(path: "A.jpg")
@@ -604,11 +659,15 @@ struct JPEGEmbeddingTests {
         })
         let (workspace, tab) = try await fixture.open(
             embeddingMetadataWriter: writer,
-            recursive: replaceDuringPublication,
+            recursive: recursive,
             watchesFolder: !replaceDuringPublication
         )
         defer { workspace.close(tab) }
         let before = try #require(tab.captures.first)
+        if !recursive {
+            workspace.makeArrangement(in: tab)
+            #expect(tab.sort == .arrangement)
+        }
         let grid = reviewRequest(before, representation: .thumbnail, pixels: 384, pairedJPEG: true)
         let preview = reviewRequest(before, representation: .fit, pixels: 2048, pairedJPEG: true)
         let gridPixels = try await workspace.media.image(for: grid, priority: .visible).image
@@ -641,6 +700,8 @@ struct JPEGEmbeddingTests {
 
         #expect(workspace.metadataEmbeddingProgress?.processed == 0)
         #expect(Set(tab.captures.map(\.filename)) == ["A.jpg", "B.jpg"])
+        while let arrangement = tab.arrangementTask { await arrangement.value }
+        if !recursive { #expect(tab.visible.map(\.filename) == ["A.jpg", "B.jpg"]) }
         let during = try #require(tab.byID[before.id])
         #expect(during.primary == before.primary)
         let duringGrid = reviewRequest(during, representation: .thumbnail, pixels: 384, pairedJPEG: true)
@@ -651,8 +712,10 @@ struct JPEGEmbeddingTests {
         if !replaceDuringPublication {
             release.signal()
             await task.value
+            while let arrangement = tab.arrangementTask { await arrangement.value }
             let completed = try #require(tab.byID[before.id])
             #expect(completed.primary == published)
+            #expect(tab.visible.map(\.filename) == ["A.jpg", "B.jpg"])
             let completedPreview = reviewRequest(completed, representation: .fit, pixels: 2048, pairedJPEG: true)
             #expect(workspace.media.peekCachedImage(for: completedPreview)?.image === previewPixels)
             #expect(workspace.notice == "1 JPEG updated, 0 unchanged, 0 couldn’t be updated.")
@@ -662,10 +725,12 @@ struct JPEGEmbeddingTests {
         workspace.scan(tab)
         // A watcher scan can already be running. Wait for the scan queued behind it too.
         while let scan = tab.scanTask { await scan.value }
+        while let arrangement = tab.arrangementTask { await arrangement.value }
 
         let outside = try #require(tab.byID[before.id])
         #expect(outside.primary.revision != published.revision)
         #expect(outside.primary.revision != before.primary.revision)
+        if !recursive { #expect(tab.visible.map(\.filename) == ["B.jpg", "A.jpg"]) }
         let outsidePreview = reviewRequest(outside, representation: .fit, pixels: 2048, pairedJPEG: true)
         #expect(workspace.media.peekCachedImage(for: outsidePreview) == nil)
         let outsidePixels = try await workspace.media.image(for: outsidePreview, priority: .preview)
