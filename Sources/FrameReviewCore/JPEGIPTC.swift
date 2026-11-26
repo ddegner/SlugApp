@@ -30,29 +30,35 @@ enum JPEGIPTC {
     private static let asciiDesignation = Data([0x1b, 0x28, 0x42])
 
     static func editorialFields(in payloads: [Data]) throws -> [IPTCField: IPTCValue] {
-        try metadata(in: payloads, includesAllMappedFields: false).iptc
+        try metadata(in: payloads, includesAllMappedFields: false).fields.iptc
     }
 
-    static func metadata(in payloads: [Data], includesAllMappedFields: Bool) throws -> XMPMetadata {
+    static func metadata(
+        in payloads: [Data], includesAllMappedFields: Bool
+    ) throws -> (fields: XMPMetadata, creators: [String], hasPhotoshopXMP: Bool) {
         var iim: Data?
+        var hasPhotoshopXMP = false
         for (segmentIndex, payload) in payloads.enumerated() {
-            for resource in try readResources(payload, segmentIndex: segmentIndex)
-                where resource.id == metadataResource && !resource.value.isEmpty {
-                guard iim == nil else { throw XMPStoreError.unsupportedJPEG }
-                iim = payload.subdata(in: resource.value)
+            for resource in try readResources(payload, segmentIndex: segmentIndex) {
+                if resource.id == xmpResource { hasPhotoshopXMP = true }
+                if resource.id == metadataResource, !resource.value.isEmpty {
+                    guard iim == nil else { throw XMPStoreError.unsupportedJPEG }
+                    iim = payload.subdata(in: resource.value)
+                }
             }
         }
-        guard let iim else { return XMPMetadata() }
-        return try metadata(inIIM: iim, includesAllMappedFields: includesAllMappedFields)
+        guard let iim else { return (XMPMetadata(), [], hasPhotoshopXMP) }
+        let parsed = try metadata(inIIM: iim, includesAllMappedFields: includesAllMappedFields)
+        return (parsed.fields, parsed.creators, hasPhotoshopXMP)
     }
 
     static func editorialFields(inIIM iim: Data, wordPadding: Bool = false) throws -> [IPTCField: IPTCValue] {
-        try metadata(inIIM: iim, includesAllMappedFields: false, wordPadding: wordPadding).iptc
+        try metadata(inIIM: iim, includesAllMappedFields: false, wordPadding: wordPadding).fields.iptc
     }
 
     private static func metadata(
         inIIM iim: Data, includesAllMappedFields: Bool, wordPadding: Bool = false
-    ) throws -> XMPMetadata {
+    ) throws -> (fields: XMPMetadata, creators: [String]) {
         let datasets = try readDatasets(iim, wordPadding: wordPadding)
         let application = Dictionary(grouping: datasets.filter { $0.record == 2 }, by: \.id)
         let charsets = datasets.filter(\.designatesCharset)
@@ -82,7 +88,7 @@ enum JPEGIPTC {
         if genres.count == 1, let value = genres.first { fields[.intellectualGenre] = .text(value) }
         let writers = decodedValues(122)
         if !writers.isEmpty { fields[.captionWriter] = .text(writers.joined(separator: "; ")) }
-        guard includesAllMappedFields else { return XMPMetadata(iptc: fields) }
+        guard includesAllMappedFields else { return (XMPMetadata(iptc: fields), []) }
 
         for field in IPTCField.allCases where fields[field] == nil && field != .captionWriter {
             guard let dataset = field.descriptor.legacyDataset, dataset.format == .text else { continue }
@@ -93,11 +99,13 @@ enum JPEGIPTC {
             default: fields[field] = .text(first)
             }
         }
-        return XMPMetadata(
+        let creators = decodedValues(80)
+        let metadata = XMPMetadata(
             caption: decodedValues(120).first, headline: decodedValues(105).first,
-            keywords: decodedValues(25).filter { !$0.isEmpty }, creator: decodedValues(80).first,
+            keywords: decodedValues(25).filter { !$0.isEmpty }, creator: creators.first,
             credit: decodedValues(110).first, copyright: decodedValues(116).first, iptc: fields
         )
+        return (metadata, creators)
     }
 
     private static func uniqueText(_ values: [Data]) -> String? {
@@ -326,19 +334,28 @@ enum JPEGIPTC {
             }
             let wireValues = field.format == .objectAttribute ? requested.map { "000:\($0)" } : requested
             let replacement = try wireValues.map(field.bytes(for:))
-            if case .creatorSequence = edit, let lastTitle = application[85]?.last,
-               let lastByline = oldDatasets.last {
+            if case .creatorSequence = edit, let firstByline = oldDatasets.first {
                 let existing = oldDatasets.map { data.subdata(in: $0.value) }
-                let trustworthyPrefix = charset == utf8Designation
+                let trustworthyByline = charset == utf8Designation
                     || ((charsets.isEmpty || charset == asciiDesignation) && existing.allSatisfy(isASCII))
-                guard trustworthyPrefix, replacement.starts(with: existing) else {
-                    throw XMPStoreError.unsupportedLegacyIPTC("creator and by-line titles")
+                if trustworthyByline, let first = replacement.first, replacement.count == existing.count,
+                   replacement.dropFirst().elementsEqual(existing.dropFirst()) {
+                    // A first-author edit keeps each later author and title at its recorded position.
+                    if first != existing[0] {
+                        updates[firstByline.whole, default: DatasetEdit()].replacement = [first]
+                    }
+                    continue
                 }
-                // Each title follows its author. Append only after all existing author and title records.
-                let anchor = lastTitle.whole.lowerBound > lastByline.whole.lowerBound ? lastTitle : lastByline
-                let appended = replacement.dropFirst(existing.count).map { (id, $0) }
-                if !appended.isEmpty { updates[anchor.whole, default: DatasetEdit()].appended += appended }
-                continue
+                if let lastTitle = application[85]?.last, let lastByline = oldDatasets.last {
+                    guard trustworthyByline, replacement.starts(with: existing) else {
+                        throw XMPStoreError.unsupportedLegacyIPTC("creator and by-line titles")
+                    }
+                    // Each title follows its author. Append only after all existing author and title records.
+                    let anchor = lastTitle.whole.lowerBound > lastByline.whole.lowerBound ? lastTitle : lastByline
+                    let appended = replacement.dropFirst(existing.count).map { (id, $0) }
+                    if !appended.isEmpty { updates[anchor.whole, default: DatasetEdit()].appended += appended }
+                    continue
+                }
             }
             let replaced = keepsLaterValues && !replacement.isEmpty ? oldDatasets.prefix(1) : oldDatasets[...]
             let existing = replaced.map { data.subdata(in: $0.value) }
