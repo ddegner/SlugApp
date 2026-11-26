@@ -1,0 +1,179 @@
+import FrameReviewCore
+import Foundation
+
+struct CustomSortRequest: Equatable {
+    let preset: ReviewCustomSortPreset
+    let captureRevision: Int
+    let id = UUID()
+}
+
+struct CustomSortResult: Sendable {
+    struct Entry: Sendable {
+        let files: [PhotoFile]
+        let writeGeneration: Int
+        let mark: LocalMark?
+        let row: ReviewCustomSort.Row
+    }
+
+    let preset: ReviewCustomSortPreset
+    let entries: [String: Entry]
+    let orderedIDs: [String]
+}
+
+extension Workspace {
+    func reviewSortTitle(for tab: ReviewTab) -> String {
+        guard tab.sort == .custom, let preset = selectedCustomSort(in: tab) else { return tab.sort.rawValue }
+        return preset.name
+    }
+
+    func selectCustomSort(_ preset: ReviewCustomSortPreset, in tab: ReviewTab) {
+        guard tab.id == activeID, tab.canReviewPhotos, !isQuitting, !hasReviewModal else { return }
+        guard tab.sort != .custom || tab.customSortSlot != preset.slot else { return }
+        tab.customSortSlot = preset.slot
+        tab.sort = .custom
+        changeFilters()
+    }
+
+    func saveCustomSorts(_ presets: [ReviewCustomSortPreset]) throws {
+        guard presets.map(\.slot) == ReviewCustomSortPreset.defaults.map(\.slot) else {
+            throw ReviewCustomSortError.invalidSlot
+        }
+        let normalized = try presets.map { preset in
+            var normalized = preset
+            normalized.name = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try normalized.compiled()
+            return normalized
+        }
+        guard normalized != saved.reviewSortPresets else { return }
+        saved.customSortPresets = normalized
+        saveWorkspace()
+        if let tab = activeTab { synchronizeCustomSort(in: tab) }
+    }
+
+    func cancelCustomSort(in tab: ReviewTab, clearResult: Bool = false) {
+        tab.customSortTask?.cancel()
+        tab.customSortTask = nil
+        tab.customSortRequest = nil
+        tab.customSortPending = false
+        if clearResult { tab.customSortResult = nil }
+    }
+
+    func synchronizeCustomSort(in tab: ReviewTab, forceRefresh: Bool = false) {
+        guard tab.id == activeID, tab.canReviewPhotos, tab.sort == .custom, !tab.captures.isEmpty,
+              let preset = selectedCustomSort(in: tab) else {
+            if tab.customSortRequest != nil { cancelCustomSort(in: tab) }
+            return
+        }
+        if !forceRefresh, tab.customSortRequest?.preset == preset,
+           tab.customSortRequest?.captureRevision == tab.captureGeneration { return }
+        guard let sort = try? preset.compiled() else {
+            cancelCustomSort(in: tab, clearResult: true)
+            return
+        }
+        tab.customSortTask?.cancel()
+        let request = CustomSortRequest(preset: preset, captureRevision: tab.captureGeneration)
+        tab.customSortRequest = request
+        tab.customSortPending = true
+        let lease = tab.lease
+        let captures = tab.captures
+        let marks = sort.needsMarks ? saved.marks : [:]
+        let writeGenerations = metadataWriteGeneration
+        let pending = metadataPending
+        let previous = tab.customSortResult?.preset == preset ? tab.customSortResult?.entries ?? [:] : [:]
+        tab.customSortTask = Task { [weak self, weak tab] in
+            let worker = Task.detached(priority: .utility) {
+                try await Self.resolveCustomSort(
+                    preset: preset, sort: sort, captures: captures, marks: marks, writeGenerations: writeGenerations,
+                    pending: pending, previous: previous
+                )
+            }
+            defer {
+                withExtendedLifetime(lease) {}
+                if let tab, tab.customSortRequest == request {
+                    tab.customSortTask = nil
+                    tab.customSortPending = false
+                }
+            }
+            do {
+                let result = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                try Task.checkCancellation()
+                guard let self, let tab, tab.lease === lease, tab.id == activeID, tab.sort == .custom,
+                      tab.customSortRequest == request, tab.captureGeneration == request.captureRevision else { return }
+                let previousFocus = tab.focus
+                tab.customSortResult = result
+                tab.customSortPending = false
+                tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                let restored = resolveReviewPosition(in: tab)
+                if restored || tab.focus != previousFocus { loadFocusedMetadata() }
+            } catch is CancellationError {
+                return
+            } catch {
+                if let self, let tab, tab.customSortRequest == request, tab.id == activeID {
+                    notice = "Couldn’t finish sorting. \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func selectedCustomSort(in tab: ReviewTab) -> ReviewCustomSortPreset? {
+        saved.reviewSortPresets.first { $0.slot == tab.customSortSlot }
+    }
+
+    nonisolated private static func resolveCustomSort(
+        preset: ReviewCustomSortPreset, sort: ReviewCustomSort, captures: [PhotoCapture], marks: [String: LocalMark],
+        writeGenerations: [String: Int], pending: Set<String>, previous: [String: CustomSortResult.Entry]
+    ) async throws -> CustomSortResult {
+        let metadata = XMPStore(qos: .utility)
+        var entries = [String: CustomSortResult.Entry](minimumCapacity: captures.count)
+        var rows: [ReviewCustomSort.Row] = []
+        rows.reserveCapacity(captures.count)
+        for start in stride(from: 0, to: captures.count, by: 24) {
+            try Task.checkCancellation()
+            let group = captures[start..<min(start + 24, captures.count)]
+            var missing: [PhotoCapture] = []
+            for capture in group {
+                let id = capture.id
+                if let cached = previous[id], cached.files == capture.files,
+                   pending.contains(id) || (cached.writeGeneration == (writeGenerations[id] ?? 0) && cached.mark == marks[id]) {
+                    entries[id] = cached
+                    rows.append(cached.row)
+                } else if !pending.contains(id) {
+                    missing.append(capture)
+                }
+            }
+            guard !missing.isEmpty else { continue }
+            let dates = sort.needsCaptureDate ? PhotoLibrary.captureDates(for: missing, usesFileCreationFallback: true) : [:]
+            let reviewMarks = sort.needsPortableMarks && !sort.needsEditorialMetadata
+                ? try await metadata.readReviewMarks(for: missing) : []
+            for (index, capture) in missing.enumerated() {
+                try Task.checkCancellation()
+                let info = sort.needsEditorialMetadata ? try? await metadata.readReviewMetadata(for: capture) : nil
+                let readMarks = reviewMarks.indices.contains(index) ? reviewMarks[index] : nil
+                let camera = sort.needsCameraFacts ? ReviewSortCameraFacts.read(from: capture.primary.url) : nil
+                let crop = sort.needsCrop ? PhotoCropMetadata.hasCrop(for: capture) : nil
+                let mark = marks[capture.id]
+                let portable = info?.portableLabel ?? readMarks?.label
+                let label = portable.map { LocalLabel.matchingPortableLabel($0) ?? LocalLabel.none } ?? mark?.label ?? .none
+                let keys = sort.keys(
+                    for: capture, metadata: info?.values, camera: camera, captureDate: dates[capture.id],
+                    rating: info?.values.rating ?? readMarks?.rating ?? 0, label: label, tagged: mark?.picked == true,
+                    hasCrop: crop, portableLabel: portable
+                )
+                let row = ReviewCustomSort.Row(capture: capture, keys: keys)
+                if (!sort.needsEditorialMetadata || info != nil)
+                    && (!sort.needsPortableMarks || info != nil || readMarks != nil) {
+                    entries[capture.id] = CustomSortResult.Entry(
+                        files: capture.files, writeGeneration: writeGenerations[capture.id] ?? 0, mark: mark, row: row
+                    )
+                }
+                rows.append(row)
+            }
+        }
+        try Task.checkCancellation()
+        return CustomSortResult(preset: preset, entries: entries, orderedIDs: sort.ordered(rows))
+    }
+}

@@ -8,6 +8,7 @@ struct WorkspaceView: View {
     @AppStorage("reviewContactSheetShowsSources") private var showsSources = true
     @State private var isFolderDropTarget = false
     @State private var reordersInspector = false
+    @State private var editsCustomSorts = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -52,6 +53,9 @@ struct WorkspaceView: View {
         }
         .onChange(of: workspace.filenameFindRequest) { _, _ in
             filenameField = workspace.activeID
+        }
+        .sheet(isPresented: $editsCustomSorts) {
+            CustomReviewSortEditor(workspace: workspace)
         }
         .toolbar(id: "frame-review.contact-sheet.v1") {
             sourceActions
@@ -233,7 +237,10 @@ struct WorkspaceView: View {
     }
 
     private func sortMenu(_ tab: ReviewTab?) -> some View {
-        let activeOrder = tab.map { $0.reverse ? "\($0.sort.rawValue), reversed" : $0.sort.rawValue }
+        let activeOrder = tab.map {
+            let title = workspace.reviewSortTitle(for: $0)
+            return $0.reverse ? "\(title), reversed" : title
+        }
         return Menu {
             if let tab { sortChoices(tab) }
         } label: {
@@ -247,10 +254,25 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func sortChoices(_ tab: ReviewTab) -> some View {
-        Picker("Sort By", selection: workspace.reviewSetting(\.sort, in: tab)) {
-            ForEach(ReviewSort.allCases) { Text($0.rawValue).tag($0) }
+        Section("Sort By") {
+            ForEach(ReviewSort.builtInChoices) { sort in
+                Toggle(sort.rawValue, isOn: Binding(
+                    get: { tab.sort == sort },
+                    set: { enabled in
+                        if enabled { workspace.reviewSetting(\.sort, in: tab).wrappedValue = sort }
+                    }
+                ))
+            }
         }
-        .pickerStyle(.inline)
+        Menu("Custom Sorts") {
+            ForEach(workspace.saved.reviewSortPresets) { preset in
+                Toggle(preset.name, isOn: Binding(
+                    get: { tab.sort == .custom && tab.customSortSlot == preset.slot },
+                    set: { _ in workspace.selectCustomSort(preset, in: tab) }
+                ))
+            }
+        }
+        Button("Edit Custom Sorts…") { editsCustomSorts = true }
         Divider()
         Button("Make Arrangement") { workspace.makeArrangement(in: tab) }
             .disabled(!workspace.canMakeArrangement(in: tab))
@@ -603,7 +625,11 @@ struct ReviewFilterProgress: View {
     let tab: ReviewTab
 
     var body: some View {
-        if tab.metadataLoading {
+        if tab.customSortPending {
+            ProgressView().controlSize(.small)
+                .accessibilityLabel("Sorting photos")
+                .help("Sorting photos…")
+        } else if tab.metadataLoading {
             ProgressView().controlSize(.small)
                 .accessibilityLabel("Reading ratings and labels")
                 .help("Reading ratings and labels…")

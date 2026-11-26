@@ -70,7 +70,13 @@ final class Workspace {
     @ObservationIgnored private let usesTargetedFolderRefresh: Bool
 
     var tabs: [ReviewTab] = []
-    var activeID: UUID?
+    var activeID: UUID? {
+        didSet {
+            guard activeID != oldValue else { return }
+            if let previous = tabs.first(where: { $0.id == oldValue }) { cancelCustomSort(in: previous) }
+            if let tab = activeTab { synchronizeCustomSort(in: tab) }
+        }
+    }
     var recents: [FolderReference] = []
     var favorites: [FolderReference] = []
     var folderReconnectProblems: [String: String] = [:]
@@ -85,7 +91,13 @@ final class Workspace {
     private(set) var draftCheckpointError: String?
     var metadataPending: Set<String> = [] {
         didSet {
-            if !oldValue.isEmpty { loadReleasedReviewMarks(oldValue.subtracting(metadataPending)) }
+            if !oldValue.isEmpty {
+                let released = oldValue.subtracting(metadataPending)
+                loadReleasedReviewMarks(released)
+                if let tab = activeTab, tab.sort == .custom, released.contains(where: { tab.byID[$0] != nil }) {
+                    synchronizeCustomSort(in: tab, forceRefresh: true)
+                }
+            }
             if metadataPending.isEmpty { startQueuedAutoIngest() }
         }
     }
@@ -691,6 +703,7 @@ final class Workspace {
                 existing.replaceLease(lease)
                 if activateTab { activeID = existing.id }
                 existing.isLoading = true
+                cancelCustomSort(in: existing, clearResult: true)
                 existing.scanRootIdentity = nil
                 existing.scanDirectoryRevision = nil
                 resetMetadataReadsAfterReauthorization(in: existing)
@@ -747,6 +760,7 @@ final class Workspace {
         tab.dateTask?.cancel()
         resetArrangement(in: tab)
         cancelAllReviewMarks(in: tab)
+        cancelCustomSort(in: tab, clearResult: true)
         tab.labelMigration?.cancel()
         tab.watcher = nil
         tabs.remove(at: index)
@@ -774,6 +788,7 @@ final class Workspace {
         for tab in reviewTabs(on: volume) {
             tab.markDriveDisconnected()
             resetArrangement(in: tab)
+            cancelCustomSort(in: tab, clearResult: true)
             tab.isLoading = false
             tab.scanRootIdentity = nil
             tab.scanDirectoryRevision = nil
@@ -1004,6 +1019,7 @@ final class Workspace {
                         if let revision = result.directoryRevision { tab.scanDirectoryRevision = revision }
                         if completedReauthorization, !changed { tab.layoutGeneration += 1 }
                         if changed, tab.sort == .captured { loadCaptureDates(tab) }
+                        if changed || completedReauthorization { synchronizeCustomSort(in: tab) }
                         if changed || completedReauthorization {
                             if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
                         }
@@ -1027,6 +1043,7 @@ final class Workspace {
         guard let tab = activeTab else { return }
         let interruptedRestore = tab.cancelPendingReviewPosition()
         synchronizeArrangement(in: tab)
+        synchronizeCustomSort(in: tab)
         if tab.sort == .captured {
             loadCaptureDates(tab)
         } else if let dateTask = tab.dateTask {
@@ -1119,7 +1136,7 @@ final class Workspace {
         if tab.sort == .arrangement, tab.arrangementLoading { return false }
         // The progressive batch is a filename prefix. Other orders may move its items after the full scan.
         if tab.reverse || tab.sort != .filename || tab.hasRatingFilter || tab.hasColorFilter {
-            guard tab.completedOnce, !tab.metadataLoading, tab.dateTask == nil else { return false }
+            guard tab.completedOnce, !tab.metadataLoading, tab.dateTask == nil, !tab.customSortPending else { return false }
         }
         return tab.resolveReviewPosition(canFallback: tab.completedOnce)
     }
@@ -1255,6 +1272,7 @@ final class Workspace {
         tab.cancelPendingReviewPosition()
         saved.marks = marks
         saveWorkspace()
+        synchronizeCustomSort(in: tab, forceRefresh: true)
         if tab.scope.filtersByTag {
             updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
         }
@@ -1266,6 +1284,7 @@ final class Workspace {
         edit(&mark)
         saved.marks[capture.id] = mark
         saveWorkspace()
+        if let tab = activeTab { synchronizeCustomSort(in: tab, forceRefresh: true) }
     }
 
     func handleKey(_ event: NSEvent, verticalGridStep: Int? = nil, surfaceMode: ReviewMode) -> Bool {

@@ -12,6 +12,8 @@ enum ReviewSort: String, Codable, CaseIterable, Identifiable {
     case colorClass = "Color Class"
     case rating = "Rating"
     case arrangement = "Arrangement"
+    case custom = "Custom"
+    static let builtInChoices = allCases.filter { $0 != .custom }
     var id: String { rawValue }
 }
 
@@ -106,7 +108,7 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct LocalMark: Codable, Equatable {
+struct LocalMark: Codable, Equatable, Sendable {
     var picked = false
     var label: LocalLabel = .none
     var usesStemID: Bool?
@@ -209,6 +211,13 @@ struct SavedWorkspace: Codable {
     var ingestPresets: [IngestPreset]?
     var autoIngestRules: [AutoIngestRule]?
     var externalEditorPath: String?
+    var customSortPresets: [ReviewCustomSortPreset]?
+
+    var reviewSortPresets: [ReviewCustomSortPreset] {
+        ReviewCustomSortPreset.defaults.map { standard in
+            customSortPresets?.first { $0.slot == standard.slot } ?? standard
+        }
+    }
 
     var namedCaptionTemplates: [CaptionTemplatePreset] { captionTemplates ?? [] }
 
@@ -257,6 +266,7 @@ struct SavedReviewSession: Codable, Equatable {
     let folderPath: String
     let scope: ReviewScope
     let sort: ReviewSort
+    let customSortSlot: Int?
     let reverse: Bool
     let enabledRatings: Set<Int>
     let enabledColors: Set<LocalLabel>
@@ -265,18 +275,19 @@ struct SavedReviewSession: Codable, Equatable {
     let selectedIDs: Set<String>?
 
     private enum CodingKeys: String, CodingKey {
-        case folderPath, scope, sort, reverse, enabledRatings, enabledColors, query, position, selectedIDs
+        case folderPath, scope, sort, reverse, enabledRatings, enabledColors, query, position, selectedIDs, customSortSlot
         case minimumRating, label
     }
 
     init(
         folderPath: String, scope: ReviewScope, sort: ReviewSort, reverse: Bool,
         enabledRatings: Set<Int>, enabledColors: Set<LocalLabel>, query: String,
-        position: ReviewPosition?, selectedIDs: Set<String>?
+        position: ReviewPosition?, selectedIDs: Set<String>?, customSortSlot: Int? = nil
     ) {
         self.folderPath = folderPath
         self.scope = scope
         self.sort = sort
+        self.customSortSlot = customSortSlot
         self.reverse = reverse
         self.enabledRatings = enabledRatings.intersection(ReviewTab.allRatings)
         self.enabledColors = enabledColors
@@ -310,7 +321,8 @@ struct SavedReviewSession: Codable, Equatable {
             enabledRatings: ratings, enabledColors: colors,
             query: values.decode(String.self, forKey: .query),
             position: values.decodeIfPresent(ReviewPosition.self, forKey: .position),
-            selectedIDs: values.decodeIfPresent(Set<String>.self, forKey: .selectedIDs)
+            selectedIDs: values.decodeIfPresent(Set<String>.self, forKey: .selectedIDs),
+            customSortSlot: values.decodeIfPresent(Int.self, forKey: .customSortSlot)
         )
     }
 
@@ -319,6 +331,7 @@ struct SavedReviewSession: Codable, Equatable {
         try values.encode(folderPath, forKey: .folderPath)
         try values.encode(scope, forKey: .scope)
         try values.encode(sort, forKey: .sort)
+        try values.encodeIfPresent(customSortSlot, forKey: .customSortSlot)
         try values.encode(reverse, forKey: .reverse)
         try values.encode(enabledRatings.sorted(), forKey: .enabledRatings)
         try values.encode(LocalLabel.allCases.filter(enabledColors.contains), forKey: .enabledColors)
@@ -1286,6 +1299,7 @@ final class ReviewTab: Identifiable {
     var reference: String?
     var scope: ReviewScope = .all
     var sort: ReviewSort = .filename
+    var customSortSlot: Int?
     var reverse = false
     var enabledRatings = ReviewTab.allRatings
     var enabledColors = ReviewTab.allColors
@@ -1308,6 +1322,10 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var arrangementCaptures: [ReviewArrangement.Capture] = []
     @ObservationIgnored var arrangementIDs: [String] = []
     @ObservationIgnored var arrangementReplacements: [PhotoFile: PhotoFile] = [:]
+    @ObservationIgnored var customSortTask: Task<Void, Never>?
+    @ObservationIgnored var customSortRequest: CustomSortRequest?
+    @ObservationIgnored var customSortResult: CustomSortResult?
+    var customSortPending = false
     @ObservationIgnored var byID: [String: PhotoCapture] = [:]
     @ObservationIgnored var position: [String: Int] = [:]
     @ObservationIgnored var scanTask: Task<Void, Never>?
@@ -1392,6 +1410,8 @@ final class ReviewTab: Identifiable {
         if let session {
             scope = session.scope
             sort = session.sort
+            customSortSlot = session.customSortSlot
+            if sort == .custom, !(1...10).contains(customSortSlot ?? 0) { sort = .filename }
             reverse = session.reverse
             enabledRatings = session.enabledRatings
             enabledColors = session.enabledColors
@@ -1407,7 +1427,8 @@ final class ReviewTab: Identifiable {
         return SavedReviewSession(
             folderPath: lease.url.path, scope: scope, sort: sort, reverse: reverse,
             enabledRatings: enabledRatings, enabledColors: enabledColors, query: filenameQuery,
-            position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selection : nil
+            position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selection : nil,
+            customSortSlot: customSortSlot
         )
     }
 
@@ -1467,6 +1488,14 @@ final class ReviewTab: Identifiable {
         guard disconnectedLease === lease else { return true }
         guard let authorizedVolumeUUID else { return false }
         return lease.currentVolumeUUID == authorizedVolumeUUID
+    }
+
+    private static func orderCaptures(_ captures: [PhotoCapture], by ids: [String]) -> [PhotoCapture] {
+        guard !captures.isEmpty, !ids.isEmpty else { return captures }
+        var remaining = [String: PhotoCapture](minimumCapacity: captures.count)
+        for capture in captures { remaining[capture.id] = capture }
+        let ordered = ids.compactMap { remaining.removeValue(forKey: $0) }
+        return remaining.isEmpty ? ordered : ordered + captures.filter { remaining[$0.id] != nil }
     }
 
     @discardableResult
@@ -1567,11 +1596,10 @@ final class ReviewTab: Identifiable {
                 return a > b
             }
         case .arrangement:
-            if !filtered.isEmpty, !arrangementIDs.isEmpty {
-                var remaining = [String: PhotoCapture](minimumCapacity: filtered.count)
-                for capture in filtered { remaining[capture.id] = capture }
-                let arranged = arrangementIDs.compactMap { remaining.removeValue(forKey: $0) }
-                filtered = remaining.isEmpty ? arranged : arranged + filtered.filter { remaining[$0.id] != nil }
+            filtered = Self.orderCaptures(filtered, by: arrangementIDs)
+        case .custom:
+            if let ids = customSortResult?.orderedIDs {
+                filtered = Self.orderCaptures(filtered, by: ids)
             }
         }
         if reverse { filtered.reverse() }
