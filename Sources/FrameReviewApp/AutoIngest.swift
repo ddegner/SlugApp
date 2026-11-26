@@ -124,15 +124,19 @@ extension Workspace {
         _ rule: AutoIngestRule, mount: AutoIngestMount, operations: FileOperations
     ) async -> Bool {
         guard canStartAutomaticTransfer else { return false }
+        let attemptID = UUID()
+        let pending = unfinishedTransferJobs.last { $0.autoIngestRuleID == rule.id }
         do {
             let leases = try autoIngestDependencies?.openRule(rule, mount) ?? access.openAutoIngestRule(rule, on: mount)
-            if let pending = unfinishedTransferJobs.last(where: { $0.autoIngestRuleID == rule.id }) {
+            if let pending {
                 try validateAutomaticIngest(leases: leases, rule: rule, mount: mount)
                 guard leases.covers(pending) else { throw AutoIngestError.changedRecoveryPaths }
                 jobLeases[pending.id] = [leases.source, leases.primary] + [leases.backup].compactMap { $0 }
-                retry(pending)
-                autoIngestStatus = transferTask == nil
-                    ? operationMessage : "Resuming Auto Ingest for \(rule.cardName)."
+                retry(pending) { reason in
+                    guard let reason else { return }
+                    self.showAutoIngestError(reason, card: rule.cardName, mount: mount, attemptID: attemptID, job: pending)
+                }
+                if transferTask != nil { autoIngestStatus = "Resuming Auto Ingest for \(rule.cardName)." }
                 return true
             }
 
@@ -172,11 +176,16 @@ extension Workspace {
                 do {
                     let job = try await operations.confirmIngest(preview, after: rule.options.finishAction, autoIngestRuleID: rule.id)
                     guard startConfirmedTransfer(draft, job: job, alreadyPersisted: true) != nil else {
-                        throw AutoIngestError.reserved(draft.error ?? "Open Transfer History to resume.")
+                        let reason = draft.error ?? "Resume the transfer from Log."
+                        showAutoIngestError(reason, card: rule.cardName, mount: mount, attemptID: attemptID, job: job)
+                        refreshHistory()
+                        return
                     }
                     autoIngestStatus = "Auto Ingest started for \(rule.cardName)."
+                } catch is CancellationError {
+                    return
                 } catch {
-                    showAutoIngestError(error, card: rule.cardName)
+                    showAutoIngestError(error.localizedDescription, card: rule.cardName, mount: mount, attemptID: attemptID)
                     refreshHistory()
                 }
             }
@@ -186,7 +195,9 @@ extension Workspace {
         } catch is CancellationError {
             return true
         } catch {
-            showAutoIngestError(error, card: rule.cardName)
+            if !Task.isCancelled, saved.autoIngestRules?.contains(rule) == true {
+                showAutoIngestError(error.localizedDescription, card: rule.cardName, mount: mount, attemptID: attemptID, job: pending)
+            }
             return true
         }
     }
@@ -199,14 +210,20 @@ extension Workspace {
         }
     }
 
-    private func showAutoIngestError(_ error: any Error, card: String) {
-        autoIngestStatus = "Auto Ingest did not start for \(card). \(error.localizedDescription)"
+    private func showAutoIngestError(
+        _ reason: String, card: String, mount: AutoIngestMount, attemptID: UUID, job: FileJob? = nil
+    ) {
+        let message = "Auto Ingest did not start for \(card). \(reason)"
+        autoIngestStatus = message
+        showJobOutcome(job.map { .transfer($0.summary, progress: nil, phase: .needsAttention, message: message) }
+            ?? JobStatus(id: attemptID, workflow: .autoIngest, phase: .needsAttention,
+                         destination: mount.url.path, message: message))
     }
 
     func reportAutomaticIngestCompletion(_ job: FileJob) {
         guard let id = job.autoIngestRuleID, let rule = saved.autoIngestRules?.first(where: { $0.id == id }) else { return }
         autoIngestStatus = job.isComplete ? "Auto Ingest verified all copies from \(rule.cardName)."
-            : "Auto Ingest for \(rule.cardName) has unfinished files. Continue from Transfer History."
+            : "Auto Ingest for \(rule.cardName) has unfinished files. Continue from Log."
     }
 }
 
@@ -237,7 +254,7 @@ private enum AutoIngestError: LocalizedError {
         switch self {
         case .emptyTemplate: "The selected preset needs a caption template."
         case .alreadyRegistered(let name): "Remove the existing Auto Ingest rule for \(name) before adding a new one."
-        case .changedRecoveryPaths: "An unfinished ingest uses different paths. Reconnect its original folders and resume it in Transfer History."
+        case .changedRecoveryPaths: "An unfinished ingest uses different paths. Reconnect its original folders and resume it in Log."
         case .reserved(let message): message
         }
     }

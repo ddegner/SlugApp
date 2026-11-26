@@ -192,7 +192,7 @@ struct JobLogView: View {
                 return activeJob(in: snapshot)?.id == job.id
             }
             .id(job.id)
-        case .application, .batchMetadata, .embedMetadata:
+        case .application, .autoIngest, .batchMetadata, .embedMetadata:
             EmptyView()
         }
     }

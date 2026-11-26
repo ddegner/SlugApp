@@ -165,6 +165,8 @@ If Quit arrives during a transfer or its accepted commit, let the photographer k
 
 Auto Ingest is enabled per enrolled card in Settings. Confirmation shows the source folder, destinations, and saved rules. The app matches the volume and reopens the exact bookmarks on mount, waits for any foreground operation to finish, and uses the same incremental checks, collision checks, and journal as manual Ingest. An unfinished job created by the same rule can resume when the approved paths are available again.
 
+If Auto Ingest cannot start, show the card and reason in the footer and link to the same event in Log. A failed attempt before journaling has its own Auto Ingest entry. An interrupted job keeps its original Ingest entry and recovery actions. Empty cards, unmatched volumes, and captures already verified at the destination need no error entry.
+
 ## Review interface
 
 Use the [two-window mockup](../Build/Mockups/frame-review.html) as the visual reference and [Review and Compare](#1-review-and-compare) for linked-window behavior. The Contact Sheet owns Sources, Sort, and batch commands. Show and filters are shared. A separate Preview window houses 1-Up and Compare with an optional filmstrip. Both use the same Details layout for file facts and metadata and the same commands for tagging and rating. Keep sort and active filters visible near the photos, group frequent actions in the toolbar, and show the current shortcut in rollover help and menus. Keyboard review commands yield to search and caption fields. Use the existing review order, source handling, focus, and selection model.

@@ -25,6 +25,94 @@ struct AutoIngestWorkflowTests {
         #expect(probe.openedRules.isEmpty)
         #expect(probe.revalidatedRules.isEmpty)
         #expect(try await operations.jobs().isEmpty)
+        #expect(await workspace.jobLog.snapshot().entries.isEmpty)
+        try fixture.expectNoOutput()
+    }
+
+    @Test func anUnavailableDestinationLogsOneUnjournaledFailurePerMountAttempt() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let source = try fixture.write("Frame.JPG", contents: "source")
+        let rule = try fixture.rule()
+        let probe = Probe()
+        probe.openError = .destinationUnavailable
+        let workspace = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: probe)
+        workspace.saveAutoIngestRule(rule)
+        await workspace.writeTask?.value
+        await readyHistory(in: workspace)
+        let operations = try #require(workspace.operations)
+
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+        let failure = try #require(workspace.displayedJobStatus)
+        #expect(failure.workflow == .autoIngest)
+        #expect(failure.phase == .needsAttention)
+        #expect(failure.message?.contains("Test Card") == true)
+        #expect(failure.message?.contains("approved destination is unavailable") == true)
+        let mountPath = fixture.mount.standardizedFileURL.path
+        #expect(failure.destination == mountPath)
+        #expect(!failure.canStop)
+        #expect(try await operations.jobs().isEmpty)
+        try fixture.expectNoOutput()
+
+        workspace.openJobLog(jobID: failure.id)
+        #expect(workspace.jobLogRequest.jobID == failure.id)
+        let reopenedLog = JobLog(fileURL: fixture.support.appending(path: "Jobs.log"))
+        let focused = await reopenedLog.snapshot(matching: .init(jobID: failure.id, errorsOnly: true))
+        #expect(focused.entries.map(\.message) == [failure.message])
+        #expect(focused.entries.map(\.affectedPath) == [mountPath])
+        #expect(try await workspace.readTransferRecovery(jobID: failure.id) == nil)
+
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+        #expect(probe.openedRules == [rule.id])
+        #expect(await workspace.jobLog.snapshot().entries.count == 1)
+
+        workspace.removeAutoIngestMount(at: fixture.mount)
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+        let nextFailure = try #require(workspace.displayedJobStatus)
+        #expect(nextFailure.id != failure.id)
+        #expect(Set(await workspace.jobLog.snapshot(matching: .init(errorsOnly: true)).entries.compactMap(\.jobID))
+            == [failure.id, nextFailure.id])
+
+        probe.openError = nil
+        workspace.removeAutoIngestMount(at: fixture.mount)
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+        let accepted = try #require(try await operations.jobs().first)
+        #expect(accepted.isComplete)
+        #expect(accepted.autoIngestRuleID == rule.id)
+        #expect(try Data(contentsOf: fixture.output("Frame.JPG")) == Data(contentsOf: source))
+        #expect(workspace.displayedJobStatus?.id == accepted.id)
+        #expect(workspace.displayedJobStatus?.phase == .done)
+        let acceptedEntries = await workspace.jobLog.snapshot(matching: .init(jobID: accepted.id)).entries
+        #expect(acceptedEntries.contains { $0.workflow == .ingest && $0.step == "Start" })
+        #expect(acceptedEntries.contains { $0.workflow == .ingest && $0.step == "Done" })
+    }
+
+    @Test func sourceChangedDuringConfirmationReportsAnUnjournaledFailure() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let source = try fixture.write("Frame.JPG", contents: "original")
+        let rule = try fixture.rule()
+        let probe = Probe()
+        probe.afterRevalidation = { try Data("a different source revision".utf8).write(to: source, options: .atomic) }
+        let workspace = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: probe)
+        workspace.saveAutoIngestRule(rule)
+        await workspace.writeTask?.value
+        await readyHistory(in: workspace)
+
+        workspace.queueAutoIngestMount(at: fixture.mount)
+        await settle(workspace)
+        let failure = try #require(workspace.displayedJobStatus)
+        #expect(failure.workflow == .autoIngest)
+        #expect(failure.phase == .needsAttention)
+        #expect(failure.message?.contains("changed") == true)
+        #expect(await workspace.jobLog.snapshot(matching: .init(jobID: failure.id, errorsOnly: true)).entries.count == 1)
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
         try fixture.expectNoOutput()
     }
 
@@ -71,6 +159,7 @@ struct AutoIngestWorkflowTests {
         #expect(probe.openedRules == [rule.id, rule.id])
         #expect(workspace.autoIngestStatus?.contains("already have verified copies") == true)
         #expect(try await operations.jobs().map(\.id) == [firstJob.id])
+        #expect(await workspace.jobLog.snapshot(matching: .init(errorsOnly: true)).entries.isEmpty)
 
         let nextSource = try fixture.write("Next.JPG", contents: "new capture")
         workspace.removeAutoIngestMount(at: fixture.mount)
@@ -246,6 +335,13 @@ struct AutoIngestWorkflowTests {
         #expect(jobs.map(\.id) == [pending.id])
         #expect(jobs.first?.completedCount == 0)
         #expect(workspace.autoIngestStatus?.contains("different paths") == true)
+        #expect(workspace.displayedJobStatus?.id == pending.id)
+        #expect(workspace.displayedJobStatus?.workflow == .ingest)
+        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+        let events = await workspace.jobLog.snapshot(matching: .init(jobID: pending.id, errorsOnly: true)).entries
+        #expect(events.count == 1)
+        #expect(events.first?.message.contains("different paths") == true)
+        #expect(try await workspace.readTransferRecovery(jobID: pending.id)?.canResume == true)
         #expect(!FileManager.default.fileExists(atPath: otherDestination.appending(path: "Frame.JPG").path))
         try fixture.expectNoOutput()
     }
@@ -259,12 +355,21 @@ struct AutoIngestWorkflowTests {
         await workspace.autoIngestTask?.value
         await workspace.transferTask?.value
         await workspace.historyTask?.value
+        await workspace.jobLog.flush()
     }
 
     @MainActor
     private final class Probe {
         var openedRules: [UUID] = []
         var revalidatedRules: [UUID] = []
+        var openError: FixtureError?
+        var afterRevalidation: (() throws -> Void)?
+    }
+
+    private enum FixtureError: LocalizedError {
+        case destinationUnavailable
+
+        var errorDescription: String? { "The approved destination is unavailable." }
     }
 
     private struct Fixture {
@@ -327,9 +432,13 @@ struct AutoIngestWorkflowTests {
                 readMount: readMount ?? { url in AutoIngestMount(url: url, volumeUUID: observedUUID) },
                 openRule: { rule, _ in
                     probe.openedRules.append(rule.id)
+                    if let error = probe.openError { throw error }
                     return AutoIngestLeases(source: FolderLease(source), primary: FolderLease(destination), backup: nil)
                 },
-                revalidateRule: { _, rule, _ in probe.revalidatedRules.append(rule.id) }
+                revalidateRule: { _, rule, _ in
+                    probe.revalidatedRules.append(rule.id)
+                    try probe.afterRevalidation?()
+                }
             )
             return Workspace(
                 supportDirectory: support, transferFault: transferFault, folderAccess: FolderAccess(defaults: defaults),

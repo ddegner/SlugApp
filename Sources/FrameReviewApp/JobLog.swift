@@ -3,6 +3,7 @@ import os
 
 enum JobLogWorkflow: String, Codable, CaseIterable, Identifiable, Sendable {
     case ingest = "Ingest"
+    case autoIngest = "Auto Ingest"
     case copyPhotos = "Copy Photos"
     case rename = "Rename"
     case export = "Export"
