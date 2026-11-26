@@ -12,7 +12,13 @@ Follow-up regressions distinguish a Location City clear from an active Creator C
 
 The simplified form uses a single comma-separated Keywords box, aligned apply checkboxes, and a footer checklist without field counts. A signed candidate staged a checked, empty Headline in Ingest and applied the same clear in Batch Template. ExifTool read separate Cambridge and MA keywords, a cleared headline, and the prior unchecked title from both the JPEG and Canon RAW sidecars. The original photo hashes matched.
 
-## Batch Template change review
+## Batch Template Apply
+
+In the signed candidate, entering metadata in the template editor left all four sidecars byte-identical. One click on **Apply to 4 Frames** saved all four sidecars and closed the editor. ExifTool read back the caption, four discrete keywords, and the explicit headline clear. The JPEG hashes matched.
+
+In a second batch, one malformed sidecar stayed byte-identical while three other frames saved. The editor displayed the failed filename and **Retry 1 Frame** below the form. After repairing the sidecar, the retry saved only that frame and closed the editor. The three confirmed sidecars and all four JPEGs matched their before-retry hashes. [Signed candidate](<../Build/Release/FrameReview Single Apply Candidate.app>)
+
+## Earlier Batch Template review checkpoint
 
 The signed candidate reviewed four selected JPEGs and displayed resolved before-and-after examples for the first, middle, and last photos. Preparing the review and going Back preserved every file byte and retained the draft. Editing the unsampled second sidecar outside the app blocked Apply without changing any of the four sidecars. A fresh review then saved all four. ExifTool recovered the displayed caption, the cleared headline, and the original keyword plus Cambridge and MA. All four image hashes matched. [Signed batch candidate](<../Build/Release/FrameReview Batch Review Candidate.app>)
 

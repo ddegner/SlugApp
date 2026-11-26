@@ -8,67 +8,47 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct BatchTemplateReviewTests {
-    @Test func reviewIsReadOnlyAndApplyMatchesItsExamples() async throws {
+    @Test func singleApplyWritesOnlySelectedSidecarsAndKeepsCurrentTemplate() async throws {
         try await withFrames { workspace, tab, frames in
             let selected = Array(frames.prefix(5))
             let outside = frames[5]
             let approvedIDs = selected.map(\.id)
-            let template = try appendTemplate()
+            let first = try #require(selected.first)
+            let initial = try await workspace.metadata.read(first.sidecar)
+            _ = try await workspace.metadata.apply(XMPPatch(keywords: .replace(["Cambridge, MA"])),
+                                                   to: first.sidecar, expected: initial.version)
+            let current = CaptionTemplate(caption: "Saved Current Template")
+            workspace.saved.template = current
+            var template = CaptionTemplate(caption: suffix, keywordText: "Cambridge, MA", appendKeywords: false)
+            template.setAction(.append, for: .caption)
             let original = try folderBytes(tab)
-            let review = try await workspace.prepareBatchTemplate(template)
 
-            #expect(review.selection == approvedIDs)
-            #expect(review.targets.map(\.capture.id) == approvedIDs)
-            #expect(review.targets.compactMap { target in
-                target.write.preview == nil ? nil : target.capture.filename
-            } == [selected[0].filename, selected[2].filename, selected[4].filename])
-            for target in review.targets {
-                guard let preview = target.write.preview else { continue }
-                let originalCaption = caption(for: target.capture.primary.url)
-                #expect(preview.before.caption == originalCaption)
-                #expect(preview.after.caption == originalCaption + suffix)
-                #expect(preview.willWrite)
-            }
-            #expect(workspace.metadataPending.isEmpty)
-            #expect(try folderBytes(tab) == original)
+            let execution = try await workspace.startBatchTemplate(template)
+            let result = try await waitForResult(execution, in: workspace)
 
-            let result = try await applyAndWait(review, in: workspace)
-
+            #expect(execution.total == approvedIDs.count)
             #expect(result.outcomes.map(\.id) == approvedIDs)
             #expect(result.outcomes.map(\.status) == Array(repeating: .saved, count: selected.count))
             for capture in selected {
                 let saved = try await workspace.metadata.read(capture.sidecar)
                 #expect(saved.metadata.caption == caption(for: capture.primary.url) + suffix)
+                #expect(saved.metadata.keywords == ["Cambridge", "MA"])
                 #expect(try Data(contentsOf: capture.primary.url) == original[capture.filename])
             }
             #expect(try Data(contentsOf: outside.sidecar) == original[outside.sidecar.lastPathComponent])
+            #expect(workspace.saved.template == current)
         }
     }
 
-    @Test func previewDistinguishesOneLiteralKeywordFromTwoKeywords() async throws {
-        try await withFrames { workspace, _, frames in
-            let sample = try #require(frames.first)
-            let original = try await workspace.metadata.read(sample.sidecar)
-            _ = try await workspace.metadata.apply(XMPPatch(keywords: .replace(["Cambridge, MA"])),
-                                                  to: sample.sidecar, expected: original.version)
-            let template = CaptionTemplate(keywordText: "Cambridge, MA", appendKeywords: false)
-            let review = try await workspace.prepareBatchTemplate(template)
-            let found = try #require(review.targets.first { $0.capture.id == sample.id }?.write.preview)
-            let row = BatchTemplateFieldExample(field: .common(.keywords), preview: found)
-            #expect(row.before == .keywords(["Cambridge, MA"]))
-            #expect(row.after == .keywords(["Cambridge", "MA"]))
-            #expect(row.before?.display == "\"Cambridge, MA\"")
-            #expect(row.after?.display == "Cambridge, MA")
-        }
-    }
-
-    @Test func changedUnsampledSidecarPreventsEveryWrite() async throws {
+    @Test func changedSidecarPreventsEveryWrite() async throws {
         try await withFrames { workspace, tab, frames in
             let selected = Array(frames.prefix(5))
             let drifted = selected[1]
+            let originalFolder = try folderBytes(tab)
             let review = try await workspace.prepareBatchTemplate(appendTemplate())
-            let unsampled = try #require(review.targets.first { $0.capture.id == drifted.id })
-            try #require(unsampled.write.preview == nil)
+            #expect(review.targets.map(\.capture.id) == selected.map(\.id))
+            #expect(workspace.metadataPending.isEmpty)
+            #expect(try folderBytes(tab) == originalFolder)
             let external = XMPStore()
             let original = try await external.read(drifted.sidecar)
             let latest = try await external.apply(XMPPatch(caption: .set("External edit")),
@@ -96,11 +76,9 @@ struct BatchTemplateReviewTests {
             let outside = frames[5]
             let template = try appendTemplate()
             let original = try folderBytes(tab)
-            let review = try await workspace.prepareBatchTemplate(template)
-            let unsampled = try #require(review.targets.first { $0.capture.id == failed.id })
-            try #require(unsampled.write.preview == nil)
 
-            let mixed = try await applyAndWait(review, in: workspace)
+            let firstApply = try await workspace.startBatchTemplate(template)
+            let mixed = try await waitForResult(firstApply, in: workspace)
 
             #expect(mixed.outcomes.map(\.status) == [.saved, .failed, .saved, .saved, .saved])
             #expect(mixed.retryableIDs == [failed.id])
@@ -112,22 +90,18 @@ struct BatchTemplateReviewTests {
 
             tab.selection = [selected[0].id, outside.id]
             await #expect(throws: BatchTemplateReviewError.self) {
-                try await workspace.prepareBatchTemplate(template, retrying: mixed)
+                try await workspace.startBatchTemplate(template, retrying: mixed)
             }
             tab.selection = Set(selected.map(\.id) + [outside.id])
-            let retry = try await workspace.prepareBatchTemplate(template, retrying: mixed)
-            #expect(retry.targets.map(\.capture.id) == [failed.id])
-            let retryPreview = try #require(retry.targets.first?.write.preview)
-            #expect(retryPreview.before.caption == caption(for: selected[0].primary.url))
-            #expect(retryPreview.after.caption == caption(for: selected[0].primary.url) + suffix)
+            let retry = try await workspace.startBatchTemplate(template, retrying: mixed)
+            let finished = try await waitForResult(retry, in: workspace)
 
-            let finished = try await applyAndWait(retry, in: workspace, merging: mixed)
-
+            #expect(retry.total == 1)
             #expect(finished.outcomes.map(\.id) == selected.map(\.id))
             #expect(finished.outcomes.map(\.status) == Array(repeating: .saved, count: selected.count))
             #expect(finished.retryableIDs.isEmpty)
             let saved = try await workspace.metadata.read(failed.sidecar)
-            #expect(saved.metadata.caption == retryPreview.after.caption)
+            #expect(saved.metadata.caption == caption(for: selected[0].primary.url) + suffix)
             let afterRetry = try folderBytes(tab)
             #expect(afterRetry.filter { $0.key != failed.sidecar.lastPathComponent }
                 == afterFirstApply.filter { $0.key != failed.sidecar.lastPathComponent })
@@ -151,20 +125,14 @@ struct BatchTemplateReviewTests {
         return try Dictionary(uniqueKeysWithValues: files.map { ($0.lastPathComponent, try Data(contentsOf: $0)) })
     }
 
-    private func applyAndWait(
-        _ review: BatchTemplateReview, in workspace: Workspace, merging prior: BatchTemplateResult? = nil
-    ) async throws -> BatchTemplateResult {
-        let execution = try workspace.applyBatchTemplate(review, merging: prior)
-        #expect(workspace.metadataPending == Set(review.targets.map(\.capture.id)))
-        return try await waitForResult(execution, in: workspace)
-    }
-
     private func waitForResult(
         _ execution: BatchTemplateExecution, in workspace: Workspace
     ) async throws -> BatchTemplateResult {
-        try #require(workspace.focusedMetadataWrites.count == 1)
-        let task = try #require(workspace.focusedMetadataWrites.values.first)
-        await task.value
+        if execution.result == nil {
+            try #require(workspace.focusedMetadataWrites.count == 1)
+            let task = try #require(workspace.focusedMetadataWrites.values.first)
+            await task.value
+        }
         await workspace.focusedMetadataTask?.value
         #expect(workspace.metadataPending.isEmpty)
         return try #require(execution.result)

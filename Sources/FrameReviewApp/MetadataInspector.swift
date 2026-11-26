@@ -653,14 +653,6 @@ private struct InspectorDisclosureStyle: DisclosureGroupStyle {
 }
 
 struct TemplateEditor: View {
-    private enum Phase {
-        case editing
-        case preparing
-        case reviewing(BatchTemplateReview)
-        case applying(BatchTemplateExecution)
-        case results(BatchTemplateResult)
-    }
-
     private enum DraftOrigin {
         case current, named(UUID), detached(String)
     }
@@ -714,10 +706,9 @@ struct TemplateEditor: View {
     @State private var editing: CaptionTemplateEditSession
     @State private var draftOrigin = DraftOrigin.current
     @State private var templateName = ""
-    @State private var phase = Phase.editing
     @State private var preparation: Task<Void, Never>?
-    @State private var preparationID: UUID?
-    @State private var previousResult: BatchTemplateResult?
+    @State private var execution: BatchTemplateExecution?
+    @State private var applyError: String?
     @State private var prompt: Prompt?
     @State private var filePanel: NSSavePanel?
     @State private var fileStatus: String?
@@ -730,63 +721,37 @@ struct TemplateEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            switch phase {
-            case .editing:
-                editor
-            case .preparing:
-                VStack(spacing: 18) {
-                    ProgressView("Preparing Template Review…")
-                    Button("Cancel", action: cancelPreparation).keyboardShortcut(.cancelAction)
-                }
-                .frame(height: 225)
-            case .reviewing(let review):
-                BatchTemplateReviewView(review: review, back: returnFromReview) { apply(review) }
-            case .applying(let execution):
-                if let result = execution.result {
-                    results(result)
-                } else {
-                    VStack(spacing: 15) {
-                        Text(execution.checked == execution.total ? "Applying Template" : "Checking Files")
-                            .font(.headline)
-                        let checked = execution.checked == execution.total
-                        ProgressView(value: Double(checked ? execution.processed : execution.checked), total: Double(execution.total))
-                            .frame(width: 320)
-                    }
-                    .frame(height: 225)
-                }
-            case .results(let result):
-                results(result)
+        editor
+            .padding(20)
+            .frame(width: 570)
+            .disabled(filePanel != nil)
+            .interactiveDismissDisabled(editing.hasChanges || filePanel != nil || isApplying || result != nil)
+            .onDisappear { preparation?.cancel() }
+            .onChange(of: result?.isSuccessful) { _, successful in
+                if successful == true { dismiss() }
             }
-        }
-        .padding(20)
-        .frame(width: isEditing ? 570 : 660)
-        .disabled(filePanel != nil)
-        .interactiveDismissDisabled(editing.hasChanges || filePanel != nil || !isEditing)
-        .onDisappear { preparation?.cancel() }
-        .alert(prompt?.title ?? "", isPresented: Binding(
-            get: { prompt != nil },
-            set: { if !$0 { prompt = nil } }
-        ), presenting: prompt) { prompt in
-            promptActions(prompt)
-        } message: { prompt in
-            promptMessage(prompt)
-        }
+            .alert(prompt?.title ?? "", isPresented: Binding(
+                get: { prompt != nil },
+                set: { if !$0 { prompt = nil } }
+            ), presenting: prompt) { prompt in
+                promptActions(prompt)
+            } message: { prompt in
+                promptMessage(prompt)
+            }
     }
 
-    private var isEditing: Bool {
-        if case .editing = phase { return true }
-        return false
-    }
+    private var result: BatchTemplateResult? { execution?.result }
+    private var isApplying: Bool { preparation != nil || (execution != nil && result == nil) }
+    private var canEdit: Bool { !isApplying && result == nil }
 
     private var editor: some View {
         let selected = workspace.currentSelection.count
         let hidden = (workspace.activeTab?.selection.count ?? selected) - selected
         let patch = editing.draft.xmpPatch
         let validationError = editing.draft.validationError
-        let valid = validationError == nil
         return VStack(alignment: .leading, spacing: 12) {
             MetadataTemplateHeader(title: "Batch Template", layout: $fieldLayout)
+                .disabled(!canEdit)
             if hidden > 0 {
                 Text("\(hidden) selected outside view")
                     .font(.caption)
@@ -794,17 +759,25 @@ struct TemplateEditor: View {
             }
             MetadataTemplateForm(template: $editing.draft, layout: fieldLayout)
                 .id(templateFieldsID)
-            if let validationError {
-                Text(validationError.localizedDescription)
+                .disabled(!canEdit)
+            if let message = validationError?.localizedDescription ?? applyError {
+                Text(message)
                     .font(.caption)
                     .foregroundStyle(.red)
+            }
+            if let result, !isApplying, !result.isSuccessful {
+                BatchTemplateIssuesView(result: result)
             }
             Divider()
             HStack {
                 savedTemplatesMenu
+                    .disabled(!canEdit)
                 MetadataTemplateApplySummary(template: editing.draft, layout: fieldLayout)
+                    .disabled(isApplying)
                 Spacer(minLength: 0)
-                if filePanel != nil {
+                if isApplying {
+                    applyProgress
+                } else if filePanel != nil {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel("Template file operation")
                 } else if let fileStatus {
@@ -815,13 +788,47 @@ struct TemplateEditor: View {
                         .truncationMode(.middle)
                         .help(fileStatus)
                 }
-                Button("Close", action: close)
-                    .keyboardShortcut(.cancelAction)
-                Button("Review Changes…") { prepareReview() }
-                .buttonStyle(.borderedProminent)
-                .disabled(!valid || patch == XMPPatch() || selected == 0)
+                if let result {
+                    Button("Done") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(isApplying)
+                    let count = result.retryableIDs.count
+                    if count > 0 {
+                        Button(frameAction("Retry", count: count)) { startApply(retrying: result) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(isApplying)
+                    }
+                } else {
+                    Button("Close", action: close)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(isApplying)
+                    Button(selected == 0 ? "Apply" : frameAction("Apply to", count: selected)) { startApply() }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isApplying || validationError != nil || patch == XMPPatch() || selected == 0)
+                }
             }
         }
+    }
+
+    private func frameAction(_ action: String, count: Int) -> String {
+        "\(action) \(count.formatted()) \(count == 1 ? "Frame" : "Frames")"
+    }
+
+    private var applyProgress: some View {
+        HStack(spacing: 6) {
+            if let execution, preparation == nil {
+                let writing = execution.checked == execution.total
+                ProgressView(value: Double(writing ? execution.processed : execution.checked), total: Double(execution.total))
+                    .frame(width: 48)
+                Text(writing ? "Applying…" : "Checking Files…")
+            } else {
+                ProgressView().controlSize(.small)
+                Text("Checking Files…")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 
     @ViewBuilder
@@ -979,55 +986,20 @@ struct TemplateEditor: View {
         Task { @MainActor in prompt = .error(title: title, message: message) }
     }
 
-    private func prepareReview(retrying prior: BatchTemplateResult? = nil) {
-        let id = UUID()
-        preparation?.cancel()
-        preparationID = id
-        previousResult = prior
-        phase = .preparing
+    private func startApply(retrying prior: BatchTemplateResult? = nil) {
+        guard !isApplying else { return }
+        applyError = nil
         let template = prior?.review.template ?? editing.draft
         preparation = Task {
+            defer { preparation = nil }
             do {
-                let review = try await workspace.prepareBatchTemplate(template, retrying: prior)
-                guard preparationID == id, !Task.isCancelled else { return }
-                phase = .reviewing(review)
+                execution = try await workspace.startBatchTemplate(template, retrying: prior)
+            } catch is CancellationError {
+                // Dismissing the editor cancels checks before any write is accepted.
             } catch {
-                guard preparationID == id, !Task.isCancelled else { return }
-                returnFromReview()
-                prompt = .error(title: "Could Not Review Template", message: error.localizedDescription)
+                applyError = error.localizedDescription
             }
-            preparation = nil
-            preparationID = nil
         }
-    }
-
-    private func cancelPreparation() {
-        preparation?.cancel()
-        preparation = nil
-        preparationID = nil
-        returnFromReview()
-    }
-
-    private func returnFromReview() {
-        phase = previousResult.map(Phase.results) ?? .editing
-        previousResult = nil
-    }
-
-    private func apply(_ review: BatchTemplateReview) {
-        do {
-            phase = .applying(try workspace.applyBatchTemplate(review, merging: previousResult))
-            previousResult = nil
-        } catch {
-            returnFromReview()
-            prompt = .error(title: "Could Not Apply Template", message: error.localizedDescription)
-        }
-    }
-
-    private func results(_ result: BatchTemplateResult) -> some View {
-        BatchTemplateResultView(result: result, close: {
-            if result.outcomes.contains(where: { $0.status != .saved && $0.status != .unchanged }) { close() }
-            else { dismiss() }
-        }) { prepareReview(retrying: result) }
     }
 
     private func openTemplateFile() {

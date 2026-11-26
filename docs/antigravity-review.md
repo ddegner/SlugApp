@@ -21,13 +21,15 @@ Neon's second pass reviewed the separate transfer windows and preflight changes.
 
 ### Assignment First template review
 
-Orchestrator with Gemini 4 Neon Extra High completed a read-only review of `d4aed26` in **Frame Review Alpha Code Review** (conversation `b44e4e2d-7580-4c58-8c21-57c7b1e309ce`). The reviewer recommended independent apply state, one form backed by the typed field catalog, and separate save and apply actions. It called out legacy empty replacements, zero-star ratings, unchecked invalid fixed dates, controlled vocabulary and record limits, and checking the effective patch when showing counts. The template implementation covers these paths. Freezing sidecar versions for reviewed before-and-after values and retrying only verified unwritten targets are part of the next [Batch change review](implementation-plan.md#batch-change-review).
+Orchestrator with Gemini 4 Neon Extra High completed a read-only review of `d4aed26` in **Frame Review Alpha Code Review** (conversation `b44e4e2d-7580-4c58-8c21-57c7b1e309ce`). The reviewer recommended independent apply state, one form backed by the typed field catalog, and separate save and apply actions. It called out legacy empty replacements, zero-star ratings, unchecked invalid fixed dates, controlled vocabulary and record limits, and checking the effective patch when showing counts. The template implementation covers these paths. The batch workflow freezes sidecar versions and retries only verified unwritten targets. [Apply a batch template](implementation-plan.md#apply-a-batch-template)
 
 Neon then completed a second review of the production diff for the first template checkpoint. It found ambiguous clear labels for location and creator contact fields, a saved template with no checked fields disappearing from transfer review, legacy blank fields that could stay unchecked on first edit, and draft values discarded when changing some operations. The follow-up uses typed field identities, shows the selected template's no-change result, and keeps dormant values while the photographer switches actions. Reloading an Ingest draft resets the form's local row editors.
 
 ### Batch change review
 
 Orchestrator with Gemini 4 Neon Extra High completed a read-only review of `6b7ab65` in the same conversation. The review called for freezing all sidecar versions, including unsampled targets, and checking the selected folder lease, photo and companion membership, and write reservations. Its publication review distinguished a failed write before exchange from a verification or sync error after publication. It also recommended freezing the timezone and short-date locale for Photo Mechanic variables, sharing the writer's metadata resolver, and preserving results for a fresh review of only verified unwritten targets.
+
+The production review of `ceb1e25` completed in the same conversation. It flagged the modal results and unsaved-draft path, classification of a restored sidecar after an atomic exchange, and potentially different embedded caption fallback between Batch Template and Frame Details for Nikon NEF. The single-step editor now displays batch failures inline. Draft recovery, verified rollback classification, and a fixture for the Nikon fallback remain open.
 
 ## Neon Orchestrator
 

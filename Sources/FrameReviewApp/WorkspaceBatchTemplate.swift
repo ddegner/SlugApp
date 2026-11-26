@@ -29,6 +29,8 @@ struct BatchTemplateResult {
             case unwritten = "Unwritten"
             case uncertain = "Verify Manually"
 
+            var needsAttention: Bool { self != .saved && self != .unchanged }
+
             var mayReviewAgain: Bool {
                 self == .failed || self == .conflict || self == .unwritten
             }
@@ -49,6 +51,8 @@ struct BatchTemplateResult {
 
     let review: BatchTemplateReview
     let outcomes: [Outcome]
+
+    var isSuccessful: Bool { !outcomes.contains { $0.status.needsAttention } }
 
     var retryableIDs: Set<String> {
         Set(outcomes.lazy.filter { $0.status.mayReviewAgain }.map(\.id))
@@ -72,6 +76,14 @@ struct BatchTemplateReviewError: LocalizedError {
 }
 
 extension Workspace {
+    func startBatchTemplate(
+        _ template: CaptionTemplate, retrying prior: BatchTemplateResult? = nil
+    ) async throws -> BatchTemplateExecution {
+        let review = try await prepareBatchTemplate(template, retrying: prior)
+        try Task.checkCancellation()
+        return try applyBatchTemplate(review, merging: prior)
+    }
+
     func prepareBatchTemplate(
         _ template: CaptionTemplate, retrying prior: BatchTemplateResult? = nil
     ) async throws -> BatchTemplateReview {
@@ -87,12 +99,12 @@ extension Workspace {
 
         if let prior {
             guard tab.id == prior.review.tabID, lease === prior.review.lease else {
-                throw BatchTemplateReviewError("Return to the folder to review the unwritten files.")
+                throw BatchTemplateReviewError("Return to the folder to retry the unwritten files.")
             }
             let retryIDs = prior.retryableIDs
             captures = selected.filter { retryIDs.contains($0.id) }
             guard captures.count == retryIDs.count else {
-                throw BatchTemplateReviewError("Select the unwritten files in view to review them again.")
+                throw BatchTemplateReviewError("Select the unwritten files in view to retry them.")
             }
             timeZone = prior.review.timeZone
             locale = prior.review.locale
@@ -113,13 +125,12 @@ extension Workspace {
         if let error = batchScopeIssue(tab, lease: lease, selection: selection, captures: captures) { throw error }
         let changed = try await batchChangedGroups(captures)
         if let capture = captures.first(where: { changed.contains($0.id) }) {
-            throw BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and review it again.")
+            throw BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
         }
-        let examples = Set([0, captures.count / 2, captures.count - 1])
         let planner = XMPStore(qos: .utility)
         var targets: [BatchTemplateReview.Target] = []
         targets.reserveCapacity(captures.count)
-        for (index, capture) in captures.enumerated() {
+        for capture in captures {
             try Task.checkCancellation()
             do {
                 let write = try await planner.planSidecarWrite(
@@ -127,8 +138,7 @@ extension Workspace {
                     inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: timeZone,
                     locale: locale, calendar: calendar,
                     requiresExistingSidecar: capture.files.contains { $0.kind == .xmp },
-                    validatingCapture: capture,
-                    includePreview: examples.contains(index)
+                    validatingCapture: capture
                 )
                 targets.append(.init(capture: capture, write: write))
             } catch is CancellationError {
@@ -147,13 +157,13 @@ extension Workspace {
         _ review: BatchTemplateReview, merging prior: BatchTemplateResult? = nil
     ) throws -> BatchTemplateExecution {
         guard let tab = activeTab, tab.id == review.tabID else {
-            throw BatchTemplateReviewError("The folder changed. Review the selection again.")
+            throw BatchTemplateReviewError("The folder changed. Check the selection and try again.")
         }
         let captures = review.targets.map(\.capture)
         if let error = batchScopeIssue(tab, lease: review.lease, selection: review.selection, captures: captures) { throw error }
         let ids = Set(captures.map(\.id))
         if let prior, (ids != prior.retryableIDs || review.tabID != prior.review.tabID || review.lease !== prior.review.lease) {
-            throw BatchTemplateReviewError("Review the unwritten files again to continue.")
+            throw BatchTemplateReviewError("The retry must include only the unwritten files.")
         }
         let taskID = UUID().uuidString
         let execution = BatchTemplateExecution(total: captures.count)
@@ -202,7 +212,7 @@ extension Workspace {
             if index.isMultiple(of: 16) || index == review.targets.count - 1 { execution.checked = index + 1 }
         }
         if !preflight.isEmpty {
-            return captures.map { preflight[$0.id] ?? .init($0, .unwritten, "Review the batch again to continue.") }
+            return captures.map { preflight[$0.id] ?? .init($0, .unwritten) }
         }
         if let error = batchScopeIssue(tab, lease: review.lease, selection: review.selection,
                                        captures: captures, reserved: true, accepted: true) {
@@ -238,19 +248,19 @@ extension Workspace {
         reserved: Bool = false, accepted: Bool = false
     ) -> BatchTemplateReviewError? {
         guard activeTab === tab, tab.lease === lease, currentSelection.map(\.id) == selection else {
-            return BatchTemplateReviewError("The folder or selection changed. Review the selection again.")
+            return BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
         guard (accepted || !isQuitting), transferCommitTask == nil, tab.canWrite, !tab.isLoading else {
-            return BatchTemplateReviewError("Wait for the folder and file operations to finish, then review the selection.")
+            return BatchTemplateReviewError("Wait for the folder and file operations to finish, then try again.")
         }
         for capture in captures {
             if tab.byID[capture.id] != capture {
-                return BatchTemplateReviewError("\(capture.filename) changed. Review the selection again.")
+                return BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
             }
             if let block = transferBlock(for: capture) { return BatchTemplateReviewError("\(capture.filename). \(block)") }
             if capture.hasAmbiguousCompanions || drafts[capture.id]?.isDirty == true
                 || (!reserved && metadataPending.contains(capture.id)) {
-                return BatchTemplateReviewError("\(capture.filename) needs its edits or companions checked. Review clean, unambiguous frames.")
+                return BatchTemplateReviewError("\(capture.filename) has unsaved edits, an ongoing write, or ambiguous companions.")
             }
         }
         return nil
