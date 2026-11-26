@@ -44,7 +44,7 @@ extension Workspace {
     func chooseExternalEditor() { pickExternalEditor(prompt: "Choose Editor") }
 
     private func pickExternalEditor(prompt: String, onChoice: (@MainActor (URL) -> Void)? = nil) {
-        guard !hasReviewModal, !isQuitting else { return }
+        guard lastPicker == nil, !hasReviewModal, !isQuitting else { return }
         let picker = NSOpenPanel()
         picker.title = "Choose an external editor"
         picker.prompt = prompt

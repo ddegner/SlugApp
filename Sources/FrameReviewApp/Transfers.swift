@@ -211,7 +211,13 @@ final class TransferDraft: Identifiable {
 
 extension Workspace {
     func beginIngest() {
-        guard !runningTransfer, !hasReviewModal else { return }
+        guard !isQuitting else { return }
+        if let draft = dialog, draft.purpose == .ingest {
+            if let window = transferWindow(for: draft) { window.makeKeyAndOrderFront(nil) }
+            else { presentTransferWindow?(.ingest) }
+            return
+        }
+        guard dialog == nil, !runningTransfer, !hasReviewModal else { return }
         let draft = TransferDraft(purpose: .ingest, prefix: saved.renamePrefix)
         draft.ingestOptions = manualIngestDefaults
         restoreIngestDestinations(in: draft)
@@ -235,7 +241,7 @@ extension Workspace {
 
     func chooseDestination(_ draft: TransferDraft, backup: Bool = false) {
         guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return }
-        let title = backup ? "Choose a backup folder on a second APFS volume" : "Choose an APFS destination folder"
+        let title = backup ? "Choose a destination on a second APFS volume" : "Choose an APFS destination folder"
         pickFolder(title, transferDraft: draft) { [weak self, weak draft] url in
             guard let self, let draft, canEditTransferDraft(draft) else { return }
             let lease = access.authorize(url)
@@ -497,7 +503,7 @@ extension Workspace {
     }
 
     func retry(_ job: FileJob) {
-        guard !isQuitting, !runningTransfer, transferCommitTask == nil else { return }
+        guard dialog == nil, !isQuitting, !runningTransfer, transferCommitTask == nil else { return }
         guard metadataPending.isEmpty else {
             operationMessage = "Wait for the current metadata saves to finish, then resume the transfer."
             return

@@ -175,12 +175,20 @@ final class Workspace {
     private var transferPickerDraftID: UUID?
 
     var hasReviewModal: Bool {
-        dialog != nil || notice != nil || lastPicker != nil || showTransferHistory || showTemplateEditor
+        let hasIngest = dialog?.purpose == .ingest
+        let hasReviewPicker = lastPicker != nil && !(hasIngest && transferPickerDraftID == dialog?.id)
+        return (dialog != nil && !hasIngest) || notice != nil || hasReviewPicker || showTransferHistory || showTemplateEditor
             || metadataEmbeddingRequest != nil
     }
 
+    var ingestWindowIsKey: Bool {
+        guard dialog?.purpose == .ingest, let key = NSApp?.keyWindow else { return false }
+        return (key.sheetParent ?? key) === transferWindow
+    }
+
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
-        !hasReviewModal && window.attachedSheet == nil && window.sheetParent == nil && NSApp?.modalWindow == nil
+        !hasReviewModal && window !== transferWindow && window.attachedSheet == nil
+            && window.sheetParent == nil && NSApp?.modalWindow == nil
     }
 
     func registerTransferWindow(_ window: NSWindow, for draft: TransferDraft) {
@@ -253,7 +261,7 @@ final class Workspace {
         return tab.selection.compactMap { tab.position[$0] }.sorted().map { visible[$0] }
     }
     var canHandoff: Bool {
-        guard let tab = activeTab, !tab.isLoading, !runningTransfer else { return false }
+        guard dialog == nil, let tab = activeTab, !tab.isLoading, !runningTransfer else { return false }
         let selection = currentSelection
         return !selection.isEmpty && selection.allSatisfy {
             !$0.hasAmbiguousCompanions && !metadataPending.contains($0.id) && drafts[$0.id]?.isDirty != true

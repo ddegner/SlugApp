@@ -163,28 +163,51 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func transferWindowsKeepTheirDraftAndBlockReviewUntilClosed() async throws {
+    @Test func ingestKeepsItsDraftAndBringsForwardItsOwnWindowWithoutBlockingReview() async throws {
         final class TransferTestWindow: NSWindow {
             var closeRequests = 0
+            var frontRequests = 0
 
             override func close() { closeRequests += 1 }
+            override func makeKeyAndOrderFront(_ sender: Any?) { frontRequests += 1 }
         }
 
         try await withReview { workspace, tab, captures in
+            let contactSheet = NSWindow()
             let preview = NSWindow()
             let ingestWindow = TransferTestWindow()
             let copyWindow = TransferTestWindow()
+            workspace.contactSheetWindow = contactSheet
+            workspace.previewWindow = preview
             var presentations: [TransferWindow] = []
             workspace.presentTransferWindow = { presentations.append($0) }
             #expect(workspace.permitsReviewInteraction(in: preview))
 
             workspace.beginIngest()
             let ingest = try #require(workspace.dialog)
-            workspace.registerTransferWindow(ingestWindow, for: ingest)
-            #expect(workspace.transferWindow(for: ingest) === ingestWindow)
+            ingest.ingestOptions.jobFolderPattern = "Assignment"
             #expect(presentations == [.ingest])
+            workspace.beginIngest()
+            #expect(workspace.dialog === ingest)
+            #expect(presentations == [.ingest, .ingest])
+            workspace.registerTransferWindow(ingestWindow, for: ingest)
+            workspace.beginIngest()
+            #expect(workspace.dialog === ingest)
+            #expect(ingest.ingestOptions.jobFolderPattern == "Assignment")
+            #expect(workspace.transferWindow(for: ingest) === ingestWindow)
+            #expect(ingestWindow.frontRequests == 1)
+            #expect(presentations == [.ingest, .ingest])
             #expect(tab.mode == .compare)
-            #expect(!workspace.permitsReviewInteraction(in: preview))
+            #expect(workspace.permitsReviewInteraction(in: contactSheet))
+            #expect(workspace.permitsReviewInteraction(in: preview))
+            #expect(!workspace.permitsReviewInteraction(in: ingestWindow))
+
+            workspace.select(captures[1].id, surfaceMode: .compare)
+            #expect(workspace.currentSelection == [captures[1]])
+            #expect(!workspace.canHandoff)
+            workspace.beginCopyPhotos()
+            workspace.beginRename()
+            #expect(workspace.dialog === ingest)
 
             ingest.committing = true
             workspace.cancelTransferDraft(ingest)
@@ -197,13 +220,14 @@ struct ReviewWindowTests {
             #expect(ingestWindow.closeRequests == 1)
             #expect(workspace.transferWindow(for: ingest) == nil)
             #expect(workspace.permitsReviewInteraction(in: preview))
+            #expect(workspace.canHandoff)
 
-            workspace.select(captures[1].id, surfaceMode: .compare)
             workspace.beginCopyPhotos()
             let copy = try #require(workspace.dialog)
             #expect(copy.copyCaptures == [captures[1]])
-            #expect(presentations == [.ingest, .copyPhotos])
+            #expect(presentations == [.ingest, .ingest, .copyPhotos])
             #expect(tab.mode == .compare)
+            #expect(!workspace.permitsReviewInteraction(in: preview))
             workspace.registerTransferWindow(copyWindow, for: copy)
             workspace.registerTransferWindow(ingestWindow, for: ingest)
             workspace.cancelTransferDraft(ingest)
@@ -218,7 +242,7 @@ struct ReviewWindowTests {
             workspace.beginRename()
             let rename = try #require(workspace.dialog)
             #expect(rename.purpose == .rename)
-            #expect(presentations == [.ingest, .copyPhotos])
+            #expect(presentations == [.ingest, .ingest, .copyPhotos])
             #expect(workspace.transferWindow(for: rename) == nil)
             workspace.cancelTransferDraft(rename)
         }
@@ -240,6 +264,10 @@ struct ReviewWindowTests {
             let draft = try #require(workspace.dialog)
             let owner = PickerOwnerWindow()
             let picker = NSOpenPanel()
+            let contactSheet = NSWindow()
+            let preview = NSWindow()
+            workspace.contactSheetWindow = contactSheet
+            workspace.previewWindow = preview
             workspace.registerTransferWindow(owner, for: draft)
 
             #expect(workspace.registerTransferPicker(picker, for: draft) == nil)
@@ -256,9 +284,13 @@ struct ReviewWindowTests {
             await preflight.value
 
             #expect(workspace.registerTransferPicker(picker, for: draft) === owner)
+            owner.openSheet = picker
             #expect(workspace.hasTransferPicker(for: draft))
             #expect(workspace.registerTransferPicker(picker, for: draft) == nil)
             #expect(!workspace.canEditTransferDraft(draft))
+            #expect(workspace.permitsReviewInteraction(in: contactSheet))
+            #expect(workspace.permitsReviewInteraction(in: preview))
+            #expect(!workspace.permitsReviewInteraction(in: owner))
             #expect(workspace.previewTransfer(draft) == nil)
             #expect(workspace.commitTransfer(draft) == nil)
             workspace.cancelTransferDraft(draft, closeNativeWindow: false)
@@ -269,6 +301,7 @@ struct ReviewWindowTests {
 
             #expect(!workspace.finishFolderPicker(picker, for: nil))
             #expect(workspace.lastPicker === picker)
+            owner.openSheet = nil
             #expect(workspace.finishFolderPicker(picker, for: draft))
             #expect(workspace.lastPicker == nil)
             #expect(workspace.canEditTransferDraft(draft))
@@ -277,6 +310,7 @@ struct ReviewWindowTests {
             #expect(owner.closeRequests == 1)
 
             workspace.lastPicker = picker
+            #expect(!workspace.permitsReviewInteraction(in: preview))
             #expect(workspace.finishFolderPicker(picker, for: nil))
             #expect(workspace.lastPicker == nil)
         }

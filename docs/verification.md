@@ -2,6 +2,12 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Standalone Ingest window
+
+The signed Ingest window resized from 680 × 640 to 1,028 × 1,290 points. The taller window displayed the sources, both destinations, expanded Options, and Review Plan without scrolling. Add Folder stayed at the upper right. The plus opened the second destination picker and each destination had its own minus. Removing the primary promoted the remaining destination and restored the singular heading. An applied job-local template displayed only the Apply Metadata checkbox and edit pencil in the main form.
+
+The existing Contact Sheet remained interactive during Ingest setup. Closing it left Ingest open with the same source and destinations. Starting the disposable ingest opened the new destination in Contact Sheet. Both APFS volumes received the two JPEGs and caption sidecars. Each image hash matched its source, and both copies of each XMP contained the applied caption. [Signed candidate](<../Build/Release/FrameReview Ingest Window QA.app>)
+
 ## Assignment First metadata templates
 
 Ingest and Batch Template use the same native field chooser and form. The signed candidate showed the selector and apply count in the lower left and the Frame Details pencil in the upper right. A hidden, checked Headline remained visible in the apply summary across both dialogs and after relaunch. The unchecked Title kept its edited value. Ingest protected an unsaved draft when switching to the Current Template.

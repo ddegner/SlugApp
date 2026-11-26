@@ -95,7 +95,7 @@ struct TransferSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 610)
+        .frame(width: draft.purpose == .ingest ? nil : 610)
         .interactiveDismissDisabled(draft.committing)
     }
 
@@ -136,7 +136,7 @@ struct TransferSheet: View {
                     rescan: { workspace.rescanIngestSource($0, in: draft) },
                     removeSource: { workspace.removeIngestSource($0, in: draft) },
                     chooseDestination: { workspace.chooseDestination(draft, backup: $0) },
-                    removeBackup: { workspace.removeIngestBackup(from: draft) },
+                    removeDestination: { workspace.removeIngestDestination(backup: $0, from: draft) },
                     loadPreset: { workspace.loadIngestPreset($0, in: draft) },
                     savePreset: { workspace.saveIngestPreset($0, from: draft) },
                     deletePreset: { workspace.deleteIngestPreset($0) }
@@ -253,7 +253,6 @@ struct TransferSheet: View {
                         }
                     }
                 }
-                .frame(height: min(300, CGFloat(preview.items.count * 42)))
             }
         }
     }
@@ -345,6 +344,9 @@ struct TransferSheet: View {
                 Label("All fields in “\(name)” are unchecked. Keep existing metadata.", systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        } else if draft.previewCaptionTemplateHasChanges {
+            Text("Apply metadata to the output.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -505,7 +507,7 @@ struct TransferHistoryView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         Button("Resume Unfinished Files") { workspace.retry(job) }
-                            .disabled(workspace.runningTransfer)
+                            .disabled(workspace.runningTransfer || workspace.dialog != nil)
                     }
                 }
                 Spacer()

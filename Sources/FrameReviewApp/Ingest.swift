@@ -267,7 +267,13 @@ extension Workspace {
         restoreIngestDestinations(in: draft)
     }
 
-    func removeIngestBackup(from draft: TransferDraft) {
+    func removeIngestDestination(backup: Bool, from draft: TransferDraft) {
+        guard draft.purpose == .ingest, canEditTransferDraft(draft),
+              draft.backup != nil || draft.ingestOptions.backupPath != nil else { return }
+        if !backup {
+            draft.primary = draft.backup
+            draft.ingestOptions.primaryPath = draft.backup?.url.path ?? draft.ingestOptions.backupPath
+        }
         draft.backup = nil
         draft.ingestOptions.backupPath = nil
         draft.invalidatePlan()
@@ -332,7 +338,7 @@ extension Workspace {
         for options: IngestOptions, allowsInactiveSavedTemplate: Bool = false
     ) throws -> (name: String?, patch: XMPPatch?) {
         let template: CaptionTemplate
-        let name: String
+        let name: String?
         switch options.metadata {
         case .none:
             return (nil, nil)
@@ -341,7 +347,7 @@ extension Workspace {
             name = saved.captionTemplateName(id: options.captionTemplateID)
         case .job:
             template = options.jobTemplate
-            name = "This Ingest"
+            name = nil
         }
         if let invalid = template.validationError { throw invalid }
         let patch = template.xmpPatch
@@ -448,11 +454,18 @@ extension Workspace {
         case (.openFirstInBackground, false), (.openAtCompletionInBackground, true): background = true
         default: return
         }
-        guard !tabs.contains(where: { $0.lease.url.resolvingSymlinksInPath().path == folder.path }) else { return }
+        if let existing = tabs.first(where: { $0.lease.url.resolvingSymlinksInPath().path == folder.path }) {
+            if !background {
+                activate(existing)
+                showGrid()
+            }
+            return
+        }
         let parent = root ?? (try? access.authorization(for: folder))
         let lease = FolderLease.reusing(parent, for: folder)
         access.remember(lease, asRecent: true)
         addTab(lease, activateTab: !background)
+        if !background { showGrid() }
     }
 
     func ejectCompletedIngestVolumes(_ volumes: Set<IngestEjectVolume>) {

@@ -35,7 +35,7 @@ struct IngestOptionsView: View {
     let rescan: (UUID) -> Void
     let removeSource: (UUID) -> Void
     let chooseDestination: (Bool) -> Void
-    let removeBackup: () -> Void
+    let removeDestination: (Bool) -> Void
     let loadPreset: (IngestPreset) -> Void
     let savePreset: (String) -> Void
     let deletePreset: (IngestPreset) -> Void
@@ -62,7 +62,6 @@ struct IngestOptionsView: View {
         }
         .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0))
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: 430)
         .toolbar {
             ToolbarItem { presetsMenu }
         }
@@ -88,19 +87,23 @@ struct IngestOptionsView: View {
     private var sourcesSection: some View {
         let volumePaths = Set(mounted.map { $0.url.path })
         let selected = Dictionary(uniqueKeysWithValues: sources.map { ($0.url.path, $0) })
-        return VStack(alignment: .leading, spacing: 6) {
-            ForEach(mounted) { volume in
-                sourceRow(volume.url, name: volume.name, symbol: "externaldrive", source: selected[volume.url.path]) {
-                    addMounted(volume.url)
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(mounted) { volume in
+                    sourceRow(volume.url, name: volume.name, symbol: "externaldrive", source: selected[volume.url.path]) {
+                        addMounted(volume.url)
+                    }
+                }
+                ForEach(folders.filter { !volumePaths.contains($0.path) }, id: \.self) { folder in
+                    sourceRow(folder, name: folder.lastPathComponent, symbol: "folder", source: selected[folder.path]) {
+                        selectFolder(folder)
+                    }
                 }
             }
-            ForEach(folders.filter { !volumePaths.contains($0.path) }, id: \.self) { folder in
-                sourceRow(folder, name: folder.lastPathComponent, symbol: "folder", source: selected[folder.path]) {
-                    selectFolder(folder)
-                }
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button("Add Folder…", systemImage: "folder.badge.plus", action: addFolder)
                 .buttonStyle(.borderless)
+                .fixedSize()
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Ingest sources")
@@ -147,19 +150,16 @@ struct IngestOptionsView: View {
     private var destinationSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                sectionHeading("Destination")
+                sectionHeading(hasBackup ? "Destinations" : "Destination")
                 Spacer()
-                if !hasBackup {
-                    Button("Add Backup…", systemImage: "plus") { chooseDestination(true) }
-                        .buttonStyle(.borderless)
-                }
+                destinationAction("Add Destination", symbol: "plus") { chooseDestination(true) }
+                    .disabled(hasBackup)
             }
-            destinationRow(path: primaryPath, savedPath: options.primaryPath, backup: false)
-            namingFields
+            destination(path: primaryPath, savedPath: options.primaryPath, backup: false)
             if hasBackup {
-                fieldHeading("Backup")
-                destinationRow(path: backupPath, savedPath: options.backupPath, backup: true)
+                destination(path: backupPath, savedPath: options.backupPath, backup: true)
             }
+            namingFields
         }
     }
 
@@ -296,7 +296,7 @@ struct IngestOptionsView: View {
         case .none: nil
         case .current: currentTemplate.hasStoredValues ? "Current Template" : "No template fields"
         case .named(let id): captionTemplates.first(where: { $0.id == id })?.name ?? "Template unavailable"
-        case .job: "This Ingest"
+        case .job: nil
         }
     }
 
@@ -384,6 +384,30 @@ struct IngestOptionsView: View {
         options.metadata == .job ? options.jobTemplate.validationError : nil
     }
 
+    private func destination(path: String?, savedPath: String?, backup: Bool) -> some View {
+        let role = backup ? "Backup" : "Primary"
+        return VStack(alignment: .leading, spacing: 3) {
+            if hasBackup {
+                HStack {
+                    fieldHeading(role)
+                    Spacer()
+                    destinationAction("Remove \(role) Destination", symbol: "minus") { removeDestination(backup) }
+                }
+            }
+            destinationRow(path: path, savedPath: savedPath, backup: backup)
+        }
+    }
+
+    private func destinationAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .frame(width: 16, height: 14)
+                .contentShape(Rectangle())
+        }
+        .help(title)
+    }
+
     private func destinationRow(path: String?, savedPath: String?, backup: Bool) -> some View {
         let displayedPath = path ?? savedPath
         let needsReconnect = path == nil && savedPath != nil
@@ -402,11 +426,7 @@ struct IngestOptionsView: View {
                     .help(displayedPath)
             }
             Spacer(minLength: 0)
-            if backup {
-                Button("Remove Backup", systemImage: "xmark", action: removeBackup)
-                    .labelStyle(.iconOnly)
-                    .help("Remove Backup")
-            } else if path != nil || defaultPrimaryPath != nil {
+            if !backup, path != nil || defaultPrimaryPath != nil {
                 Menu {
                     Button("Set as Default", action: saveDefaultPrimary).disabled(path == nil || isDefault)
                     if defaultPrimaryPath != nil {
@@ -545,7 +565,7 @@ struct TransferMetadataTemplateEditor: View {
         var choices = [blank, TemplateChoice(id: .current, name: "Current Template", template: current)]
         choices += named.map { TemplateChoice(id: .named($0.id), name: $0.name, template: $0.template) }
         if selection == .job || job.hasStoredValues {
-            choices.append(TemplateChoice(id: .job, name: "This Ingest", template: job))
+            choices.append(TemplateChoice(id: .job, name: "Edited Template", template: job))
         }
         let initial = choices.first { $0.id == selection } ?? blank
         self.choices = choices

@@ -52,10 +52,12 @@ struct FrameReviewApp: App {
 
         Window(TransferPurpose.ingest.rawValue, id: TransferWindow.ingest.rawValue) {
             TransferWindowScene(workspace: workspace, role: .ingest)
+                .frame(minWidth: 540, minHeight: 400)
         }
+        .defaultSize(width: 680, height: 640)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
         .commandsRemoved()
 
         Window(TransferPurpose.copyPhotos.rawValue, id: TransferWindow.copyPhotos.rawValue) {
@@ -108,7 +110,7 @@ private struct ContactSheetScene: View {
 
     var body: some View {
         WorkspaceView(workspace: workspace)
-            .disabled(workspace.dialog?.purpose.window != nil)
+            .disabled(workspace.dialog?.purpose == .copyPhotos)
             .sheet(item: renameDraft) { draft in
                 TransferSheet(workspace: workspace, draft: draft)
             }
@@ -274,7 +276,7 @@ private struct ReviewCommands: Commands {
     var body: some Commands {
         CommandMenu("Review") {
             reviewActions
-                .disabled(workspace.hasReviewModal)
+                .disabled(workspace.hasReviewModal || workspace.ingestWindowIsKey)
         }
     }
 

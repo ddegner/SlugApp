@@ -316,6 +316,70 @@ struct IngestWorkflowTests {
         #expect(workspace.manualIngestDefaults.backupPath == oneOffBackup.url.path)
     }
 
+    @Test func removingBackupKeepsThePrimaryDestinationAndItsDefault() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let backup = try fixture.folder("Backup")
+        let (workspace, _) = try await fixture.open()
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        let primaryLease = workspace.access.authorize(fixture.destination)
+        let backupLease = workspace.access.authorize(backup)
+        draft.primary = primaryLease
+        draft.backup = backupLease
+        draft.ingestOptions.primaryPath = primaryLease.url.path
+        draft.ingestOptions.backupPath = backupLease.url.path
+        workspace.setDefaultIngestDestination(from: draft)
+        let pinned = try #require(workspace.saved.defaultIngestDestination)
+
+        workspace.removeIngestDestination(backup: true, from: draft)
+        workspace.removeIngestDestination(backup: false, from: draft)
+
+        #expect(draft.primary === primaryLease)
+        #expect(draft.ingestOptions.primaryPath == primaryLease.url.path)
+        #expect(draft.backup == nil)
+        #expect(draft.ingestOptions.backupPath == nil)
+        #expect(workspace.saved.defaultIngestDestination == pinned)
+        await workspace.writeTask?.value
+    }
+
+    @Test(arguments: [true, false])
+    func removingPrimaryPromotesAConnectedOrDisconnectedBackup(_ connected: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let backup = connected ? try fixture.folder("Backup") : fixture.root.appending(path: "Disconnected Backup")
+        let (workspace, _) = try await fixture.open()
+        workspace.beginIngest()
+        let original = try #require(workspace.dialog)
+        let primaryLease = workspace.access.authorize(fixture.destination)
+        original.primary = primaryLease
+        workspace.setDefaultIngestDestination(from: original)
+        let pinned = try #require(workspace.saved.defaultIngestDestination)
+        if connected { _ = workspace.access.authorize(backup) }
+        workspace.saved.ingestOptions = IngestOptions(primaryPath: primaryLease.url.path, backupPath: backup.path)
+        workspace.cancelTransferDraft(original)
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        let backupLease = draft.backup
+        #expect((backupLease != nil) == connected)
+        #expect(draft.ingestOptions.backupPath == backup.path)
+        let promotedPath = backupLease?.url.path ?? backup.path
+        workspace.removeIngestDestination(backup: false, from: draft)
+
+        #expect(draft.primary === backupLease)
+        #expect(draft.ingestOptions.primaryPath == promotedPath)
+        #expect(draft.backup == nil)
+        #expect(draft.ingestOptions.backupPath == nil)
+        #expect(workspace.saved.defaultIngestDestination == pinned)
+        #expect(workspace.manualIngestDefaults.primaryPath == primaryLease.url.path)
+
+        workspace.removeIngestDestination(backup: false, from: draft)
+        #expect(draft.primary === backupLease)
+        #expect(draft.ingestOptions.primaryPath == promotedPath)
+        await workspace.writeTask?.value
+    }
+
     @Test func unusablePinnedBookmarkShowsReconnectUntilThatFolderIsReauthorized() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -597,7 +661,8 @@ struct IngestWorkflowTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
 
-    @Test func firstVerifiedOpensScannedNestedFolderWhileLaterCaptureIsHeld() async throws {
+    @Test(arguments: [true, false])
+    func firstVerifiedOpensScannedNestedFolderWhileLaterCaptureIsHeld(_ background: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
@@ -615,13 +680,15 @@ struct IngestWorkflowTests {
             }
         })
         defer { workspace.tabs.forEach(workspace.close) }
+        var presentations: [ReviewWindow] = []
+        workspace.presentReviewWindow = { presentations.append($0) }
 
         workspace.beginIngest()
         let draft = try #require(workspace.dialog)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(
             layout: .preserveHierarchy, separateSources: true, jobFolderPattern: "Assignment",
-            completion: .firstVerified, openInBackground: true
+            completion: .firstVerified, openInBackground: background
         )
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for task in draft.ingestScans.values { await task.value }
@@ -660,7 +727,8 @@ struct IngestWorkflowTests {
                 let capture = try #require(openedTab.captures.first)
                 #expect(capture.primary.url.standardizedFileURL.path == photoPath)
                 #expect(Set(capture.files.map(\.url.lastPathComponent)) == ["Alpha.JPG", "Alpha.xmp"])
-                #expect(workspace.activeID == originalTab.id)
+                #expect(workspace.activeID == (background ? originalTab.id : openedTab.id))
+                #expect(presentations == (background ? [] : [.contactSheet]))
                 #expect(workspace.runningTransfer)
                 #expect(!FileManager.default.fileExists(atPath: laterPhoto.path))
                 #expect(workspace.liveTransferProgress?.completedCount == 2)
@@ -676,6 +744,7 @@ struct IngestWorkflowTests {
         await transfer.value
         await workspace.historyTask?.value
         try inspection.get()
+        #expect(presentations == (background ? [] : [.contactSheet]))
         #expect(workspace.currentJob?.isComplete == true)
         #expect(try String(contentsOf: laterPhoto, encoding: .utf8) == "later capture")
     }
