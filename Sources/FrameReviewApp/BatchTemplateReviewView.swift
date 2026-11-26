@@ -63,9 +63,9 @@ struct BatchTemplateReviewView: View {
                         GridRow(alignment: .top) {
                             Text(row.field.title).font(.callout.weight(.semibold))
                                 .frame(width: 120, alignment: .leading)
-                            value(row.before)
+                            value(row.before?.display)
                             VStack(alignment: .leading, spacing: 3) {
-                                value(row.after)
+                                value(row.after?.display)
                                 if row.exposesEmbeddedValue {
                                     Text("Embedded value").font(.caption).foregroundStyle(.secondary)
                                 }
@@ -94,9 +94,31 @@ struct BatchTemplateReviewView: View {
 }
 
 struct BatchTemplateFieldExample {
+    enum Value: Equatable {
+        case text(String)
+        case keywords([String])
+        case editorial(IPTCValue)
+
+        var display: String {
+            switch self {
+            case .text(let text):
+                return text
+            case .keywords(let keywords):
+                return keywords.map { keyword in
+                    if keyword.contains(",") || keyword.contains("\"") {
+                        return "\"" + keyword.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                    }
+                    return keyword
+                }.joined(separator: ", ")
+            case .editorial(let value):
+                return BatchTemplateFieldExample.editorialValue(value)
+            }
+        }
+    }
+
     let field: MetadataTemplateField
-    let before: String?
-    let after: String?
+    let before: Value?
+    let after: Value?
     let exposesEmbeddedValue: Bool
 
     init(field: MetadataTemplateField, preview: XMPSidecarWritePreview) {
@@ -109,19 +131,19 @@ struct BatchTemplateFieldExample {
         exposesEmbeddedValue = storedBefore != nil && storedAfter == nil && after != nil && after == embedded
     }
 
-    private static func value(_ field: MetadataTemplateField, in metadata: XMPMetadata) -> String? {
-        let value: String? = switch field {
-        case .common(.caption): metadata.caption
-        case .common(.headline): metadata.headline
-        case .common(.keywords): metadata.keywords.joined(separator: ", ")
-        case .common(.creator): metadata.creator
-        case .common(.credit): metadata.credit
-        case .common(.copyright): metadata.copyright
-        case .iptc(let iptc): metadata.iptc[iptc].map(Self.editorialValue)
-        case .rating: metadata.rating.map { $0 == 0 ? "Unrated" : String($0) }
-        case .xmpLabel: metadata.label
+    private static func value(_ field: MetadataTemplateField, in metadata: XMPMetadata) -> Value? {
+        let value: Value? = switch field {
+        case .common(.caption): metadata.caption.map(Value.text)
+        case .common(.headline): metadata.headline.map(Value.text)
+        case .common(.keywords): metadata.keywords.isEmpty ? nil : .keywords(metadata.keywords)
+        case .common(.creator): metadata.creator.map(Value.text)
+        case .common(.credit): metadata.credit.map(Value.text)
+        case .common(.copyright): metadata.copyright.map(Value.text)
+        case .iptc(let iptc): metadata.iptc[iptc].map(Value.editorial)
+        case .rating: metadata.ratingText.map { .text($0 == "0" ? "Unrated" : $0) }
+        case .xmpLabel: metadata.label.map(Value.text)
         }
-        return value.flatMap { $0.isEmpty ? nil : $0 }
+        return value.flatMap { $0.display.isEmpty ? nil : $0 }
     }
 
     private static func editorialValue(_ value: IPTCValue) -> String {

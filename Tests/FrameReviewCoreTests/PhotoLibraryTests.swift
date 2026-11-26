@@ -497,6 +497,7 @@ struct PhotoLibraryTests {
             let capture = try #require(reviewed.first { $0.primary.url.path == jpeg.path })
             try #require(reviewed.count == 3)
             #expect(try PhotoLibrary.changedCaptureGroups(reviewed).isEmpty)
+            #expect(try !PhotoLibrary.captureGroupHasChanged(capture))
 
             try Data([2]).write(to: root.appendingPathComponent("Unselected.JPG"))
             #expect(try PhotoLibrary.changedCaptureGroups(reviewed).isEmpty)
@@ -505,14 +506,18 @@ struct PhotoLibraryTests {
             let mate = root.appendingPathComponent(mateName)
             try Data([2]).write(to: mate)
             #expect(try PhotoLibrary.changedCaptureGroups(reviewed) == [capture.id])
+            #expect(try PhotoLibrary.captureGroupHasChanged(capture))
             try FileManager.default.removeItem(at: mate)
 
             try Data([1]).write(to: jpeg, options: .atomic)
             #expect(try PhotoLibrary.changedCaptureGroups(reviewed) == [capture.id])
+            #expect(try PhotoLibrary.captureGroupHasChanged(capture))
             let latest = try await readAll(root, recursive: true)
 
             try FileManager.default.removeItem(at: adjustment)
             #expect(try PhotoLibrary.changedCaptureGroups(latest) == [capture.id])
+            let revised = try #require(latest.first { $0.id == capture.id })
+            #expect(try PhotoLibrary.captureGroupHasChanged(revised))
         }
     }
 
@@ -522,15 +527,23 @@ struct PhotoLibraryTests {
             let reviewed = try #require(try await readAll(root, recursive: false).first)
             try Data([2]).write(to: reviewed.sidecar)
             #expect(try PhotoLibrary.changedCaptureGroups([reviewed]).isEmpty)
+            #expect(try !PhotoLibrary.captureGroupHasChanged(reviewed))
 
             let latest = try #require(try await readAll(root, recursive: false).first)
             try Data([3]).write(to: latest.sidecar, options: .atomic)
             #expect(try PhotoLibrary.changedCaptureGroups([latest]).isEmpty)
+            #expect(try !PhotoLibrary.captureGroupHasChanged(latest))
 
             try FileManager.default.removeItem(at: latest.sidecar)
             #expect(try PhotoLibrary.changedCaptureGroups([latest]).isEmpty)
-            try Data([4]).write(to: root.appendingPathComponent("Frame.XMP"))
+            #expect(try !PhotoLibrary.captureGroupHasChanged(latest))
+            try Data([4]).write(to: root.appendingPathComponent("Frame.XmP"))
             #expect(try PhotoLibrary.changedCaptureGroups([reviewed]) == [reviewed.id])
+            #expect(try PhotoLibrary.captureGroupHasChanged(reviewed))
+
+            let alternateSidecar = try #require(try await readAll(root, recursive: false).first)
+            #expect(alternateSidecar.sidecar.lastPathComponent == "Frame.XmP")
+            #expect(try !PhotoLibrary.captureGroupHasChanged(alternateSidecar))
         }
     }
 
@@ -549,9 +562,11 @@ struct PhotoLibraryTests {
             values.isHidden = true
             try hidden.setResourceValues(values)
             #expect(try PhotoLibrary.changedCaptureGroups([reviewed]).isEmpty)
+            #expect(try !PhotoLibrary.captureGroupHasChanged(reviewed))
 
-            try Data([4]).write(to: root.appendingPathComponent("Frame.HEIC"))
+            try Data([4]).write(to: root.appendingPathComponent("Frame.HeIc"))
             #expect(try PhotoLibrary.changedCaptureGroups([reviewed]) == [reviewed.id])
+            #expect(try PhotoLibrary.captureGroupHasChanged(reviewed))
         }
     }
 

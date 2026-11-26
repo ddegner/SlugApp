@@ -109,6 +109,69 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
+    func testPlannedWriteRejectsAMateArrivingAfterPreflightBeforePublication() async throws {
+        try await withFixture { sidecar in
+            let raw = sidecar.deletingPathExtension().appendingPathExtension("arw")
+            let mate = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            let rawBytes = Data("Review fixture camera RAW".utf8)
+            let mateBytes = Data("Fixture JPEG arriving after the review".utf8)
+            try rawBytes.write(to: raw)
+            let store = XMPStore()
+            let missing = try await store.read(sidecar)
+            _ = try await store.apply(XMPPatch(caption: .set("Reviewed prior caption")), to: sidecar, expected: missing.version)
+            let originalSidecar = try Data(contentsOf: sidecar)
+            var captures: [PhotoCapture] = []
+            for try await scan in PhotoLibrary.scan(raw.deletingLastPathComponent()) where scan.isComplete {
+                captures = scan.captures
+            }
+            let capture = try XCTUnwrap(captures.first)
+            XCTAssertEqual(capture.primary.url.resolvingSymlinksInPath(), raw.resolvingSymlinksInPath())
+            XCTAssertFalse(capture.isPair)
+
+            let plan = try await store.planSidecarWrite(
+                XMPPatch(caption: .set("New caption")), to: sidecar, sourceFiles: [capture.primary],
+                validatingCapture: capture
+            )
+            try await store.validate(plan)
+            let writer = XMPStore(beforePublish: { try mateBytes.write(to: mate) })
+            do {
+                _ = try await writer.apply(plan)
+                XCTFail("Expected the final capture-group check to reject a newly arrived mate")
+            } catch let failure as XMPSidecarWriteFailure {
+                XCTAssertEqual(failure.publication, .notPublished)
+                XCTAssertEqual(failure.underlyingError as? XMPStoreError, .sourceChanged)
+            }
+            XCTAssertEqual(try Data(contentsOf: raw), rawBytes)
+            XCTAssertEqual(try Data(contentsOf: mate), mateBytes)
+            XCTAssertEqual(try Data(contentsOf: sidecar), originalSidecar)
+            let directory = try FileManager.default.contentsOfDirectory(atPath: raw.deletingLastPathComponent().path)
+            XCTAssertEqual(Set(directory), Set([raw, mate, sidecar].map(\.lastPathComponent)))
+        }
+    }
+
+    func testPlannedRatingPreviewShowsExactEmbeddedFractionalAndNewIntegralRating() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            let fractional = "+02.5000000000000000000000001"
+            try writeJPEGWithLabel("Blue", rating: fractional, to: jpeg)
+            let image = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+            let store = XMPStore()
+            let plan = try await store.planSidecarWrite(
+                XMPPatch(rating: .set(0)), to: sidecar, inheritingKeywordsFrom: image, includePreview: true
+            )
+            let preview = try XCTUnwrap(plan.preview)
+            XCTAssertNil(preview.sidecarBefore.metadata.ratingText)
+            XCTAssertNil(preview.before.rating)
+            XCTAssertEqual(preview.before.ratingText, fractional)
+            XCTAssertEqual(preview.embedded?.ratingText, fractional)
+            XCTAssertEqual(preview.after.ratingText, "0")
+            XCTAssertEqual(XMPMetadata(rating: -1).ratingText, "-1")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+            let written = try await store.apply(plan)
+            XCTAssertEqual(written.metadata.ratingText, preview.after.ratingText)
+        }
+    }
+
     func testPlannedWriteClassifiesFailuresBeforeAndAfterPublication() async throws {
         try await withFixture { sidecar in
             let clean = XMPStore()

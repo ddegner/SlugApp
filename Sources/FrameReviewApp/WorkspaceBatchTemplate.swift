@@ -127,6 +127,7 @@ extension Workspace {
                     inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: timeZone,
                     locale: locale, calendar: calendar,
                     requiresExistingSidecar: capture.files.contains { $0.kind == .xmp },
+                    validatingCapture: capture,
                     includePreview: examples.contains(index)
                 )
                 targets.append(.init(capture: capture, write: write))

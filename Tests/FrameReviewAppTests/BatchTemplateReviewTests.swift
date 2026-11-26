@@ -45,6 +45,23 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test func previewDistinguishesOneLiteralKeywordFromTwoKeywords() async throws {
+        try await withFrames { workspace, _, frames in
+            let sample = try #require(frames.first)
+            let original = try await workspace.metadata.read(sample.sidecar)
+            _ = try await workspace.metadata.apply(XMPPatch(keywords: .replace(["Cambridge, MA"])),
+                                                  to: sample.sidecar, expected: original.version)
+            let template = CaptionTemplate(keywordText: "Cambridge, MA", appendKeywords: false)
+            let review = try await workspace.prepareBatchTemplate(template)
+            let found = try #require(review.targets.first { $0.capture.id == sample.id }?.write.preview)
+            let row = BatchTemplateFieldExample(field: .common(.keywords), preview: found)
+            #expect(row.before == .keywords(["Cambridge, MA"]))
+            #expect(row.after == .keywords(["Cambridge", "MA"]))
+            #expect(row.before?.display == "\"Cambridge, MA\"")
+            #expect(row.after?.display == "Cambridge, MA")
+        }
+    }
+
     @Test func changedUnsampledSidecarPreventsEveryWrite() async throws {
         try await withFrames { workspace, tab, frames in
             let selected = Array(frames.prefix(5))

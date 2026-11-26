@@ -119,6 +119,14 @@ public enum FolderScanMilestone: Sendable {
 
 public enum PhotoLibrary {
     static let signposter = OSSignposter(subsystem: "com.degner.framereview", category: "Library")
+    private static let caseSensitiveExtensions = PhotoFile.Kind.extensions.flatMap { suffix in
+        suffix.reduce([""]) { prefixes, character in
+            let lower = String(character)
+            let upper = lower.uppercased()
+            if upper == lower { return prefixes.map { $0 + lower } }
+            return prefixes.flatMap { [$0 + lower, $0 + upper] }
+        }
+    }
 
     /// Milestones are delivered synchronously on the worker. The first batch marker precedes publication.
     /// A refresh with a previous snapshot publishes one complete result and compares it on the worker.
@@ -183,23 +191,49 @@ public enum PhotoLibrary {
             let members = try readCaptureMembers(in: directory, stems: Set(byStem.keys), caseSensitive: caseSensitive)
             for (stem, reviewed) in byStem {
                 try Task.checkCancellation()
-                let files = members[stem, default: []].sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
-                let grouped = groupFiles(key: stem, files: files)
-                guard let current = grouped.first, !current.hasAmbiguousCompanions else {
-                    changed.formUnion(reviewed.map(\.id))
-                    continue
-                }
-                let currentMembers = Set(current.files.filter { $0.kind != .xmp })
-                for capture in reviewed {
-                    if capture.hasAmbiguousCompanions || capture.sidecar != current.sidecar ||
-                        currentMembers != Set(capture.files.filter { $0.kind != .xmp }) {
-                        changed.insert(capture.id)
-                    }
+                let files = members[stem, default: []]
+                for capture in reviewed where captureGroupHasChanged(capture, members: files) {
+                    changed.insert(capture.id)
                 }
             }
         }
         try Task.checkCancellation()
         return changed
+    }
+
+    /// Checks one capture at publication time without enumerating its parent.
+    /// The writer checks XMP content and identity at the reviewed sidecar URL separately.
+    public static func captureGroupHasChanged(_ capture: PhotoCapture) throws -> Bool {
+        try Task.checkCancellation()
+        guard !capture.hasAmbiguousCompanions else { return true }
+        let directory = capture.directory
+        let descriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard descriptor >= 0 else { throw directoryReadError(errno, at: directory) }
+        defer { close(descriptor) }
+
+        let sensitivity = fpathconf(descriptor, _PC_CASE_SENSITIVE)
+        let caseSensitive = sensitivity == -1 ? caseSensitiveNames(at: directory) : sensitivity != 0
+        let suffixes = caseSensitive ? caseSensitiveExtensions : PhotoFile.Kind.extensions
+        let base = capture.storageStem.precomposedStringWithCanonicalMapping
+        var members: [PhotoFile] = []
+        for suffix in suffixes {
+            try Task.checkCancellation()
+            let candidate = base + "." + suffix
+            guard let state = try regularCaptureMember(candidate, directory: directory, descriptor: descriptor),
+                  let kind = PhotoFile.Kind.from(extension: suffix),
+                  let leaf = try recordedCaptureMemberName(candidate, directory: directory, descriptor: descriptor) else { continue }
+            let url = directory.appendingPathComponent(leaf)
+            members.append(PhotoFile(url: url, kind: kind, fileState: state))
+        }
+        try Task.checkCancellation()
+        return captureGroupHasChanged(capture, members: members)
+    }
+
+    private static func captureGroupHasChanged(_ capture: PhotoCapture, members: [PhotoFile]) -> Bool {
+        let files = members.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+        guard !capture.hasAmbiguousCompanions, let current = groupFiles(key: capture.id, files: files).first,
+              !current.hasAmbiguousCompanions, capture.sidecar == current.sidecar else { return true }
+        return Set(current.files.filter { $0.kind != .xmp }) != Set(capture.files.filter { $0.kind != .xmp })
     }
 
     private static func readCaptureMembers(in directory: URL, stems: Set<String>, caseSensitive: Bool)
@@ -222,17 +256,53 @@ public enum PhotoLibrary {
             let name = leaf as NSString
             guard let kind = PhotoFile.Kind.from(extension: name.pathExtension) else { continue }
             let stem = identifierComponent(name.deletingPathExtension, caseSensitive: caseSensitive)
-            guard stems.contains(stem) else { continue }
-            var state = stat()
-            let url = directory.appendingPathComponent(leaf)
-            if fstatat(descriptor, leaf, &state, AT_SYMLINK_NOFOLLOW) != 0 {
-                let code = errno
-                if code == ENOENT { continue }
-                throw directoryReadError(code, at: url)
-            }
-            guard state.st_mode & S_IFMT == S_IFREG, state.st_flags & UInt32(UF_HIDDEN) == 0 else { continue }
-            members[stem, default: []].append(PhotoFile(url: url, kind: kind, fileState: state))
+            guard stems.contains(stem),
+                  let state = try regularCaptureMember(leaf, directory: directory, descriptor: descriptor) else { continue }
+            members[stem, default: []].append(PhotoFile(url: directory.appendingPathComponent(leaf), kind: kind, fileState: state))
         }
+    }
+
+    private static func regularCaptureMember(_ leaf: String, directory: URL, descriptor: Int32) throws -> stat? {
+        var state = stat()
+        if fstatat(descriptor, leaf, &state, AT_SYMLINK_NOFOLLOW) != 0 {
+            let code = errno
+            if code == ENOENT || code == ENAMETOOLONG { return nil }
+            throw directoryReadError(code, at: directory.appendingPathComponent(leaf))
+        }
+        guard state.st_mode & S_IFMT == S_IFREG, state.st_flags & UInt32(UF_HIDDEN) == 0 else { return nil }
+        return state
+    }
+
+    private static func recordedCaptureMemberName(_ candidate: String, directory: URL, descriptor: Int32) throws -> String? {
+        // The spelling returned by a lookup can differ from the actual directory entry.
+        // Sidecars with a different leaf must still be distinguished from the reviewed path.
+        var attributes = attrlist()
+        attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attributes.commonattr = UInt32(ATTR_CMN_NAME)
+        var bytes = [UInt8](repeating: 0, count: Int(MAXPATHLEN) + 16)
+        let status = bytes.withUnsafeMutableBytes { buffer in
+            getattrlistat(descriptor, candidate, &attributes, buffer.baseAddress, buffer.count, UInt(FSOPT_NOFOLLOW))
+        }
+        if status != 0 {
+            let code = errno
+            if code == ENOENT { return nil }
+            throw directoryReadError(code, at: directory.appendingPathComponent(candidate))
+        }
+
+        let name = bytes.withUnsafeBytes { buffer -> String? in
+            let length = Int(buffer.loadUnaligned(as: UInt32.self))
+            let referenceOffset = MemoryLayout<UInt32>.size
+            let header = referenceOffset + MemoryLayout<attrreference_t>.size
+            guard length >= header, length <= buffer.count else { return nil }
+            let reference = buffer.loadUnaligned(fromByteOffset: referenceOffset, as: attrreference_t.self)
+            let start = referenceOffset + Int(reference.attr_dataoffset)
+            let nameLength = Int(reference.attr_length)
+            guard start >= header, start < length, nameLength > 1, nameLength <= length - start,
+                  buffer[start + nameLength - 1] == 0 else { return nil }
+            return String(bytes: buffer[start..<(start + nameLength - 1)], encoding: .utf8)
+        }
+        guard let name else { throw directoryReadError(EIO, at: directory.appendingPathComponent(candidate)) }
+        return name
     }
 
     private static func directoryReadError(_ code: Int32, at url: URL) -> NSError {

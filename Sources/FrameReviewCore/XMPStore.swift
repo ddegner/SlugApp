@@ -19,6 +19,9 @@ public struct XMPMetadata: Codable, Equatable, Sendable {
 
     public var hasExplicitRating: Bool { rating != nil || fractionalRating != nil }
 
+    /// Preserves the stored precision of a fractional XMP rating.
+    public var ratingText: String? { fractionalRating ?? rating.map(String.init) }
+
     public var iptc: [IPTCField: IPTCValue] {
         get { storedIPTC ?? [:] }
         set { storedIPTC = newValue.isEmpty ? nil : newValue }
@@ -471,6 +474,7 @@ public struct XMPSidecarWritePlan: Sendable {
     fileprivate let fixedDateTimeZone: TimeZone
     fileprivate let locale: Locale
     fileprivate let calendar: Calendar
+    fileprivate let validatingCapture: PhotoCapture?
     fileprivate let prepared: PreparedSidecarWrite?
 }
 
@@ -1182,13 +1186,22 @@ public actor XMPStore {
         _ patch: XMPPatch, to sidecar: URL, sourceFiles: [PhotoFile] = [],
         inheritingKeywordsFrom image: PhotoFile? = nil, fixedDateTimeZone: TimeZone = .current,
         locale: Locale = .current, calendar: Calendar = .current, requiresExistingSidecar: Bool = false,
-        includePreview: Bool = false
+        validatingCapture: PhotoCapture? = nil, includePreview: Bool = false
     ) throws -> XMPSidecarWritePlan {
         try Task.checkCancellation()
         let sources = Self.sidecarSources(sourceFiles, including: image)
         try Self.requireCurrentSources(sources)
         let directory = try MetadataFileDirectory(sidecar)
         let folderIdentity = try directory.identity()
+        if let validatingCapture {
+            let reviewedSidecar = validatingCapture.sidecar
+            guard !validatingCapture.hasAmbiguousCompanions, reviewedSidecar.lastPathComponent == sidecar.lastPathComponent else {
+                throw XMPStoreError.sourceChanged
+            }
+            if reviewedSidecar != sidecar, try MetadataFileDirectory(reviewedSidecar).identity() != folderIdentity {
+                throw XMPStoreError.sourceChanged
+            }
+        }
         let current = try directory.read(keepingData: includePreview)
         if requiresExistingSidecar && !current.version.exists { throw XMPStoreError.sourceChanged }
         let patch = patch.resolvingToday(in: fixedDateTimeZone)
@@ -1213,7 +1226,7 @@ public actor XMPStore {
         return XMPSidecarWritePlan(
             sidecar: sidecar, expectedVersion: current.version, preview: preview, folderIdentity: folderIdentity,
             patch: patch, sources: sources, image: image, fixedDateTimeZone: fixedDateTimeZone, locale: locale,
-            calendar: calendar, prepared: prepared
+            calendar: calendar, validatingCapture: validatingCapture, prepared: prepared
         )
     }
 
@@ -1249,6 +1262,9 @@ public actor XMPStore {
                 try beforePublish?()
                 _ = try Self.reviewedDirectory(for: plan)
                 try Self.requireCurrentSources(plan.sources)
+                if let capture = plan.validatingCapture, try PhotoLibrary.captureGroupHasChanged(capture) {
+                    throw XMPStoreError.sourceChanged
+                }
             }
             _ = try Self.reviewedDirectory(for: plan)
             try Self.requireCurrentSources(plan.sources)
@@ -2003,7 +2019,7 @@ struct XMPPacket {
         }
 
         if before.rating != after.rating || before.fractionalRating != after.fractionalRating {
-            try setLiteral(.rating, after.fractionalRating ?? after.rating.map(String.init))
+            try setLiteral(.rating, after.ratingText)
         }
         if patch.label != .unchanged, try before.label != after.label || !hasExplicitLabel() {
             // A present empty label suppresses any label in the original image.
