@@ -100,12 +100,13 @@ struct FolderSidebarTests {
         tab.scope = .selected
         workspace.ratings[first.id] = 4
         workspace.portableLabels[first.id] = LocalLabel.amber.title
-        tab.minimumRating = 3
-        tab.label = .amber
+        workspace.knownLabelIDs.insert(first.id)
+        tab.enabledRatings = Set(3...5)
+        tab.enabledColors = [.amber]
         tab.showsFilenameFind = true
         workspace.setFilenameQuery("A", in: tab)
         #expect(tab.visible.map(\.id) == [first.id])
-        #expect(tab.filterSummary == "Selected · 3★ and up · \(LocalLabel.amber.title) · “A”")
+        #expect(tab.filterSummary == "Selected · 3 Stars, 4 Stars, 5 Stars · \(LocalLabel.amber.title) · “A”")
         let generation = tab.layoutGeneration
 
         workspace.clearReviewFilters(in: tab)
@@ -124,7 +125,8 @@ struct FolderSidebarTests {
         defer { fixture.remove() }
         let folder = try fixture.makeFolder("Saved Session")
         let saved = SavedReviewSession(folderPath: folder.path, scope: .all, sort: .filename, reverse: false,
-                                       minimumRating: 0, label: nil, query: " \n\t ", position: nil, selectedIDs: nil)
+                                       enabledRatings: ReviewTab.allRatings, enabledColors: ReviewTab.allColors,
+                                       query: " \n\t ", position: nil, selectedIDs: nil)
         let tab = ReviewTab(lease: FolderLease(folder), session: saved)
         #expect(tab.filenameQuery.isEmpty)
         #expect(tab.filterSummary == nil)

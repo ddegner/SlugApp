@@ -465,6 +465,7 @@ extension Workspace {
             setMetadataDraft(nil, for: source)
             if let rating = ratings.removeValue(forKey: source) { ratings[id] = rating }
             if let label = portableLabels.removeValue(forKey: source) { portableLabels[id] = label }
+            if knownLabelIDs.remove(source) != nil { knownLabelIDs.insert(id) }
         }
         saveWorkspace()
     }

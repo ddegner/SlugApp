@@ -13,7 +13,7 @@ enum ReviewSort: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-enum LocalLabel: String, Codable, CaseIterable, Identifiable {
+enum LocalLabel: String, Codable, CaseIterable, Identifiable, Sendable {
     case none = "None"
     case red = "Red"
     case orange = "Orange"
@@ -25,6 +25,15 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable {
     case trash = "Trash"
 
     private static let classOrder: [Self] = [.none, .red, .orange, .amber, .green, .blue, .pink, .violet, .trash]
+    private static let portableLabels: [String: Self] = {
+        var labels: [String: Self] = [:]
+        labels[""] = Self.none
+        for label in classOrder where label != .none {
+            labels[label.title.lowercased()] = label
+            labels[label.rawValue.lowercased()] = label
+        }
+        return labels
+    }()
 
     var id: String { rawValue }
     var photoMechanicClass: Int { Self.classOrder.firstIndex(of: self) ?? 0 }
@@ -46,6 +55,12 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable {
         if self == .none { return portable.isEmpty }
         return portable.caseInsensitiveCompare(title) == .orderedSame ||
             portable.caseInsensitiveCompare(rawValue) == .orderedSame
+    }
+
+    static func matchingPortableLabel(_ text: String) -> Self? {
+        if let label = portableLabels[text.lowercased()] { return label }
+        guard text.utf8.contains(where: { $0 >= 128 }) else { return nil }
+        return classOrder.first { $0.matches(text) }
     }
 
     var swatchColor: NSColor? {
@@ -85,10 +100,12 @@ enum ReviewScope: String, Codable, CaseIterable, Identifiable {
     var filtersByTag: Bool { self == .picks || self == .untagged }
 }
 
-enum ReviewFilterCommand {
+enum ReviewFilterCommand: Equatable {
     case scope(ReviewScope)
     case rating(Int)
-    case label(LocalLabel?)
+    case label(LocalLabel)
+    case allRatings
+    case allColors
 
     private static let scopes: [ReviewScope] = [.all, .selected, .picks, .untagged]
     private static let firstFunctionKey = Int(NSF1FunctionKey)
@@ -112,12 +129,13 @@ enum ReviewFilterCommand {
     var title: String {
         switch self {
         case .scope(let scope): scope.title
-        case .rating(0): "Any Rating"
-        case .rating(1): "1 Star and Up"
-        case .rating(let number): "\(number) Stars and Up"
-        case .label(.none): "All Color Labels"
-        case .label(.some(.none)): "No Color Label"
-        case .label(.some(let label)): label.title
+        case .rating(0): "Unrated"
+        case .rating(1): "1 Star"
+        case .rating(let number): "\(number) Stars"
+        case .label(.none): "No Color"
+        case .label(let label): label.title
+        case .allRatings: "All Ratings"
+        case .allColors: "All Colors"
         }
     }
 
@@ -125,7 +143,8 @@ enum ReviewFilterCommand {
         let number: Int? = switch self {
         case .scope(let scope): Self.scopes.firstIndex(of: scope).map { $0 + 1 }
         case .rating(let rating): (1...5).contains(rating) ? rating : nil
-        case .label(let label): label.map { $0 == .none ? 9 : $0.photoMechanicClass }
+        case .label(let label): label == .none ? 9 : label.photoMechanicClass
+        case .allRatings, .allColors: nil
         }
         return number.flatMap { UnicodeScalar(Self.firstFunctionKey + $0 - 1) }.map(Character.init)
     }
@@ -216,11 +235,74 @@ struct SavedReviewSession: Codable, Equatable {
     let scope: ReviewScope
     let sort: ReviewSort
     let reverse: Bool
-    let minimumRating: Int
-    let label: LocalLabel?
+    let enabledRatings: Set<Int>
+    let enabledColors: Set<LocalLabel>
     let query: String
     let position: ReviewPosition?
     let selectedIDs: Set<String>?
+
+    private enum CodingKeys: String, CodingKey {
+        case folderPath, scope, sort, reverse, enabledRatings, enabledColors, query, position, selectedIDs
+        case minimumRating, label
+    }
+
+    init(
+        folderPath: String, scope: ReviewScope, sort: ReviewSort, reverse: Bool,
+        enabledRatings: Set<Int>, enabledColors: Set<LocalLabel>, query: String,
+        position: ReviewPosition?, selectedIDs: Set<String>?
+    ) {
+        self.folderPath = folderPath
+        self.scope = scope
+        self.sort = sort
+        self.reverse = reverse
+        self.enabledRatings = enabledRatings.intersection(ReviewTab.allRatings)
+        self.enabledColors = enabledColors
+        self.query = query
+        self.position = position
+        self.selectedIDs = selectedIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let ratings: Set<Int>
+        if let stored = try values.decodeIfPresent(Set<Int>.self, forKey: .enabledRatings) {
+            ratings = stored
+        } else {
+            let minimum = try values.decodeIfPresent(Int.self, forKey: .minimumRating) ?? 0
+            ratings = Set(min(5, max(0, minimum))...5)
+        }
+        let colors: Set<LocalLabel>
+        if let stored = try values.decodeIfPresent(Set<LocalLabel>.self, forKey: .enabledColors) {
+            colors = stored
+        } else if let label = try values.decodeIfPresent(LocalLabel.self, forKey: .label) {
+            colors = [label]
+        } else {
+            colors = ReviewTab.allColors
+        }
+        try self.init(
+            folderPath: values.decode(String.self, forKey: .folderPath),
+            scope: values.decode(ReviewScope.self, forKey: .scope),
+            sort: values.decode(ReviewSort.self, forKey: .sort),
+            reverse: values.decode(Bool.self, forKey: .reverse),
+            enabledRatings: ratings, enabledColors: colors,
+            query: values.decode(String.self, forKey: .query),
+            position: values.decodeIfPresent(ReviewPosition.self, forKey: .position),
+            selectedIDs: values.decodeIfPresent(Set<String>.self, forKey: .selectedIDs)
+        )
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(folderPath, forKey: .folderPath)
+        try values.encode(scope, forKey: .scope)
+        try values.encode(sort, forKey: .sort)
+        try values.encode(reverse, forKey: .reverse)
+        try values.encode(enabledRatings.sorted(), forKey: .enabledRatings)
+        try values.encode(LocalLabel.allCases.filter(enabledColors.contains), forKey: .enabledColors)
+        try values.encode(query, forKey: .query)
+        try values.encodeIfPresent(position, forKey: .position)
+        try values.encodeIfPresent(selectedIDs, forKey: .selectedIDs)
+    }
 }
 
 enum CaptionTemplateAction: String, Codable {
@@ -1167,6 +1249,9 @@ final class FolderOpenProfile {
 
 @MainActor @Observable
 final class ReviewTab: Identifiable {
+    nonisolated static let allRatings = Set(0...5)
+    nonisolated static let allColors = Set(LocalLabel.allCases)
+
     let id = UUID()
     private(set) var lease: FolderLease
     private(set) var canWrite: Bool
@@ -1179,8 +1264,8 @@ final class ReviewTab: Identifiable {
     var scope: ReviewScope = .all
     var sort: ReviewSort = .filename
     var reverse = false
-    var minimumRating = 0
-    var label: LocalLabel?
+    var enabledRatings = ReviewTab.allRatings
+    var enabledColors = ReviewTab.allColors
     var showsFilenameFind = false
     var filenameQuery = ""
     var mode: ReviewMode = .grid
@@ -1215,15 +1300,43 @@ final class ReviewTab: Identifiable {
     var title: String { lease.url.lastPathComponent }
     var canReviewPhotos: Bool { !isDriveDisconnected && scanError == nil }
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
-    var usesFolderReviewMarks: Bool { minimumRating > 0 || sort == .rating || label != nil }
+    var hasRatingFilter: Bool { enabledRatings != Self.allRatings }
+    var hasColorFilter: Bool { enabledColors != Self.allColors }
+    var usesFolderReviewMarks: Bool {
+        !enabledRatings.isEmpty && !enabledColors.isEmpty && (hasRatingFilter || hasColorFilter || sort == .rating)
+    }
+
+    var ratingFilterSummary: String {
+        if !hasRatingFilter { return ReviewFilterCommand.allRatings.title }
+        if enabledRatings.isEmpty { return "No Ratings Shown" }
+        return enabledRatings.sorted().map { ReviewFilterCommand.rating($0).title }.joined(separator: ", ")
+    }
+
+    var colorFilterSummary: String {
+        if !hasColorFilter { return ReviewFilterCommand.allColors.title }
+        if enabledColors.isEmpty { return "No Colors Shown" }
+        return LocalLabel.allCases.filter(enabledColors.contains).map { ReviewFilterCommand.label($0).title }
+            .joined(separator: ", ")
+    }
+
     var filterSummary: String? {
         var filters: [String] = []
         if scope != .all { filters.append(scope.title) }
-        if minimumRating > 0 { filters.append("\(minimumRating)★ and up") }
-        if let label { filters.append(label.title) }
+        if hasRatingFilter { filters.append(ratingFilterSummary) }
+        if hasColorFilter { filters.append(colorFilterSummary) }
         let query = filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty { filters.append("“\(query)”") }
         return filters.isEmpty ? nil : filters.joined(separator: " · ")
+    }
+
+    func includesRating(_ rating: Int?) -> Bool {
+        !hasRatingFilter || rating.map(enabledRatings.contains) == true
+    }
+
+    func includesColor(_ portable: String?, local: LocalLabel, isKnown: Bool) -> Bool {
+        guard hasColorFilter else { return true }
+        if let portable { return LocalLabel.matchingPortableLabel(portable).map(enabledColors.contains) == true }
+        return isKnown && enabledColors.contains(local)
     }
     var focused: PhotoCapture? {
         guard canReviewPhotos else { return nil }
@@ -1245,8 +1358,8 @@ final class ReviewTab: Identifiable {
             scope = session.scope
             sort = session.sort
             reverse = session.reverse
-            minimumRating = min(5, max(0, session.minimumRating))
-            label = session.label
+            enabledRatings = session.enabledRatings
+            enabledColors = session.enabledColors
             filenameQuery = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
             showsFilenameFind = !filenameQuery.isEmpty
             if scope == .selected { selection = session.selectedIDs ?? [] }
@@ -1258,7 +1371,7 @@ final class ReviewTab: Identifiable {
         let current = focus.flatMap { id in position[id].map { ReviewPosition(captureID: id, index: $0) } }
         return SavedReviewSession(
             folderPath: lease.url.path, scope: scope, sort: sort, reverse: reverse,
-            minimumRating: minimumRating, label: label, query: filenameQuery,
+            enabledRatings: enabledRatings, enabledColors: enabledColors, query: filenameQuery,
             position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selection : nil
         )
     }
@@ -1324,7 +1437,7 @@ final class ReviewTab: Identifiable {
     @discardableResult
     func replaceCaptures(
         _ captures: [PhotoCapture], complete: Bool, marks: [String: LocalMark], ratings: [String: Int],
-        labels: [String: String] = [:]
+        labels: [String: String] = [:], knownLabelIDs: Set<String> = []
     ) -> [String: LocalMark]? {
         if let searchableFilenames, !filenameQuery.isEmpty {
             self.searchableFilenames = SearchableFilenames.retaining(
@@ -1345,7 +1458,7 @@ final class ReviewTab: Identifiable {
             if let reference, byID[reference] == nil { self.reference = nil }
         }
         let migratedMarks = complete ? migrateAmbiguousMarks(marks) : nil
-        updateVisible(marks: migratedMarks ?? marks, ratings: ratings, labels: labels)
+        updateVisible(marks: migratedMarks ?? marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
         if complete { completedOnce = true }
         return migratedMarks
     }
@@ -1371,6 +1484,7 @@ final class ReviewTab: Identifiable {
 
     func updateVisible(
         marks: [String: LocalMark], ratings: [String: Int], labels: [String: String] = [:],
+        knownLabelIDs: Set<String> = [],
         afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil, focusFirstVisibleIfNeeded: Bool = false
     ) {
         let focusMode = surfaceMode ?? mode
@@ -1378,8 +1492,12 @@ final class ReviewTab: Identifiable {
         let previousOrder = previousIndex != nil ? visible : []
         let query = filenameQuery.isEmpty ? "" :
             SearchableFilenames.fold(filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines))
+        let filtersRatings = hasRatingFilter
+        let filtersColors = hasColorFilter
         var filtered = captures
-        if scope != .all || minimumRating > 0 || label != nil || !query.isEmpty {
+        if enabledRatings.isEmpty || enabledColors.isEmpty {
+            filtered = []
+        } else if scope != .all || filtersRatings || filtersColors || !query.isEmpty {
             if !query.isEmpty, searchableFilenames == nil {
                 searchableFilenames = captures.map(SearchableFilenames.init)
             }
@@ -1387,11 +1505,9 @@ final class ReviewTab: Identifiable {
             filtered = captures.enumerated().compactMap { index, capture in
                 if scope.filtersByTag, (marks[capture.id]?.picked == true) != (scope == .picks) { return nil }
                 if scope == .selected, !selection.contains(capture.id) { return nil }
-                if minimumRating > 0, (ratings[capture.id] ?? 0) < minimumRating { return nil }
-                if let label {
-                    let matches = labels[capture.id].map(label.matches) ?? ((marks[capture.id]?.label ?? .none) == label)
-                    if !matches { return nil }
-                }
+                if filtersRatings, !includesRating(ratings[capture.id]) { return nil }
+                if filtersColors, !includesColor(labels[capture.id], local: marks[capture.id]?.label ?? .none,
+                                                  isKnown: knownLabelIDs.contains(capture.id)) { return nil }
                 if let filenames, !filenames[index].contains(query) { return nil }
                 return capture
             }

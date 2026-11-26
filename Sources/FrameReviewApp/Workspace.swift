@@ -158,6 +158,7 @@ final class Workspace {
     @ObservationIgnored var sidebarFolderTask: Task<Void, Never>?
     @ObservationIgnored var jobLeases: [UUID: [FolderLease]] = [:]
     @ObservationIgnored var ratingVersions: [String: String] = [:]
+    @ObservationIgnored var knownLabelIDs: Set<String> = []
     @ObservationIgnored var draftVersions: [String: String] = [:]
     @ObservationIgnored var metadataWriteGeneration: [String: Int] = [:]
     @ObservationIgnored var focusedMetadataWrites: [String: Task<Void, Never>] = [:]
@@ -976,7 +977,7 @@ final class Workspace {
                     if result.isComplete, tab.isLoading { tab.isLoading = false }
                     if changed, let marks = tab.replaceCaptures(
                         captures, complete: result.isComplete, marks: saved.marks, ratings: ratings,
-                        labels: portableLabels
+                        labels: portableLabels, knownLabelIDs: knownLabelIDs
                     ) {
                         saved.marks = marks
                         saveWorkspace()
@@ -1024,23 +1025,32 @@ final class Workspace {
         } else if tab.metadataLoading {
             cancelAllReviewMarks(in: tab)
         }
-        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels,
+        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                           focusFirstVisibleIfNeeded: interruptedRestore)
         loadFocusedMetadata()
     }
 
-    func applyReviewFilter(_ command: ReviewFilterCommand) {
+    func applyReviewFilter(_ command: ReviewFilterCommand, isolate: Bool = false) {
         guard let tab = activeTab, tab.canReviewPhotos, !isQuitting, !hasReviewModal else { return }
         switch command {
         case .scope(let scope):
             guard tab.scope != scope else { return }
             tab.scope = scope
         case .rating(let rating):
-            guard tab.minimumRating != rating else { return }
-            tab.minimumRating = rating
+            guard ReviewTab.allRatings.contains(rating) else { return }
+            if isolate { tab.enabledRatings = tab.enabledRatings == [rating] ? ReviewTab.allRatings : [rating] }
+            else if tab.enabledRatings.contains(rating) { tab.enabledRatings.remove(rating) }
+            else { tab.enabledRatings.insert(rating) }
         case .label(let label):
-            guard tab.label != label else { return }
-            tab.label = label
+            if isolate { tab.enabledColors = tab.enabledColors == [label] ? ReviewTab.allColors : [label] }
+            else if tab.enabledColors.contains(label) { tab.enabledColors.remove(label) }
+            else { tab.enabledColors.insert(label) }
+        case .allRatings:
+            guard tab.hasRatingFilter else { return }
+            tab.enabledRatings = ReviewTab.allRatings
+        case .allColors:
+            guard tab.hasColorFilter else { return }
+            tab.enabledColors = ReviewTab.allColors
         }
         changeFilters()
     }
@@ -1048,8 +1058,8 @@ final class Workspace {
     func clearReviewFilters(in tab: ReviewTab) {
         guard tab.id == activeID, tab.filterSummary != nil else { return }
         tab.scope = .all
-        tab.minimumRating = 0
-        tab.label = nil
+        tab.enabledRatings = ReviewTab.allRatings
+        tab.enabledColors = ReviewTab.allColors
         tab.filenameQuery = ""
         tab.showsFilenameFind = false
         changeFilters()
@@ -1059,7 +1069,7 @@ final class Workspace {
         guard tab.id == activeID, tab.filenameQuery != query else { return }
         let interruptedRestore = tab.cancelPendingReviewPosition()
         tab.filenameQuery = query
-        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels,
+        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                           focusFirstVisibleIfNeeded: interruptedRestore)
         loadFocusedMetadata()
     }
@@ -1084,7 +1094,7 @@ final class Workspace {
             let previousFocus = tab.focus
             tab.dates.merge(dates) { _, latest in latest }
             for photo in new { tab.datedRevisions[photo.id] = photo.primary.revision }
-            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
             resolveReviewPosition(in: tab)
             if tab.id == activeID, tab.focus != previousFocus { loadFocusedMetadata() }
         }
@@ -1094,7 +1104,7 @@ final class Workspace {
     func resolveReviewPosition(in tab: ReviewTab) -> Bool {
         guard tab.isRestoringReviewPosition else { return false }
         // The progressive batch is a filename prefix. Other orders may move its items after the full scan.
-        if tab.reverse || tab.sort != .filename || tab.minimumRating > 0 || tab.label != nil {
+        if tab.reverse || tab.sort != .filename || tab.hasRatingFilter || tab.hasColorFilter {
             guard tab.completedOnce, !tab.metadataLoading, tab.dateTask == nil else { return false }
         }
         return tab.resolveReviewPosition(canFallback: tab.completedOnce)
@@ -1104,7 +1114,7 @@ final class Workspace {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         tab.choose(id, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
         if tab.scope == .selected {
-            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, surfaceMode: surfaceMode)
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
         }
         loadFocusedMetadata()
     }
@@ -1115,7 +1125,7 @@ final class Workspace {
         tab.selection.removeAll()
         if (surfaceMode ?? tab.mode) == .grid { tab.focus = nil }
         if tab.scope == .selected {
-            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, surfaceMode: surfaceMode)
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
         }
     }
 
@@ -1200,7 +1210,8 @@ final class Workspace {
         let shouldAdvance = preferences.autoAdvance && tab.id == activeID && mode != .grid
         let movement: MarkAdvance? = shouldAdvance ? advance : (refresh && advance != nil ? .removedSelection : nil)
         if refresh {
-            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, afterMark: movement, surfaceMode: mode)
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
+                              afterMark: movement, surfaceMode: mode)
         } else if movement == .focusedFrame {
             tab.advance(by: 1, surfaceMode: mode)
         }
@@ -1257,7 +1268,7 @@ final class Workspace {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased()
         if let filter = ReviewFilterCommand(key: key, modifiers: modifiers) {
-            applyReviewFilter(filter)
+            if !event.isARepeat { applyReviewFilter(filter) }
             return true
         }
         if modifiers == .control, let key, let rating = Int(key), (0...5).contains(rating) {

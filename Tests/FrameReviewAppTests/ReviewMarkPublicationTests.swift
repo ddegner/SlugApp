@@ -231,7 +231,7 @@ struct ReviewMarkPublicationTests {
                 workspace.tabs = [tab]
                 for index in 1...40 { try writePhoto(index) }
                 try await publishScan()
-                tab.minimumRating = 4
+                tab.enabledRatings = Set(4...5)
                 tab.updateVisible(marks: workspace.saved.marks, ratings: workspace.ratings)
                 #expect(tab.visible.isEmpty)
             } catch {
@@ -247,7 +247,7 @@ struct ReviewMarkPublicationTests {
 
         func restoredTab(for url: URL, captures: [PhotoCapture], target: PhotoCapture) -> ReviewTab {
             let session = SavedReviewSession(folderPath: url.path, scope: .all, sort: .filename, reverse: false,
-                                             minimumRating: 4, label: nil, query: "",
+                                             enabledRatings: Set(4...5), enabledColors: ReviewTab.allColors, query: "",
                                              position: ReviewPosition(captureID: target.id, index: captures.count - 1),
                                              selectedIDs: nil)
             let restored = ReviewTab(lease: FolderLease(url), session: session)

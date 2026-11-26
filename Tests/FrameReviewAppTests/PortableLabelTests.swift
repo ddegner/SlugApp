@@ -125,7 +125,7 @@ struct PortableLabelTests {
         #expect(workspace.portableLabels[captures[2].id] == nil)
         #expect(tab.visible == captures)
 
-        tab.label = .red
+        tab.enabledColors = [.red]
         workspace.changeFilters()
         let readAll = try #require(tab.allRatingsTask)
         await readAll.value
@@ -133,7 +133,7 @@ struct PortableLabelTests {
         #expect(workspace.portableLabels[captures[2].id] == "Red")
         #expect(!tab.metadataLoading)
 
-        tab.label = LocalLabel.none
+        tab.enabledColors = [.none]
         workspace.changeFilters()
         #expect(tab.visible == [captures[1], captures[3]])
         #expect(workspace.saved.marks[captures[0].id]?.picked == true)
@@ -152,7 +152,7 @@ struct PortableLabelTests {
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
         workspace.preferences.autoAdvance = false
-        tab.label = .red
+        tab.enabledColors = [.red]
         workspace.changeFilters()
         await tab.allRatingsTask?.value
         try #require(tab.visible.count == 3)

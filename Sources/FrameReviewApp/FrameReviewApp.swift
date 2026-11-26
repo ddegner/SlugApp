@@ -332,6 +332,13 @@ private struct ReviewCommands: Commands {
     private var canUseFilterMenu: Bool {
         guard let window = NSApp?.keyWindow,
               window === workspace.contactSheetWindow || window === workspace.previewWindow else { return false }
+        if let event = NSApp.currentEvent, event.type == .keyDown {
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if ReviewFilterCommand(key: event.charactersIgnoringModifiers?.lowercased(), modifiers: modifiers) != nil,
+               event.isARepeat || window.firstResponder is NSTextView || window.firstResponder is NSTextField {
+                return false
+            }
+        }
         return workspace.activeTab?.canReviewPhotos == true && !workspace.isQuitting
             && workspace.permitsReviewInteraction(in: window)
     }
@@ -344,33 +351,55 @@ private struct ReviewCommands: Commands {
                 }
             }
             Menu("Stars") {
+                filterItem(.allRatings)
+                Divider()
                 ForEach(0...5, id: \.self) { rating in
                     filterItem(.rating(rating))
                 }
             }
             Menu("Color Label") {
-                filterItem(.label(nil))
+                filterItem(.allColors)
+                Divider()
                 ForEach(LocalLabel.allCases) { label in
                     filterItem(.label(label))
                 }
             }
+            Divider()
+            Button("Clear Filters") {
+                if canUseFilterMenu, let tab = workspace.activeTab { workspace.clearReviewFilters(in: tab) }
+            }
+            .disabled(workspace.activeTab?.filterSummary == nil)
         }
     }
 
     @ViewBuilder
     private func filterItem(_ command: ReviewFilterCommand) -> some View {
-        let item = Button(command.title) {
-            if canUseFilterMenu { workspace.applyReviewFilter(command) }
-        }
+        let item = Toggle(command.title, isOn: Binding(
+            get: { isFilterIncluded(command) },
+            set: { _ in
+                if canUseFilterMenu { workspace.applyReviewFilter(command) }
+            }
+        ))
         if let key = command.functionKey {
             let modifiers: EventModifiers = switch command {
-            case .scope: []
+            case .scope, .allRatings, .allColors: []
             case .rating: [.command, .shift]
             case .label: [.command, .control]
             }
             item.keyboardShortcut(KeyEquivalent(key), modifiers: modifiers)
         } else {
             item
+        }
+    }
+
+    private func isFilterIncluded(_ command: ReviewFilterCommand) -> Bool {
+        guard let tab = workspace.activeTab else { return false }
+        return switch command {
+        case .scope(let scope): tab.scope == scope
+        case .rating(let rating): tab.enabledRatings.contains(rating)
+        case .label(let label): tab.enabledColors.contains(label)
+        case .allRatings: !tab.hasRatingFilter
+        case .allColors: !tab.hasColorFilter
         }
     }
 

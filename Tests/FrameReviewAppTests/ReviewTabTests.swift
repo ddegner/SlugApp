@@ -18,6 +18,7 @@ struct ReviewTabTests {
             let tab = ReviewTab(lease: FolderLease(root))
             let marks = [first.id: LocalMark(picked: true), last.id: LocalMark(picked: true, label: .red)]
             let ratings = [middle.id: 3, last.id: 5]
+            let knownLabelIDs = Set(captures.map(\.id))
             tab.isLoading = false
             tab.replaceCaptures(captures, complete: true, marks: marks, ratings: ratings)
             expectVisible(tab, captures)
@@ -37,22 +38,22 @@ struct ReviewTabTests {
 
             tab.scope = .all
             tab.reverse = false
-            tab.minimumRating = 3
+            tab.enabledRatings = Set(3...5)
             tab.updateVisible(marks: marks, ratings: ratings)
             expectVisible(tab, [middle, last])
 
-            tab.label = .red
-            tab.updateVisible(marks: marks, ratings: ratings)
+            tab.enabledColors = [.red]
+            tab.updateVisible(marks: marks, ratings: ratings, knownLabelIDs: knownLabelIDs)
             expectVisible(tab, [last])
 
-            tab.minimumRating = 0
-            tab.label = LocalLabel.none
-            tab.updateVisible(marks: marks, ratings: ratings)
+            tab.enabledRatings = ReviewTab.allRatings
+            tab.enabledColors = [.none]
+            tab.updateVisible(marks: marks, ratings: ratings, knownLabelIDs: knownLabelIDs)
             expectVisible(tab, [first, middle])
             #expect(tab.focus == first.id)
             #expect(tab.selection == [last.id])
 
-            tab.label = nil
+            tab.enabledColors = ReviewTab.allColors
             tab.sort = .rating
             tab.updateVisible(marks: marks, ratings: ratings)
             expectVisible(tab, [last, middle, first])
@@ -204,10 +205,10 @@ struct ReviewTabTests {
             #expect(tab.selection == [selected.id])
 
             tab.scope = .picks
-            tab.label = .red
-            tab.minimumRating = 4
+            tab.enabledColors = [.red]
+            tab.enabledRatings = Set(4...5)
             tab.filenameQuery = "jpg"
-            tab.updateVisible(marks: marks, ratings: ratings)
+            tab.updateVisible(marks: marks, ratings: ratings, knownLabelIDs: [pair.id, selected.id])
             expectVisible(tab, [pair])
             #expect(tab.selection == [selected.id])
         }
@@ -316,7 +317,7 @@ struct ReviewTabTests {
             workspace.saved.marks[hidden.id] = hiddenMark
             workspace.ratings = [first.id: 3, middle.id: 4]
             tab.mode = .preview
-            tab.minimumRating = 2
+            tab.enabledRatings = Set(2...5)
             tab.isLoading = false
             tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
             tab.selection = Set(captures.map(\.id))

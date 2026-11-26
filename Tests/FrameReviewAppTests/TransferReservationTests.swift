@@ -202,7 +202,7 @@ struct TransferReservationTests {
         workspace.saved.renamePrefix = "Retry_"
         workspace.saveWorkspace()
         let tab = ReviewTab(lease: FolderLease(root))
-        tab.minimumRating = 3
+        tab.enabledRatings = Set(3...5)
         workspace.tabs = [tab]
 
         let rejected = workspace.prepareToQuit {
@@ -223,7 +223,7 @@ struct TransferReservationTests {
             [SavedReviewSession].self, from: Data(contentsOf: root.appendingPathComponent("ReviewSessions.json"))
         )
         #expect(state.renamePrefix == "Retry_")
-        #expect(sessions.first?.minimumRating == 3)
+        #expect(sessions.first?.enabledRatings == Set(3...5))
     }
 
     @Test func interruptedRenameBlocksBothVisibleHalvesUntilResume() async throws {

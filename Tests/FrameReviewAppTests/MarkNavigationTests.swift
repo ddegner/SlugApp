@@ -163,11 +163,13 @@ struct MarkNavigationTests {
             let chosen = captures[1]
             let tagged = captures[0]
             let other = captures[2]
+            let unrated = captures[3]
             workspace.saved.marks = [tagged.id: LocalMark(picked: true)]
-            workspace.ratings = [tagged.id: 5, chosen.id: 2, other.id: 4]
-            workspace.portableLabels = [tagged.id: "Trash", chosen.id: "", other.id: "Red", captures[3].id: ""]
+            workspace.ratings = [tagged.id: 5, chosen.id: 2, other.id: 4, unrated.id: 0]
+            workspace.portableLabels = [tagged.id: "Trash", chosen.id: "", other.id: "Red"]
+            workspace.knownLabelIDs = Set(captures.map(\.id))
             tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings,
-                                labels: workspace.portableLabels)
+                                labels: workspace.portableLabels, knownLabelIDs: workspace.knownLabelIDs)
             tab.choose(chosen.id, extending: false, toggling: false)
             let all = try functionKey(1)
             let selected = try functionKey(2)
@@ -192,14 +194,20 @@ struct MarkNavigationTests {
                 #expect(tab.scope == .all)
                 #expect(tab.visible == captures)
                 #expect(workspace.handleReviewShortcut(fourStars, surfaceMode: mode))
-                #expect(tab.minimumRating == 4)
-                #expect(tab.visible == [tagged, other])
+                #expect(tab.enabledRatings == ReviewTab.allRatings.subtracting([4]))
+                #expect(tab.visible == [tagged, chosen, unrated])
                 #expect(workspace.handleReviewShortcut(trash, surfaceMode: mode))
-                #expect(tab.label == .trash)
-                #expect(tab.visible == [tagged])
+                #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.trash]))
+                #expect(tab.visible == [chosen, unrated])
                 #expect(workspace.handleReviewShortcut(noColor, surfaceMode: mode))
-                #expect(tab.label == LocalLabel.none)
+                #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.trash, .none]))
                 #expect(tab.visible.isEmpty)
+                #expect(workspace.handleReviewShortcut(fourStars, surfaceMode: mode))
+                #expect(tab.enabledRatings == ReviewTab.allRatings)
+                #expect(tab.visible == [other])
+                #expect(workspace.handleReviewShortcut(noColor, surfaceMode: mode))
+                #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.trash]))
+                #expect(tab.visible == [chosen, other, unrated])
                 #expect(tab.selection == [chosen.id])
                 #expect(!workspace.handleReviewShortcut(unmatched, surfaceMode: mode))
                 workspace.clearReviewFilters(in: tab)
@@ -230,8 +238,8 @@ struct MarkNavigationTests {
                 #expect(workspace.handleReviewShortcut(clearRating, surfaceMode: mode))
                 await workspace.focusedMetadataWrites[target.id]?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.rating == 0)
-                #expect(tab.minimumRating == 0)
-                #expect(tab.label == nil)
+                #expect(tab.enabledRatings == ReviewTab.allRatings)
+                #expect(tab.enabledColors == ReviewTab.allColors)
             }
             for capture in captures where capture.id != target.id {
                 #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
@@ -309,7 +317,7 @@ struct MarkNavigationTests {
                 )
                 workspace.ratings[capture.id] = 5
             }
-            tab.minimumRating = 4
+            tab.enabledRatings = Set(4...5)
             tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
             let focused = captures[scenario == .lastDowngrade ? 3 : 1]
             let expected = captures[2]

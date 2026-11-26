@@ -28,8 +28,8 @@ struct ReviewSessionTests {
         original.sort = .rating
         original.reverse = true
         original.scope = .picks
-        original.minimumRating = 4
-        original.label = .amber
+        original.enabledRatings = Set(4...5)
+        original.enabledColors = [.amber]
         original.showsFilenameFind = true
         initial.setFilenameQuery("Keep", in: original)
         initial.changeFilters()
@@ -47,8 +47,8 @@ struct ReviewSessionTests {
         #expect(restored.sort == .rating)
         #expect(restored.reverse)
         #expect(restored.scope == .picks)
-        #expect(restored.minimumRating == 4)
-        #expect(restored.label == .amber)
+        #expect(restored.enabledRatings == Set(4...5))
+        #expect(restored.enabledColors == [.amber])
         #expect(restored.filenameQuery == "Keep")
         #expect(restored.showsFilenameFind)
         await restored.scanTask?.value
@@ -67,8 +67,8 @@ struct ReviewSessionTests {
         #expect(another.sort == .filename)
         #expect(another.scope == .all)
         #expect(!another.reverse)
-        #expect(another.minimumRating == 0)
-        #expect(another.label == nil)
+        #expect(another.enabledRatings == ReviewTab.allRatings)
+        #expect(another.enabledColors == ReviewTab.allColors)
         #expect(another.filenameQuery.isEmpty)
     }
 

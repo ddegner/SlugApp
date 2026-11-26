@@ -99,14 +99,16 @@ extension Workspace {
                     metadataErrors.removeValue(forKey: id)
                 }
                 let rating = values.rating ?? 0
-                let previousRating = ratings[id] ?? 0
+                let previousRating = ratings[id]
                 if ratings[id] != rating { ratings[id] = rating }
                 let label = review.portableLabel
-                let changedLabel = portableLabels[id] != label
-                if changedLabel { portableLabels[id] = label }
+                let previousLabel = portableLabels[id]
+                let wasKnown = !knownLabelIDs.insert(id).inserted
+                if previousLabel != label { portableLabels[id] = label }
                 ratingVersions[id] = version
                 if let tab = activeTab,
-                   ratingChangesProjection(from: previousRating, to: rating, in: tab) || (changedLabel && tab.label != nil) {
+                   ratingChangesProjection(from: previousRating, to: rating, in: tab)
+                    || colorChangesProjection(from: previousLabel, wasKnown: wasKnown, to: label, id: id, in: tab) {
                     updateAfterMark(in: tab, refresh: true, advance: nil)
                 }
             } catch is CancellationError {
@@ -167,7 +169,7 @@ extension Workspace {
             tab.metadataLoading = false
             let previousFocus = tab.focus
             // An overlapping tab can fill the shared cache while this pass is waiting for its reader.
-            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
             resolveReviewPosition(in: tab)
             if tab.id == activeID, tab.focus != previousFocus { loadFocusedMetadata() }
         }
@@ -251,17 +253,14 @@ extension Workspace {
             let rating = result.mark.rating ?? 0
             if ratings[id] != rating {
                 changes[id] = rating
-                needsProjection = needsProjection || ratingChangesProjection(from: ratings[id] ?? 0, to: rating, in: tab)
+                needsProjection = needsProjection || ratingChangesProjection(from: ratings[id], to: rating, in: tab)
             }
             let label = result.mark.label
-            if portableLabels[id] != label {
-                changedLabels.updateValue(label, forKey: id)
-                if !needsProjection, let filter = tab.label {
-                    let localMatches = (saved.marks[id]?.label ?? .none) == filter
-                    let previousMatches = portableLabels[id].map(filter.matches) ?? localMatches
-                    needsProjection = previousMatches != (label.map(filter.matches) ?? localMatches)
-                }
-            }
+            let previousLabel = portableLabels[id]
+            let wasKnown = !knownLabelIDs.insert(id).inserted
+            if previousLabel != label { changedLabels.updateValue(label, forKey: id) }
+            needsProjection = needsProjection
+                || colorChangesProjection(from: previousLabel, wasKnown: wasKnown, to: label, id: id, in: tab)
         }
         if !changes.isEmpty {
             ratings.merge(changes) { _, current in current }
@@ -273,7 +272,7 @@ extension Workspace {
         }
         if needsProjection {
             let previousFocus = tab.focus
-            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
             if tab.id == activeID, previousFocus != tab.focus { loadFocusedMetadata() }
         }
         #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -282,9 +281,16 @@ extension Workspace {
         #endif
     }
 
-    private func ratingChangesProjection(from old: Int, to new: Int, in tab: ReviewTab) -> Bool {
-        (tab.sort == .rating && old != new)
-            || (tab.minimumRating > 0 && (old >= tab.minimumRating) != (new >= tab.minimumRating))
+    private func ratingChangesProjection(from old: Int?, to new: Int?, in tab: ReviewTab) -> Bool {
+        (tab.sort == .rating && (old ?? 0) != (new ?? 0))
+            || tab.includesRating(old) != tab.includesRating(new)
+    }
+
+    private func colorChangesProjection(from old: String?, wasKnown: Bool, to new: String?, id: String, in tab: ReviewTab) -> Bool {
+        guard tab.hasColorFilter else { return false }
+        let local = saved.marks[id]?.label ?? .none
+        return tab.includesColor(old, local: local, isKnown: wasKnown)
+            != tab.includesColor(new, local: local, isKnown: true)
     }
 
     @discardableResult
@@ -417,7 +423,7 @@ extension Workspace {
             recoveredDraftIDs.remove(id)
             setMetadataDraft(draft, for: id)
         }
-        if tab.label != nil {
+        if tab.hasColorFilter {
             updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
         }
     }
@@ -490,11 +496,13 @@ extension Workspace {
                 metadataErrors.removeValue(forKey: id)
                 let rating = newBaseline.rating ?? 0
                 let label = review.portableLabel
-                let ratingChanged = ratings[id] != rating
-                let labelChanged = portableLabels[id] != label
-                if ratingChanged { ratings[id] = rating }
-                if labelChanged { portableLabels[id] = label }
-                if (ratingChanged && (tab.minimumRating > 0 || tab.sort == .rating)) || (labelChanged && tab.label != nil) {
+                let previousRating = ratings[id]
+                let previousLabel = portableLabels[id]
+                let wasKnown = !knownLabelIDs.insert(id).inserted
+                if previousRating != rating { ratings[id] = rating }
+                if previousLabel != label { portableLabels[id] = label }
+                if ratingChangesProjection(from: previousRating, to: rating, in: tab)
+                    || colorChangesProjection(from: previousLabel, wasKnown: wasKnown, to: label, id: id, in: tab) {
                     updateAfterMark(in: tab, refresh: true, advance: nil)
                 }
             } catch {
@@ -532,7 +540,9 @@ extension Workspace {
                 let updated = MetadataDraft(source: draft.source, snapshot: result, baseline: draft.value, value: latest)
                 recoveredDraftIDs.remove(id)
                 setMetadataDraft(updated, for: id)
-                ratings[id] = draft.value.rating ?? 0
+                let previousRating = ratings[id]
+                let rating = draft.value.rating ?? 0
+                ratings[id] = rating
                 var labelChanged = false
                 if patch.label != .unchanged, result.hasExplicitLabel {
                     let verifiedLabel = result.metadata.label ?? ""
@@ -541,22 +551,26 @@ extension Workspace {
                     if retireLocalLabel(for: id) { saveWorkspace() }
                 }
                 let previousFocus = tab.focus
-                let refilterLabel = labelChanged && tab.label != nil
+                let refilterLabel = labelChanged && tab.hasColorFilter
+                let refilterRating = ratingChangesProjection(from: previousRating, to: rating, in: tab)
                 let shouldAdvance = advance && !updated.isDirty && previousFocus == id && tab.id == activeID
-                let willHideCurrent = refilterLabel && tab.label.map { !$0.matches(portableLabels[id] ?? "") } == true
+                let label = portableLabels[id]
+                let local = saved.marks[id]?.label ?? .none
+                let willHideCurrent = (refilterLabel || refilterRating)
+                    && (!tab.includesRating(rating) || !tab.includesColor(label, local: local, isKnown: knownLabelIDs.contains(id)))
                 @MainActor func advanceCaption() -> String? {
                     tab.advanceAfterCaption(from: id, surfaceMode: sourceMode) { candidate in
                         !metadataPending.contains(candidate.id) && canWriteMetadata(for: candidate, in: tab)
                     }
                 }
-                // Follow the approved shortlist before a label edit removes its starting frame.
+                // Follow the shortlist before a mark edit removes its starting frame.
                 var next: String?
                 if shouldAdvance, willHideCurrent {
                     next = advanceCaption()
                 }
-                if tab.minimumRating > 0 || tab.sort == .rating || refilterLabel {
-                    tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels,
-                                      afterMark: refilterLabel ? .removedSelection : nil, surfaceMode: sourceMode)
+                if refilterRating || refilterLabel {
+                    tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
+                                      afterMark: willHideCurrent && previousFocus == id ? .removedSelection : nil, surfaceMode: sourceMode)
                 }
                 if tab.id == activeID {
                     if next == nil, shouldAdvance, tab.focus == id {
@@ -671,7 +685,7 @@ extension Workspace {
             setMetadataDraft(draft, for: id)
         }
         updateAfterMark(
-            in: tab, refresh: tab.minimumRating > 0 || tab.sort == .rating,
+            in: tab, refresh: tab.hasRatingFilter || tab.sort == .rating,
             advance: advance && tab.focus == id ? .focusedFrame : nil, surfaceMode: surfaceMode
         )
     }
@@ -821,9 +835,10 @@ extension Workspace {
             if retireLocalLabel(for: id) { retiredLabels = true }
         }
         if retiredLabels { saveWorkspace() }
-        if (!effects.ratings.isEmpty && (tab.minimumRating > 0 || tab.sort == .rating))
-            || (!changedLabels.isEmpty && tab.label != nil) {
-            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, afterMark: .removedSelection)
+        if (!effects.ratings.isEmpty && (tab.hasRatingFilter || tab.sort == .rating))
+            || (!changedLabels.isEmpty && tab.hasColorFilter) {
+            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
+                              afterMark: .removedSelection)
         }
     }
 

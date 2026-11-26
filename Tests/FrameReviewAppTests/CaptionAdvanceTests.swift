@@ -353,9 +353,11 @@ struct CaptionAdvanceTests {
                 _ = try await workspace.metadata.apply(XMPPatch(label: .set("Blue")),
                                                        to: capture.sidecar, expected: prior.version)
                 workspace.portableLabels[capture.id] = "Blue"
+                workspace.knownLabelIDs.insert(capture.id)
             }
-            tab.label = .blue
-            tab.updateVisible(marks: workspace.saved.marks, ratings: workspace.ratings, labels: workspace.portableLabels)
+            tab.enabledColors = [.blue]
+            tab.updateVisible(marks: workspace.saved.marks, ratings: workspace.ratings,
+                              labels: workspace.portableLabels, knownLabelIDs: workspace.knownLabelIDs)
             try #require(tab.visible.prefix(3).map(\.id) == [first.id, unselected.id, next.id])
             workspace.loadFocusedMetadata(force: true)
             await workspace.focusedMetadataTask?.value
