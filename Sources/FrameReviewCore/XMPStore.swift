@@ -803,28 +803,33 @@ public actor XMPStore {
         let index = CGImageSourceGetPrimaryImageIndex(source)
         try Task.checkCancellation()
         var result = XMPMetadata()
-        var hasXMPKeywords = false
+        var hasStoredKeywords = false
         var hasDecodedMetadata = false
-        let jpegHeader = try? JPEGXMPLayout.readHeaderMetadata(image, version: metadataReaderVersion.jpegHeaders)
+        let readsAllLegacyJPEGFields = metadataReaderVersion.readsAllLegacyJPEGFields
+        let jpegHeader = try? JPEGXMPLayout.readHeaderMetadata(
+            image, version: metadataReaderVersion.jpegHeaders, includesAllLegacyFields: readsAllLegacyJPEGFields
+        )
         // Prefer stored Nikon XMP because ImageIO can substitute the camera's EXIF Artist.
         let rawPacket = storedNikonPacket ?? (try? Self.standardJPEGPacket(jpegHeader?.packet))
         var rawEditorial: [IPTCField: IPTCValue] = [:]
         if let rawPacket, let values = storedNikonMetadata ?? (try? rawPacket.metadata(normalizesEmptyLabel: false)) {
             result = values
             rawEditorial = values.iptc
-            hasXMPKeywords = try rawPacket.hasExplicitKeywords()
+            hasStoredKeywords = try rawPacket.hasExplicitKeywords()
         } else if let metadata = CGImageSourceCopyMetadataAtIndex(source, index, options) {
             if let xmp = CGImageMetadataCreateXMPData(metadata, nil),
                let packet = try? XMPPacket(xmp as Data),
                let values = try? packet.metadata(normalizesEmptyLabel: false) {
                 result = values
-                hasXMPKeywords = try packet.hasExplicitKeywords()
+                hasStoredKeywords = try packet.hasExplicitKeywords()
                 hasDecodedMetadata = true
             } else {
                 result.label = Self.embeddedMarks(in: metadata, needsRating: false, needsLabel: true).label
             }
         }
         if result.label == nil { result.label = try? rawPacket?.labelText() }
+        let hasStoredJPEGCreator = readsAllLegacyJPEGFields && jpegHeader != nil
+            && (try? rawPacket?.hasExplicitCreator()) == true
         let usesStoredJPEGDate = requiresStoredJPEGDate && JPEGXMPLayout.hasJPEGExtension(image)
         if usesStoredJPEGDate {
             // ImageIO merges EXIF capture time into the editorial field even when the image has no editorial date.
@@ -841,6 +846,20 @@ public actor XMPStore {
             let taxonomyFields: [IPTCField] = [.subjectCodes, .intellectualGenre]
             for field in taxonomyFields {
                 result.iptc[field] = rawEditorial[field] ?? jpegHeader.legacyEditorial[field]
+            }
+            if readsAllLegacyJPEGFields {
+                // ImageIO can omit IIM fields stored with an extended-length dataset header.
+                let legacy = jpegHeader.legacy
+                result.caption = result.caption ?? legacy.caption
+                result.headline = result.headline ?? legacy.headline
+                if !hasStoredJPEGCreator { result.creator = result.creator ?? legacy.creator }
+                result.credit = result.credit ?? legacy.credit
+                result.copyright = result.copyright ?? legacy.copyright
+                if !hasStoredKeywords, !legacy.keywords.isEmpty {
+                    result.keywords = legacy.keywords
+                    hasStoredKeywords = true
+                }
+                result.iptc.merge(legacy.iptc) { stored, _ in stored }
             }
         }
         try Task.checkCancellation()
@@ -860,14 +879,14 @@ public actor XMPStore {
                 ?? text[kCGImagePropertyIPTCStarRating as String].flatMap(Int.init)
             result.rating = legacy.flatMap { (-1...5).contains($0) ? $0 : nil }
         }
-        if !hasXMPKeywords {
+        if !hasStoredKeywords {
             result.keywords = (iptc[kCGImagePropertyIPTCKeywords as String] as? [String])
                 ?? text[kCGImagePropertyIPTCKeywords as String].map { [$0] }
                 ?? []
         }
         result.caption = result.caption ?? text[kCGImagePropertyIPTCCaptionAbstract as String]
         result.headline = result.headline ?? text[kCGImagePropertyIPTCHeadline as String]
-        result.creator = result.creator ?? text[kCGImagePropertyIPTCByline as String]
+        if !hasStoredJPEGCreator { result.creator = result.creator ?? text[kCGImagePropertyIPTCByline as String] }
         result.credit = result.credit ?? text[kCGImagePropertyIPTCCredit as String]
         result.copyright = result.copyright ?? text[kCGImagePropertyIPTCCopyrightNotice as String]
         var editorial = result.iptc
@@ -1803,6 +1822,7 @@ struct XMPPacket {
 
     func hasExplicitKeywords() throws -> Bool { try property(.keywords) != nil }
     func hasExplicitLabel() throws -> Bool { try property(.label) != nil }
+    fileprivate func hasExplicitCreator() throws -> Bool { try property(.creator) != nil }
 
     func templateValues(_ key: XMPProperty, array kind: String? = nil, requiresArray: Bool = false,
                         in owner: XMLElement? = nil) throws -> [String]? {

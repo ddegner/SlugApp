@@ -50,14 +50,19 @@ struct JPEGXMPLayout {
 
     struct HeaderMetadata {
         let packet: Data?
-        let legacyEditorial: [IPTCField: IPTCValue]
+        let legacy: XMPMetadata
+
+        var legacyEditorial: [IPTCField: IPTCValue] { legacy.iptc }
     }
 
     /// Reads the metadata before the first scan, where JPEG stores its standard XMP and IIM resources.
-    static func readHeaderMetadata(_ url: URL, version: HeaderVersion = .bounded) throws -> HeaderMetadata? {
+    static func readHeaderMetadata(
+        _ url: URL, version: HeaderVersion = .bounded, includesAllLegacyFields: Bool = false
+    ) throws -> HeaderMetadata? {
         guard let header = try readHeader(url, purpose: .xmpAndIPTC, version: version) else { return nil }
-        let editorial = header.ambiguousIPTC ? [:] : (try? JPEGIPTC.editorialFields(in: header.photoshop)) ?? [:]
-        return HeaderMetadata(packet: header.packet, legacyEditorial: editorial)
+        let legacy = header.ambiguousIPTC ? nil
+            : try? JPEGIPTC.metadata(in: header.photoshop, includesAllMappedFields: includesAllLegacyFields)
+        return HeaderMetadata(packet: header.packet, legacy: legacy ?? XMPMetadata())
     }
 
     private enum HeaderPurpose { case xmp, xmpAndIPTC, exif }
