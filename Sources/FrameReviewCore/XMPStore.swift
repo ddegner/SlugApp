@@ -379,7 +379,8 @@ public struct XMPSnapshot: Codable, Equatable, Sendable {
 public struct XMPReviewMetadata: Sendable {
     public let snapshot: XMPSnapshot
     public let values: XMPMetadata
-    /// An empty label suppresses a legacy local color. Nil leaves that color available.
+    /// The portable XMP label or a review-only color from Photo Mechanic's numeric class.
+    /// Empty suppresses a legacy local color. Nil leaves that color available.
     public let portableLabel: String?
     public let sidecarWriteError: XMPStoreError?
     public let blockedSidecarRevision: String?
@@ -570,8 +571,11 @@ public actor XMPStore {
             sidecarWriteError = error
         }
         var embedded = try readEmbedded(capture.primary.url)
+        var classLabel = PhotoMechanicReviewClass.label(in: snapshot.metadata) ?? PhotoMechanicReviewClass.label(in: embedded)
         if !snapshot.hasExplicitLabel, embedded.label == nil, capture.isPair, let raster = capture.raster {
-            embedded.label = try readEmbeddedLabel(raster.url)
+            let paired = try readEmbeddedLabels(raster.url, readsColorClass: classLabel == nil)
+            embedded.label = paired.label
+            classLabel = classLabel ?? paired.classLabel
         }
         try Task.checkCancellation()
         let blockedSidecarRevision: String?
@@ -582,7 +586,7 @@ public actor XMPStore {
         }
         return XMPReviewMetadata(
             snapshot: snapshot, values: packet.overlay(snapshot, on: embedded),
-            portableLabel: snapshot.hasExplicitLabel ? snapshot.metadata.label ?? "" : embedded.label,
+            portableLabel: snapshot.hasExplicitLabel ? snapshot.metadata.label ?? "" : embedded.label ?? classLabel,
             sidecarWriteError: sidecarWriteError, blockedSidecarRevision: blockedSidecarRevision
         )
     }
@@ -636,6 +640,7 @@ public actor XMPStore {
         try Task.checkCancellation()
         var rating: XMPPacket.ImageRating?
         var label: String?
+        var classLabel: String?
         let data: Data?
         do {
             data = try sidecar.flatMap { try MetadataFileDirectory.readSelectedXMP($0).data }
@@ -654,6 +659,7 @@ public actor XMPStore {
             if readsLabel {
                 do { label = try packet.labelText() }
                 catch { label = "" }
+                if label == nil { classLabel = packet.photoMechanicReviewLabel() }
             }
         } else if data == nil, expectsSidecar {
             throw XMPStoreError.sourceChanged
@@ -668,49 +674,70 @@ public actor XMPStore {
             packet = try? Self.standardJPEGPacket(JPEGXMPLayout.readHeaderPacket(image))
         }
         try Task.checkCancellation()
+        var embeddedClassLabel: String?
         if let packet {
             if needsEmbeddedRating { rating = try? packet.imageRating() }
-            if readsLabel, label == nil { label = try? packet.labelText() }
+            if readsLabel, label == nil {
+                label = try? packet.labelText()
+                if label == nil {
+                    embeddedClassLabel = packet.photoMechanicReviewLabel()
+                    classLabel = classLabel ?? embeddedClassLabel
+                }
+            }
         }
         let hasJPEGPacket = JPEGXMPLayout.hasJPEGExtension(image) && packet != nil
         let needsNativeRating = needsEmbeddedRating && rating == nil && (!hasJPEGPacket || packet?.owns(.rating) != true)
-        let needsNativeLabel = readsLabel && label == nil && (!hasJPEGPacket || packet?.owns(.label) != true)
+        let needsLabelFallback = readsLabel && label == nil && (!hasJPEGPacket || packet?.owns(.label) != true)
+        let needsNativeLabel = needsLabelFallback && !(hasJPEGPacket && embeddedClassLabel != nil)
         if container == nil, needsNativeRating || needsNativeLabel {
-            try Self.fillImageIOReviewMarks(in: image, rating: &rating, label: &label,
+            try Self.fillImageIOReviewMarks(in: image, rating: &rating, label: &label, classLabel: &classLabel,
                                             readsRating: needsNativeRating, readsLabel: needsNativeLabel)
         }
-        if needsNativeLabel, label == nil, let pairedJPEG, pairedJPEG != image {
-            label = try readEmbeddedLabel(pairedJPEG)
+        if needsLabelFallback, label == nil, let pairedJPEG, pairedJPEG != image {
+            let paired = try readEmbeddedLabels(pairedJPEG, readsColorClass: classLabel == nil)
+            label = paired.label
+            classLabel = classLabel ?? paired.classLabel
         }
         try Task.checkCancellation()
-        return (rating?.integer, label)
+        return (rating?.integer, label ?? classLabel)
     }
 
     public func readEmbeddedLabel(_ image: URL) throws -> String? {
+        try readEmbeddedLabels(image, readsColorClass: false).label
+    }
+
+    private func readEmbeddedLabels(
+        _ image: URL, readsColorClass: Bool
+    ) throws -> (label: String?, classLabel: String?) {
         try Task.checkCancellation()
         if let container = BMFFCaptureMetadata(image: image) {
             let packet = try Self.storedContainerEditorial(container, image: image, includesAttribution: false).packet
-            return try? packet?.labelText()
+            let label = try? packet?.labelText()
+            return (label, readsColorClass && label == nil ? packet?.photoMechanicReviewLabel() : nil)
         }
         let packet = try? Self.standardJPEGPacket(JPEGXMPLayout.readHeaderPacket(image))
         try Task.checkCancellation()
-        if let packet, packet.owns(.label) { return try? packet.labelText() }
+        if let packet, packet.owns(.label) { return (try? packet.labelText(), nil) }
+        if readsColorClass, let classLabel = packet?.photoMechanicReviewLabel() { return (nil, classLabel) }
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(image as CFURL, options) else {
             try Self.requireReadableImage(image)
-            return nil
+            return (nil, nil)
         }
         let index = CGImageSourceGetPrimaryImageIndex(source)
         try Task.checkCancellation()
         let metadata = CGImageSourceCopyMetadataAtIndex(source, index, options)
         if metadata == nil, CGImageSourceGetCount(source) == 0 { try Self.requireReadableImage(image) }
-        let label = metadata.flatMap { Self.embeddedMarks(in: $0, needsRating: false, needsLabel: true).label }
+        let native = metadata.map {
+            Self.embeddedMarks(in: $0, needsRating: false, needsLabel: true, needsColorClass: readsColorClass)
+        }
         try Task.checkCancellation()
-        return label
+        return (native?.label, native?.classLabel)
     }
 
     private static func fillImageIOReviewMarks(
-        in image: URL, rating: inout XMPPacket.ImageRating?, label: inout String?, readsRating: Bool, readsLabel: Bool
+        in image: URL, rating: inout XMPPacket.ImageRating?, label: inout String?, classLabel: inout String?,
+        readsRating: Bool, readsLabel: Bool
     ) throws {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(image as CFURL, options) else {
@@ -721,9 +748,11 @@ public actor XMPStore {
         try Task.checkCancellation()
         let metadata = CGImageSourceCopyMetadataAtIndex(source, index, options)
         if let metadata {
-            let embedded = embeddedMarks(in: metadata, needsRating: readsRating, needsLabel: readsLabel)
+            let embedded = embeddedMarks(in: metadata, needsRating: readsRating, needsLabel: readsLabel,
+                                         needsColorClass: readsLabel && classLabel == nil)
             rating = rating ?? embedded.rating
             label = label ?? embedded.label
+            classLabel = classLabel ?? embedded.classLabel
         }
         try Task.checkCancellation()
         let properties = readsRating && rating == nil
@@ -755,27 +784,39 @@ public actor XMPStore {
     }
 
     private static func embeddedMarks(
-        in metadata: CGImageMetadata, needsRating: Bool, needsLabel: Bool
-    ) -> (rating: XMPPacket.ImageRating?, label: String?) {
+        in metadata: CGImageMetadata, needsRating: Bool, needsLabel: Bool, needsColorClass: Bool = false
+    ) -> (rating: XMPPacket.ImageRating?, label: String?, classLabel: String?) {
         var rating = needsRating
             ? decodedRating(CGImageMetadataCopyStringValueWithPath(metadata, nil, "xmp:Rating" as CFString))
             : nil
         var label = needsLabel
             ? CGImageMetadataCopyStringValueWithPath(metadata, nil, "xmp:Label" as CFString) as String?
             : nil
+        let classProperty = XMPProperty.photoMechanicColorClass
+        var classLabel = needsColorClass && label == nil
+            ? PhotoMechanicReviewClass.label(
+                CGImageMetadataCopyStringValueWithPath(metadata, nil, classProperty.qualifiedName as CFString) as String?
+            )
+            : nil
         guard (needsRating && rating == nil) || (needsLabel && label == nil),
-              let tags = CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag] else { return (rating, label) }
-        for tag in tags where CGImageMetadataTagCopyNamespace(tag) as String? == XMPProperty.xmp {
-            let name = CGImageMetadataTagCopyName(tag) as String?
-            if needsRating, rating == nil, name == XMPProperty.rating.name {
-                rating = decodedRating(CGImageMetadataTagCopyValue(tag))
-            }
-            if needsLabel, label == nil, name == XMPProperty.label.name {
-                label = CGImageMetadataTagCopyValue(tag) as? String
+              let tags = CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag] else { return (rating, label, classLabel) }
+        for tag in tags {
+            let namespace = CGImageMetadataTagCopyNamespace(tag) as String?
+            if namespace == XMPProperty.xmp {
+                let name = CGImageMetadataTagCopyName(tag) as String?
+                if needsRating, rating == nil, name == XMPProperty.rating.name {
+                    rating = decodedRating(CGImageMetadataTagCopyValue(tag))
+                }
+                if needsLabel, label == nil, name == XMPProperty.label.name {
+                    label = CGImageMetadataTagCopyValue(tag) as? String
+                }
+            } else if needsColorClass, label == nil, classLabel == nil,
+                      namespace == classProperty.namespace, CGImageMetadataTagCopyName(tag) as String? == classProperty.name {
+                classLabel = PhotoMechanicReviewClass.label(CGImageMetadataTagCopyValue(tag) as? String)
             }
             if (!needsRating || rating != nil) && (!needsLabel || label != nil) { break }
         }
-        return (rating, label)
+        return (rating, label, classLabel)
     }
 
     private static func decodedRating(_ value: Any?) -> XMPPacket.ImageRating? {
@@ -1944,6 +1985,7 @@ struct XMPProperty {
     static let xmp = "http://ns.adobe.com/xap/1.0/"
     static let rating = Self(prefix: "xmp", namespace: xmp, name: "Rating")
     static let label = Self(prefix: "xmp", namespace: xmp, name: "Label")
+    static let photoMechanicColorClass = Self(IPTCField.photoMechanicColorClass.descriptor.property)
     static let caption = Self(prefix: "dc", namespace: dc, name: "description")
     static let headline = Self(prefix: "photoshop", namespace: photoshop, name: "Headline")
     static let keywords = Self(prefix: "dc", namespace: dc, name: "subject")
@@ -1953,6 +1995,20 @@ struct XMPProperty {
 
     var qualifiedName: String { "\(prefix):\(name)" }
     var unsupported: XMPStoreError { .unsupportedProperty(qualifiedName) }
+}
+
+private enum PhotoMechanicReviewClass {
+    static let labels = ["", "Red", "Orange", "Yellow", "Green", "Blue", "Pink", "Purple", "Trash"]
+
+    static func label(_ text: String?) -> String? {
+        guard let text, let number = Int(text), labels.indices.contains(number) else { return nil }
+        return labels[number]
+    }
+
+    static func label(in values: XMPMetadata) -> String? {
+        guard case .text(let text)? = values.iptc[.photoMechanicColorClass] else { return nil }
+        return label(text)
+    }
 }
 
 extension XMPProperty {
@@ -2089,6 +2145,10 @@ struct XMPPacket {
     }
 
     func labelText() throws -> String? { try literal(.label) }
+
+    func photoMechanicReviewLabel() -> String? {
+        PhotoMechanicReviewClass.label(try? literal(.photoMechanicColorClass))
+    }
 
     func metadata(normalizesEmptyLabel: Bool = true, forEmbedding: Bool = false) throws -> XMPMetadata {
         let label = try labelText()

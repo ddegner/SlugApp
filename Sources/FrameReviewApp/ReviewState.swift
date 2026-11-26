@@ -9,6 +9,7 @@ enum ReviewSort: String, Codable, CaseIterable, Identifiable {
     case filename = "Filename"
     case captured = "Capture time"
     case modified = "Modification time"
+    case colorClass = "Color Class"
     case rating = "Rating"
     var id: String { rawValue }
 }
@@ -61,6 +62,27 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable, Sendable {
         if let label = portableLabels[text.lowercased()] { return label }
         guard text.utf8.contains(where: { $0 >= 128 }) else { return nil }
         return classOrder.first { $0.matches(text) }
+    }
+
+    static func effectiveClass(portable: String?, local: Self) -> Self {
+        guard let portable else { return local }
+        return matchingPortableLabel(portable) ?? .none
+    }
+
+    static func capturesByClass(
+        _ filenameOrder: [PhotoCapture], labels: [String: String], marks: [String: LocalMark]
+    ) -> [PhotoCapture] {
+        var classes = Array(repeating: [PhotoCapture](), count: classOrder.count)
+        for capture in filenameOrder {
+            let label = effectiveClass(portable: labels[capture.id], local: marks[capture.id]?.label ?? .none)
+            classes[label.photoMechanicClass].append(capture)
+        }
+        // Each group retains filename order. The unclassified group follows the numbered classes.
+        var result: [PhotoCapture] = []
+        result.reserveCapacity(filenameOrder.count)
+        for group in classes.dropFirst() { result.append(contentsOf: group) }
+        result.append(contentsOf: classes[0])
+        return result
     }
 
     var swatchColor: NSColor? {
@@ -1303,7 +1325,8 @@ final class ReviewTab: Identifiable {
     var hasRatingFilter: Bool { enabledRatings != Self.allRatings }
     var hasColorFilter: Bool { enabledColors != Self.allColors }
     var usesFolderReviewMarks: Bool {
-        !enabledRatings.isEmpty && !enabledColors.isEmpty && (hasRatingFilter || hasColorFilter || sort == .rating)
+        !enabledRatings.isEmpty && !enabledColors.isEmpty
+            && (hasRatingFilter || hasColorFilter || sort == .rating || sort == .colorClass)
     }
 
     var ratingFilterSummary: String {
@@ -1521,6 +1544,8 @@ final class ReviewTab: Identifiable {
                 if a == b { return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending }
                 return (a ?? .distantPast) < (b ?? .distantPast)
             }
+        case .colorClass:
+            filtered = LocalLabel.capturesByClass(filtered, labels: labels, marks: marks)
         case .rating:
             filtered.sort { lhs, rhs in
                 let a = ratings[lhs.id] ?? 0

@@ -287,8 +287,12 @@ extension Workspace {
     }
 
     private func colorChangesProjection(from old: String?, wasKnown: Bool, to new: String?, id: String, in tab: ReviewTab) -> Bool {
-        guard tab.hasColorFilter else { return false }
+        guard tab.hasColorFilter || tab.sort == .colorClass else { return false }
         let local = saved.marks[id]?.label ?? .none
+        if tab.sort == .colorClass,
+           LocalLabel.effectiveClass(portable: old, local: local) != LocalLabel.effectiveClass(portable: new, local: local) {
+            return true
+        }
         return tab.includesColor(old, local: local, isKnown: wasKnown)
             != tab.includesColor(new, local: local, isKnown: true)
     }
@@ -333,10 +337,10 @@ extension Workspace {
                     let snapshot = try await ratingReader.read(capture.sidecar)
                     var existing = snapshot.hasExplicitLabel ? (snapshot.metadata.label ?? "") : nil
                     if existing == nil {
-                        existing = try await ratingReader.readEmbeddedLabel(capture.primary.url)
-                        if existing == nil, capture.isPair, let raster = capture.raster {
-                            existing = try await ratingReader.readEmbeddedLabel(raster.url)
-                        }
+                        existing = try await ratingReader.readReviewMarks(
+                            sidecar: capture.sidecar, embedded: capture.primary.url,
+                            pairedJPEG: capture.isPair ? capture.raster?.url : nil
+                        ).label
                     }
                     if existing != nil, try await ratingReader.read(capture.sidecar).version != snapshot.version { continue }
                     guard !Task.isCancelled, !hasReviewModal, tab.lease === lease,
@@ -423,7 +427,7 @@ extension Workspace {
             recoveredDraftIDs.remove(id)
             setMetadataDraft(draft, for: id)
         }
-        if tab.hasColorFilter {
+        if tab.hasColorFilter || tab.sort == .colorClass {
             updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
         }
     }
@@ -552,6 +556,7 @@ extension Workspace {
                 }
                 let previousFocus = tab.focus
                 let refilterLabel = labelChanged && tab.hasColorFilter
+                let reorderLabel = labelChanged && tab.sort == .colorClass
                 let refilterRating = ratingChangesProjection(from: previousRating, to: rating, in: tab)
                 let shouldAdvance = advance && !updated.isDirty && previousFocus == id && tab.id == activeID
                 let label = portableLabels[id]
@@ -568,7 +573,7 @@ extension Workspace {
                 if shouldAdvance, willHideCurrent {
                     next = advanceCaption()
                 }
-                if refilterRating || refilterLabel {
+                if refilterRating || refilterLabel || reorderLabel {
                     tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                                       afterMark: willHideCurrent && previousFocus == id ? .removedSelection : nil, surfaceMode: sourceMode)
                 }
@@ -836,7 +841,7 @@ extension Workspace {
         }
         if retiredLabels { saveWorkspace() }
         if (!effects.ratings.isEmpty && (tab.hasRatingFilter || tab.sort == .rating))
-            || (!changedLabels.isEmpty && tab.hasColorFilter) {
+            || (!changedLabels.isEmpty && (tab.hasColorFilter || tab.sort == .colorClass)) {
             tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                               afterMark: .removedSelection)
         }

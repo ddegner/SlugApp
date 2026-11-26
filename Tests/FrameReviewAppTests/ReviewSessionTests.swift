@@ -287,6 +287,85 @@ struct ReviewSessionTests {
         #expect(reopened.drafts[target.id]?.value.rating == 4)
     }
 
+    @Test func colorClassSortReadsEveryCaptureAndRestoresReverseAfterRelaunch() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let photos = try makePhotos([
+            "1-unlabeled.jpg", "10-yellow.jpg", "2-blue.jpg", "2-blue.nef",
+            "3-red.jpg", "4-red.jpg", "5-cleared.jpg", "7-unknown.jpg"
+        ], in: root)
+        let captures = try #require(try await scan(photos).last).captures
+        let initial = Workspace(supportDirectory: support)
+        let values: [String: XMPChange<String>] = [
+            "10-yellow.jpg": .set("aMbEr"), "2-blue.nef": .set("Blue"), "3-red.jpg": .set("Red"),
+            "4-red.jpg": .set("RED"), "5-cleared.jpg": .clear, "7-unknown.jpg": .set("Studio")
+        ]
+        for capture in captures {
+            guard let value = values[capture.filename] else { continue }
+            let snapshot = try await initial.metadata.read(capture.sidecar)
+            _ = try await initial.metadata.apply(
+                XMPPatch(label: value), to: capture.sidecar, expected: snapshot.version,
+                sourceFiles: capture.files.filter { $0.kind.isImage }
+            )
+            if capture.filename == "5-cleared.jpg" {
+                initial.saved.marks[capture.id] = LocalMark(label: .red)
+            }
+        }
+        let original = try open(photos, in: initial)
+        await original.scanTask?.value
+        original.sort = .colorClass
+        initial.changeFilters()
+        await original.allRatingsTask?.value
+        let forward = ["3-red.jpg", "4-red.jpg", "10-yellow.jpg", "2-blue.nef", "1-unlabeled.jpg", "5-cleared.jpg", "7-unknown.jpg"]
+        #expect(original.visible.map(\.filename) == forward)
+        let paired = original.visible.first { $0.isPair }
+        let blue = try #require(paired)
+        initial.select(blue.id)
+        original.reverse = true
+        initial.changeFilters()
+        #expect(original.visible.map(\.filename) == Array(forward.reversed()))
+        #expect(original.focused?.id == blue.id)
+        #expect(initial.currentSelection.map(\.id) == [blue.id])
+        await initial.flushReviewSessions()?.value
+        initial.close(original)
+
+        let reopened = Workspace(supportDirectory: support)
+        let restored = try open(photos, in: reopened)
+        defer { reopened.close(restored) }
+        await restored.scanTask?.value
+        await restored.allRatingsTask?.value
+        #expect(restored.sort == .colorClass)
+        #expect(restored.reverse)
+        #expect(restored.visible.map(\.filename) == Array(forward.reversed()))
+        #expect(restored.focused?.id == blue.id)
+        #expect(restored.selection.isEmpty)
+    }
+
+    @Test func aVerifiedColorLabelEditReordersWithoutChangingTheSelectedFrame() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photos = try makePhotos(["A.jpg", "B.jpg"], in: root)
+        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+        let tab = try open(photos, in: workspace)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+        let selected = try #require(tab.visible.last)
+        workspace.select(selected.id)
+        tab.sort = .colorClass
+        workspace.changeFilters()
+        await tab.allRatingsTask?.value
+        await workspace.focusedMetadataTask?.value
+        let task = try #require(workspace.setLabel(.red, surfaceMode: .grid))
+        await task.value
+        #expect(tab.visible.map(\.filename) == ["B.jpg", "A.jpg"])
+        #expect(tab.focused?.id == selected.id)
+        #expect(workspace.currentSelection.map(\.id) == [selected.id])
+        #expect(try await workspace.metadata.read(selected.sidecar).metadata.label == "Red")
+    }
+
     private func makeRoot() throws -> URL {
         let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
             .appending(path: "frame-review-session-\(UUID())", directoryHint: .isDirectory)

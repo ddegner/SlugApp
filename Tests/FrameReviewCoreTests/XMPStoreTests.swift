@@ -1099,6 +1099,132 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
+    func testPhotoMechanicClassMapsToAReviewColorWithoutBecomingAnXMPLabel() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            let store = XMPStore()
+            let labels = ["", "Red", "Orange", "Yellow", "Green", "Blue", "Pink", "Purple", "Trash"]
+            for (number, expected) in labels.enumerated() {
+                try writeJPEGWithReviewColor(classPacket(String(number)), to: jpeg)
+                let marks = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg)
+                XCTAssertEqual(marks.rating, 3)
+                XCTAssertEqual(marks.label, expected)
+            }
+            let embedded = try await store.readEmbedded(jpeg)
+            let explicit = try await store.readEmbeddedLabel(jpeg)
+            let photo = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+            let capture = try XCTUnwrap(PhotoLibrary.groupFiles(key: jpeg.path, files: [photo]).first)
+            let focused = try await store.readReviewMetadata(for: capture)
+            XCTAssertNil(embedded.label)
+            XCTAssertNil(explicit)
+            XCTAssertNil(focused.values.label)
+            XCTAssertFalse(focused.snapshot.hasExplicitLabel)
+            XCTAssertEqual(focused.portableLabel, "Trash")
+            XCTAssertEqual(focused.values.iptc[.photoMechanicColorClass], .text("8"))
+        }
+    }
+
+    func testExplicitPortableLabelsAndClearsWinOverNumericFallback() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEGWithReviewColor(classPacket("5", label: "Desk color"), to: jpeg)
+            try classPacket("7").write(to: sidecar)
+            let store = XMPStore()
+            let photo = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+            let capture = try XCTUnwrap(PhotoLibrary.groupFiles(key: jpeg.path, files: [photo]).first)
+
+            let inherited = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg)
+            let focused = try await store.readReviewMetadata(for: capture)
+            XCTAssertEqual(inherited.label, "Desk color")
+            XCTAssertEqual(focused.portableLabel, "Desk color")
+            XCTAssertEqual(focused.values.label, "Desk color")
+
+            try classPacket("7", label: "").write(to: sidecar, options: .atomic)
+            let cleared = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg)
+            let clearedFocused = try await store.readReviewMetadata(for: capture)
+            XCTAssertEqual(cleared.label, "")
+            XCTAssertEqual(clearedFocused.portableLabel, "")
+            XCTAssertNil(clearedFocused.values.label)
+            XCTAssertTrue(clearedFocused.snapshot.hasExplicitLabel)
+        }
+    }
+
+    func testNumericReviewColorsFollowSourceOrderAndInvalidValuesLeaveAFallback() async throws {
+        try await withFixture { sidecar in
+            let primary = sidecar.deletingPathExtension().appendingPathExtension("arw")
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try Data([0]).write(to: primary)
+            try writeJPEGWithReviewColor(classPacket("4"), to: jpeg)
+            let rawFile = try XCTUnwrap(PhotoFile(url: primary, kind: .raw))
+            let jpegFile = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+            let capture = try XCTUnwrap(PhotoLibrary.groupFiles(key: primary.path, files: [rawFile, jpegFile]).first)
+            let store = XMPStore()
+
+            let paired = try await store.readReviewMarks(for: [capture])
+            let focusedPair = try await store.readReviewMetadata(for: capture)
+            XCTAssertEqual(paired[0]?.label, "Green")
+            XCTAssertNil(paired[0]?.rating)
+            XCTAssertEqual(focusedPair.portableLabel, "Green")
+            XCTAssertNil(focusedPair.values.label)
+
+            for (stored, expected) in [("0", ""), ("6", "Pink"), ("9", "Green"), ("0.0", "Green"), ("", "Green")] {
+                try classPacket(stored).write(to: sidecar, options: .atomic)
+                let marks = try await store.readReviewMarks(for: [capture])
+                let focused = try await store.readReviewMetadata(for: capture)
+                XCTAssertEqual(marks[0]?.label, expected)
+                XCTAssertEqual(focused.portableLabel, expected)
+                XCTAssertNil(focused.values.label)
+            }
+
+            try writeJPEGWithReviewColor(classPacket("99"), to: jpeg)
+            let invalid = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg)
+            XCTAssertNil(invalid.label)
+        }
+    }
+
+    func testImageIOReviewMarksReadPhotoMechanicClassFromTiffMetadata() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            let tiff = sidecar.deletingPathExtension().appendingPathExtension("tiff")
+            try writeJPEG(jpeg)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(jpeg as CFURL, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let packet = try XCTUnwrap(CGImageMetadataCreateFromXMPData(classPacket("2") as CFData))
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(tiff as CFURL, UTType.tiff.identifier as CFString, 1, nil))
+            CGImageDestinationAddImageAndMetadata(destination, image, packet, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+            let store = XMPStore()
+            let marks = try await store.readReviewMarks(sidecar: sidecar, embedded: tiff)
+            let explicit = try await store.readEmbeddedLabel(tiff)
+            let photo = try XCTUnwrap(PhotoFile(url: tiff, kind: .raster))
+            let capture = try XCTUnwrap(PhotoLibrary.groupFiles(key: tiff.path, files: [photo]).first)
+            let focused = try await store.readReviewMetadata(for: capture)
+            XCTAssertEqual(marks.label, "Orange")
+            XCTAssertEqual(marks.rating, 3)
+            XCTAssertNil(explicit)
+            XCTAssertEqual(focused.portableLabel, "Orange")
+            XCTAssertNil(focused.values.label)
+        }
+    }
+
+    func testReadsClassFromARealPhotoMechanicJPEGWhenAvailable() async throws {
+        guard let path = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_PHOTO_MECHANIC_CLASS_JPEG"] else {
+            throw XCTSkip("The native fixture is optional.")
+        }
+        let jpeg = URL(fileURLWithPath: path)
+        let directory = jpeg.deletingLastPathComponent()
+        let absentSidecar = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("xmp")
+        let photo = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+        let capture = try XCTUnwrap(PhotoLibrary.groupFiles(key: jpeg.path, files: [photo]).first)
+        let store = XMPStore()
+        let marks = try await store.readReviewMarks(sidecar: absentSidecar, embedded: jpeg)
+        let focused = try await store.readReviewMetadata(for: capture)
+        XCTAssertEqual(marks.label, "Red")
+        XCTAssertEqual(focused.portableLabel, "Red")
+        XCTAssertNil(focused.values.label)
+    }
+
     func testLegacyCheckpointDecodesWithoutAnExplicitLabel() throws {
         let digest = Data(repeating: 1, count: 32).base64EncodedString()
         let checkpoint = Data("""
@@ -1152,6 +1278,24 @@ final class XMPStoreTests: XCTestCase {
               </rdf:RDF>
             </x:xmpmeta>
             """.utf8)
+        try writeJPEG(url)
+        let image = try Data(contentsOf: url)
+        try JPEGTestFixture.inserting([try JPEGTestFixture.xmpSegment(packet)], in: image).write(to: url)
+    }
+
+    private func classPacket(_ number: String, label: String? = nil) -> Data {
+        let portable = label.map { "xmp:Label=\"\($0)\"" } ?? ""
+        return Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+              <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                    xmlns:p="http://ns.camerabits.com/photomechanic/1.0/" xmp:Rating="3" p:ColorClass="\(number)" \(portable)/>
+              </rdf:RDF>
+            </x:xmpmeta>
+            """.utf8)
+    }
+
+    private func writeJPEGWithReviewColor(_ packet: Data, to url: URL) throws {
         try writeJPEG(url)
         let image = try Data(contentsOf: url)
         try JPEGTestFixture.inserting([try JPEGTestFixture.xmpSegment(packet)], in: image).write(to: url)
