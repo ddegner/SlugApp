@@ -41,6 +41,8 @@ struct FrameReviewApp: App {
             ReviewToolbarCommands()
             CommandGroup(after: .windowArrangement) {
                 Button("Log") { workspace.openJobLog() }
+                    .keyboardShortcut("j")
+                    .disabled(workspace.isQuitting)
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…", action: workspace.openFolder)
@@ -69,23 +71,6 @@ struct FrameReviewApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentSize)
-        .commandsRemoved()
-
-        Window("Transfer History", id: "transfer-history") {
-            TransferHistoryView(workspace: workspace)
-                .frame(minWidth: 640, minHeight: 395)
-                .background {
-                    HistoryWindowRegistration(workspace: workspace)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-                .onAppear(perform: workspace.historyWindowDidAppear)
-                .onDisappear(perform: workspace.historyWindowDidClose)
-        }
-        .defaultSize(width: 850, height: 575)
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
-        .windowResizability(.contentMinSize)
         .commandsRemoved()
 
         Window("Export", id: "export") {
@@ -147,7 +132,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
             let transferMessage = if isPhotoCopy {
                 " Verified copies stay where they are. Repeat Copy Photos to finish."
             } else {
-                " Verified files stay where they are. Resume the transfer from Transfer History."
+                " Verified files stay where they are. Resume the transfer from the Log."
             }
             alert.informativeText += transferMessage
         }
@@ -161,7 +146,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         alert.messageText = "A transfer is in progress."
         alert.informativeText = isPhotoCopy
             ? "Verified copies stay where they are. Repeat Copy Photos with the same selection and destination to finish."
-            : "Stop safely and keep the verified files. Resume unfinished work from Transfer History."
+            : "Stop safely and keep the verified files. Resume unfinished work from the Log."
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn
@@ -262,7 +247,6 @@ private struct ReviewScene: ViewModifier {
                 applicationDelegate.workspace = workspace
                 workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
                 workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
-                workspace.presentHistoryWindow = { [openWindow] in openWindow(id: "transfer-history") }
                 workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
                 workspace.dismissExportWindow = { [dismissWindow] in dismissWindow(id: "export") }
                 workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
@@ -494,15 +478,11 @@ private struct ReviewCommands: Commands {
                 .disabled(!workspace.canBeginCopyPhotos)
             Button("Export Photos…", action: workspace.beginExport)
                 .disabled(!workspace.canBeginExport)
-            Button("Export Results…", action: workspace.showExportResults)
-                .disabled(workspace.isQuitting)
             Button("Open in Editor", action: workspace.openInEditor)
                 .keyboardShortcut("e")
                 .disabled(!workspace.canOpenInEditor)
             Button("Choose External Editor…", action: workspace.chooseExternalEditor)
                 .disabled(workspace.hasReviewModal || workspace.isQuitting)
-            Button("Transfer History", action: workspace.showHistory)
-                .keyboardShortcut("j")
         }
     }
 }

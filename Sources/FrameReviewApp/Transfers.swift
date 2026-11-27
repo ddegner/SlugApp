@@ -49,7 +49,7 @@ struct TransferReservation: Sendable {
     var message: String {
         switch kind {
         case .copy: "Waiting for companion files to finish transferring."
-        case .rename: "Finish renaming the companion files from Transfer History."
+        case .rename: "Finish renaming the companion files from the Log."
         }
     }
 }
@@ -621,12 +621,12 @@ extension Workspace {
               currentJob?.id != job.id || currentJob?.isComplete == false else { return }
         guard metadataPending.isEmpty else {
             let message = "Wait for the current metadata saves to finish, then resume the transfer."
-            reportResumeBlock(message, for: job.id)
+            operationMessage = message
             report(message)
             return
         }
         if let block = transferPlanBlock(for: job) {
-            reportResumeBlock(block, for: job.id)
+            operationMessage = block
             report(block)
             return
         }
@@ -635,9 +635,6 @@ extension Workspace {
             [$0.source.deletingLastPathComponent(), $0.destination.deletingLastPathComponent()]
         })
         let leases = access.authorizations(for: folders, retaining: jobLeases[job.id] ?? [])
-        if historyDetailID == job.id {
-            historyActionMessage = nil
-        }
         report(nil)
         transferTask = start(job: job, leases: leases, firstRun: false) { [weak self] folder in
             self?.openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: nil)
@@ -658,11 +655,6 @@ extension Workspace {
             }
             recheckAfterActivation()
         }
-    }
-
-    private func reportResumeBlock(_ message: String, for jobID: UUID) {
-        operationMessage = message
-        if historyDetailID == jobID { historyActionMessage = message }
     }
 
     private func start(
@@ -688,9 +680,6 @@ extension Workspace {
         historyTask?.cancel()
         historyTask = nil
         transferReservations?[job.id] = TransferReservation(job: job)
-        if let currentJob, currentJob.id != job.id, historyDetailID == currentJob.id {
-            loadedHistoryDetail = currentJob
-        }
         currentJob = job
         let jobSummary = currentJobSummary ?? job.summary
         let logWorkflow = JobLogWorkflow(jobSummary)
@@ -713,7 +702,6 @@ extension Workspace {
                 }
                 transferTask = nil
                 refreshHistory()
-                if historyVisible { refreshHistoryIndex() }
             }
             let mailbox = TransferProgressMailbox()
             // The stream coalesces wakeups. The mailbox retains every release and latest durable item status.
@@ -778,7 +766,7 @@ extension Workspace {
                     let reason = failed.flatMap { item in item.error.map { "\(item.destination.lastPathComponent). \($0)" } }
                     operationMessage = [reason, "Repeat Copy Photos to finish."].compactMap { $0 }.joined(separator: " ")
                 } else {
-                    operationMessage = "Some files need attention. Review the results in Transfer History."
+                    operationMessage = "Some files need attention. Review the results in the Log."
                 }
                 let issue = latest.items.first { $0.error != nil }.flatMap { item in
                     item.error.map { "\(item.destination.lastPathComponent). \($0)" }
@@ -802,7 +790,7 @@ extension Workspace {
                     operationMessage = "\(reason) Repeat Copy Photos to finish."
                 } else {
                     operationMessage = error is CancellationError
-                        ? "Stopped. Verified files have been kept. Continue from Transfer History."
+                        ? "Stopped. Verified files have been kept. Continue from the Log."
                         : error.localizedDescription
                 }
                 let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? jobSummary

@@ -66,7 +66,7 @@ Provide a persistent, readable log file and a single **Window → Log** window. 
 
 Write timestamped events under Frame Review's existing application-support directory. Include job ID, workflow, severity, step, and message. Record job starts, meaningful changes, per-file failures, and outcomes. Use one background writer with bounded retention so logging stays responsive. Keep the transfer journal and export receipts authoritative for recovery, and use the log to explain their state. [App support paths](../Sources/FrameReviewApp/Workspace.swift#L321) · [Apple's logging guidance](https://developer.apple.com/documentation/os/generating-log-messages-from-your-code)
 
-Move existing recovery actions into the job details or its Log view before retiring the separate Transfer History and Export Results screens. Preserve reconnect and resume for eligible Ingest and Rename jobs, repeat-copy verification for Copy Photos, and **Check Result** for an export awaiting a receipt. Checking the result reads the original job's receipt without delivering the batch again. [Transfer recovery](../Sources/FrameReviewApp/TransferHistoryView.swift#L218) · [Export result check](../Sources/FrameReviewApp/ExportWorkflow.swift#L216)
+Use the Log for job details and recovery. Populate its Job menu from the transfer journal and recent export records as well as diagnostic events, so a saved job remains available after its events have aged out. Load a selected job's file details on demand. Show primary and backup counts and allow reconnect and resume for eligible Ingest and Rename jobs. Copy Photos keeps its repeat-copy verification. **Check Result** reads an export's saved receipt. **Retry Unfinished** is available for eligible exporters with a verified retry receipt. An export interrupted by quitting or a crash requires a new export. [Transfer recovery](../Sources/FrameReviewApp/JobLogTransferActions.swift) · [Export receipt checks](../Sources/FrameReviewApp/ExportWorkflow.swift)
 
 ### Verify the whole workflow
 
@@ -89,7 +89,7 @@ Open the dialog from the review workspace and capture the visible selection and 
 | Completion | Optionally open verified output in the Contact Sheet. Surface conflicts before committing and give the user a way to skip or choose a unique name. The Copy action preserves originals and uses exclusive publication. |
 | Reuse | Remember copy options and allow saved presets. Loading or reusing a preset opens the same review and Copy path. |
 
-Filename patterns use `{job}`, `{date}`, `{original}`, and `{sequence}`. Subfolder patterns use `{job}` and `{date}`. RAW or JPEG filtering applies to RAW+JPEG pairs. A caption template is written to the copied XMP as part of the verified transfer, including a new sidecar when needed. A copy resumed from Transfer History retains the original Open or Reveal choice.
+Filename patterns use `{job}`, `{date}`, `{original}`, and `{sequence}`. Subfolder patterns use `{job}` and `{date}`. RAW or JPEG filtering applies to RAW+JPEG pairs. A caption template is written to the copied XMP as part of the verified transfer, including a new sidecar when needed. When repeating Copy Photos, choose the destination and completion action in Copy setup.
 
 ## Open in Editor
 
@@ -219,7 +219,7 @@ For photo arrival, use the FSEvents file names to reread affected top-level capt
 
 ### Transfer recovery
 
-Keep the existing resizable Transfer History window available while the [unified Log](#4-one-log-for-finding-out-what-happened) gains its recovery actions. Its job list keeps the running transfer first, then failures, other unfinished jobs, and completed jobs. The selected transfer shows its recorded destination, verified counts, and file issues. Keep Contact Sheet and Preview available during transfers. Reconnect grants access to the original folder or an ancestor, then Resume Unfinished Files rechecks the recorded file and volume identity. Copy Photos keeps the repeat-copy workflow and verifies files against the actual destination.
+Use the resizable [Log](#4-one-log-for-finding-out-what-happened) to inspect a selected transfer's recorded destinations, verified counts, and file issues. Keep Contact Sheet and Preview available during transfers. Reconnect grants access to the original folder or an ancestor, then Resume Unfinished Files rechecks the recorded file and volume identity. Copy Photos keeps the repeat-copy workflow and verifies files against the actual destination.
 
 Read lightweight job summaries and load file details for the selected job on a separate read-only SQLite connection. Startup restores only unfinished jobs needed for reservations and automatic Ingest recovery. SQLite records durable progress. The worker verifies the photo files and preserves completed copies when a transfer stops or a volume becomes unavailable.
 

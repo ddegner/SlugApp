@@ -169,7 +169,7 @@ struct WorkspaceView: View {
         }
         .defaultCustomization(.hidden)
         ToolbarItem(id: "contact-sheet.transfer-history", placement: .secondaryAction) {
-            ReviewToolbarButton("History", systemImage: "clock.arrow.circlepath", help: "Transfer History (⌘J)", action: workspace.showHistory)
+            ReviewToolbarButton("Log", systemImage: "list.bullet.rectangle", help: "Log (⌘J)") { workspace.openJobLog() }
                 .disabled(commandsBlocked)
         }
         .defaultCustomization(.hidden)
@@ -702,7 +702,7 @@ struct WorkspaceOperationStatus: View {
                 JobStatusPopover(workspace: workspace)
             }
         } else if let fallback {
-            Button(fallback, action: workspace.showHistory)
+            Button(fallback) { workspace.openJobLog(jobID: workspace.currentJobSummary?.id) }
                 .buttonStyle(.plain)
                 .lineLimit(1)
                 .help(fallback)

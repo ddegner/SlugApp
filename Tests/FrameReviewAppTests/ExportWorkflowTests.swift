@@ -487,7 +487,7 @@ struct ExportWorkflowTests {
         #expect(workspace.exports.draft == nil)
         #expect(closeCount == (nativeWindow ? 0 : 1))
         #expect(window.closeCount == (nativeWindow ? 1 : 0))
-        #expect(workspace.exports.selectedRecord?.accepted == 1)
+        #expect(workspace.exports.records.first?.accepted == 1)
         #expect(try Data(contentsOf: source.appending(path: "First.JPG")) == Data("First.JPG".utf8))
         await workspace.writeTask?.value
     }
@@ -635,7 +635,7 @@ struct ExportWorkflowTests {
             throw ExportPluginRunner.BeforeLaunch(reason: "The exporter changed before launch.")
         })
         try await waitForExport(workspace)
-        let record = try #require(workspace.exports.selectedRecord)
+        let record = try #require(workspace.exports.records.first)
         #expect(record.refusedBeforeLaunch == true)
         #expect(record.accepted == 0)
         #expect(workspace.displayedJobStatus?.phase == .needsAttention)
@@ -658,7 +658,7 @@ struct ExportWorkflowTests {
 
         workspace.startExport(draft, runPlugin: { _, _, _, verifyStage in try verifyStage() })
         try await waitForExport(workspace)
-        let record = try #require(workspace.exports.selectedRecord)
+        let record = try #require(workspace.exports.records.first)
         #expect(record.runnerReturned)
         #expect(record.accepted == 0)
         #expect(workspace.displayedJobStatus?.id == record.id)
@@ -676,7 +676,10 @@ struct ExportWorkflowTests {
                                       captures: [.init(id: capture.id, status: .accepted, outputIdentifier: "First.JPG")])
         let receiptFile = relaunched.exports.store.jobDirectory(record.id).appending(path: "result.json")
         try JSONEncoder().encode(receipt).write(to: receiptFile, options: .atomic)
-        workspace.showExportResults()
+        try await relaunched.exports.loadRecord(record.id)
+        #expect(relaunched.exports.record(for: record.id)?.accepted == 0)
+        #expect(relaunched.exports.record(for: record.id)?.revision == record.revision)
+        workspace.checkExportResult(record.id)
         try await waitForExportReceipt(after: record.revision, jobID: record.id, in: workspace)
         #expect(workspace.displayedJobStatus?.id == record.id)
         #expect(workspace.displayedJobStatus?.phase == .done)
@@ -722,15 +725,23 @@ struct ExportWorkflowTests {
             try JSONEncoder().encode(result).write(to: resultURL, options: .atomic)
         })
         let deadline = ContinuousClock.now + .seconds(5)
-        while workspace.exports.selectedRecordID == nil, ContinuousClock.now < deadline {
+        while workspace.exports.records.isEmpty, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        let id = try #require(workspace.exports.selectedRecordID)
+        let id = try #require(workspace.exports.records.first?.id)
+        var logOpened = false
+        var reopenedSetup = false
+        workspace.presentJobLogWindow = { logOpened = true }
+        workspace.presentExportWindow = { reopenedSetup = true }
+        workspace.beginExport()
+        #expect(logOpened && !reopenedSetup)
+        #expect(workspace.jobLogRequest.jobID == id)
+
         await workspace.exports.stop(jobID: id)
         finish.continuation.yield(())
         try await waitForExport(workspace)
 
-        let initial = try #require(workspace.exports.selectedRecord)
+        let initial = try #require(workspace.exports.record(for: id))
         #expect(initial.accepted == 1 && initial.pending == 1 && initial.failed == 0)
         #expect(initial.cooperativeStopRequested == true)
         #expect(workspace.displayedJobStatus?.phase == .stopped)
@@ -739,7 +750,7 @@ struct ExportWorkflowTests {
             workspace.checkExportResult(id)
             try await waitForExportReceipt(after: revision, jobID: id, in: workspace)
             #expect(workspace.displayedJobStatus?.phase == .stopped)
-            revision = try #require(workspace.exports.selectedRecord?.revision)
+            revision = try #require(workspace.exports.record(for: id)?.revision)
         }
         await workspace.jobLog.flush()
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
@@ -781,6 +792,38 @@ struct ExportWorkflowTests {
         #expect(log.entries.isEmpty)
     }
 
+    @Test func retryTargetsTheRequestedEligibleRecordAfterLoadingAnotherJob() async throws {
+        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
+        defer { fixture.remove() }
+        let jobLog = JobLog(fileURL: fixture.root.appending(path: "log.ndjson"))
+        let workflow = ExportWorkflow(root: fixture.root, jobLog: jobLog)
+        let eligibleID = fixture.manifest.jobID
+        _ = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
+        let delivered = fixture.manifest.captures[0].id
+        try fixture.writeResult(fixture.result([.init(id: delivered, status: .accepted, outputIdentifier: "first.JPG")]))
+        let eligible = try await workflow.store.reconcile(eligibleID, runnerReturned: true)
+        try #require(eligible.canRetry)
+
+        let otherID = UUID()
+        let otherManifest = ExportJobManifest(jobID: otherID, extensionIdentifier: fixture.manifest.extensionIdentifier,
+                                              destination: "/other", captures: fixture.manifest.captures)
+        try FileManager.default.createDirectory(at: workflow.store.jobDirectory(otherID), withIntermediateDirectories: false)
+        _ = try await workflow.store.register(otherManifest, exporterName: "Local Folder")
+        let interrupted = try await workflow.store.requestStop(otherID, interruptingForQuit: true)
+        try #require(interrupted.interruptedOnQuit == true)
+        try await workflow.loadRecord(eligibleID)
+        try await workflow.loadRecord(otherID)
+
+        workflow.retry(otherID) {}
+        #expect(workflow.activity == nil)
+        workflow.retry(eligibleID) {}
+        #expect(workflow.activity == .checkingRetry(eligibleID))
+        await workflow.stop(jobID: eligibleID)
+        #expect(!workflow.isWorking)
+        #expect(try await workflow.store.record(otherID).revision == interrupted.revision)
+        await jobLog.flush()
+    }
+
     @Test func aFailedResultCheckDoesNotAppearOnTheNextExport() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -793,21 +836,17 @@ struct ExportWorkflowTests {
         try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
         let previous = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder")
         workflow.records = [previous]
-        workflow.selectedRecordID = previousID
-        workflow.showsResults = true
         let record = support.appending(path: "Export/Records/\(previousID.uuidString).json")
         try FileManager.default.removeItem(at: record)
 
         let check = workflow.checkResult(previousID)
         workflow.activity = .sending(successorID, stopRequested: false)
-        workflow.selectedRecordID = successorID
         await check.value
 
         #expect(workspace.displayedJobStatus?.id == successorID)
         #expect(workspace.displayedJobStatus?.message == nil)
-        #expect(workflow.resultError == nil)
-        workflow.selectedRecordID = previousID
-        #expect(workflow.resultError != nil)
+        #expect(workflow.jobError(for: successorID) == nil)
+        #expect(workflow.jobError(for: previousID) != nil)
         await workspace.jobLog.flush()
         let events = await workspace.jobLog.snapshot(matching: .init(errorsOnly: true))
         #expect(events.entries.map(\.jobID) == [previousID])
@@ -829,8 +868,6 @@ struct ExportWorkflowTests {
                                                 withIntermediateDirectories: true)
         let previous = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder")
         workflow.records = [previous]
-        workflow.showsResults = true
-        workflow.selectedRecordID = previousID
         workflow.activity = .sending(previousID, stopRequested: false)
 
         let records = support.appending(path: "Export/Records", directoryHint: .isDirectory)
@@ -848,7 +885,6 @@ struct ExportWorkflowTests {
         }
         let sawStop = workflow.activity == .sending(previousID, stopRequested: true)
         workflow.activity = .sending(successorID, stopRequested: false)
-        workflow.selectedRecordID = successorID
         try #require(flock(lock, LOCK_UN) == 0)
         await stop.value
 
@@ -857,9 +893,8 @@ struct ExportWorkflowTests {
         #expect(workflow.activity == .sending(successorID, stopRequested: false))
         #expect(workspace.displayedJobStatus?.id == successorID)
         #expect(workspace.displayedJobStatus?.message == nil)
-        #expect(workflow.resultError == nil)
-        workflow.selectedRecordID = previousID
-        #expect(workflow.resultError != nil)
+        #expect(workflow.jobError(for: successorID) == nil)
+        #expect(workflow.jobError(for: previousID) != nil)
         await workspace.jobLog.flush()
         let events = await workspace.jobLog.snapshot(matching: .init(errorsOnly: true))
         #expect(events.entries.map(\.jobID) == [previousID])

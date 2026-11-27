@@ -41,18 +41,9 @@ struct ExportWindowView: View {
         if case .preparing = workflow.activity { return true }
         return false
     }
-    private var sendingJobID: UUID? {
-        if case let .sending(id, _) = workflow.activity { return id }
-        return nil
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if workflow.showsResults { results }
-            else if let draft = workflow.draft { setup(draft) }
-            if let error = workflow.resultError {
-                Text(error).foregroundStyle(.orange).font(.callout)
-            }
+            if let draft = workflow.draft { setup(draft) }
             Divider()
             footer
         }
@@ -192,104 +183,25 @@ struct ExportWindowView: View {
         .font(.callout)
     }
 
-    private var results: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if workflow.records.isEmpty {
-                Text("No export results").foregroundStyle(.secondary)
-            } else {
-                Picker("Export", selection: Binding(get: { workflow.selectedRecordID }, set: { workflow.selectedRecordID = $0 })) {
-                    ForEach(workflow.records) { record in
-                        Text("\(record.exporterName) · \(record.createdAt.formatted(date: .abbreviated, time: .shortened))")
-                            .tag(Optional(record.id))
-                    }
-                }
-                if let record = workflow.selectedRecord {
-                    let outcomes = Dictionary(uniqueKeysWithValues: record.outcomes.map { ($0.id, $0) })
-                    let unfinished = record.manifest.captures.filter { outcomes[$0.id]?.status != .accepted }
-                    Text(verbatim: record.manifest.destination)
-                        .lineLimit(1).truncationMode(.middle).help(record.manifest.destination)
-                    Text("\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending")
-                        .font(.headline).monospacedDigit()
-                    if record.accepted < record.manifest.captures.count {
-                        if record.interruptedOnQuit == true {
-                            Text("Export interrupted. Start a new export.")
-                                .foregroundStyle(.orange).font(.callout)
-                        } else if record.cooperativeStopRequested == true, JobStatus.exportOutcome(record).phase == .stopped {
-                            Text(JobStatus.Phase.stopped.title).foregroundStyle(.secondary).font(.callout)
-                        } else if record.hasUnconfirmedExporterExit(activeJobID: sendingJobID) {
-                            Text("Export may be incomplete. Start a new export.")
-                                .foregroundStyle(.orange).font(.callout)
-                                .help("Check Result for a newer receipt.")
-                        }
-                    }
-                    if let message = record.message { Text(verbatim: message).foregroundStyle(.orange).font(.callout) }
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 6) {
-                            ForEach(unfinished, id: \.id) { capture in
-                                let outcome = outcomes[capture.id]
-                                let image = capture.files.first { $0.kind == .raster || $0.kind == .raw } ?? capture.files.first
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text(image?.path.split(separator: "/").last.map(String.init) ?? "Frame")
-                                        Spacer()
-                                        Text(outcome?.status == .failed ? "Failed" : "Pending").foregroundStyle(.secondary)
-                                    }
-                                    if let message = outcome?.message {
-                                        Text(verbatim: message).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
     private var footer: some View {
         HStack {
-            if workflow.showsResults, workflow.draft != nil, !workflow.isWorking {
-                Button("Back to Export") { workflow.showsResults = false }
-            } else if !workflow.showsResults, !workflow.isWorking {
-                Button("Recent Exports", systemImage: "clock.arrow.circlepath", action: workspace.showExportResults)
+            if !workflow.isWorking {
+                Button("Recent Exports", systemImage: "clock.arrow.circlepath") { workspace.openJobLog(workflow: .export) }
                     .labelStyle(.iconOnly).help("Recent Exports")
             }
             Spacer()
-            switch workflow.activity {
-            case let .preparing(id, completed, total):
+            if case let .preparing(id, completed, total) = workflow.activity {
                 ProgressView("Preparing \(completed) of \(total)", value: Double(completed), total: Double(total))
                     .controlSize(.small)
                     .frame(maxWidth: 180)
                 Button("Stop") { Task { await workflow.stop(jobID: id) } }
-            case let .checkingRetry(id):
-                ProgressView("Checking export…").controlSize(.small)
-                Button("Stop") { Task { await workflow.stop(jobID: id) } }
-            case let .sending(id, stopRequested):
-                ProgressView(stopRequested ? "Stop requested" : "Exporting…").controlSize(.small)
-                Button("Stop") { Task { await workflow.stop(jobID: id) } }.disabled(stopRequested)
-            case nil:
-                if workflow.showsResults {
-                    let record = workflow.selectedRecord
-                    Button("Check Result") {
-                        if let record { workspace.checkExportResult(record.id) }
-                    }
-                    .disabled(record == nil || record?.stoppedBeforeLaunch == true)
-                    if record?.canRetry == true {
-                        Button("Retry Unfinished", action: workspace.retryExport)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!workspace.canRetryExport)
-                    }
-                } else if let draft = workflow.draft {
-                    Button("Export \(draft.captures.count) \(draft.captures.count == 1 ? "Frame" : "Frames")") {
-                        workspace.startExport(draft)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!draft.canStart)
+            } else if let draft = workflow.draft {
+                Button("Export \(draft.captures.count) \(draft.captures.count == 1 ? "Frame" : "Frames")") {
+                    workspace.startExport(draft)
                 }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(workflow.isWorking || !draft.canStart)
             }
         }
     }
@@ -302,5 +214,133 @@ struct ExportWindowView: View {
             }
             NSWorkspace.shared.open(directory)
         } catch { workflow.draft?.error = error.localizedDescription }
+    }
+}
+
+struct JobLogExportDetails: View {
+    let workspace: Workspace
+    let jobID: UUID
+    let isSelected: @MainActor () -> Bool
+    @State private var loadError: String?
+
+    private var workflow: ExportWorkflow { workspace.exports }
+    private var record: ExportJobRecord? { workflow.record(for: jobID) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let record {
+                Text(verbatim: record.exporterName)
+                    .font(.headline)
+                Text(verbatim: record.manifest.destination)
+                    .lineLimit(1).truncationMode(.middle).help(record.manifest.destination)
+                    .textSelection(.enabled)
+                Text("\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                stateNote(record)
+                DisclosureGroup("Photo Results") { photoResults(record) }
+                actions(record)
+            } else if let loadError {
+                Text(verbatim: loadError).foregroundStyle(.secondary)
+            } else {
+                ProgressView().controlSize(.small).accessibilityLabel("Loading Export Result")
+            }
+            if let error = workflow.jobError(for: jobID) {
+                Text(verbatim: error).foregroundStyle(.orange).textSelection(.enabled)
+            }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .task(id: jobID) {
+            guard record == nil else { return }
+            loadError = nil
+            do { try await workflow.loadRecord(jobID) }
+            catch {
+                guard !Task.isCancelled, isSelected() else { return }
+                loadError = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder private func stateNote(_ record: ExportJobRecord) -> some View {
+        if record.accepted < record.manifest.captures.count {
+            if record.interruptedOnQuit == true {
+                Text("Export interrupted. Start a new export.").foregroundStyle(.orange)
+            } else if record.hasUnconfirmedExporterExit(activeJobID: workflow.activity?.jobID) {
+                Text("Export may be incomplete. Start a new export.")
+                    .foregroundStyle(.orange).help("Check Result for a newer receipt.")
+            } else if JobStatus.exportOutcome(record).phase == .stopped {
+                Text(JobStatus.Phase.stopped.title).foregroundStyle(.secondary)
+            }
+        }
+        if let message = record.message { Text(verbatim: message).foregroundStyle(.orange) }
+    }
+
+    private func photoResults(_ record: ExportJobRecord) -> some View {
+        let outcomes = Dictionary(uniqueKeysWithValues: record.outcomes.map { ($0.id, $0) })
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 5) {
+                ForEach(record.manifest.captures, id: \.id) { capture in
+                    let outcome = outcomes[capture.id]
+                    let image = capture.files.first { $0.kind == .raster || $0.kind == .raw } ?? capture.files.first
+                    let filename = image?.path.split(separator: "/").last.map(String.init) ?? "Frame"
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(verbatim: filename)
+                            Spacer()
+                            Text(photoResultTitle(outcome)).foregroundStyle(.secondary)
+                        }
+                        if let identifier = outcome?.outputIdentifier, identifier != filename {
+                            Text(verbatim: identifier).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let message = outcome?.message {
+                            Text(verbatim: message).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 150)
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func photoResultTitle(_ result: ExportCaptureResult?) -> String {
+        switch result?.status {
+        case .accepted: "Exported"
+        case .failed: "Failed"
+        case .pending, nil: "Pending"
+        }
+    }
+
+    private func actions(_ record: ExportJobRecord) -> some View {
+        HStack {
+            Spacer()
+            if let activity = workflow.activity, activity.jobID == jobID {
+                if case .sending(_, true) = activity {
+                    Text("Stop requested").foregroundStyle(.secondary)
+                } else {
+                    Button("Stop") {
+                        guard isSelected() else { return }
+                        Task { await workflow.stop(jobID: jobID) }
+                    }
+                }
+            } else {
+                Button("Check Result") {
+                    guard isSelected() else { return }
+                    workspace.checkExportResult(jobID)
+                }
+                .disabled(workflow.isWorking || record.stoppedBeforeLaunch)
+                if record.canRetry {
+                    Button("Retry Unfinished") {
+                        guard isSelected() else { return }
+                        workspace.retryExport(jobID)
+                    }
+                    .disabled(workflow.isWorking || !workspace.canRetryExport)
+                }
+            }
+        }
     }
 }

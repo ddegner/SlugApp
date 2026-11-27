@@ -293,12 +293,12 @@ struct TransferReservationTests {
 
         for capture in [oldJPEG, movedRAW] {
             tab.choose(capture.id, extending: false, toggling: false)
-            #expect(workspace.transferBlock(for: capture)?.contains("Transfer History") == true)
+            #expect(workspace.transferBlock(for: capture)?.contains("the Log") == true)
             #expect(!workspace.canWriteMetadata(for: capture, in: tab))
             #expect(!workspace.canHandoff)
             #expect(!workspace.canRename)
             workspace.rate(5)
-            #expect(workspace.notice?.contains("Transfer History") == true)
+            #expect(workspace.notice?.contains("the Log") == true)
             #expect(!workspace.metadataPending.contains(capture.id))
         }
         #expect(!manager.fileExists(atPath: movedRAW.sidecar.path))
@@ -313,7 +313,7 @@ struct TransferReservationTests {
         let copy = TransferDraft(purpose: .ingest, prefix: "")
         copy.plan = try await service.previewCopy(groups: [[movedRAW.primary.url]], primary: destination)
         workspace.commitTransfer(copy)
-        #expect(copy.error?.contains("Transfer History") == true)
+        #expect(copy.error?.contains("the Log") == true)
         #expect(workspace.transferTask == nil)
         #expect(try await Set(service.jobs().map(\.id)) == [plan.id, olderCopy.id])
 

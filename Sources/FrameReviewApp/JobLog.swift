@@ -78,6 +78,8 @@ struct JobLogSnapshot: Sendable {
     struct Job: Identifiable, Sendable {
         let id: UUID
         let workflow: JobLogWorkflow
+        let date: Date
+        var destination: String?
     }
 
     let entries: [JobLogEvent]
@@ -169,7 +171,7 @@ final class JobLog: @unchecked Sendable {
                 let jobs: [JobLogSnapshot.Job] = chronological.reversed().compactMap { line in
                     let event = line.element.event
                     guard let id = event.jobID, seen.insert(id).inserted else { return nil }
-                    return .init(id: id, workflow: event.workflow)
+                    return .init(id: id, workflow: event.workflow, date: event.timestamp)
                 }
                 let text = query.search.trimmingCharacters(in: .whitespacesAndNewlines)
                 let matches = chronological.lazy.map(\.element.event).filter { query.includes($0, matching: text) }

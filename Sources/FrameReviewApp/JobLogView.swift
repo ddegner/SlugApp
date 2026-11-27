@@ -1,14 +1,17 @@
 import AppKit
+import FrameReviewCore
 import SwiftUI
 
 struct JobLogRequest: Equatable {
     let jobID: UUID?
+    var workflow: JobLogWorkflow?
     private let id = UUID()
 }
 
 extension Workspace {
-    func openJobLog(jobID: UUID? = nil) {
-        jobLogRequest = JobLogRequest(jobID: jobID)
+    func openJobLog(jobID: UUID? = nil, workflow: JobLogWorkflow? = nil) {
+        guard !isQuitting else { return }
+        jobLogRequest = JobLogRequest(jobID: jobID, workflow: workflow)
         presentJobLogWindow?()
     }
 
@@ -16,6 +19,35 @@ extension Workspace {
                       step: String, message: String, affectedPath: String? = nil) {
         jobLog.record(.init(jobID: jobID, workflow: workflow, severity: severity,
                             step: step, message: message, affectedPath: affectedPath))
+    }
+}
+
+struct JobLogCatalog: Sendable {
+    var transfers: [JobLogSnapshot.Job] = []
+    var exports: [JobLogSnapshot.Job] = []
+
+    static func transfer(_ summary: FileJobSummary) -> JobLogSnapshot.Job {
+        .init(id: summary.id, workflow: JobLogWorkflow(summary), date: summary.createdAt,
+              destination: summary.primaryDirectory?.lastPathComponent)
+    }
+
+    static func export(_ record: ExportJobRecord) -> JobLogSnapshot.Job {
+        .init(id: record.id, workflow: .export, date: record.createdAt,
+              destination: record.exporterName)
+    }
+
+    func jobs(in snapshot: JobLogSnapshot?, currentTransfer: FileJobSummary?,
+              currentExports: [ExportJobRecord]) -> [JobLogSnapshot.Job] {
+        var byID: [UUID: JobLogSnapshot.Job] = [:]
+        for job in snapshot?.jobs ?? [] { byID[job.id] = job }
+        for job in transfers { byID[job.id] = job }
+        for job in exports { byID[job.id] = job }
+        if let currentTransfer { byID[currentTransfer.id] = Self.transfer(currentTransfer) }
+        for record in currentExports { byID[record.id] = Self.export(record) }
+        return byID.values.sorted {
+            if $0.date != $1.date { return $0.date > $1.date }
+            return $0.id.uuidString < $1.id.uuidString
+        }
     }
 }
 
@@ -32,18 +64,35 @@ struct JobLogView: View {
         }
     }
 
+    private struct TransferIndexRequest: Equatable {
+        let focus: JobLogRequest
+        let currentJobID: UUID?
+    }
+
+    private struct ExportIndexRequest: Equatable {
+        let focus: JobLogRequest
+        let newestExportID: UUID?
+    }
+
     let workspace: Workspace
     @State private var query = JobLogQuery()
     @State private var snapshot: JobLogSnapshot?
     @State private var displayedRequest: ReadRequest?
     @State private var selection: JobLogEvent.ID?
+    @State private var catalog = JobLogCatalog()
+    @State private var transferIndexError: String?
+    @State private var exportIndexError: String?
     @State private var openError: String?
 
     private var request: ReadRequest { ReadRequest(query: query, focus: workspace.jobLogRequest) }
 
     var body: some View {
         VStack(spacing: 0) {
-            filters
+            let jobs = catalog.jobs(in: snapshot, currentTransfer: workspace.currentJobSummary,
+                                    currentExports: workspace.exports.records)
+            let entriesInScope = displayedRequest?.sharesScope(with: request) == true ? snapshot?.entries ?? [] : []
+            let selectedJob = activeJob(in: jobs, entries: entriesInScope)
+            filters(jobs)
             Divider()
             if let snapshot, displayedRequest?.sharesScope(with: request) == true {
                 if snapshot.entries.isEmpty {
@@ -56,15 +105,13 @@ struct JobLogView: View {
                     Divider()
                     details(entry)
                 }
-                if let activeJob = activeJob(in: snapshot) {
-                    jobActions(activeJob)
-                }
             } else {
                 ProgressView()
                     .accessibilityLabel("Loading Log")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if let error = openError ?? snapshot?.storageError {
+            if let selectedJob { jobActions(selectedJob) }
+            if let error = openError ?? snapshot?.storageError ?? transferIndexError ?? exportIndexError {
                 Divider()
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.callout)
@@ -89,8 +136,32 @@ struct JobLogView: View {
         }
         .searchable(text: $query.search, placement: .toolbar, prompt: "Search Log")
         .onChange(of: workspace.jobLogRequest, initial: true) { _, request in
-            query = JobLogQuery(jobID: request.jobID)
+            query = JobLogQuery(jobID: request.jobID, workflow: request.workflow)
             selection = nil
+        }
+        .task(id: TransferIndexRequest(focus: workspace.jobLogRequest,
+                                       currentJobID: workspace.currentJobSummary?.id)) {
+            do {
+                let summaries = try await workspace.operations?.historyReader.jobSummaries() ?? []
+                try Task.checkCancellation()
+                catalog.transfers = summaries.map(JobLogCatalog.transfer)
+                transferIndexError = workspace.operationsError
+            } catch {
+                guard !Task.isCancelled else { return }
+                transferIndexError = error.localizedDescription
+            }
+        }
+        .task(id: ExportIndexRequest(focus: workspace.jobLogRequest,
+                                     newestExportID: workspace.exports.records.first?.id)) {
+            do {
+                let records = try await workspace.exports.store.recent()
+                try Task.checkCancellation()
+                catalog.exports = records.map(JobLogCatalog.export)
+                exportIndexError = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                exportIndexError = error.localizedDescription
+            }
         }
         .task(id: request) {
             let requested = request
@@ -108,16 +179,16 @@ struct JobLogView: View {
         }
     }
 
-    private var filters: some View {
+    private func filters(_ jobs: [JobLogSnapshot.Job]) -> some View {
         HStack(spacing: 12) {
             Picker("Job", selection: $query.jobID) {
                 Text("All Jobs").tag(nil as UUID?)
-                let jobs = snapshot?.jobs ?? []
-                if let selected = query.jobID, !jobs.contains(where: { $0.id == selected }) {
+                let shown = jobs.filter { query.workflow == nil || $0.workflow == query.workflow || $0.id == query.jobID }
+                if let selected = query.jobID, !shown.contains(where: { $0.id == selected }) {
                     Text(selected.uuidString).tag(Optional(selected))
                 }
-                ForEach(jobs) { job in
-                    Text("\(job.workflow.rawValue) · \(String(job.id.uuidString.prefix(8)))").tag(Optional(job.id))
+                ForEach(shown) { job in
+                    Text(jobTitle(job)).tag(Optional(job.id))
                 }
             }
             Picker("Workflow", selection: $query.workflow) {
@@ -168,33 +239,40 @@ struct JobLogView: View {
         .accessibilityLabel("Job Log")
     }
 
-    private func activeJob(in snapshot: JobLogSnapshot) -> JobLogSnapshot.Job? {
-        let selectedJobID = query.jobID ?? snapshot.entries.first(where: { $0.id == selection })?.jobID
+    private func jobTitle(_ job: JobLogSnapshot.Job) -> String {
+        let date = job.date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        let destination = job.destination ?? String(job.id.uuidString.prefix(8))
+        return "\(job.workflow.rawValue) · \(destination) · \(date)"
+    }
+
+    private func activeJob(in jobs: [JobLogSnapshot.Job], entries: [JobLogEvent]) -> JobLogSnapshot.Job? {
+        let selectedJobID = query.jobID ?? entries.first(where: { $0.id == selection })?.jobID
         guard let selectedJobID else { return nil }
-        return snapshot.jobs.first(where: { $0.id == selectedJobID })
+        return jobs.first(where: { $0.id == selectedJobID })
     }
 
     @ViewBuilder private func jobActions(_ job: JobLogSnapshot.Job) -> some View {
+        let focus = workspace.jobLogRequest
         switch job.workflow {
         case .export:
             Divider()
-            HStack {
-                Spacer()
-                Button("Check Result") { workspace.checkExportResult(job.id) }
-                    .disabled(workspace.exports.isWorking)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            JobLogExportDetails(workspace: workspace, jobID: job.id) { isSelected(job.id, focus: focus) }
+                .id(job.id)
         case .ingest, .copyPhotos, .rename:
             Divider()
-            JobLogTransferActions(workspace: workspace, jobID: job.id) {
-                guard let snapshot, displayedRequest?.sharesScope(with: request) == true else { return false }
-                return activeJob(in: snapshot)?.id == job.id
-            }
-            .id(job.id)
+            JobLogTransferActions(workspace: workspace, jobID: job.id) { isSelected(job.id, focus: focus) }
+                .id(job.id)
         case .application, .autoIngest, .batchMetadata, .embedMetadata:
             EmptyView()
         }
+    }
+
+    private func isSelected(_ jobID: UUID, focus: JobLogRequest) -> Bool {
+        guard workspace.jobLogRequest == focus else { return false }
+        if let selected = query.jobID { return selected == jobID }
+        guard displayedRequest?.sharesScope(with: request) == true,
+              let selection, let snapshot else { return false }
+        return snapshot.entries.contains { $0.id == selection && $0.jobID == jobID }
     }
 
     private func details(_ event: JobLogEvent) -> some View {

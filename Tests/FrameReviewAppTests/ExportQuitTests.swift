@@ -151,7 +151,7 @@ struct ExportQuitTests {
         }
 
         func start(hold: Bool) async throws -> UUID {
-            let previous = workflow.selectedRecordID
+            let previous = workflow.records.first?.id
             let release = self.release
             let draft = ExportDraft(source: FolderLease(source), captures: captures)
             draft.plugins = [plugin]
@@ -174,10 +174,10 @@ struct ExportQuitTests {
                 }
             }) {}
             try await ExportQuitTests.waitUntil {
-                guard let id = workflow.selectedRecordID, id != previous else { return false }
+                guard let id = workflow.records.first?.id, id != previous else { return false }
                 return FileManager.default.fileExists(atPath: workflow.store.jobDirectory(id).appending(path: "result.json").path)
             }
-            return try #require(workflow.selectedRecordID)
+            return try #require(workflow.records.first?.id)
         }
 
         func startTransfer(if enabled: Bool) -> Task<Void, Never>? {

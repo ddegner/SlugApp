@@ -52,8 +52,8 @@ struct FolderSidebarView: View {
             .accessibilityLabel("Folders")
             .accessibilityIdentifier("folderSidebar")
             Divider()
-            sidebarButton("Transfer History", icon: "tray.full", action: workspace.showHistory)
-                .help("Transfer History (⌘J)")
+            sidebarButton("Log", icon: "list.bullet.rectangle") { workspace.openJobLog() }
+                .help("Log (⌘J)")
         }
         .frame(width: 194)
         .background(.background)

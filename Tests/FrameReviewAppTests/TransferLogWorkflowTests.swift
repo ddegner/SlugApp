@@ -4,8 +4,8 @@ import Testing
 @testable import FrameReviewApp
 
 @MainActor
-struct TransferHistoryWorkflowTests {
-    @Test func selectingOldResultsDoesNotBlockReviewOrFollowAnUnrelatedNewTransfer() async throws {
+struct TransferLogWorkflowTests {
+    @Test func jobCatalogRetainsTransfersWithoutEventsAndCurrentTransferDoesNotStealFocus() async throws {
         let fixture = try HistoryFixture()
         defer { fixture.remove() }
         let workspace = fixture.workspace
@@ -14,64 +14,36 @@ struct TransferHistoryWorkflowTests {
         _ = try await operations.run(jobID: complete.id)
         let first = try await operations.planCopy(groups: [[fixture.photo("First.JPG")]], primary: fixture.output)
         let second = try await operations.planCopy(groups: [[fixture.photo("Second.JPG")]], primary: fixture.output)
-        workspace.refreshHistory()
-        await workspace.historyTask?.value
-        #expect(workspace.historySummaries.isEmpty)
-        #expect(workspace.unfinishedTransferJobs.map(\.id) == [second.id, first.id])
+        let summaries = try await operations.historyReader.jobSummaries()
+        let catalog = JobLogCatalog(transfers: summaries.map(JobLogCatalog.transfer))
+
+        let emptyLog = await workspace.jobLog.snapshot()
+        #expect(emptyLog.jobs.isEmpty)
+        let jobs = catalog.jobs(in: emptyLog, currentTransfer: nil, currentExports: [])
+        #expect(Set(jobs.map(\.id)) == [complete.id, first.id, second.id])
+        #expect(jobs.first { $0.id == complete.id }?.destination == fixture.output.lastPathComponent)
 
         let reviewWindow = NSWindow()
-        let historyWindow = NSWindow()
-        workspace.historyWindow = historyWindow
-        workspace.presentHistoryWindow = { workspace.historyWindowDidAppear() }
-        defer {
-            workspace.presentHistoryWindow = nil
-            workspace.historyWindowDidClose()
-        }
-        workspace.showHistory()
-        await workspace.historyIndexTask?.value
-        workspace.selectHistoryJob(first.id)
-        workspace.selectHistoryJob(complete.id)
-        await workspace.historyDetailTask?.value
-        #expect(workspace.historyDetail?.id == complete.id)
-        #expect(workspace.historyDetail?.isComplete == true)
+        let logWindow = NSWindow()
+        workspace.jobLogWindow = logWindow
+        defer { workspace.jobLogWindowDidClose() }
+        workspace.openJobLog(jobID: complete.id)
         #expect(workspace.permitsReviewInteraction(in: reviewWindow))
-        #expect(!workspace.permitsReviewInteraction(in: historyWindow))
-        workspace.updateHistoryKeyWindow(historyWindow)
-        #expect(workspace.historyWindowIsKey)
-        workspace.updateHistoryKeyWindow(reviewWindow)
-        #expect(!workspace.historyWindowIsKey)
+        #expect(!workspace.permitsReviewInteraction(in: logWindow))
 
-        workspace.selectHistoryJob(first.id)
-        await workspace.historyDetailTask?.value
-        workspace.metadataPending.insert("metadata in flight")
-        workspace.retry(first)
-        #expect(workspace.historyActionMessage?.contains("metadata saves") == true)
-        #expect(workspace.transferTask == nil)
-        workspace.metadataPending.removeAll()
-        workspace.retry(first)
-        let firstRun = try #require(workspace.transferTask)
-        await firstRun.value
+        workspace.refreshHistory()
         await workspace.historyTask?.value
-        #expect(workspace.historyDetail?.isComplete == true)
-        #expect(workspace.historyActionMessage == nil)
-
         workspace.retry(second)
-        let secondRun = try #require(workspace.transferTask)
+        let run = try #require(workspace.transferTask)
         #expect(workspace.currentJob?.id == second.id)
-        #expect(workspace.historyDetailID == first.id)
-        #expect(workspace.historyDetail?.isComplete == true)
-        workspace.showCurrentTransfer()
-        #expect(workspace.historyDetailID == second.id)
-        #expect(workspace.historyDetail?.id == second.id)
-        workspace.selectHistoryJob(first.id)
-        await workspace.historyDetailTask?.value
-        await secondRun.value
+        #expect(workspace.jobLogRequest.jobID == complete.id)
+        await run.value
         await workspace.historyTask?.value
-        await workspace.historyIndexTask?.value
-        #expect(workspace.historyDetail?.id == first.id)
-        #expect(workspace.historySummaries.filter { !$0.isComplete }.isEmpty)
-        workspace.historyWindowDidClose()
-        #expect(workspace.historyDetail == nil)
+        let saved = try #require(try await workspace.readTransferRecovery(jobID: complete.id))
+        #expect(saved.job.isComplete)
+        #expect(saved.primary.verified == 1 && saved.primary.total == 1)
+        #expect(saved.unfinishedFiles.isEmpty)
+        #expect(workspace.jobLogRequest.jobID == complete.id)
     }
 
     @Test func reconnectChecksTheRecordedFolderAndSharesTheGrantAcrossNestedDestinations() throws {
@@ -83,21 +55,21 @@ struct TransferHistoryWorkflowTests {
         let nested = folder.appending(path: "Camera 1", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
 
-        workspace.reconnectHistoryGrant(fixture.source, covering: folder, jobID: jobID)
+        let rejected = workspace.reconnectTransferGrant(fixture.source, covering: folder, jobID: jobID)
         #expect(workspace.jobLeases[jobID] == nil)
-        #expect(workspace.historyActionMessage?.contains(folder.lastPathComponent) == true)
+        #expect(rejected.contains(folder.lastPathComponent))
         #expect(throws: FolderAccessError.self) { try workspace.access.authorization(for: fixture.source) }
 
-        workspace.reconnectHistoryGrant(fixture.output, covering: folder, jobID: jobID)
+        _ = workspace.reconnectTransferGrant(fixture.output, covering: folder, jobID: jobID)
         #expect(workspace.jobLeases[jobID]?.map(\.url.path) == [fixture.output.path])
         let uncreated = folder.appending(path: "Not Yet Created", directoryHint: .isDirectory)
-        workspace.reconnectHistoryGrant(fixture.output, covering: uncreated, jobID: jobID)
-        #expect(workspace.historyActionMessage?.contains("Folder access updated") == true)
+        let granted = workspace.reconnectTransferGrant(fixture.output, covering: uncreated, jobID: jobID)
+        #expect(granted.contains("Folder access updated"))
         let grants = workspace.access.authorizations(for: [fixture.output, folder, nested, uncreated])
         #expect(grants.map(\.url.path) == [fixture.output.path])
     }
 
-    @Test func logReadsOneCommittedIngestAndUsesGuardedResumeWithoutChangingHistorySelection() async throws {
+    @Test func logReadsOneCommittedIngestAndUsesGuardedResume() async throws {
         let fixture = try HistoryFixture()
         defer { fixture.remove() }
         let workspace = fixture.workspace
@@ -124,14 +96,16 @@ struct TransferHistoryWorkflowTests {
 
         workspace.refreshHistory()
         await workspace.historyTask?.value
-        workspace.selectHistoryJob(UUID())
-        let historySelection = workspace.historyDetailID
+        workspace.openJobLog(jobID: ingest.id)
+        let scope = workspace.jobLogRequest
         let unavailable = try await workspace.readTransferRecovery(jobID: UUID())
         #expect(unavailable == nil)
         let recovery = try #require(try await workspace.readTransferRecovery(jobID: ingest.id))
         #expect(recovery.job.id == ingest.id)
         #expect(recovery.canResume)
         #expect(!recovery.repeatCopy)
+        #expect(recovery.primary.verified == 1 && recovery.primary.total == 2)
+        #expect(recovery.unfinishedFiles.map(\.destination) == [secondOutput])
         #expect(Set(recovery.destinations.map(\.path)) == [
             firstOutput.deletingLastPathComponent().path, secondOutput.deletingLastPathComponent().path
         ])
@@ -146,13 +120,11 @@ struct TransferHistoryWorkflowTests {
                                                       jobID: recovery.job.id)
         #expect(grant.contains("Folder access updated"))
         #expect(workspace.jobLeases[recovery.job.id]?.map(\.url.path) == [fixture.output.path])
-        #expect(workspace.historyActionMessage == nil)
 
         var logMessage: String?
         workspace.metadataPending.insert("metadata in flight")
         workspace.resumeLoggedTransfer(recovery.job) { logMessage = $0 }
         #expect(logMessage?.contains("metadata saves") == true)
-        #expect(workspace.historyActionMessage == nil)
         #expect(workspace.transferTask == nil)
 
         workspace.metadataPending.removeAll()
@@ -161,7 +133,7 @@ struct TransferHistoryWorkflowTests {
         await transfer.value
         await workspace.historyTask?.value
         #expect(logMessage == nil)
-        #expect(workspace.historyDetailID == historySelection)
+        #expect(workspace.jobLogRequest == scope)
         #expect(try Data(contentsOf: secondOutput) == Data(contentsOf: second))
         let completed = try #require(try await workspace.readTransferRecovery(jobID: ingest.id))
         #expect(completed.job.isComplete)
@@ -200,13 +172,11 @@ struct TransferHistoryWorkflowTests {
         #expect(renameRecovery.job.canReconnectTransferFolder(fixture.source.resolvingSymlinksInPath()))
     }
 
-    @Test func closingTransferHistoryLeavesAReconnectOwnedByLog() throws {
+    @Test func closingLogCancelsItsReconnectPanel() throws {
         let fixture = try HistoryFixture()
         defer { fixture.remove() }
         let workspace = fixture.workspace
-        let history = NSWindow()
         let log = NSWindow()
-        workspace.historyWindow = history
         workspace.jobLogWindow = log
         workspace.transferReconnectOwner = log
         let panel = NSOpenPanel()
@@ -214,9 +184,6 @@ struct TransferHistoryWorkflowTests {
 
         #expect(!workspace.canResumeTransfers)
         #expect(!workspace.permitsReviewInteraction(in: log))
-        workspace.historyWindowDidClose()
-        #expect(workspace.transferReconnectPanel === panel)
-        #expect(workspace.transferReconnectOwner === log)
         workspace.jobLogWindowDidClose()
         #expect(workspace.transferReconnectPanel == nil)
         #expect(workspace.transferReconnectOwner == nil)

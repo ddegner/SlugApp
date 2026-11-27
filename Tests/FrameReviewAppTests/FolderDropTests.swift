@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FrameReviewCore
 import Observation
@@ -50,19 +51,20 @@ struct FolderDropTests {
         }
     }
 
-    @Test func pendingFolderDropOpensWhileTransferHistoryStaysOpen() async throws {
+    @Test func pendingFolderDropOpensWhileLogStaysOpen() async throws {
         try await withWorkspace { workspace, root in
             let folder = try makeFolder("Photos", in: root)
             let provider = DeferredFileURLProvider()
             var presentations = 0
-            workspace.presentHistoryWindow = { presentations += 1 }
+            let logWindow = NSWindow()
+            workspace.presentJobLogWindow = { presentations += 1 }
 
             try #require(workspace.receiveFolderDrop([provider.provider]))
-            workspace.showHistory()
+            workspace.openJobLog()
             #expect(presentations == 1)
-            workspace.historyWindowDidAppear()
-            defer { workspace.historyWindowDidClose() }
-            #expect(workspace.historyVisible)
+            workspace.jobLogWindow = logWindow
+            defer { workspace.jobLogWindowDidClose() }
+            #expect(workspace.jobLogWindow === logWindow)
             #expect(!workspace.hasReviewModal)
 
             try #require(await eventually { provider.isWaiting })
@@ -70,7 +72,7 @@ struct FolderDropTests {
             try #require(await eventually { workspace.activeTab?.lease.url.path == folder.path })
             await workspace.activeTab?.scanTask?.value
 
-            #expect(workspace.historyVisible)
+            #expect(workspace.jobLogWindow === logWindow)
             #expect(workspace.recents.map(\.path) == [folder.path])
         }
     }
