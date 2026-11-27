@@ -97,6 +97,64 @@ final class IPTCLegacyDateTests: XCTestCase {
         }
     }
 
+    func testPositionalSupplementalInheritanceRejectsMalformedTIFFTag700() async throws {
+        try await withRaster(type: .tiff, extension: "tiff", captureDate: nil) { url in
+            let original = try Data(contentsOf: url)
+            let packet = Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                         xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+                  <rdf:Description rdf:about="">
+                    <photoshop:SupplementalCategories><rdf:Bag><rdf:li>First</rdf:li><rdf:li>Second</rdf:li>
+                      <rdf:li>Third</rdf:li><rdf:li>Fourth</rdf:li></rdf:Bag></photoshop:SupplementalCategories>
+                  </rdf:Description>
+                </rdf:RDF>
+                """.utf8)
+            let tagged = try addingTIFFMetadata(to: original, xmp: packet, iim: nil)
+            let sidecar = url.deletingPathExtension().appendingPathExtension("xmp")
+            let patch = XMPPatch(supplementalCategoryEdits: [.first: .set("New")])
+
+            func inheritedCategories(_ image: Data) throws -> IPTCValue? {
+                try image.write(to: url)
+                let output = try XCTUnwrap(XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: url))
+                return try XMPPacket(output).metadata().iptc[.supplementalCategories]
+            }
+
+            XCTAssertEqual(try inheritedCategories(original), .list(["New"]))
+            XCTAssertEqual(try inheritedCategories(tagged), .list(["New", "Second", "Third", "Fourth"]))
+
+            let (order, root, count, row) = try tagged.withUnsafeBytes { bytes in
+                let order: TIFFByteOrder = bytes[0] == 0x49 ? .little : .big
+                let root = Int(order.uint32(bytes, at: 4))
+                let count = order.uint16(bytes, at: root)
+                let rows = stride(from: root + 2, to: root + 2 + 12 * Int(count), by: 12)
+                let row = try XCTUnwrap(rows.first { order.uint16(bytes, at: $0) == TIFFXMPDirectory.xmpTag })
+                return (order, root, count, row)
+            }
+            var duplicate = tagged
+            duplicate.insert(contentsOf: tagged[row..<(row + 12)], at: row + 12)
+            duplicate.replaceSubrange(root..<(root + 2), with: order.bytes(count + 1))
+
+            var wrongType = tagged
+            wrongType.replaceSubrange((row + 2)..<(row + 4), with: order.bytes(UInt16(2)))
+            var emptyTag = tagged
+            emptyTag.replaceSubrange((row + 4)..<(row + 8), with: order.bytes(UInt32(0)))
+            var invalidOffset = tagged
+            invalidOffset.replaceSubrange((row + 8)..<(row + 12), with: order.bytes(UInt32.max))
+            var invalidDirectory = tagged
+            invalidDirectory.replaceSubrange(4..<8, with: order.bytes(UInt32.max))
+            for (name, image) in [("duplicate", duplicate), ("wrong type", wrongType), ("empty tag", emptyTag),
+                                  ("invalid offset", invalidOffset), ("unreadable table", invalidDirectory)] {
+                try image.write(to: url)
+                XCTAssertNil(TIFFCaptureMetadata.readEditorialPacket(from: url), name)
+                XCTAssertThrowsError(try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: url), name) {
+                    XCTAssertEqual($0 as? XMPStoreError, .invalidPacket, name)
+                }
+                XCTAssertEqual(try Data(contentsOf: url), image, name)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path), name)
+            }
+        }
+    }
+
     func testJPEGEmbedsDateAndTimeWithoutLosingXMPSubsecondsOrChangingDigitalCreationDate() async throws {
         try await withJPEG(datasets: [55: "20000102", 60: "030405+0400", 62: "20261125"]) { image in
             let store = XMPStore()

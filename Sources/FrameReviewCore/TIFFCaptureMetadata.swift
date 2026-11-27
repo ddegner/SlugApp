@@ -114,6 +114,22 @@ struct TIFFCaptureMetadata {
         }
     }
 
+    static func readEditorialPacketForPositionalInheritance(from image: URL) throws -> Data? {
+        let result: Result<Data?, XMPStoreError>? = withEditorialDirectory(image) { header, root, read in
+            guard let root else { return .failure(.invalidPacket) }
+            if let packet = editorialField(.xmp, root: root, order: header.order, read: read) {
+                return .success(removingUTF8Padding(packet.data))
+            }
+            // A present tag must not be mistaken for an absent one when ImageIO can still read the photo.
+            guard field(EditorialTag.xmp.rawValue, in: root.entries, order: header.order) == .absent else {
+                return .failure(.invalidPacket)
+            }
+            return .success(nil)
+        }
+        try Task.checkCancellation()
+        return try result?.get()
+    }
+
     // A result with no value distinguishes a recognized TIFF without an editorial date.
     struct EditorialDate {
         let value: IPTCValue?

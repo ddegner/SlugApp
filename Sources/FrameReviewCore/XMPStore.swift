@@ -971,14 +971,13 @@ public actor XMPStore {
         }
         // ImageIO can omit fields or normalize their positions and qualifiers.
         let inheritancePacket: XMPPacket?
-        if creatorIdentityAppend != nil || inheritsSupplemental,
-           TIFFCaptureMetadata.mayContainClassicTIFF(image),
-           let data = TIFFCaptureMetadata.readEditorialPacket(from: image, trimmingUTF8Padding: true) {
-            if inheritsSupplemental {
-                inheritancePacket = try XMPPacket(data, metadataReaderVersion: metadataReaderVersion)
-            } else {
-                inheritancePacket = try? XMPPacket(data, metadataReaderVersion: metadataReaderVersion)
+        if inheritsSupplemental {
+            inheritancePacket = try TIFFCaptureMetadata.readEditorialPacketForPositionalInheritance(from: image).map {
+                try XMPPacket($0, metadataReaderVersion: metadataReaderVersion)
             }
+        } else if creatorIdentityAppend != nil,
+                  let data = TIFFCaptureMetadata.readEditorialPacket(from: image, trimmingUTF8Padding: true) {
+            inheritancePacket = try? XMPPacket(data, metadataReaderVersion: metadataReaderVersion)
         } else {
             inheritancePacket = nil
         }
