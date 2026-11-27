@@ -4,6 +4,26 @@ import Testing
 @testable import FrameReviewApp
 
 struct CaptionTemplateInterchangeTests {
+    @Test func artworkAppendAndExplicitDataMiningSurviveTemplateAndPresetPersistence() throws {
+        let artwork = IPTCValue.records([IPTCRecord(fields: [
+            .artworkTitle: .text("Original marble"), .artworkDateCreated: .text("2001-02-03")
+        ])])
+        let mining = IPTCValue.text("http://ns.useplus.org/ldf/vocab/DMI-UNSPECIFIED")
+        let patch = XMPPatch(iptc: [.subjectCodes: .clear, .dataMining: .set(mining)],
+                             iptcAppends: [.artworkOrObjects: artwork])
+        let imported = try CaptionTemplate(importing: PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(patch)))
+        var workspace = SavedWorkspace(template: imported)
+        workspace.ingestPresets = [IngestPreset(name: "Artwork", options: IngestOptions(metadata: .job, jobTemplate: imported))]
+        let restored = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
+
+        #expect(restored.template.iptcAction(for: .artworkOrObjects) == .append)
+        #expect(restored.template.iptcAction(for: .subjectCodes) == .clear)
+        #expect(restored.template.iptcAction(for: .dataMining) == .set)
+        #expect(restored.template.xmpPatch == patch)
+        #expect(restored.ingestPresets?.first?.options.jobTemplate.xmpPatch == patch)
+        #expect(try PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(restored.template.interchangePatch)) == patch)
+    }
+
     @Test func legacyKeywordTextAndExplicitActionsStillDecode() throws {
         let legacy = Data(#"{"caption":"Desk: ","headline":"Keep this draft text","keywordText":" dusk, arts; culture, Montréal ","appendKeywords":true,"creator":"","credit":"","copyright":"","storedActions":{"caption":"Prefix","headline":"Leave As Is"}}"#.utf8)
         let template = try JSONDecoder().decode(CaptionTemplate.self, from: legacy)

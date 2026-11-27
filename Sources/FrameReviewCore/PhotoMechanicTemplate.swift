@@ -316,6 +316,7 @@ public enum PhotoMechanicTemplate {
         .init(0x274, .copyright),
         .init(0x278, .caption),
         .init(0x27a, .iptc(.captionWriter)),
+        .init(0x8002, .iptc(.subjectCodes)),
         .init(0x8003, .iptc(.intellectualGenre)),
         .init(0x8004, .iptc(.rightsUsageTerms)),
         .init(0x8005, .iptc(.contactAddress)),
@@ -336,9 +337,11 @@ public enum PhotoMechanicTemplate {
         .init(0x8019, .iptc(.imageCreators)),
         .init(0x801a, .iptc(.copyrightOwners)),
         .init(0x801b, .iptc(.licensors)),
+        .init(0x8024, .iptc(.artworkOrObjects)),
         .init(0x802f, .iptc(.creatorIdentity)),
         .init(0x8031, .iptc(.altText)),
-        .init(0x8032, .iptc(.extendedDescription))
+        .init(0x8032, .iptc(.extendedDescription)),
+        .init(0x8033, .iptc(.dataMining))
     ]
 
     private static let hierarchicalKeywords = XMPProperty(
@@ -476,6 +479,9 @@ public enum PhotoMechanicTemplate {
     private static func writeIPTC(
         _ value: IPTCValue, for field: IPTCField, in packet: XMPPacket, allowingVariables: Bool = false
     ) throws -> Bool {
+        if field == .dataMining, isEmpty(value) {
+            throw PhotoMechanicTemplateError.unsupported(["Data Mining removal"])
+        }
         let usesVariables = try validateIPTC(value, for: field, allowingVariables: allowingVariables)
         let entry = Field.iptc(field)
         switch (field.kind, value) {
@@ -483,6 +489,8 @@ public enum PhotoMechanicTemplate {
             try packet.setTemplateRecords(field, records: records)
         case (.orderedList, .list(let members)), (.unorderedList, .list(let members)):
             packet.setTemplateValues(entry.property, values: members.isEmpty ? [""] : members, array: entry.array)
+        case (.resource, .text(let text)) where field == .dataMining:
+            try packet.setTemplateLiteralAttribute(entry.property, value: text)
         case (.resource, .text(let text)):
             // Photo Mechanic stores Copyright URL as a literal, including bare host names.
             packet.setTemplateValues(entry.property, values: [text])
@@ -501,6 +509,10 @@ public enum PhotoMechanicTemplate {
 
     private static func validateIPTC(_ value: IPTCValue, for field: IPTCField, allowingVariables: Bool) throws -> Bool {
         let entry = Field.iptc(field)
+        if field == .dataMining, case .text(let text) = value,
+           text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw PhotoMechanicTemplateError.invalidValue(field.title)
+        }
         switch value {
         case .text(let text):
             return try validate([text], for: entry, allowingVariables: allowingVariables)

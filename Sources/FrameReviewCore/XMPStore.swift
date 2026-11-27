@@ -2572,6 +2572,15 @@ struct XMPPacket {
         }
     }
 
+    func setTemplateLiteralAttribute(_ key: XMPProperty, value: String, in owner: XMLElement? = nil) throws {
+        guard let description = owner ?? subjects.first else { throw XMPStoreError.invalidPacket }
+        try property(key, in: description)?.detach()
+        if description.namespace(forPrefix: key.prefix) == nil {
+            description.addNamespace(XMLNode.namespace(withName: key.prefix, stringValue: key.namespace) as! XMLNode)
+        }
+        description.addAttribute(XMLNode.attribute(withName: key.qualifiedName, uri: key.namespace, stringValue: value) as! XMLNode)
+    }
+
     func templateFieldValues(_ field: IPTCField, array: String?) throws -> [String]? {
         let descriptor = field.descriptor
         var owner: XMLElement?
@@ -2639,6 +2648,28 @@ struct XMPPacket {
         _ = try templateRecords(field)
         guard records.allSatisfy({ Set($0.fields.keys).isSubset(of: field.recordFields) }) else { throw key.unsupported }
         let populated = records.map(Self.populatedTemplateRecord).filter { !$0.fields.isEmpty }
+        if field == .artworkOrObjects, !populated.isEmpty {
+            // Standalone Photo Mechanic templates use literal attributes and nested RDF descriptions for Artwork.
+            try property(key)?.detach()
+            let list = newArray(key, kind: "Bag")
+            for record in populated {
+                let row = rdfElement("li")
+                let description = rdfElement("Description")
+                row.addChild(description)
+                list.addChild(row)
+                for member in field.recordFields {
+                    guard let value = record.fields[member] else { continue }
+                    let memberKey = XMPProperty(member.property)
+                    switch (member.kind, value) {
+                    case (.text, .text(let text)), (.dateTime, .text(let text)), (.resource, .text(let text)):
+                        try setTemplateLiteralAttribute(memberKey, value: text, in: description)
+                    default:
+                        try setScalar(value, key: memberKey, kind: member.kind, owner: description)
+                    }
+                }
+            }
+            return
+        }
         try setRecords(populated, for: field, key: key)
         if populated.isEmpty {
             guard let node = try property(key), let array = Self.elements(node).first else { throw key.unsupported }
