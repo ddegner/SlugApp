@@ -1,9 +1,31 @@
+import AppKit
 import Foundation
 import FrameReviewCore
+import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
 struct InspectorLayoutTests {
+    @MainActor
+    @Test func inspectorIPTCEditorsReserveTheSameSpaceForMissingAndLoadedValues() {
+        let longText = Array(repeating: "A long photo description.", count: 50).joined(separator: " ")
+        let records = (1...12).map { IPTCRecord(fields: [.licensorName: .text("Licensor \($0)")]) }
+
+        func height(field: IPTCField, value: IPTCValue?) -> CGFloat {
+            NSHostingView(rootView: IPTCFieldsEditor(value: { _ in value }, edit: { _, _ in },
+                                                     visibleField: field, reservesInputSpace: true)
+                .disabled(value == nil)
+                .frame(width: 278)).fittingSize.height
+        }
+
+        let textHeight = height(field: .altText, value: nil)
+        let recordsHeight = height(field: .licensors, value: nil)
+        #expect(textHeight > 0)
+        #expect(recordsHeight >= 100)
+        #expect(height(field: .altText, value: .text(longText)) == textHeight)
+        #expect(height(field: .licensors, value: .records(records)) == recordsHeight)
+    }
+
     @Test func movesSectionsInDisplayOrderAndIgnoresInvalidMoves() {
         var layout = InspectorLayout()
         #expect(layout.order == [.marks, .metadata, .photoInfo, .histogram])

@@ -27,15 +27,31 @@ struct OriginalAspectLayoutTests {
         #expect(existingDefault.resize(by: 0.001, displayedWidth: 174) == nil)
     }
 
-    @Test func completeRowsAreJustifiedAndTheLastRowKeepsItsNaturalSize() {
-        let geometry = OriginalAspectGeometry(itemCount: 3, viewportExtent: 300, preferredWidth: 174, filmstrip: false) { _ in nil }
-        let frames = geometry.frames
-        #expect(frames.count == 3)
-        #expect(frames[0].minY == frames[1].minY)
-        #expect(frames[2].minY > frames[1].maxY)
-        #expect(abs(frames[1].maxX - 294) < 0.01)
-        #expect(frames[2].width == 174)
-        #expect(geometry.contentSize == CGSize(width: 300, height: frames[2].maxY + 6))
+    @Test func contactSheetKeepsEqualSquaresWithoutReadingImageDimensions() {
+        let unloaded = OriginalAspectGeometry(itemCount: 3, viewportExtent: 374, preferredWidth: 174, filmstrip: false) { _ in nil }
+        let ratios: [CGFloat] = [0.3, 2.4, 1]
+        var aspectReads = 0
+        let loaded = OriginalAspectGeometry(itemCount: ratios.count, viewportExtent: 374, preferredWidth: 174, filmstrip: false) {
+            aspectReads += 1
+            return ratios[$0]
+        }
+        #expect(aspectReads == 0)
+        #expect(loaded.frames == unloaded.frames)
+        #expect(loaded.frames == [
+            CGRect(x: 6, y: 6, width: 174, height: 174),
+            CGRect(x: 186, y: 6, width: 174, height: 174),
+            CGRect(x: 6, y: 186, width: 174, height: 174)
+        ])
+        #expect(loaded.contentSize == CGSize(width: 374, height: 366))
+    }
+
+    @Test func contactSheetClampsSquaresToTheViewportAndKeepsEarlierPositionsWhileScanning() {
+        let width: CGFloat = 120
+        let initial = OriginalAspectGeometry(itemCount: 2, viewportExtent: width, preferredWidth: 300, filmstrip: false) { _ in nil }
+        let later = OriginalAspectGeometry(itemCount: 5, viewportExtent: width, preferredWidth: 300, filmstrip: false) { _ in nil }
+        #expect(initial.frames == Array(later.frames.prefix(initial.frames.count)))
+        #expect(later.frames.allSatisfy { $0.width == 108 && $0.height == 108 && $0.minX == 6 })
+        #expect(later.contentSize.width == width)
     }
 
     @Test func filmstripUsesOneHeightAndOriginalRatiosWithBoundedExtremes() {
@@ -62,6 +78,7 @@ struct OriginalAspectLayoutTests {
             abs(frames[$0].midX - frames[source].midX) < abs(frames[$1].midX - frames[source].midX)
         }
         #expect(geometry.verticalDestination(from: source, step: 1) == expected)
+        #expect(geometry.verticalDestination(from: 7, step: 1) == 8)
         #expect(geometry.verticalDestination(from: 0, step: -1) == nil)
         #expect(geometry.verticalDestination(from: frames.count - 1, step: 1) == nil)
     }

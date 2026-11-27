@@ -1,5 +1,7 @@
+import AppKit
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
@@ -43,6 +45,23 @@ struct InspectorHistogramTests {
     @Test func fullyTransparentImageHasNoTonalReadout() throws {
         let image = try makeImage(width: 1, height: 1, pixels: [0, 0, 0, 0])
         #expect(InspectorHistogram(image: image, source: .raster) == nil)
+    }
+
+    @MainActor
+    @Test(arguments: [true, false])
+    func displayedHistogramKeepsItsSizeAsDataArrives(compact: Bool) throws {
+        let image = try makeImage(width: 1, height: 1, pixels: [64, 128, 196, 255])
+        let histogram = try #require(InspectorHistogram(image: image, source: .raster))
+
+        func height(for state: InspectorHistogramState) -> CGFloat {
+            NSHostingView(rootView: InspectorHistogramGraph(state: state, compact: compact)
+                .frame(width: 278)).fittingSize.height
+        }
+
+        let ready = height(for: .available(histogram))
+        #expect(ready >= (compact ? 18 : 74))
+        #expect(height(for: .loading) == ready)
+        #expect(height(for: .unavailable) == ready)
     }
 
     private func makeImage(width: Int, height: Int, pixels: [UInt8]) throws -> CGImage {

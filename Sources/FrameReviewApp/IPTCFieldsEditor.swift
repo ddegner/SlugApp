@@ -223,6 +223,7 @@ struct IPTCFieldsEditor: View {
     var labelInset: CGFloat = 0
     let visibleField: IPTCField
     var showsFieldTitle = true
+    var reservesInputSpace = false
     @State private var recordRows = IPTCEditableRows<IPTCRecord>()
 
     var body: some View {
@@ -249,7 +250,14 @@ struct IPTCFieldsEditor: View {
             } else {
                 switch field.kind {
                 case .orderedRecords, .unorderedRecords:
-                    recordEditor(field)
+                    if reservesInputSpace {
+                        ScrollView { recordEditor(field) }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .defaultScrollAnchor(.top)
+                            .frame(height: 100)
+                    } else {
+                        recordEditor(field)
+                    }
                 case .unorderedList where field == .personsShown && templateOperation != nil:
                     IPTCListRows(entryName: "Person", values: Binding(get: {
                         if case .list(let entries) = value(field) { return entries }
@@ -370,14 +378,21 @@ struct IPTCFieldsEditor: View {
         } else if target.member == nil, !target.field.controlledValues.isEmpty {
             IPTCControlledValueEditor(title: title, target: target, values: target.field.controlledValues,
                                       uri: text, focus: focus)
+                .id(captureID)
         } else {
             let prompt: Text? = switch (isList, target.field) {
             case (true, _): Text("One entry per line")
             case (_, .captionWriter): Text("Separate names with semicolons")
             default: Text("")
             }
-            let editor = TextField(title, text: text, prompt: prompt, axis: lines ? .vertical : .horizontal)
-                .lineLimit(lines ? 2...5 : 1...1)
+            let input = TextField(title, text: text, prompt: prompt, axis: lines ? .vertical : .horizontal)
+            let editor = Group {
+                if reservesInputSpace {
+                    input.lineLimit(lines ? 2 : 1, reservesSpace: true)
+                } else {
+                    input.lineLimit(lines ? 2...5 : 1...1)
+                }
+            }
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(title)

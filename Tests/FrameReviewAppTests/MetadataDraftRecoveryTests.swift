@@ -8,6 +8,36 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct MetadataDraftRecoveryTests {
+    @Test func inspectorWithholdsAnOlderCleanDraftDuringASidecarReload() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        let draft = try #require(workspace.inspectorDraft(for: capture))
+        let signature = try #require(workspace.draftVersions[capture.id])
+        defer { if let tab = workspace.activeTab { workspace.close(tab) } }
+
+        _ = try await workspace.metadata.apply(XMPPatch(caption: .set("New external caption")),
+                                               to: capture.sidecar, expected: draft.snapshot.version,
+                                               sourceFiles: [capture.primary])
+        var refreshed: PhotoCapture?
+        for try await batch in PhotoLibrary.scan(fixture.photos) where batch.isComplete {
+            refreshed = batch.captures.first
+        }
+        let updated = try #require(refreshed)
+        #expect(updated.id == capture.id)
+        #expect(updated.primary == capture.primary)
+        #expect(updated.files != capture.files)
+
+        await workspace.focusedMetadataTask?.value
+        workspace.drafts[capture.id] = draft
+        workspace.draftVersions[capture.id] = signature
+        workspace.focusedMetadataRequest = FocusedMetadataRequest(captureID: updated.id, revision: "test reload")
+        #expect(workspace.inspectorDraft(for: updated) == nil)
+
+        workspace.updateMetadata(capture) { $0.caption = "An unsaved edit" }
+        #expect(workspace.inspectorDraft(for: updated)?.value.caption == "An unsaved edit")
+    }
+
     @Test func latestDraftSurvivesQuitAndIsWrittenToXMPOnlyOnSave() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

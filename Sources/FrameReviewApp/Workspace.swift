@@ -209,7 +209,7 @@ final class Workspace {
         return contactSheetWindow?.isVisible != true && previewWindow?.isVisible == true ? .preview : .contactSheet
     }
     @ObservationIgnored var focusedMetadataTask: Task<Void, Never>?
-    @ObservationIgnored var focusedMetadataRequest: FocusedMetadataRequest?
+    var focusedMetadataRequest: FocusedMetadataRequest?
     var lastPicker: NSOpenPanel? {
         didSet {
             if oldValue !== lastPicker { transferPickerDraftID = nil }

@@ -145,42 +145,55 @@ struct InspectorHistogramGraph: View {
     let compact: Bool
 
     var body: some View {
+        if compact {
+            chart.frame(width: 64, height: 18)
+        } else {
+            VStack(spacing: 4) {
+                chart.frame(height: 68)
+                    .padding(3)
+                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 4))
+                HStack {
+                    Text("Shadows")
+                    Spacer(minLength: 4)
+                    Text(sourceLabel ?? " ")
+                    Spacer(minLength: 4)
+                    Text("Highlights")
+                }
+                .font(.caption2)
+                .lineLimit(1)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var sourceLabel: String? {
+        if case .available(let histogram) = state { return histogram.sourceLabel }
+        return nil
+    }
+
+    @ViewBuilder
+    private var chart: some View {
         switch state {
         case .available(let histogram):
-            if compact {
-                graph(histogram)
-                    .frame(width: 64, height: 18)
-            } else {
-                VStack(spacing: 4) {
-                    graph(histogram)
-                        .frame(height: 68)
-                        .padding(3)
-                        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 4))
-                    HStack {
-                        Text("Shadows")
-                        Spacer(minLength: 4)
-                        Text(histogram.sourceLabel)
-                        Spacer(minLength: 4)
-                        Text("Highlights")
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                }
-            }
+            graph(histogram)
         case .loading:
             if !compact {
                 ProgressView()
                     .controlSize(.small)
-                    .frame(maxWidth: .infinity, minHeight: 68)
+                    .frame(maxWidth: .infinity)
                     .accessibilityLabel("Loading histogram")
+            } else {
+                Color.clear.accessibilityHidden(true)
             }
         case .unavailable:
             if !compact {
                 Text("Histogram unavailable")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 68)
+                    .frame(maxWidth: .infinity)
+            } else {
+                Color.clear.accessibilityHidden(true)
             }
         }
     }

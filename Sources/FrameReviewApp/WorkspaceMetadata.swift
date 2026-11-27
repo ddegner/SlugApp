@@ -453,6 +453,15 @@ extension Workspace {
         setMetadataDraft(draft, for: capture.id)
     }
 
+    func inspectorDraft(for capture: PhotoCapture) -> MetadataDraft? {
+        guard let draft = drafts[capture.id], draft.source == capture.primary else { return nil }
+        if !draft.isDirty, focusedMetadataRequest?.captureID == capture.id || metadataErrors[capture.id] != nil,
+           draftVersions[capture.id] != metadataSignature(capture) {
+            return nil
+        }
+        return draft
+    }
+
     func reloadMetadata(_ capture: PhotoCapture) {
         guard !metadataPending.contains(capture.id) else { return }
         metadataWriteGeneration[capture.id, default: 0] += 1

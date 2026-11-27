@@ -150,6 +150,7 @@ struct MetadataInspector: View {
         let rating = workspace.requestedRatings[id]?.number ?? workspace.ratings[id] ?? 0
         let pending = workspace.metadataPending.contains(id)
         let draft = workspace.drafts[id]
+        let availableDraft = workspace.inspectorDraft(for: capture)
         let transferBlock = workspace.transferBlock(for: capture)
         let writeProblem = workspace.sidecarWriteProblem(for: capture)
         let writable = tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock == nil
@@ -175,17 +176,18 @@ struct MetadataInspector: View {
                                     InspectorSectionRow(section: section, isExpanded: expanded(section),
                                                         configure: configureAction(section)) {
                                         sectionSummary(section, mark: mark, label: label, rating: rating,
-                                                       camera: camera, draft: draft, histogram: histogram)
+                                                       camera: camera, draft: availableDraft, histogram: histogram)
                                     } content: {
                                         switch section {
                                         case .photoInfo:
-                                            photoInfo(camera, metadata: draft?.value)
+                                            photoInfo(camera, metadata: availableDraft?.value)
                                         case .marks:
                                             markingControls(capture, mark: mark, label: label, rating: rating,
                                                             writable: writable, pending: pending)
                                         case .metadata:
-                                            metadataFields(capture, camera: camera, draft: draft, readOnly: writeProblem != nil,
-                                                           writable: writable, pending: pending)
+                                            metadataFields(capture, camera: camera,
+                                                           editable: writable && !pending && availableDraft != nil,
+                                                           readOnlyValue: writeProblem == nil ? nil : availableDraft?.value)
                                         case .histogram:
                                             InspectorHistogramGraph(state: histogram, compact: false)
                                                 .padding(.horizontal, Self.chromeInset)
@@ -209,7 +211,8 @@ struct MetadataInspector: View {
                 .font(.callout.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .help(capture.primary.url.path)
+                .help(capture.isPair ? "\(capture.primary.url.path)\nRAW + JPEG share one XMP sidecar."
+                      : capture.primary.url.path)
                 .accessibilityIdentifier("inspector-filename")
             Spacer(minLength: 2)
             if showsTemplate && !isReordering {
@@ -231,11 +234,8 @@ struct MetadataInspector: View {
 
     @ViewBuilder
     private func frameWarnings(_ capture: PhotoCapture, transferBlock: String?) -> some View {
-        if capture.isPair || capture.hasAmbiguousCompanions || transferBlock != nil {
+        if capture.hasAmbiguousCompanions || transferBlock != nil {
             VStack(alignment: .leading, spacing: 5) {
-                if capture.isPair {
-                    Text("One capture · shared XMP").foregroundStyle(.secondary)
-                }
                 if capture.hasAmbiguousCompanions {
                     Label("Conflicting companion filenames", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
@@ -327,10 +327,14 @@ struct MetadataInspector: View {
     ) -> some View {
         switch section {
         case .photoInfo:
-            Text(layout.summary(captureInfo: camera, metadata: draft?.value))
-                .lineLimit(2)
-                .multilineTextAlignment(.trailing)
-                .monospacedDigit()
+            if !layout.summaryFields.isEmpty {
+                let summary = layout.summary(captureInfo: camera, metadata: draft?.value)
+                Text(summary.isEmpty ? " " : summary)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .accessibilityHidden(summary.isEmpty)
+            }
         case .marks:
             HStack(spacing: 5) {
                 if rating > 0 { Label("\(rating)", systemImage: "star.fill") }
@@ -414,8 +418,9 @@ struct MetadataInspector: View {
             Text(field.title).font(.caption).foregroundStyle(.secondary)
             Text(display)
                 .font(.callout)
+                .lineLimit(field.needsFullWidth ? 2 : 1, reservesSpace: true)
+                .help(display)
                 .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -423,26 +428,29 @@ struct MetadataInspector: View {
         .accessibilityValue(display)
     }
 
-    @ViewBuilder
     private func metadataFields(
-        _ capture: PhotoCapture, camera: CaptureInfo, draft: MetadataDraft?, readOnly: Bool, writable: Bool, pending: Bool
+        _ capture: PhotoCapture, camera: CaptureInfo, editable: Bool, readOnlyValue: XMPMetadata?
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(layout.metadataFields) { field in
                 if case .capture = field {
                     readout(field, camera: camera, metadata: nil)
                         .padding(.horizontal, Self.chromeInset)
-                } else if readOnly, let draft {
-                    readout(field, camera: camera, metadata: draft.value)
-                        .padding(.horizontal, Self.chromeInset)
-                } else if draft != nil {
-                    metadataEditor(field, in: capture)
-                        .disabled(!writable || pending)
+                } else {
+                    // Keep the field in the section while the focused photo's draft is being read.
+                    let editor = metadataEditor(field, in: capture).disabled(!editable)
+                    if let readOnlyValue,
+                       let value = field.value(captureInfo: camera, metadata: readOnlyValue), !value.isEmpty {
+                        editor.contextMenu {
+                            Button("Copy \(field.title)", systemImage: "doc.on.doc") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(value, forType: .string)
+                            }
+                        }
+                    } else {
+                        editor
+                    }
                 }
-            }
-            if draft == nil, !pending, workspace.metadataErrors[capture.id] == nil {
-                ProgressView().controlSize(.small).accessibilityLabel("Reading metadata")
-                    .padding(.horizontal, Self.chromeInset)
             }
         }
     }
@@ -459,9 +467,11 @@ struct MetadataInspector: View {
                 textField(metadataField, in: capture, binding: edit(capture, .metadata(metadataField), path))
             }
         case .iptc(let iptc):
-            IPTCFieldsEditor(value: { workspace.drafts[capture.id]?.value.iptc[$0] }, edit: { field, value in
+            IPTCFieldsEditor(value: { workspace.inspectorDraft(for: capture)?.value.iptc[$0] }, edit: { field, value in
+                guard workspace.inspectorDraft(for: capture) != nil else { return }
                 workspace.updateMetadata(capture) { $0.iptc[field] = value }
-            }, focus: $focusedIPTC, captureID: capture.id, labelInset: Self.chromeInset, visibleField: iptc)
+            }, focus: $focusedIPTC, captureID: capture.id, labelInset: Self.chromeInset, visibleField: iptc,
+                             reservesInputSpace: true)
             .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: Self.chromeInset))
         case .capture:
             EmptyView()
@@ -475,7 +485,8 @@ struct MetadataInspector: View {
             TextEditor(text: edit(capture, .metadata(.caption), \.caption))
                 .font(.body)
                 .scrollContentBackground(.hidden)
-                .frame(maxWidth: .infinity, minHeight: 50, idealHeight: 54)
+                .frame(maxWidth: .infinity)
+                .frame(height: 54)
                 .padding(3)
                 .background(.background, in: RoundedRectangle(cornerRadius: 6))
                 .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary) }
@@ -498,6 +509,9 @@ struct MetadataInspector: View {
             Spacer(minLength: 0)
             if pending {
                 ProgressView().controlSize(.small).accessibilityLabel("Saving XMP")
+            } else if workspace.focusedMetadataRequest?.captureID == capture.id,
+                      workspace.inspectorDraft(for: capture) == nil {
+                ProgressView().controlSize(.small).accessibilityLabel("Reading metadata")
             } else if draft?.isDirty == true {
                 if let error = workspace.draftCheckpointError {
                     Label("Draft error", systemImage: "exclamationmark.circle")
@@ -519,22 +533,29 @@ struct MetadataInspector: View {
         VStack(alignment: .leading, spacing: 3) {
             Text("Keywords").font(.caption.weight(.semibold))
                 .padding(.horizontal, Self.chromeInset)
-            IPTCListRows(entryName: "Keyword", prompt: "Separate keywords with commas", values: Binding(
-                get: { workspace.drafts[capture.id]?.value.keywords ?? [] },
-                set: { values in
-                    if let focusedKeyword { remember(fieldFocus(.keyword(focusedKeyword), in: capture)) }
-                    workspace.updateMetadata(capture) { $0.keywords = values }
-                }
-            ), showsEmptyEntry: true, focus: $focusedKeyword, splitsKeywordsOnComma: true, addButtonInset: Self.chromeInset)
+            ScrollView {
+                IPTCListRows(entryName: "Keyword", prompt: "Separate keywords with commas", values: Binding(
+                    get: { workspace.inspectorDraft(for: capture)?.value.keywords ?? [] },
+                    set: { values in
+                        guard workspace.inspectorDraft(for: capture) != nil else { return }
+                        if let focusedKeyword { remember(fieldFocus(.keyword(focusedKeyword), in: capture)) }
+                        workspace.updateMetadata(capture) { $0.keywords = values }
+                    }
+                ), showsEmptyEntry: true, focus: $focusedKeyword, splitsKeywordsOnComma: true,
+                             addButtonInset: Self.chromeInset)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .defaultScrollAnchor(.top)
+            .frame(height: 55)
             .id(capture.id)
         }
     }
 
     private func edit(_ capture: PhotoCapture, _ field: Field, _ path: WritableKeyPath<XMPMetadata, String?>) -> Binding<String> {
         Binding(
-            get: { workspace.drafts[capture.id]?.value[keyPath: path] ?? "" },
+            get: { workspace.inspectorDraft(for: capture)?.value[keyPath: path] ?? "" },
             set: { value in
-                guard let draft = workspace.drafts[capture.id],
+                guard let draft = workspace.inspectorDraft(for: capture),
                       (draft.value[keyPath: path] ?? "") != value else { return }
                 remember(fieldFocus(field, in: capture))
                 let original = draft.baseline[keyPath: path]
@@ -549,7 +570,7 @@ struct MetadataInspector: View {
             Text(field.title).font(.caption.weight(.semibold))
                 .padding(.horizontal, Self.chromeInset)
             TextField(field.title, text: binding, prompt: Text(""), axis: wraps ? .vertical : .horizontal)
-                .lineLimit(wraps ? 1...3 : 1...1)
+                .lineLimit(wraps ? 2 : 1, reservesSpace: true)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -610,7 +631,7 @@ struct MetadataInspector: View {
               layout.metadataFields.contains(request.target.field.inspectorField),
               let capture = tab.focused, capture.id == request.target.captureID,
               !workspace.metadataPending.contains(request.source.captureID),
-              !workspace.metadataPending.contains(capture.id), workspace.drafts[capture.id] != nil,
+              !workspace.metadataPending.contains(capture.id), workspace.inspectorDraft(for: capture) != nil,
               workspace.canWriteMetadata(for: capture, in: tab) else { return nil }
         return request
     }

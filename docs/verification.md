@@ -2,6 +2,12 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Stable Contact Sheet and Details
+
+The signed build showed 12 mixed portrait, square, landscape, and panoramic JPEGs in equal square cells. The visible borders on all the fixtures confirmed that the complete photos fit inside the cells. Geometry tests check that loading aspect ratios and adding photos leave the existing cell positions alone at a fixed window size and zoom. [Contact Sheet screenshot](../Build/Benchmarks/stable-review-layout/contact-sheet-final.png)
+
+In one native Preview window, nine Details text anchors kept identical vertical positions between a blank JPEG and a portrait with a long caption, a long headline, and eight keywords. Right Arrow showed the next expected caption. Command-Return saved a caption to a new sidecar and restored Caption focus on the next photo. All 15 pre-existing fixture files kept their SHA-256 hashes. AppKit fitting-size tests cover the histogram and selected IPTC editors, and a sidecar test covers stale clean drafts and unsaved edits during a reload. The full suite passed 807 tests with two optional fixture skips. [Blank Preview](../Build/Benchmarks/stable-review-layout/preview-empty-final.png) · [Populated Preview](../Build/Benchmarks/stable-review-layout/preview-filled-final.png) · [Position readback](../Build/Benchmarks/stable-review-layout/inspector-label-positions.json)
+
 ## Supplemental Category template slots
 
 Photo Mechanic 2026.6 exported Set and Clear for each of the three positions. Applying slots two and three to eight disposable JPEGs established the position, padding, and clear behavior. An independent read matched their XMP and legacy IPTC-IIM lists, verified unchanged rights and decoded pixels, and confirmed that Photo Mechanic dropped the fourth category on the four-entry copies. Photo Mechanic reopened Frame Review’s mixed Set 1 and Clear 3 export and reproduced its exact Apply mask and category values. The pre-test template export and restored export matched byte for byte. [Native packets and image readback](../Build/Benchmarks/supplemental-category-slots-2026-11-26/native-verification.json)

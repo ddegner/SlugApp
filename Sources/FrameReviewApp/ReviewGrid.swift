@@ -427,9 +427,11 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         sheet.collectionViewLayout = layout
         sheet.register(PhotoTile.self, forItemWithIdentifier: itemName)
         sheet.setAccessibilityLabel(filmstrip ? "Preview filmstrip" : "Photo review grid")
-        layout.aspectRatioAtIndex = { [weak self] index in
-            guard let self, !aspects.isEmpty, layoutOrder.indices.contains(index) else { return nil }
-            return aspects[layoutOrder[index]]?.ratio
+        if filmstrip {
+            layout.aspectRatioAtIndex = { [weak self] index in
+                guard let self, !aspects.isEmpty, layoutOrder.indices.contains(index) else { return nil }
+                return aspects[layoutOrder[index]]?.ratio
+            }
         }
         data = NSCollectionViewDiffableDataSource<Int, String>(collectionView: sheet) { [weak self] view, index, id in
             guard let self, let capture = tab.byID[id],
@@ -555,7 +557,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         let changedItems = generation != layoutGeneration
         currentSize = size
         let rendition = thumbnailRendition()
-        if !aspects.isEmpty, changedItems || prefetchRendition?.pairedJPEG != rendition.pairedJPEG {
+        if filmstrip, !aspects.isEmpty, changedItems || prefetchRendition?.pairedJPEG != rendition.pairedJPEG {
             let previousCount = aspects.count
             aspects = aspects.filter { id, aspect in
                 guard let capture = tab.byID[id] else { return false }
@@ -588,8 +590,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             var snapshot = data.snapshot()
             let previous = snapshot.itemIdentifiers
             if previous != ids {
-                layoutOrder = ids
-                if !filmstrip { pendingLayoutSnapshot = generation }
+                if filmstrip { layoutOrder = ids }
+                else { pendingLayoutSnapshot = generation }
                 if let removed = Self.singleDeletion(from: previous, to: ids) {
                     snapshot.deleteItems([removed])
                 } else {
@@ -729,7 +731,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func recordAspect(_ ratio: CGFloat, for request: ReviewImageRequest, id: String) {
-        guard allowsThumbnailWork, ratio.isFinite, ratio > 0, let capture = tab.byID[id] else { return }
+        guard filmstrip, allowsThumbnailWork, ratio.isFinite, ratio > 0, let capture = tab.byID[id] else { return }
         let file = reviewSource(capture, pairedJPEG: workspace.preferences.preferPairedJPEG)
         guard request.url == file.url, request.revision == file.revision else { return }
         let previous = aspects[id]?.ratio ?? 1.5
@@ -784,8 +786,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         let request = reviewRequest(
             capture, representation: .thumbnail, pixels: rendition.pixels, pairedJPEG: rendition.pairedJPEG
         )
-        item.imageAspectReady = { [weak self] request, ratio in
-            self?.recordAspect(ratio, for: request, id: id)
+        if filmstrip {
+            item.imageAspectReady = { [weak self] request, ratio in
+                self?.recordAspect(ratio, for: request, id: id)
+            }
         }
         item.imageReady = { [weak self] in
             guard let self, !filmstrip else { return }
@@ -893,7 +897,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                 capture, representation: .thumbnail, pixels: rendition.pixels, pairedJPEG: rendition.pairedJPEG
             )
             if let image = pipeline.peekCachedGridThumbnail(for: request) {
-                recordAspect(CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight), for: request, id: id)
+                if filmstrip { recordAspect(CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight), for: request, id: id) }
                 continue
             }
             remaining -= 1
@@ -905,7 +909,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                 withExtendedLifetime(lease) {}
                 guard !Task.isCancelled, let self else { return }
                 prefetch.removeValue(forKey: id)
-                if let image {
+                if filmstrip, let image {
                     recordAspect(CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight), for: request, id: id)
                 }
             }

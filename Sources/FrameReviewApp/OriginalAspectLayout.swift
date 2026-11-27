@@ -24,8 +24,7 @@ struct OriginalAspectGeometry {
         if filmstrip {
             buildFilmstrip(itemCount, height: viewportExtent, aspectRatioAtIndex: aspectRatioAtIndex)
         } else {
-            buildContactSheet(itemCount, width: viewportExtent, preferredWidth: preferredWidth,
-                              aspectRatioAtIndex: aspectRatioAtIndex)
+            buildContactSheet(itemCount, width: viewportExtent, preferredWidth: preferredWidth)
         }
     }
 
@@ -45,65 +44,26 @@ struct OriginalAspectGeometry {
         contentSize = CGSize(width: x - Self.spacing + Self.inset, height: height)
     }
 
-    private mutating func buildContactSheet(
-        _ count: Int, width: CGFloat, preferredWidth: CGFloat, aspectRatioAtIndex: (Int) -> CGFloat?
-    ) {
-        let rowWidth = max(1, width - 2 * Self.inset)
-        let minimumWidth = min(rowWidth, Self.minimumTileWidth)
-        let targetHeight = max(48, preferredWidth / Self.fallbackRatio)
+    private mutating func buildContactSheet(_ count: Int, width: CGFloat, preferredWidth: CGFloat) {
+        let horizontalInset = min(Self.inset, max(0, (width - 1) / 2))
+        let rowWidth = width - 2 * horizontalInset
+        let requestedWidth = preferredWidth.isFinite ? preferredWidth : Self.minimumTileWidth
+        let side = min(rowWidth, max(Self.minimumTileWidth, requestedWidth))
+        let step = side + Self.spacing
+        let capacity = ((rowWidth + Self.spacing) / step).rounded(.down)
+        let columns = Int(min(CGFloat(count), max(1, capacity)))
         var y = Self.inset
-        var widths: [CGFloat] = []
-        var naturalWidth: CGFloat = 0
-        var narrowestWidth: CGFloat = .greatestFiniteMagnitude
 
-        for index in 0..<count {
-            let tileWidth = max(minimumWidth, Self.ratio(aspectRatioAtIndex(index)) * targetHeight)
-            let combinedWidth = naturalWidth + Self.spacing * CGFloat(widths.count) + tileWidth
-            if !widths.isEmpty, combinedWidth > rowWidth {
-                let previousWidth = combinedWidth - Self.spacing - tileWidth
-                let scaledWidth = rowWidth - Self.spacing * CGFloat(widths.count)
-                let scaledMinimum = min(narrowestWidth, tileWidth) * scaledWidth / (naturalWidth + tileWidth)
-                if rowWidth - previousWidth < combinedWidth - rowWidth || scaledMinimum < minimumWidth {
-                    y = appendRow(widths, naturalWidth: naturalWidth, availableWidth: rowWidth,
-                                  y: y, targetHeight: targetHeight, justify: true)
-                    widths.removeAll(keepingCapacity: true)
-                    naturalWidth = 0
-                    narrowestWidth = .greatestFiniteMagnitude
-                }
+        for start in stride(from: 0, to: count, by: columns) {
+            let rowCount = min(columns, count - start)
+            for column in 0..<rowCount {
+                let x = horizontalInset + CGFloat(column) * step
+                frames.append(CGRect(x: x, y: y, width: side, height: side))
             }
-            widths.append(tileWidth)
-            naturalWidth += tileWidth
-            narrowestWidth = min(narrowestWidth, tileWidth)
-            if naturalWidth + Self.spacing * CGFloat(widths.count - 1) >= rowWidth {
-                y = appendRow(widths, naturalWidth: naturalWidth, availableWidth: rowWidth,
-                              y: y, targetHeight: targetHeight, justify: true)
-                widths.removeAll(keepingCapacity: true)
-                naturalWidth = 0
-                narrowestWidth = .greatestFiniteMagnitude
-            }
+            rows.append(Row(items: start..<(start + rowCount), maxY: y + side))
+            y += step
         }
-
-        if !widths.isEmpty {
-            y = appendRow(widths, naturalWidth: naturalWidth, availableWidth: rowWidth,
-                          y: y, targetHeight: targetHeight, justify: false)
-        }
-        contentSize = CGSize(width: rowWidth + 2 * Self.inset, height: y - Self.spacing + Self.inset)
-    }
-
-    private mutating func appendRow(_ widths: [CGFloat], naturalWidth: CGFloat, availableWidth: CGFloat,
-                                    y: CGFloat, targetHeight: CGFloat, justify: Bool) -> CGFloat {
-        let startIndex = frames.count
-        let gaps = Self.spacing * CGFloat(widths.count - 1)
-        let scale = justify ? (availableWidth - gaps) / naturalWidth : 1
-        let height = max(1, targetHeight * scale)
-        var x = Self.inset
-        for width in widths {
-            let scaledWidth = width * scale
-            frames.append(CGRect(x: x, y: y, width: scaledWidth, height: height))
-            x += scaledWidth + Self.spacing
-        }
-        rows.append(Row(items: startIndex..<frames.count, maxY: y + height))
-        return y + height + Self.spacing
+        contentSize = CGSize(width: width, height: y - Self.spacing + Self.inset)
     }
 
     func items(in rect: CGRect) -> [Int] {
