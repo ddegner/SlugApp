@@ -96,40 +96,17 @@ struct CaptionTemplateInterchangeTests {
         #expect(updated.interchangePatch.keywords == .replace([]))
     }
 
-    @Test func keywordRowKeepsTheTypedDelimiterAndBuffersMultilinePaste() throws {
-        var rows = IPTCEditableRows<String>()
-        rows.addPlaceholder("")
-        let delimiters = IPTCKeywordRowInput(", , ", at: 0)
-        let blank = rows.editKeywords(delimiters, in: [])
-        #expect(blank == nil)
-        #expect(rows.placeholder == delimiters.text)
-
-        let first = IPTCKeywordRowInput("Cambridge, ", at: 0)
-        let typedFirst = rows.editKeywords(first, in: [])
-        let firstValues = try #require(typedFirst)
-        #expect(rows.placeholder == nil)
-        #expect(first.text == "Cambridge, ")
-        #expect(firstValues == ["Cambridge"])
-
-        let second = IPTCKeywordRowInput("Cambridge, M", at: 0)
-        let typedSecond = rows.editKeywords(second, in: firstValues + ["Unedited, literal"], replacing: first)
-        let secondValues = try #require(typedSecond)
-        #expect(secondValues == ["Cambridge", "M", "Unedited, literal"])
-        #expect(second.hidesRow(1))
-        #expect(!second.hidesRow(2))
-
-        let paste = IPTCKeywordRowInput("Cambridge, MA,\r\n two\nlines, , Arts；Culture，News,", at: 0)
-        let pasted = rows.editKeywords(paste, in: secondValues, replacing: second)
-        let result = try #require(pasted)
-        #expect(result == ["Cambridge", "MA", "two\nlines", "Arts；Culture，News", "Unedited, literal"])
-        #expect(paste.text.hasSuffix(","))
-        let remaining = rows.remove(at: 0, from: result, count: paste.count)
-        #expect(remaining == ["Unedited, literal"])
-
-        let refreshed = ["Refreshed", "Existing", "Entries", "Other", "Unedited, literal"]
-        #expect(!paste.matches(refreshed))
-        let editedRefresh = rows.editKeywords(IPTCKeywordRowInput("New", at: 0), in: refreshed, replacing: paste)
-        #expect(editedRefresh == ["New", "Existing", "Entries", "Other", "Unedited, literal"])
+    @Test func detailsKeywordTextSplitsCommasAndRoundTripsExistingLiteralValues() {
+        let original = ["Washington, D.C.", "two\nlines", #"a "quoted" \ term"#, " 日本語 ", ""]
+        let display = FlatKeywordInput.editorText(original)
+        #expect(display.hasPrefix(#""Washington, D.C.", "#))
+        #expect(FlatKeywordInput.parseEditorText(display) == original)
+        #expect(FlatKeywordInput.parseEditorText(display + ", Cambridge, MA") == original + ["Cambridge", "MA"])
+        #expect(FlatKeywordInput.parseEditorText(" Cambridge, MA,\r\n two\nlines, , Arts；Culture，News,")
+                == ["Cambridge", "MA", "two\nlines", "Arts；Culture，News"])
+        #expect(FlatKeywordInput.parseEditorText(", , ") == [])
+        #expect(FlatKeywordInput.parseEditorText("Cambridge, ") == ["Cambridge"])
+        #expect(FlatKeywordInput.parseEditorText(#"Cambridge, "unfinished, term"#) == nil)
     }
 
     @Test func importingAnOperationTheEditorCannotRepresentFails() {

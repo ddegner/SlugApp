@@ -38,11 +38,28 @@ struct OriginalAspectLayoutTests {
         #expect(aspectReads == 0)
         #expect(loaded.frames == unloaded.frames)
         #expect(loaded.frames == [
-            CGRect(x: 6, y: 6, width: 174, height: 174),
-            CGRect(x: 186, y: 6, width: 174, height: 174),
-            CGRect(x: 6, y: 186, width: 174, height: 174)
+            CGRect(x: 10, y: 6, width: 174, height: 174),
+            CGRect(x: 190, y: 6, width: 174, height: 174),
+            CGRect(x: 10, y: 186, width: 174, height: 174)
         ])
         #expect(loaded.contentSize == CGSize(width: 374, height: 366))
+    }
+
+    @Test(arguments: [CGFloat(610), 737, 1000])
+    func contactSheetCentersFullColumnsAndAlignsIncompleteRows(_ width: CGFloat) throws {
+        let full = OriginalAspectGeometry(itemCount: 12, viewportExtent: width, preferredWidth: 174, filmstrip: false) { _ in nil }
+        let row = full.frames.prefix { $0.minY == OriginalAspectGeometry.inset }
+        let first = try #require(row.first)
+        let last = try #require(row.last)
+        let sparse = OriginalAspectGeometry(itemCount: 1, viewportExtent: width, preferredWidth: 174, filmstrip: false) { _ in nil }
+        let growing = OriginalAspectGeometry(itemCount: row.count + 1, viewportExtent: width, preferredWidth: 174, filmstrip: false) { _ in nil }
+
+        #expect(first.minX == width - last.maxX)
+        #expect(2 * (first.minX - OriginalAspectGeometry.inset) < first.width + OriginalAspectGeometry.spacing)
+        #expect(sparse.frames == Array(full.frames.prefix(1)))
+        #expect(growing.frames == Array(full.frames.prefix(row.count + 1)))
+        #expect(growing.frames.last?.minX == first.minX)
+        #expect(growing.frames.last?.width == 174)
     }
 
     @Test func contactSheetClampsSquaresToTheViewportAndKeepsEarlierPositionsWhileScanning() {

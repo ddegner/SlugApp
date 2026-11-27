@@ -36,39 +36,14 @@ struct IPTCEditableRows<Entry> {
         return entries + [populated]
     }
 
-    mutating func remove(at index: Int, from entries: [Entry], count: Int = 1) -> [Entry]? {
+    mutating func remove(at index: Int, from entries: [Entry]) -> [Entry]? {
         guard entries.indices.contains(index) else {
             if index == entries.count { placeholder = nil }
             return nil
         }
-        guard count <= entries.count - index else { return nil }
         var updated = entries
-        updated.removeSubrange(index..<(index + count))
+        updated.remove(at: index)
         return updated
-    }
-}
-
-struct IPTCKeywordRowInput {
-    let text: String
-    let index: Int
-    let words: [String]
-
-    init(_ text: String, at index: Int) {
-        self.text = text
-        self.index = index
-        words = FlatKeywordInput.split(text)
-    }
-
-    var replacement: [String] { words.isEmpty ? [""] : words }
-    var count: Int { max(1, words.count) }
-
-    func hidesRow(_ row: Int) -> Bool {
-        row > index && row < index + count
-    }
-
-    func matches(_ entries: [String]) -> Bool {
-        guard entries.indices.contains(index), count <= entries.count - index else { return false }
-        return entries[index..<(index + count)].elementsEqual(replacement) { $0.utf8.elementsEqual($1.utf8) }
     }
 }
 
@@ -77,25 +52,6 @@ extension IPTCEditableRows where Entry == String {
         replace(text, at: index, in: entries) {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
         }
-    }
-
-    mutating func editKeywords(
-        _ input: IPTCKeywordRowInput, in entries: [String], replacing previous: IPTCKeywordRowInput? = nil
-    ) -> [String]? {
-        let index = input.index
-        if entries.indices.contains(index) {
-            let count = if let previous, previous.index == index, previous.matches(entries) { previous.count } else { 1 }
-            var updated = entries
-            updated.replaceSubrange(index..<(index + count), with: input.replacement)
-            return updated
-        }
-        guard index == entries.count, placeholder != nil else { return nil }
-        guard !input.words.isEmpty else {
-            placeholder = input.text
-            return nil
-        }
-        placeholder = nil
-        return entries + input.words
     }
 }
 
@@ -408,26 +364,21 @@ struct IPTCListRows: View {
     var prompt: String? = nil
     @Binding var values: [String]
     var showsEmptyEntry = false
-    var focus: FocusState<Int?>.Binding? = nil
-    var splitsKeywordsOnComma = false
-    var addButtonInset: CGFloat = 0
     @State private var rows = IPTCEditableRows<String>()
-    @State private var keywordInput: IPTCKeywordRowInput?
     @FocusState private var focusedRow: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             let count = values.count + (displayedRows.placeholder == nil ? 0 : 1)
-            let input = currentKeywordInput
-            ForEach((0..<count).filter { input?.hidesRow($0) != true }, id: \.self) { index in
+            ForEach(0..<count, id: \.self) { index in
                 HStack(alignment: .firstTextBaseline) {
                     TextField("\(entryName) \(index + 1)", text: entry(at: index),
                               prompt: Text(prompt ?? ""), axis: .vertical)
                         .lineLimit(1...3)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .focused(rowFocus, equals: index)
-                        .help(splitsKeywordsOnComma ? "Separate keywords with commas." : prompt ?? entryName)
+                        .focused($focusedRow, equals: index)
+                        .help(prompt ?? entryName)
                     if !showsEmptyEntry || !values.isEmpty {
                         Button {
                             remove(at: index)
@@ -442,26 +393,12 @@ struct IPTCListRows: View {
             if !showsEmptyEntry || !values.isEmpty {
                 Button("Add \(entryName)", systemImage: "plus") {
                     rows.addPlaceholder("")
-                    rowFocus.wrappedValue = values.count
+                    focusedRow = values.count
                 }
                 .buttonStyle(.borderless)
-                .padding(.horizontal, addButtonInset)
                 .disabled(rows.placeholder != nil)
             }
         }
-        .onChange(of: rowFocus.wrappedValue) { _, index in
-            if keywordInput?.index != index { keywordInput = nil }
-        }
-        .onChange(of: values) { _, _ in
-            if currentKeywordInput == nil { keywordInput = nil }
-        }
-    }
-
-    private var rowFocus: FocusState<Int?>.Binding { focus ?? $focusedRow }
-
-    private var currentKeywordInput: IPTCKeywordRowInput? {
-        if let keywordInput, keywordInput.matches(values) { return keywordInput }
-        return nil
     }
 
     private var displayedRows: IPTCEditableRows<String> {
@@ -472,29 +409,18 @@ struct IPTCListRows: View {
 
     private func entry(at index: Int) -> Binding<String> {
         Binding(get: {
-            if let input = currentKeywordInput, input.index == index { return input.text }
-            return displayedRows.entry(at: index, in: values) ?? ""
+            displayedRows.entry(at: index, in: values) ?? ""
         }, set: { value in
             var edited = displayedRows
-            let updated: [String]?
-            if splitsKeywordsOnComma {
-                let input = IPTCKeywordRowInput(value, at: index)
-                updated = edited.editKeywords(input, in: values, replacing: keywordInput)
-                // Keep the editor's text and caret intact while the model already holds the individual keywords.
-                keywordInput = updated == nil ? nil : input
-            } else {
-                updated = edited.editEntry(value, at: index, in: values)
-            }
+            let updated = edited.editEntry(value, at: index, in: values)
             rows = edited
             if let updated { values = updated }
         })
     }
 
     private func remove(at index: Int) {
-        let removed = currentKeywordInput.flatMap { $0.index == index ? $0.count : nil } ?? 1
-        if rowFocus.wrappedValue.map({ $0 >= index }) == true { rowFocus.wrappedValue = nil }
-        if let keywordInput, keywordInput.index >= index { self.keywordInput = nil }
-        if let updated = rows.remove(at: index, from: values, count: removed) { values = updated }
+        if focusedRow.map({ $0 >= index }) == true { focusedRow = nil }
+        if let updated = rows.remove(at: index, from: values) { values = updated }
     }
 }
 

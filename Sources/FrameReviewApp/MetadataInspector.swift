@@ -8,13 +8,11 @@ struct MetadataInspector: View {
 
     private enum Field: Hashable {
         case metadata(InspectorMetadataField)
-        case keyword(Int)
         case iptc(IPTCEditTarget)
 
         var inspectorField: InspectorField {
             switch self {
             case .metadata(let field): .metadata(field)
-            case .keyword: .metadata(.keywords)
             case .iptc(let target): .iptc(target.field)
             }
         }
@@ -24,6 +22,14 @@ struct MetadataInspector: View {
         let tabID: UUID
         let captureID: String
         let field: Field
+    }
+
+    private struct KeywordEdit {
+        let field: FieldFocus
+        let source: PhotoFile
+        let text: String
+        let values: [String]
+        let isComplete: Bool
     }
 
     private struct FocusRestoration {
@@ -51,7 +57,7 @@ struct MetadataInspector: View {
     var onReordering: (Bool) -> Void = { _ in }
     @FocusState private var focusedField: FieldFocus?
     @FocusState private var focusedIPTC: IPTCEditTarget?
-    @FocusState private var focusedKeyword: Int?
+    @State private var keywordEdit: KeywordEdit?
     @State private var rememberedField: (focus: FieldFocus, responder: ObjectIdentifier?)?
     @State private var focusRestoration: FocusRestoration?
     @State private var isReordering = false
@@ -84,18 +90,18 @@ struct MetadataInspector: View {
             captureInfo = (request, info)
         }
         .onChange(of: focusedField) { _, field in
+            if keywordEdit?.isComplete == true, field != keywordEdit?.field { keywordEdit = nil }
             if let field { track(field) }
         }
         .onChange(of: focusedIPTC) { _, field in
             if let field, let capture = tab.focused { track(fieldFocus(.iptc(field), in: capture)) }
         }
-        .onChange(of: focusedKeyword) { _, row in
-            if let row, let capture = tab.focused { track(fieldFocus(.keyword(row), in: capture)) }
-        }
         .onChange(of: tab.focus) { _, id in
+            if keywordEdit?.field.captureID != id { keywordEdit = nil }
             if let focusRestoration, id != focusRestoration.target.captureID { self.focusRestoration = nil }
         }
         .onChange(of: tab.id) { _, _ in
+            keywordEdit = nil
             focusRestoration = nil
             isReordering = false
             configuredSection = nil
@@ -109,9 +115,6 @@ struct MetadataInspector: View {
             switch request.target.field {
             case .iptc(let target):
                 focusedIPTC = target
-            case .keyword(let row):
-                let count = workspace.drafts[request.target.captureID]?.value.keywords.count ?? 0
-                focusedKeyword = min(row, max(0, count - 1))
             default:
                 focusedField = request.target
             }
@@ -496,12 +499,16 @@ struct MetadataInspector: View {
     }
 
     private func saveFooter(_ capture: PhotoCapture, draft: MetadataDraft?, writable: Bool, pending: Bool) -> some View {
-        let canSave = writable && !pending && draft?.isDirty == true && draft?.source == capture.primary
+        let invalidKeywords = keywordEdit?.field == fieldFocus(.metadata(.keywords), in: capture)
+            && keywordEdit?.source == capture.primary
+            && keywordEdit?.isComplete == false && keywordEdit?.values == draft?.value.keywords
+        let canSave = writable && !pending && !invalidKeywords && draft?.isDirty == true && draft?.source == capture.primary
         return HStack(spacing: 6) {
             Button("Save") { workspace.saveMetadata(capture, surfaceMode: surfaceMode) }
                 .disabled(!canSave)
             Button("Save & Next") { saveAndNext(capture) }
                 .buttonStyle(.borderedProminent)
+                .tint(canSave ? Color.accentColor : .gray)
                 .keyboardShortcut(currentEditingField?.captureID == capture.id
                     ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .help("Save and continue editing the same field (⌘↩)")
@@ -512,6 +519,10 @@ struct MetadataInspector: View {
             } else if workspace.focusedMetadataRequest?.captureID == capture.id,
                       workspace.inspectorDraft(for: capture) == nil {
                 ProgressView().controlSize(.small).accessibilityLabel("Reading metadata")
+            } else if invalidKeywords {
+                Label("Check keyword quotes", systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.orange).lineLimit(1)
+                    .help("Put a comma-containing keyword in matching double quotes.")
             } else if draft?.isDirty == true {
                 if let error = workspace.draftCheckpointError {
                     Label("Draft error", systemImage: "exclamationmark.circle")
@@ -530,25 +541,30 @@ struct MetadataInspector: View {
     }
 
     private func keywords(in capture: PhotoCapture) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Keywords").font(.caption.weight(.semibold))
-                .padding(.horizontal, Self.chromeInset)
-            ScrollView {
-                IPTCListRows(entryName: "Keyword", prompt: "Separate keywords with commas", values: Binding(
-                    get: { workspace.inspectorDraft(for: capture)?.value.keywords ?? [] },
-                    set: { values in
-                        guard workspace.inspectorDraft(for: capture) != nil else { return }
-                        if let focusedKeyword { remember(fieldFocus(.keyword(focusedKeyword), in: capture)) }
-                        workspace.updateMetadata(capture) { $0.keywords = values }
-                    }
-                ), showsEmptyEntry: true, focus: $focusedKeyword, splitsKeywordsOnComma: true,
-                             addButtonInset: Self.chromeInset)
+        let field = fieldFocus(.metadata(.keywords), in: capture)
+        let binding = Binding(
+            get: {
+                guard let values = workspace.inspectorDraft(for: capture)?.value.keywords else { return "" }
+                if let keywordEdit, keywordEdit.field == field, keywordEdit.source == capture.primary,
+                   keywordEdit.values == values { return keywordEdit.text }
+                return FlatKeywordInput.editorText(values)
+            },
+            set: { text in
+                guard tab.focused?.id == capture.id, tab.focused?.primary == capture.primary,
+                      let draft = workspace.inspectorDraft(for: capture) else { return }
+                remember(field)
+                let keywords = FlatKeywordInput.parseEditorText(text)
+                keywordEdit = KeywordEdit(field: field, source: capture.primary, text: text,
+                                          values: keywords ?? draft.value.keywords,
+                                          isComplete: keywords != nil)
+                if let keywords, keywords != draft.value.keywords {
+                    workspace.updateMetadata(capture) { $0.keywords = keywords }
+                }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .defaultScrollAnchor(.top)
-            .frame(height: 55)
+        )
+        return textField(.keywords, in: capture, binding: binding, prompt: Text("Separate keywords with commas"))
+            .help("Separate keywords with commas. Put a keyword in double quotes to include a comma.")
             .id(capture.id)
-        }
     }
 
     private func edit(_ capture: PhotoCapture, _ field: Field, _ path: WritableKeyPath<XMPMetadata, String?>) -> Binding<String> {
@@ -564,12 +580,14 @@ struct MetadataInspector: View {
         )
     }
 
-    private func textField(_ field: InspectorMetadataField, in capture: PhotoCapture, binding: Binding<String>) -> some View {
-        let wraps = field == .headline || field == .copyright
+    private func textField(
+        _ field: InspectorMetadataField, in capture: PhotoCapture, binding: Binding<String>, prompt: Text = Text("")
+    ) -> some View {
+        let wraps = field == .headline || field == .copyright || field == .keywords
         return VStack(alignment: .leading, spacing: 3) {
             Text(field.title).font(.caption.weight(.semibold))
                 .padding(.horizontal, Self.chromeInset)
-            TextField(field.title, text: binding, prompt: Text(""), axis: wraps ? .vertical : .horizontal)
+            TextField(field.title, text: binding, prompt: prompt, axis: wraps ? .vertical : .horizontal)
                 .lineLimit(wraps ? 2 : 1, reservesSpace: true)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
@@ -597,7 +615,6 @@ struct MetadataInspector: View {
     private var currentEditingField: FieldFocus? {
         if let capture = tab.focused {
             if let focusedIPTC { return fieldFocus(.iptc(focusedIPTC), in: capture) }
-            if let focusedKeyword { return fieldFocus(.keyword(focusedKeyword), in: capture) }
         }
         return focusedField
     }

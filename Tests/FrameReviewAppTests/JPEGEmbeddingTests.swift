@@ -240,10 +240,7 @@ struct JPEGEmbeddingTests {
         template.setIPTCAction(dateAction, for: .dateCreated)
         if dateAction == .fixedDay { template.editIPTC(.dateCreated, value: .text("2032-02-29")) }
 
-        var rows = IPTCEditableRows<String>()
-        rows.addPlaceholder("")
-        let keywords = rows.editKeywords(IPTCKeywordRowInput("Cambridge, MA", at: 0), in: [])
-        template.setKeywords(try #require(keywords))
+        template.editTemplateText("Cambridge, MA", for: .keywords)
         let ingestFolder = fixture.root.appending(path: "Ingested", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: ingestFolder, withIntermediateDirectories: false)
         workspace.beginIngest()

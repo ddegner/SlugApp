@@ -650,6 +650,35 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func thumbnailOutlinesFollowSelectionRatherThanFocus() async throws {
+        try await withReview { workspace, tab, captures in
+            let capture = captures[0]
+            let request = ReviewImageRequest(
+                url: capture.primary.url, revision: "selection-test", isRAW: false,
+                representation: .thumbnail, maximumPixelSize: 176
+            )
+            let tile = PhotoTile(nibName: nil, bundle: nil)
+            defer { tile.cancelVisible() }
+            let layer = try #require(tile.view.layer)
+
+            @MainActor func show(selected: Bool, focused: Bool) {
+                tile.show(capture: capture, request: request, mark: LocalMark(), rating: 3,
+                          selected: selected, focused: focused, workspace: workspace, lease: tab.lease)
+            }
+
+            show(selected: true, focused: true)
+            #expect(layer.borderWidth == 2)
+            show(selected: false, focused: true)
+            #expect(layer.borderWidth == 0)
+            #expect(tile.view.accessibilityHelp() == "Current frame")
+            show(selected: false, focused: false)
+            #expect(layer.borderWidth == 0)
+            #expect(tile.view.accessibilityHelp() == nil)
+            show(selected: true, focused: false)
+            #expect(layer.borderWidth == 1.5)
+        }
+    }
+
     @Test func contactSheetRoutesPinchThroughTheGridAndScrollView() async throws {
         try await withReview { workspace, tab, captures in
             try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in

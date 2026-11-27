@@ -50,14 +50,17 @@ struct OriginalAspectGeometry {
         let requestedWidth = preferredWidth.isFinite ? preferredWidth : Self.minimumTileWidth
         let side = min(rowWidth, max(Self.minimumTileWidth, requestedWidth))
         let step = side + Self.spacing
-        let capacity = ((rowWidth + Self.spacing) / step).rounded(.down)
-        let columns = Int(min(CGFloat(count), max(1, capacity)))
+        let capacity = max(1, ((rowWidth + Self.spacing) / step).rounded(.down))
+        let columns = Int(min(CGFloat(count), capacity))
+        // Center the available columns so new arrivals keep their positions within the grid.
+        let occupiedWidth = capacity * step - Self.spacing
+        let leading = horizontalInset + max(0, rowWidth - occupiedWidth) / 2
         var y = Self.inset
 
         for start in stride(from: 0, to: count, by: columns) {
             let rowCount = min(columns, count - start)
             for column in 0..<rowCount {
-                let x = horizontalInset + CGFloat(column) * step
+                let x = leading + CGFloat(column) * step
                 frames.append(CGRect(x: x, y: y, width: side, height: side))
             }
             rows.append(Row(items: start..<(start + rowCount), maxY: y + side))

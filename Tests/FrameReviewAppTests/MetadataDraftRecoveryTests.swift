@@ -78,7 +78,7 @@ struct MetadataDraftRecoveryTests {
         #expect(saved.drafts[savedCapture.id]?.isDirty == false)
     }
 
-    @Test func editingAKeywordRowSplitsCommasAndPreservesUntouchedEntriesThroughTheSidecar() async throws {
+    @Test func editingKeywordsSplitsCommasAndPreservesUntouchedEntriesThroughTheSidecar() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (initial, unmodified) = try await fixture.open()
@@ -102,10 +102,11 @@ struct MetadataDraftRecoveryTests {
         #expect(!captionOnly.hasExplicitKeywords)
         #expect(workspace.drafts[capture.id]?.value.keywords == original)
 
-        var rows = IPTCEditableRows<String>()
-        let pasted = IPTCKeywordRowInput("Cambridge, MA,\ntwo\nlines", at: 1)
-        let updated = rows.editKeywords(pasted, in: draft.value.keywords)
-        let edited = try #require(updated)
+        let input = [
+            FlatKeywordInput.editorText([original[0]]), "Cambridge, MA,\ntwo\nlines",
+            FlatKeywordInput.editorText([original[2]])
+        ].joined(separator: ", ")
+        let edited = try #require(FlatKeywordInput.parseEditorText(input))
         workspace.updateMetadata(capture) { $0.keywords = edited }
         workspace.saveMetadata(capture)
         try await flush(workspace)
@@ -251,11 +252,7 @@ struct MetadataDraftRecoveryTests {
         defer { workspace.close(tab) }
         let next = try #require(tab.visible.first { $0.filename == "B.jpg" })
 
-        var rows = IPTCEditableRows<String>()
-        rows.addPlaceholder("")
-        let typed = IPTCKeywordRowInput("Cambridge, MA", at: 0)
-        let values = rows.editKeywords(typed, in: [])
-        let edited = try #require(values)
+        let edited = try #require(FlatKeywordInput.parseEditorText("Cambridge, MA"))
         workspace.updateMetadata(capture) { $0.keywords = edited }
 
         var advancedTo: String?

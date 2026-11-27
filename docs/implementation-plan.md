@@ -171,9 +171,9 @@ If Auto Ingest cannot start, show the card and reason in the footer and link to 
 
 ## Review interface
 
-Give Contact Sheet thumbnails equal square slots with consistent gutters. Fit each photo inside its slot at the original aspect ratio. Image discovery and decoding can fill a slot without moving the surrounding photos. The thumbnail slider and window width determine the grid geometry.
+Give Contact Sheet thumbnails equal square slots with consistent gutters. Center the available columns between equal margins and align the final row to the same columns. Fit each photo inside its slot at the original aspect ratio. Image discovery and decoding can fill a slot without moving the surrounding photos. The thumbnail slider and window width determine the grid geometry. Use light filename labels and draw outlines only on selected photos.
 
-Keep the Details sections and their configured field positions steady when focus changes in Contact Sheet or Preview. Show the new photo’s empty editors until its metadata arrives and put read progress by the save controls. Keep wrapping and variable-length entries inside their own fields.
+Keep the Details sections and their configured field positions steady when focus changes in Contact Sheet or Preview. Show the new photo’s empty editors until its metadata arrives and put read progress by the save controls. Keep wrapping and variable-length entries inside their own fields. Show flat keywords in one comma-separated field and quote existing keywords that contain a comma. Keep Save & Next neutral until a draft can be saved.
 
 Use the [two-window mockup](../Build/Mockups/frame-review.html) as the visual reference and [Review and Compare](#1-review-and-compare) for linked-window behavior. The Contact Sheet owns Sources, Sort, and batch commands. Show and filters are shared. A separate Preview window houses 1-Up and Compare with an optional filmstrip. Both use the same Details layout for file facts and metadata and the same commands for tagging and rating. Keep sort and active filters visible near the photos, group frequent actions in the toolbar, and show the current shortcut in rollover help and menus. Keyboard review commands yield to search and caption fields. Use the existing review order, source handling, focus, and selection model.
 
