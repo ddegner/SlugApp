@@ -44,13 +44,22 @@ extension Workspace {
                 guard let self, let panel, self.transferReconnectPanel === panel else { return }
                 self.transferReconnectOwner = nil
                 self.transferReconnectPanel = nil
-                guard response == .OK, let url = panel.url, let window, window.isVisible,
-                      self.canResumeTransfers, isSelected(),
-                      self.currentJob?.id != job.id || self.currentJob?.isComplete == false
+                guard response == .OK, let chosen = panel.url, let window, window.isVisible,
+                      let message = self.recordTransferReconnectSelection(chosen, covering: folder, for: job,
+                                                                         isSelected: isSelected)
                 else { return }
-                report(self.reconnectTransferGrant(url, covering: folder, jobID: job.id))
+                report(message)
             }
         }
+    }
+
+    func recordTransferReconnectSelection(
+        _ chosen: URL, covering folder: URL, for job: FileJob, isSelected: @MainActor () -> Bool
+    ) -> String? {
+        // Recording access does not start the transfer and can proceed while another workflow is open.
+        guard !isQuitting, isSelected(),
+              currentJob?.id != job.id || currentJob?.isComplete == false else { return nil }
+        return reconnectTransferGrant(chosen, covering: folder, jobID: job.id)
     }
 
     func cancelTransferReconnect(in window: NSWindow) {
@@ -72,6 +81,7 @@ extension Workspace {
         access.remember(lease, asRecent: false)
         jobLeases[jobID, default: []].removeAll { $0.url == lease.url }
         jobLeases[jobID, default: []].append(lease)
-        return "Folder access updated. Resume when ready."
+        let nextStep = canResumeTransfers ? "Resume when ready." : "Resume after the other setup or job finishes."
+        return "Folder access updated. \(nextStep)"
     }
 }
