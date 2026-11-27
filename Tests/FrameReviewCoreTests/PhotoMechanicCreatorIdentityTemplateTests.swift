@@ -122,6 +122,21 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
         #expect(try Data(contentsOf: source) == original)
     }
 
+    @Test func copyInheritsTheCapturedCreatorIdentitiesFromAnEmbeddedPacket() throws {
+        guard let folder = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NATIVE_CREATOR_IDENTITY_TEMPLATES"] else { return }
+        let fixtures = URL(filePath: folder)
+        let image = fixtures.appendingPathComponent("Creator-Embedded-Before.jpg")
+        let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+        let original = try Data(contentsOf: image)
+        try #require(!FileManager.default.fileExists(atPath: sidecar.path))
+        let patch = try PhotoMechanicTemplate.read(from: fixtures.appendingPathComponent("Creator-Identity-Append.XMP"))
+        let copy = try #require(try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image))
+        let output = try XMPPacket(copy).metadata()
+        #expect(output.iptc[.creatorIdentity] == .list([Operation.a, Operation.b, Operation.c]))
+        #expect(try Data(contentsOf: image) == original)
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+    }
+
     private static func template(_ operation: Operation) -> Data {
         let entries = operation.values.map { "<rdf:li>\($0)</rdf:li>" }.joined()
         let additionalMerge = operation == .append ? "<rdf:li>0x802f</rdf:li>" : ""
