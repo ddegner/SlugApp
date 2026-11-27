@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import FrameReviewApp
@@ -142,6 +143,23 @@ struct JobLogTests {
         #expect(await workspace.jobLog.snapshot(matching: .init(jobID: id)).entries.map(\.step) == ["Start"])
         let opened = try await workspace.jobLog.openFile()
         #expect(opened == root.appending(path: "Jobs.log"))
+    }
+
+    @MainActor @Test func changingLogScopeCancelsItsReconnectPanel() async throws {
+        try await withLogPath { url in
+            let workspace = Workspace(supportDirectory: url.deletingLastPathComponent())
+            let window = NSWindow()
+            workspace.jobLogWindow = window
+            workspace.transferReconnectOwner = window
+            workspace.transferReconnectPanel = NSOpenPanel()
+            let nextJob = UUID()
+
+            workspace.openJobLog(jobID: nextJob)
+
+            #expect(workspace.jobLogRequest.jobID == nextJob)
+            #expect(workspace.transferReconnectPanel == nil)
+            #expect(workspace.transferReconnectOwner == nil)
+        }
     }
 
     private func withLogPath(_ body: (URL) async throws -> Void) async throws {

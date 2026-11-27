@@ -760,8 +760,10 @@ private struct JobStatusDetails: View {
                     Button("Dismiss") { workspace.dismissJobOutcome(status.id) }
                 }
                 Spacer()
-                Button("View Log") { workspace.openJobLog(jobID: status.id) }
-                    .accessibilityLabel("View \(status.workflow.rawValue) Log")
+                if status.workflow != .export || status.phase != .preparing {
+                    Button("View Log") { workspace.openJobLog(jobID: status.id) }
+                        .accessibilityLabel("View \(status.workflow.rawValue) Log")
+                }
             }
         }
         .lineLimit(nil)

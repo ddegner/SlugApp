@@ -164,6 +164,19 @@ The bounds run from the native Open mouse-up to the transition between the last 
 
 The same signed build completed two timed opens per folder size with six columns at 246 points. All 24 sampled thumbnails appeared after 1,610–1,725 ms and 2,000–2,113 ms in the 2,000-JPEG trials, and after 1,722–1,833 ms and 2,095–2,201 ms in the 10,000-JPEG trials. These are Open mouse-up to sampled-pixel bounds, including the chooser. The Photo Mechanic reference passed at thumbnail size 6. Its Open command used the default size of 7 in a new sheet even after the preceding sheet was set to 6. The timed Photo Mechanic side of this comparison remains pending. [Raw traces, calibration, and screenshot](../Build/Benchmarks/main-perf-24-2026-11-26/README.md)
 
+### Matched viewport after the unified Log
+
+Frame Review signed Release `7acf563` and the installed Photo Mechanic 2026.6 build 9175 opened hash-matched JPEG clones in separate 2,056 × 1,290-point windows on the same display. Both began with empty sheets and used the same first 15 file identities in Filename order. The five-column grids used comparable thumbnail widths and independent color calibration. The bounds include the native folder chooser from Open mouse-up through sampled image presentation.
+
+| Folder | App | First sampled thumbnail | All 15 sampled thumbnails |
+| ---: | --- | ---: | ---: |
+| 2,000 JPEGs | Frame Review | 1,196–1,279 ms | 1,196–1,279 ms |
+| 2,000 JPEGs | Photo Mechanic | 2,034–2,091 ms | 2,142–2,194 ms |
+| 10,000 JPEGs | Frame Review | 1,443–1,527 ms | 1,527–1,613 ms |
+| 10,000 JPEGs | Photo Mechanic | 3,028–3,104 ms | 3,104–3,175 ms |
+
+Frame Review ran first at 2,000. Photo Mechanic ran first at 10,000. These are one scored pair per size with uncontrolled file-cache and background load. Another local preview experiment was active during the 10,000-file Frame Review capture. The displayed sample spacing near the milestones was 57–77 ms. This checkpoint covers initial viewport pixels. Preview stepping and scrolling during Ingest stay open in the release comparison. [Traces, build identity, and screenshots](../Build/Benchmarks/matched-viewport-7acf563-2026-11-26/README.md)
+
 ### Frame Review folder-open stages
 
 Four runs of a separate signed diagnostic build recorded the native Open mouse-up, app timestamps, and the same 24 sampled photo positions. Each run delivered a first batch of 64 captures. Two runs opened 2,000-JPEG clones and two opened 10,000-JPEG clones. The app logs use the same Mach uptime basis as the capture probe and contain a random request ID, process identity, stage, and count.
