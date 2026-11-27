@@ -50,7 +50,7 @@ struct FolderSidebarView: View {
             Button("Log", systemImage: "list.bullet.rectangle") { workspace.openJobLog() }
                 .buttonStyle(.borderless)
                 .controlSize(.small)
-                .help("Log (⌘J)")
+                .help(workspace.shortcutHelp("Log", for: .showLog))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, FolderSidebarLayout.horizontalInset)
                 .frame(minHeight: 29)
@@ -342,7 +342,7 @@ struct FolderSidebarView: View {
             EmptyView()
         } actions: {
             PaneIconButton(title: section.addTitle, symbol: "plus",
-                                help: section == .open && window == .contactSheet ? "Open Folder (⌘O)" : nil) {
+                                help: section == .open && window == .contactSheet ? workspace.shortcutHelp("Open Folder", for: .openFolder) : nil) {
                 addFolder(to: section)
             }
             .accessibilityIdentifier("folders-add-\(section.rawValue)")

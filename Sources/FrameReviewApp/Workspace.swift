@@ -68,6 +68,9 @@ final class Workspace {
     @ObservationIgnored let store: WorkspaceStore
     @ObservationIgnored let arrangementStore: ReviewArrangementStore
     @ObservationIgnored let jobLog: JobLog
+    let shortcutLibrary: ShortcutLibrary
+    @ObservationIgnored let reviewShortcutSurfaces = ReviewShortcutSurfaces()
+    @ObservationIgnored var presentShortcutHelp: (() -> Void)?
     let exports: ExportWorkflow
     @ObservationIgnored let operations: FileOperations?
     @ObservationIgnored let operationsError: String?
@@ -371,6 +374,7 @@ final class Workspace {
         let sessionsURL = support.appendingPathComponent("ReviewSessions.json")
         let draftsURL = support.appendingPathComponent("MetadataDrafts.json")
         store = WorkspaceStore(url: stateURL, sessionsURL: sessionsURL, draftsURL: draftsURL)
+        shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"))
         arrangementStore = ReviewArrangementStore(support: support)
         jobLog = JobLog(fileURL: support.appending(path: "Jobs.log"))
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory), jobLog: jobLog)
@@ -1299,9 +1303,19 @@ final class Workspace {
     }
 
     func closePreview() {
+        if let previewWindow {
+            if let dismissPreviewWindow { dismissPreviewWindow() }
+            else { previewWindow.performClose(nil) }
+            return
+        }
+        dismissPreviewWindow?()
+        finishPreviewClose(revealInContactSheet: !isQuitting)
+    }
+
+    private func finishPreviewClose(revealInContactSheet: Bool) {
         if let tab = activeTab {
             tab.mode = .grid
-            if tab.canReviewPhotos, let capture = tab.focused ?? tab.visibleSelectionOrFirst {
+            if revealInContactSheet, tab.canReviewPhotos, let capture = tab.focused ?? tab.visibleSelectionOrFirst {
                 if tab.focus != capture.id {
                     tab.cancelPendingReviewPosition()
                     tab.focusKeepingMultipleSelection(on: capture.id)
@@ -1310,8 +1324,7 @@ final class Workspace {
                 tab.contactSheetReveal = ContactSheetRevealRequest(captureID: capture.id)
             }
         }
-        dismissPreviewWindow?()
-        showGrid()
+        if revealInContactSheet { showGrid() }
     }
 
     private var visibleNoticeWindow: ReviewWindow? {
@@ -1336,7 +1349,7 @@ final class Workspace {
         case .contactSheet: contactSheetWindow = nil
         case .preview:
             previewWindow = nil
-            activeTab?.mode = .grid
+            finishPreviewClose(revealInContactSheet: !isQuitting && contactSheetWindow != nil)
         }
         guard noticeWindow == role else { return }
         noticeWindow = visibleNoticeWindow
@@ -1360,6 +1373,14 @@ final class Workspace {
         showOneUp(preferSingleSelection: true)
     }
 
+    func showPreview() {
+        if previewWindow != nil {
+            presentReviewWindow?(.preview)
+        } else {
+            openPreviewFromContactSheet()
+        }
+    }
+
     private func showOneUp(preferSingleSelection: Bool = false) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         let selectedID = preferSingleSelection && tab.selection.count == 1 ? tab.selection.first : nil
@@ -1375,6 +1396,16 @@ final class Workspace {
 
     var canOpenComparison: Bool { activeTab?.comparisonFrames() != nil }
     var canPinComparisonReference: Bool { activeTab?.comparisonFrames(usingCurrentAsReference: true) != nil }
+
+    func setPreviewLayout(_ layout: ReviewPreviewLayout) {
+        guard let tab = activeTab, tab.canReviewPhotos else { return }
+        if layout == .single {
+            tab.mode = .preview
+            return
+        }
+        if tab.mode != .compare { showComparison(presentWindow: false) }
+        if tab.mode == .compare { tab.comparisonIsVertical = layout == .vertical }
+    }
 
     func toggleComparison() {
         if let tab = activeTab, tab.mode == .compare {
@@ -1412,6 +1443,57 @@ final class Workspace {
         setFocusedPicked(saved.marks[capture.id]?.picked != true, surfaceMode: surfaceMode)
     }
 
+    func canToggleReviewTag(surfaceMode: ReviewMode) -> Bool {
+        guard let tab = activeTab, tab.canReviewPhotos else { return false }
+        if let focus = tab.focus, tab.position[focus] != nil { return true }
+        return surfaceMode == .grid && tab.selection.contains { tab.position[$0] != nil }
+    }
+
+    func canSetReviewTag(_ picked: Bool, surfaceMode: ReviewMode) -> Bool {
+        guard let tab = activeTab, tab.canReviewPhotos else { return false }
+        if surfaceMode == .grid, tab.selection.contains(where: { tab.position[$0] != nil }) {
+            return canSetPickedForSelection(picked)
+        }
+        guard let focus = tab.focus, tab.position[focus] != nil else { return false }
+        return (saved.marks[focus]?.picked == true) != picked
+    }
+
+    func setReviewTag(_ picked: Bool, surfaceMode: ReviewMode) {
+        guard let tab = activeTab, tab.canReviewPhotos else { return }
+        if surfaceMode == .grid {
+            let selection = currentSelection
+            if !selection.isEmpty {
+                setPicked(picked, for: selection, in: tab, surfaceMode: .grid)
+                return
+            }
+        }
+        guard let focus = tab.focus, tab.position[focus] != nil else { return }
+        setFocusedPicked(picked, surfaceMode: surfaceMode)
+    }
+
+    func toggleReviewTag(surfaceMode: ReviewMode) {
+        guard let tab = activeTab, tab.canReviewPhotos else { return }
+        if surfaceMode == .grid {
+            let selection = currentSelection
+            if !selection.isEmpty {
+                let allTagged = selection.allSatisfy { saved.marks[$0.id]?.picked == true }
+                setPicked(!allTagged, for: selection, in: tab, surfaceMode: .grid)
+                return
+            }
+        }
+        guard let focus = tab.focus, tab.position[focus] != nil else { return }
+        togglePick(surfaceMode: surfaceMode)
+    }
+
+    func adjustContactSheetZoom(by steps: Int) {
+        let range = ReviewPreferences.thumbnailSizeRange
+        let width = preferences.thumbnailSize + Double(steps) * ReviewPreferences.thumbnailSizeStep
+        let bounded = min(max(width, range.lowerBound), range.upperBound)
+        guard preferences.thumbnailSize != bounded else { return }
+        preferences.thumbnailSize = bounded
+        savePreferences()
+    }
+
     private func setFocusedPicked(_ picked: Bool, surfaceMode: ReviewMode?) {
         guard let tab = activeTab, let capture = tab.focused,
               (saved.marks[capture.id]?.picked == true) != picked else { return }
@@ -1446,9 +1528,13 @@ final class Workspace {
 
     func setPickedForSelection(_ picked: Bool, surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab else { return }
+        setPicked(picked, for: currentSelection, in: tab, surfaceMode: surfaceMode)
+    }
+
+    private func setPicked(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab, surfaceMode: ReviewMode?) {
         var marks = saved.marks
         var changed = false
-        for capture in currentSelection {
+        for capture in captures {
             var mark = marks[capture.id] ?? LocalMark()
             guard mark.picked != picked else { continue }
             mark.picked = picked
@@ -1492,46 +1578,35 @@ final class Workspace {
     func handleReviewShortcut(_ event: NSEvent, verticalGridStep: Int? = nil, surfaceMode: ReviewMode) -> Bool {
         guard !isQuitting, !hasReviewModal else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if event.keyCode == 53, modifiers.isEmpty, surfaceMode != .grid {
-            if !event.isARepeat { closePreview() }
-            return true
-        }
-        if event.keyCode == 53, modifiers.isEmpty, let tab = activeTab, tab.canReviewPhotos, tab.showsFilenameFind {
+        if event.keyCode == 53, modifiers.isEmpty, surfaceMode == .grid,
+           let tab = activeTab, tab.canReviewPhotos, tab.showsFilenameFind {
             if !event.isARepeat { closeFilenameFind(in: tab) }
             return true
         }
-        guard activeTab?.canReviewPhotos == true else { return false }
-        let key = event.charactersIgnoringModifiers?.lowercased()
-        if let filter = ReviewFilterCommand(key: key, modifiers: modifiers) {
-            if !event.isARepeat { applyReviewFilter(filter) }
-            return true
-        }
-        if modifiers == .control, let key, let rating = Int(key), (0...5).contains(rating) {
-            rate(rating, surfaceMode: surfaceMode)
-            return true
-        }
-        if modifiers == .command, key == "1", surfaceMode == .grid { return true }
-        if modifiers == .command, let key, let number = Int(key), let label = LocalLabel(photoMechanicClass: number) {
-            setLabel(label, surfaceMode: surfaceMode)
-            return true
-        }
-        if modifiers == .command, key == "a" {
+        let canReviewPhotos = activeTab?.canReviewPhotos == true
+        if canReviewPhotos, modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "a" {
             selectAll()
             return true
         }
-        if modifiers == .command || modifiers == [.command, .shift] {
-            let symbol = event.characters?.first
-            if symbol == "+" || symbol == "-" {
-                setPickedForSelection(symbol == "+", surfaceMode: surfaceMode)
-                return true
-            }
+        if canReviewPhotos, (modifiers.isEmpty || modifiers == .shift), event.keyCode == 125 || event.keyCode == 126 {
+            let direction = event.keyCode == 125 ? 1 : -1
+            let step = surfaceMode == .grid ? verticalGridStep ?? direction : direction
+            if step != 0 { moveFocus(by: step, extend: modifiers == .shift, surfaceMode: surfaceMode) }
+            return true
         }
-        guard modifiers.isDisjoint(with: [.command, .option, .control]) else { return false }
-        let allowsTagShortcut = !modifiers.contains(.shift)
+        if canReviewPhotos, modifiers == .shift, event.keyCode == 123 || event.keyCode == 124 {
+            moveFocus(by: event.keyCode == 123 ? -1 : 1, extend: true, surfaceMode: surfaceMode)
+            return true
+        }
+        let scope: ShortcutScope = surfaceMode == .grid ? .contactSheet : .preview
+        guard let chord = ShortcutChord(event: event), let command = shortcutLibrary.command(for: chord, scope: scope),
+              !command.usesNativeShortcut(chord) else { return false }
+        if event.isARepeat && !command.allowsRepeat { return true }
+        let action = reviewCommandAction(command, surfaceMode: surfaceMode)
+        guard action.isEnabled else { return false }
         #if FRAME_REVIEW_PROFILE_PREVIEW
-        let isPreviewStep = surfaceMode != .grid && (event.keyCode == 123 || event.keyCode == 124)
-        let isFilteredUnpick = allowsTagShortcut && surfaceMode != .grid && activeTab?.scope == .picks &&
-            event.charactersIgnoringModifiers?.lowercased() == "t"
+        let isPreviewStep = surfaceMode != .grid && (command == .previousFrame || command == .nextFrame)
+        let isFilteredUnpick = surfaceMode != .grid && activeTab?.scope == .picks && command == .toggleTag
         let started = DispatchTime.now().uptimeNanoseconds
         defer {
             if isPreviewStep || isFilteredUnpick,
@@ -1544,42 +1619,7 @@ final class Workspace {
             }
         }
         #endif
-        switch event.keyCode {
-        case 123: moveFocus(by: -1, extend: modifiers.contains(.shift), surfaceMode: surfaceMode); return true
-        case 124: moveFocus(by: 1, extend: modifiers.contains(.shift), surfaceMode: surfaceMode); return true
-        case 125, 126:
-            let direction = event.keyCode == 125 ? 1 : -1
-            let step = surfaceMode == .grid ? verticalGridStep ?? direction : direction
-            if step != 0 { moveFocus(by: step, extend: modifiers.contains(.shift), surfaceMode: surfaceMode) }
-            return true
-        case 36, 76:
-            guard modifiers.isEmpty, surfaceMode == .grid else { return false }
-            if !event.isARepeat { openPreviewFromContactSheet() }
-            return true
-        case 49 where modifiers.isEmpty:
-            if !event.isARepeat {
-                if surfaceMode == .grid { openPreviewFromContactSheet() } else { closePreview() }
-            }
-            return true
-        default: break
-        }
-        if surfaceMode == .grid, let symbol = event.characters?.first, symbol == "+" || symbol == "-" {
-            setFocusedPicked(symbol == "+", surfaceMode: surfaceMode)
-            return true
-        }
-        if let key, let value = Int(key), (0...5).contains(value) {
-            rate(value, surfaceMode: surfaceMode)
-            return true
-        }
-        if allowsTagShortcut, key == "t" { togglePick(surfaceMode: surfaceMode); return true }
-        if modifiers.isEmpty, surfaceMode != .grid, (key == "v" || key == "h") {
-            if !event.isARepeat { toggleComparison() }
-            return true
-        }
-        if modifiers.isEmpty, key == "c" {
-            if !event.isARepeat { openComparison() }
-            return true
-        }
-        return false
+        action.perform()
+        return true
     }
 }

@@ -182,6 +182,12 @@ enum ReviewMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum ReviewPreviewLayout: Equatable {
+    case single
+    case horizontal
+    case vertical
+}
+
 struct ContactSheetRevealRequest: Equatable {
     let captureID: String
     let token = UUID()
@@ -1506,6 +1512,11 @@ final class ReviewTab: Identifiable {
     }
     private var filenameFindCounts = FilenameFindCounts()
     var mode: ReviewMode = .grid
+    var comparisonIsVertical = false
+    var previewLayout: ReviewPreviewLayout {
+        guard mode == .compare else { return .single }
+        return comparisonIsVertical ? .vertical : .horizontal
+    }
     private var pendingReviewPosition: ReviewPosition?
     var isLoading = true
     var scanError: String?

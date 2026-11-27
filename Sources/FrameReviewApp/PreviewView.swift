@@ -2,15 +2,8 @@ import AppKit
 import FrameReviewCore
 import SwiftUI
 
-struct PreviewEyeZoomCommand {
-    static let shortcut = KeyboardShortcut("e", modifiers: [.command, .shift])
-    let isEnabled: Bool
-    let perform: () -> Void
-}
-
 extension FocusedValues {
     @Entry var previewFilmstrip: Binding<Bool>?
-    @Entry var previewEyeZoom: PreviewEyeZoomCommand?
 }
 
 struct PreviewWindowView: View {
@@ -42,22 +35,28 @@ struct PreviewWindowView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+        .background {
+            ReviewShortcutRegistration(workspace: workspace, window: .preview, kind: .canvas,
+                                       actions: shortcutActions(content, folders: folders, details: details, filmstrip: filmstrip))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .onChange(of: tab?.id) { _, _ in previewSession = PreviewSession() }
         .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: folders, details: details))
         .focusedSceneValue(\.previewFilmstrip, filmstrip)
         .focusedSceneValue(\.previewFilmstripPosition, $filmstripPosition)
-        .focusedSceneValue(\.previewEyeZoom, content?.eyeZoomCommand)
         .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
             panelsAreHidden: panelsAreHidden, togglePanels: { panelsAreHidden.toggle() }, resetLayout: resetLayout
         ))
         .toolbar(id: "frame-review.preview.v1") {
             ToolbarItem(id: "preview.folders", placement: .secondaryAction) {
-                ReviewSidePaneToggle(pane: .folders, isOn: folders)
+                ReviewSidePaneToggle(workspace: workspace, pane: .folders, isOn: folders)
                     .disabled(commandsBlocked)
             }
             .visibilityPriority(.high)
             ToolbarItem(id: "preview.contact-sheet", placement: .secondaryAction) {
-                ReviewToolbarButton("Contact Sheet", systemImage: "square.grid.2x2", help: "Show the Contact Sheet (⌥⌘1)", action: workspace.showGrid)
+                ReviewToolbarButton("Contact Sheet", systemImage: "square.grid.2x2",
+                                    help: workspace.shortcutHelp("Show the Contact Sheet", for: .showContactSheet), action: workspace.showGrid)
                     .disabled(commandsBlocked)
             }
             ToolbarItem(id: "preview.filmstrip", placement: .secondaryAction) {
@@ -65,7 +64,7 @@ struct PreviewWindowView: View {
                     ReviewToolbarLabel("Filmstrip", systemImage: "film")
                 }
                 .toggleStyle(.button)
-                .help(filmstrip.wrappedValue ? "Hide Filmstrip" : "Show Filmstrip")
+                .help(workspace.shortcutHelp(filmstrip.wrappedValue ? "Hide Filmstrip" : "Show Filmstrip", for: .toggleFilmstrip))
                 .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
@@ -76,42 +75,61 @@ struct PreviewWindowView: View {
             .visibilityPriority(.high)
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             ToolbarItem(id: "preview.one-up", placement: .secondaryAction) {
-                ReviewToolbarButton("1-Up", systemImage: "photo", help: "Show one frame (⌥⌘2)", action: workspace.openPreview)
+                ReviewToolbarButton("1-Up", systemImage: "photo", help: workspace.shortcutHelp("Show one frame", for: .singlePhoto)) {
+                    workspace.setPreviewLayout(.single)
+                }
                     .disabled(focusCommandsBlocked || mode == .preview)
             }
             ToolbarItem(id: "preview.compare", placement: .secondaryAction) {
+                let alternate: ShortcutCommand = tab?.comparisonIsVertical == true ? .compareVertically : .compareHorizontally
                 ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1",
-                                    help: mode == .compare ? "Return to 1-Up (V or H)" : "Compare Frames (V or H)",
+                                    help: workspace.shortcutHelp(mode == .compare ? "Return to 1-Up" : "Compare Frames",
+                                                                 for: mode == .compare ? .singlePhoto : alternate),
                                     action: workspace.toggleComparison)
                     .accessibilityValue(mode == .compare ? "On" : "Off")
                     .disabled(commandsBlocked || (mode != .compare && !workspace.canOpenComparison))
             }
             ToolbarItem(id: "preview.pin-reference", placement: .secondaryAction) {
-                ReviewToolbarButton("Pin Reference", systemImage: "pin", help: "Use the candidate as the reference", action: workspace.pinReference)
+                ReviewToolbarButton("Pin Reference", systemImage: "pin",
+                                    help: workspace.shortcutHelp("Use the candidate as the reference", for: .pinReference), action: workspace.pinReference)
                     .disabled(commandsBlocked || mode != .compare || !workspace.canPinComparisonReference)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             ToolbarItem(id: "preview.tag", placement: .secondaryAction) {
                 let tagged = tab?.focused.flatMap { workspace.saved.marks[$0.id]?.picked } == true
                 ReviewToolbarButton(tagged ? "Untag" : "Tag", systemImage: tagged ? "tag.fill" : "tag",
-                                    help: tagged ? "Untag Frame (T)" : "Tag Frame (T)") {
-                    workspace.togglePick(surfaceMode: mode)
+                                    help: workspace.shortcutHelp(tagged ? "Untag Frame" : "Tag Frame", for: .toggleTag)) {
+                    workspace.toggleReviewTag(surfaceMode: mode)
                 }
                 .disabled(focusCommandsBlocked)
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "preview.external-editor", placement: .secondaryAction) {
                 ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square",
-                                    help: "Open in Editor (⌘E)", action: workspace.openInEditor)
+                                    help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
                     .disabled(commandsBlocked || !workspace.canOpenInEditor)
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "preview.details", placement: .secondaryAction) {
-                ReviewSidePaneToggle(pane: .details, isOn: details)
+                ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
                     .disabled(commandsBlocked)
             }
             .visibilityPriority(.high)
         }
+    }
+
+    private func shortcutActions(
+        _ content: PreviewContent?, folders: Binding<Bool>, details: Binding<Bool>, filmstrip: Binding<Bool>
+    ) -> [ShortcutCommand: ReviewCommandAction] {
+        var actions = content?.shortcutActions ?? [:]
+        actions[.toggleFolders] = .init(isEnabled: true) { folders.wrappedValue.toggle() }
+        actions[.toggleDetails] = .init(isEnabled: true) { details.wrappedValue.toggle() }
+        actions[.toggleFilmstrip] = .init(isEnabled: content != nil) { filmstrip.wrappedValue.toggle() }
+        actions[.filmstripBottom] = .init(isEnabled: true) { filmstripPosition = .bottom }
+        actions[.filmstripLeft] = .init(isEnabled: true) { filmstripPosition = .left }
+        actions[.togglePanels] = .init(isEnabled: true) { panelsAreHidden.toggle() }
+        actions[.resetLayout] = .init(isEnabled: true, perform: resetLayout)
+        return actions
     }
 
     private func previewLayout(_ content: PreviewContent?, tab: ReviewTab?) -> some View {
@@ -246,7 +264,10 @@ private struct PreviewContent {
     @Bindable var session: PreviewSession
 
     var canvas: some View {
-        HStack(spacing: 1) {
+        let layout = tab.previewLayout == .vertical
+            ? AnyLayout(VStackLayout(spacing: 1))
+            : AnyLayout(HStackLayout(spacing: 1))
+        return layout {
             if mode == .compare {
                 PreviewPane(
                     workspace: workspace, capture: tab.pinned, lease: tab.lease,
@@ -271,8 +292,17 @@ private struct PreviewContent {
         .onChange(of: mode) { _, _ in resetEyeZoom() }
     }
 
-    var eyeZoomCommand: PreviewEyeZoomCommand {
-        PreviewEyeZoomCommand(isEnabled: canZoomToEye, perform: zoomToEye)
+    var shortcutActions: [ShortcutCommand: ReviewCommandAction] {
+        let hasPhoto = tab.focused != nil
+        return [
+            .zoomIn: .init(isEnabled: hasPhoto && session.magnification != .pixels) { stepZoom(by: 1) },
+            .zoomOut: .init(isEnabled: hasPhoto && session.magnification != .fit) { stepZoom(by: -1) },
+            .toggleFit: .init(isEnabled: hasPhoto) { setZoom(session.magnification == .fit ? .pixels : .fit) },
+            .fit: .init(isEnabled: hasPhoto, perform: fit),
+            .actualSize: .init(isEnabled: hasPhoto) { setZoom(.pixels) },
+            .zoomToEye: .init(isEnabled: canZoomToEye, perform: zoomToEye),
+            .linkZoom: .init(isEnabled: mode == .compare, isChecked: session.linked) { setLinked(!session.linked) }
+        ]
     }
 
     var informationBar: some View {
@@ -307,7 +337,7 @@ private struct PreviewContent {
             if mode == .compare {
                 Toggle("Link Zoom", isOn: Binding(get: { session.linked }, set: setLinked))
                     .toggleStyle(.checkbox)
-                    .help("Link zoom and pan across both photos")
+                    .help(workspace.shortcutHelp("Link zoom and pan across both photos", for: .linkZoom))
             }
             inspectionStatus
             if session.eyeZoomRequest != nil {
@@ -318,19 +348,19 @@ private struct PreviewContent {
             HStack(spacing: 6) {
                 Button("Fit", action: fit)
                     .fontWeight(session.magnification == .fit ? .semibold : .regular)
-                    .help("Fit the whole photo in the viewer")
+                    .help(workspace.shortcutHelp("Fit the whole photo in the viewer", for: .fit))
                 Slider(value: zoomProgress, in: 0...1)
                     .frame(width: compact ? 56 : 80)
                     .accessibilityLabel("Zoom from Fit to 100%")
                     .accessibilityValue(zoomDescription)
                 Button("100%") { setZoom(.pixels) }
                     .fontWeight(session.magnification == .pixels ? .semibold : .regular)
-                    .help("Show one photo pixel per display pixel")
+                    .help(workspace.shortcutHelp("Show one photo pixel per display pixel", for: .actualSize))
             }
             .disabled(tab.focused == nil)
             Button("Zoom to Eye", systemImage: "eye", action: zoomToEye)
                 .labelStyle(.iconOnly)
-                .help("Zoom to Eye (⇧⌘E)")
+                .help(workspace.shortcutHelp("Zoom to Eye", for: .zoomToEye))
                 .disabled(!canZoomToEye)
             frameNavigation
             if !compact { ReviewFooterSelection(tab: tab) }
@@ -349,7 +379,7 @@ private struct PreviewContent {
                 workspace.moveFocus(by: -1, surfaceMode: mode)
             }
             .disabled(index.map { $0 <= firstCandidate } ?? tab.visible.isEmpty)
-            .help("Previous frame (←)")
+            .help(workspace.shortcutHelp("Previous frame", for: .previousFrame))
 
             let frameNumber = index.map { $0 + 1 } ?? 0
             ReviewFooterCount(
@@ -361,7 +391,7 @@ private struct PreviewContent {
                 workspace.moveFocus(by: 1, surfaceMode: mode)
             }
             .disabled(index.map { $0 >= lastCandidate } ?? tab.visible.isEmpty)
-            .help("Next frame (→)")
+            .help(workspace.shortcutHelp("Next frame", for: .nextFrame))
         }
         .labelStyle(.iconOnly)
         .fixedSize(horizontal: true, vertical: false)
@@ -413,6 +443,10 @@ private struct PreviewContent {
             session.panLink.cancelPinches()
             session.magnification = amount
         }
+    }
+
+    private func stepZoom(by steps: Int) {
+        setZoom(session.magnification.stepped(by: steps))
     }
 
     private func fit() {
@@ -467,6 +501,12 @@ private struct PreviewContent {
         if !value { session.referenceMagnification = session.magnification }
         session.linked = value
         session.panLink.setLinked(value)
+    }
+}
+
+extension PreviewMagnification {
+    func stepped(by amount: Int) -> Self {
+        Self(progress: min(max(progress + Double(amount) * 0.25, 0), 1))
     }
 }
 

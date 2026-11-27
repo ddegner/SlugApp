@@ -48,29 +48,6 @@ struct FrameReviewApp: App {
         .commands {
             ToolbarCommands()
             ReviewToolbarCommands()
-            CommandGroup(after: .windowArrangement) {
-                Button("Log") { workspace.openJobLog() }
-                    .keyboardShortcut("j")
-                    .disabled(workspace.isQuitting)
-            }
-            CommandGroup(replacing: .newItem) {
-                Button("Open Folder…", action: workspace.openFolder)
-                    .keyboardShortcut("o")
-                    .disabled(workspace.hasReviewModal || workspace.transferReconnectIsKey)
-                Menu("Open Recent") {
-                    let nameCounts = Dictionary(grouping: workspace.recents, by: \.name)
-                    ForEach(workspace.recents) { folder in
-                        let title = (nameCounts[folder.name]?.count ?? 0) > 1 ? folder.path : folder.name
-                        Button(title) { workspace.openRecentFolder(folder) }
-                            .help(folder.path)
-                    }
-                }
-                .disabled(workspace.recents.isEmpty || workspace.hasReviewModal
-                          || workspace.transferReconnectIsKey || workspace.isQuitting)
-                Button("Ingest…", action: workspace.beginIngest)
-                    .keyboardShortcut("g")
-                    .disabled(workspace.hasReviewModal || workspace.transferReconnectIsKey || workspace.exports.isWorking)
-            }
             ReviewCommands(workspace: workspace)
         }
 
@@ -109,6 +86,22 @@ struct FrameReviewApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
+        Window("Keyboard Shortcuts", id: "shortcut-help") {
+            ShortcutHelpView(library: workspace.shortcutLibrary)
+                .frame(minWidth: 560, minHeight: 420)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
+
+        Window("Frame Review Help", id: "frame-review-help") {
+            FrameReviewHelpView()
+                .frame(minWidth: 480, minHeight: 340)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
         .commandsRemoved()
 
         Settings {
@@ -270,6 +263,7 @@ private struct ReviewScene: ViewModifier {
                 workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
                 workspace.dismissExportWindow = { [dismissWindow] in dismissWindow(id: "export") }
                 workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
+                workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
                 workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
                 workspace.claimPendingNotice(in: role)
                 workspace.startReviewMonitoring()
@@ -329,211 +323,6 @@ private struct ReviewWindowRegistration: NSViewRepresentable {
             case .contactSheet: workspace?.contactSheetWindow = window
             case .preview: workspace?.previewWindow = window
             }
-        }
-    }
-}
-
-private struct ReviewCommands: Commands {
-    let workspace: Workspace
-    @FocusedValue(\.reviewToolbarWindow) private var focusedReviewWindow
-    @FocusedValue(\.reviewSidePanes) private var reviewSidePanes
-    @FocusedValue(\.reviewLayoutCommands) private var reviewLayoutCommands
-    @FocusedValue(\.previewFilmstrip) private var previewFilmstrip
-    @FocusedValue(\.previewFilmstripPosition) private var previewFilmstripPosition
-    @FocusedValue(\.previewEyeZoom) private var previewEyeZoom
-
-    private var reviewWindow: ReviewWindow { focusedReviewWindow ?? workspace.keyReviewWindow }
-
-    private var surfaceMode: ReviewMode {
-        if reviewWindow == .contactSheet { return .grid }
-        return workspace.activeTab?.mode == .compare ? .compare : .preview
-    }
-
-    var body: some Commands {
-        CommandGroup(after: .sidebar) {
-            ForEach(ReviewSidePane.allCases, id: \.self) { pane in
-                let binding = reviewSidePanes?[pane]
-                Button(pane.actionTitle(visible: binding?.wrappedValue == true)) {
-                    binding?.wrappedValue.toggle()
-                }
-                .keyboardShortcut(pane.shortcut)
-                .disabled(binding == nil || !canUseReviewCommands)
-            }
-            if let position = previewFilmstripPosition {
-                Menu("Filmstrip Position") {
-                    Picker("Filmstrip Position", selection: position) {
-                        Text("Bottom").tag(FilmstripPosition.bottom)
-                        Text("Left").tag(FilmstripPosition.left)
-                    }
-                    .labelsHidden()
-                }
-                .disabled(!canUseReviewCommands)
-            }
-            if let layout = reviewLayoutCommands {
-                Divider()
-                if let togglePanels = layout.togglePanels {
-                    Button(layout.panelsAreHidden ? "Show Panels" : "Hide Panels", action: togglePanels)
-                        .keyboardShortcut("p", modifiers: [.control, .command])
-                        .disabled(!canUseReviewCommands)
-                }
-                Button("Reset Layout", action: layout.resetLayout)
-                    .disabled(!canUseReviewCommands)
-            }
-        }
-        CommandMenu("Review") {
-            Button("Show Contact Sheet") {
-                if !workspace.transferReconnectIsKey { workspace.showGrid() }
-            }
-                .keyboardShortcut("1", modifiers: [.command, .option])
-                .disabled(workspace.hasReviewModal || workspace.transferReconnectIsKey || workspace.isQuitting)
-            reviewActions.disabled(!canUseReviewCommands)
-        }
-    }
-
-    private var canUseReviewCommands: Bool {
-        guard focusedReviewWindow != nil, !workspace.isQuitting, let window = NSApp?.keyWindow else { return false }
-        return workspace.permitsReviewCommands(in: window)
-    }
-
-    private var canUseFilterMenu: Bool {
-        guard canUseReviewCommands, let window = NSApp?.keyWindow else { return false }
-        if let event = NSApp.currentEvent, event.type == .keyDown {
-            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if ReviewFilterCommand(key: event.charactersIgnoringModifiers?.lowercased(), modifiers: modifiers) != nil,
-               event.isARepeat || window.firstResponder is NSTextView || window.firstResponder is NSTextField {
-                return false
-            }
-        }
-        return workspace.activeTab?.canReviewPhotos == true
-    }
-
-    private var filterMenu: some View {
-        Menu("Filter Photos") {
-            Menu("Show") {
-                ForEach(ReviewScope.allCases) { scope in
-                    filterItem(.scope(scope))
-                }
-            }
-            Menu("Stars") {
-                filterItem(.allRatings)
-                Divider()
-                ForEach(0...5, id: \.self) { rating in
-                    filterItem(.rating(rating))
-                }
-            }
-            Menu("Color Label") {
-                filterItem(.allColors)
-                Divider()
-                ForEach(LocalLabel.allCases) { label in
-                    filterItem(.label(label))
-                }
-            }
-            Divider()
-            Button("Clear Filters") {
-                if canUseFilterMenu, let tab = workspace.activeTab { workspace.clearReviewFilters(in: tab) }
-            }
-            .disabled(workspace.activeTab?.filterSummary == nil)
-        }
-    }
-
-    @ViewBuilder
-    private func filterItem(_ command: ReviewFilterCommand) -> some View {
-        let item = Toggle(command.title, isOn: Binding(
-            get: { isFilterIncluded(command) },
-            set: { _ in
-                if canUseFilterMenu { workspace.applyReviewFilter(command) }
-            }
-        ))
-        if let key = command.functionKey {
-            let modifiers: EventModifiers = switch command {
-            case .scope, .allRatings, .allColors: []
-            case .rating: [.command, .shift]
-            case .label: [.command, .control]
-            }
-            item.keyboardShortcut(KeyEquivalent(key), modifiers: modifiers)
-        } else {
-            item
-        }
-    }
-
-    private func isFilterIncluded(_ command: ReviewFilterCommand) -> Bool {
-        guard let tab = workspace.activeTab else { return false }
-        return switch command {
-        case .scope(let scope): tab.scope == scope
-        case .rating(let rating): tab.enabledRatings.contains(rating)
-        case .label(let label): tab.enabledColors.contains(label)
-        case .allRatings: !tab.hasRatingFilter
-        case .allColors: !tab.hasColorFilter
-        }
-    }
-
-    private var embedMetadataMenu: some View {
-        let formats = MetadataEmbeddingFormat.allCases.filter { workspace.canEmbedMetadata(in: $0) }
-        return Menu("Embed Saved Metadata") {
-            ForEach(formats, id: \.self) { format in
-                Button("\(format.rawValue)s…") { workspace.requestMetadataEmbedding(in: format) }
-            }
-        }
-        .disabled(formats.isEmpty)
-    }
-
-    private var reviewActions: some View {
-        Group {
-            Button("Find Photos…", action: workspace.findFilename)
-                .keyboardShortcut("f")
-                .disabled(workspace.activeTab?.canReviewPhotos != true)
-            Button("Recheck Folder", action: workspace.refresh)
-                .keyboardShortcut("r")
-                .disabled(workspace.activeTab == nil)
-            Button(workspace.activeFolderIsFavorite ? "Remove Folder from Favorites" : "Add Folder to Favorites",
-                   action: workspace.toggleFavorite)
-                .disabled(workspace.activeTab == nil)
-            Button("Open 1-Up Preview") {
-                if reviewWindow == .contactSheet { workspace.openPreviewFromContactSheet() }
-                else { workspace.openPreview() }
-            }
-            .keyboardShortcut("2", modifiers: [.command, .option])
-            .disabled(workspace.focusedCapture == nil)
-            Button("Compare Frames", action: workspace.openComparison)
-                .keyboardShortcut("3", modifiers: [.command, .option])
-                .help("Toggle Compare in Preview with V or H")
-                .disabled(!workspace.canOpenComparison)
-            if reviewWindow == .preview {
-                Button("Close Preview", action: workspace.closePreview)
-                    .help("Close Preview and reveal the last photo in the Contact Sheet (Esc)")
-            }
-            filterMenu
-                .disabled(!canUseFilterMenu)
-            Button("Pin Reference", action: workspace.pinReference)
-                .disabled(surfaceMode != .compare || !workspace.canPinComparisonReference)
-            Button("Zoom to Eye") { previewEyeZoom?.perform() }
-                .keyboardShortcut(PreviewEyeZoomCommand.shortcut)
-                .disabled(reviewWindow != .preview || previewEyeZoom?.isEnabled != true)
-            if reviewWindow == .preview, let filmstrip = previewFilmstrip {
-                Button(filmstrip.wrappedValue ? "Hide Filmstrip" : "Show Filmstrip") { filmstrip.wrappedValue.toggle() }
-            }
-            Divider()
-            Button(workspace.focusedCapture.flatMap { workspace.saved.marks[$0.id]?.picked } == true ? "Untag Frame" : "Tag Frame") {
-                workspace.togglePick(surfaceMode: surfaceMode)
-            }
-            .disabled(workspace.focusedCapture == nil)
-            Button("Tag Selected in View") { workspace.setPickedForSelection(true, surfaceMode: surfaceMode) }
-                .disabled(!workspace.canSetPickedForSelection(true))
-            Button("Untag Selected in View") { workspace.setPickedForSelection(false, surfaceMode: surfaceMode) }
-                .disabled(!workspace.canSetPickedForSelection(false))
-            embedMetadataMenu
-            Button("Rename Selection…", action: workspace.beginRename)
-                .keyboardShortcut("m", modifiers: [.command, .shift])
-                .disabled(!workspace.canRename)
-            Button("Copy Photos…", action: workspace.beginCopyPhotos)
-                .disabled(!workspace.canBeginCopyPhotos)
-            Button("Export Photos…", action: workspace.beginExport)
-                .disabled(!workspace.canBeginExport)
-            Button("Open in Editor", action: workspace.openInEditor)
-                .keyboardShortcut("e")
-                .disabled(!workspace.canOpenInEditor)
-            Button("Choose External Editor…", action: workspace.chooseExternalEditor)
-                .disabled(workspace.hasReviewModal || workspace.isQuitting)
         }
     }
 }

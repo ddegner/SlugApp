@@ -79,6 +79,12 @@ struct MetadataInspector: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
+        .background {
+            ReviewShortcutRegistration(workspace: workspace, window: surfaceMode == .grid ? .contactSheet : .preview,
+                                       kind: .metadata, actions: metadataShortcutActions(snapshot))
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
         .sheet(item: $configuredSection) { section in
             InspectorFieldChooser(section: section, layout: layoutBinding)
         }
@@ -432,7 +438,7 @@ struct MetadataInspector: View {
                 workspace.togglePick(surfaceMode: surfaceMode)
             }
             .labelStyle(.iconOnly)
-            .help(mark.picked ? "Untag the focused frame (T)" : "Tag the focused frame (T)")
+            .help(mark.picked ? "Untag the focused frame" : "Tag the focused frame")
             InspectorLabelPicker(current: label) {
                 guard permitsEditing(capture) else { return }
                 workspace.setLabel($0, surfaceMode: surfaceMode)
@@ -453,7 +459,9 @@ struct MetadataInspector: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel("\(number) star\(number == 1 ? "" : "s")")
                     .accessibilityAddTraits(number == rating ? .isSelected : [])
-                    .help(number == rating ? "Remove this rating (0)" : "Set the focused frame’s rating (\(number))")
+                    .help(number == rating
+                          ? workspace.shortcutHelp("Remove this rating", for: .rate0)
+                          : workspace.shortcutHelp("Set the focused frame’s rating", for: ShortcutCommand.ratingCommands[number]))
                 }
             }
             .disabled(!writable || (pending && !ratingWritePending))
@@ -577,22 +585,16 @@ struct MetadataInspector: View {
         _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, writable: Bool
     ) -> some View {
         let draft = snapshot.availableDraft
-        let invalidKeywords = keywordEdit?.field == fieldFocus(.metadata(.keywords), in: capture)
-            && keywordEdit?.source == capture.primary
-            && keywordEdit?.isComplete == false && keywordEdit?.values == draft?.value.keywords
+        let invalidKeywords = hasInvalidKeywords(capture, draft: draft)
         let canSave = writable && !snapshot.pending && !invalidKeywords && draft?.isDirty == true
         return HStack(spacing: 6) {
-            Button("Save") {
-                guard permitsEditing(capture) else { return }
-                workspace.saveMetadata(capture, surfaceMode: surfaceMode)
-            }
+            Button("Save") { saveCurrentMetadata(capture) }
+                .help(workspace.shortcutHelp("Save metadata", for: .saveMetadata))
                 .disabled(!canSave)
             Button("Save & Next") { saveAndNext(capture) }
                 .buttonStyle(.borderedProminent)
                 .tint(canSave ? Color.accentColor : .gray)
-                .keyboardShortcut(currentEditingField?.captureID == capture.id
-                    ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                .help("Save and continue editing the same field (⌘↩)")
+                .help(workspace.shortcutHelp("Save and continue editing the same field", for: .saveAndNext))
                 .disabled(!canSave)
             Spacer(minLength: 0)
             if snapshot.pending {
@@ -701,8 +703,35 @@ struct MetadataInspector: View {
         return focusedField
     }
 
+    private func hasInvalidKeywords(_ capture: PhotoCapture, draft: MetadataDraft?) -> Bool {
+        keywordEdit?.field == fieldFocus(.metadata(.keywords), in: capture)
+            && keywordEdit?.source == capture.primary
+            && keywordEdit?.isComplete == false && keywordEdit?.values == draft?.value.keywords
+    }
+
+    private func metadataShortcutActions(_ snapshot: InspectorPresentationSnapshot) -> [ShortcutCommand: ReviewCommandAction] {
+        guard isPaneVisible, let capture = snapshot.capture else { return [:] }
+        let draft = snapshot.availableDraft
+        let canSave = permitsEditing(capture) && tab.canWrite && !capture.hasAmbiguousCompanions
+            && snapshot.transferBlock == nil && snapshot.sidecarWriteProblem == nil
+            && !snapshot.pending && !hasInvalidKeywords(capture, draft: draft) && draft?.isDirty == true
+        return [
+            .saveMetadata: ReviewCommandAction(isEnabled: canSave) { saveCurrentMetadata(capture) },
+            .saveAndNext: ReviewCommandAction(isEnabled: canSave && currentEditingField?.captureID == capture.id) {
+                saveAndNext(capture)
+            }
+        ]
+    }
+
+    private func saveCurrentMetadata(_ capture: PhotoCapture) {
+        guard permitsEditing(capture),
+              !hasInvalidKeywords(capture, draft: workspace.inspectorDraft(for: capture)) else { return }
+        workspace.saveMetadata(capture, surfaceMode: surfaceMode)
+    }
+
     private func saveAndNext(_ capture: PhotoCapture) {
-        guard permitsEditing(capture) else { return }
+        guard permitsEditing(capture),
+              !hasInvalidKeywords(capture, draft: workspace.inspectorDraft(for: capture)) else { return }
         let request = restorationRequest(for: capture)
         workspace.saveMetadata(capture, advance: true, surfaceMode: surfaceMode) { destination in
             guard let request, var restoration = focusRestoration, restoration.token == request.token else { return }

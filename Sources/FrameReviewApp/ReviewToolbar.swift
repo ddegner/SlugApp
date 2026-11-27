@@ -59,17 +59,12 @@ enum ReviewSidePane: CaseIterable {
         }
     }
 
-    private var shortcutLetter: String { self == .folders ? "S" : "I" }
-
-    var shortcut: KeyboardShortcut {
-        KeyboardShortcut(self == .folders ? "s" : "i", modifiers: [.control, .command])
-    }
+    var command: ShortcutCommand { self == .folders ? .toggleFolders : .toggleDetails }
 
     func actionTitle(visible: Bool) -> String {
         "\(visible ? "Hide" : "Show") \(title)"
     }
 
-    func help(visible: Bool) -> String { "\(actionTitle(visible: visible)) (⌃⌘\(shortcutLetter))" }
 }
 
 struct ReviewSidePaneBindings {
@@ -82,6 +77,7 @@ struct ReviewSidePaneBindings {
 }
 
 struct ReviewSidePaneToggle: View {
+    let workspace: Workspace
     let pane: ReviewSidePane
     @Binding var isOn: Bool
 
@@ -91,7 +87,7 @@ struct ReviewSidePaneToggle: View {
         }
         .toggleStyle(.button)
         .accessibilityLabel(pane.actionTitle(visible: isOn))
-        .help(pane.help(visible: isOn))
+        .help(workspace.shortcutHelp(pane.actionTitle(visible: isOn), for: pane.command))
     }
 }
 

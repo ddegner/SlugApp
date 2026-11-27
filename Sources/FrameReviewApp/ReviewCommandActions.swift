@@ -1,0 +1,282 @@
+import AppKit
+import Observation
+import SwiftUI
+
+@MainActor
+struct ReviewCommandAction {
+    let isEnabled: Bool
+    let isChecked: Bool
+    let perform: () -> Void
+
+    init(isEnabled: Bool, isChecked: Bool = false, perform: @escaping () -> Void) {
+        self.isEnabled = isEnabled
+        self.isChecked = isChecked
+        self.perform = perform
+    }
+
+    var presentation: [Bool] { [isEnabled, isChecked] }
+
+    static let unavailable = Self(isEnabled: false, perform: {})
+}
+
+@MainActor @Observable
+final class ReviewShortcutSurfaces {
+    enum Kind: Hashable {
+        case canvas, metadata
+    }
+
+    private struct Registration {
+        let owner: UUID
+        let actions: [ShortcutCommand: ReviewCommandAction]
+    }
+
+    @ObservationIgnored private var registrations: [ReviewWindow: [Kind: Registration]] = [:]
+    @ObservationIgnored private var refreshScheduled = false
+    private var revision = 0
+
+    func update(window: ReviewWindow, kind: Kind, owner: UUID, actions: [ShortcutCommand: ReviewCommandAction]) {
+        let previous = registrations[window]?[kind]?.actions.mapValues(\.presentation)
+        registrations[window, default: [:]][kind] = Registration(owner: owner, actions: actions)
+        if previous != actions.mapValues(\.presentation) { scheduleRefresh() }
+    }
+
+    func remove(window: ReviewWindow, kind: Kind, owner: UUID) {
+        guard registrations[window]?[kind]?.owner == owner else { return }
+        registrations[window]?[kind] = nil
+        scheduleRefresh()
+    }
+
+    func action(_ command: ShortcutCommand, in window: ReviewWindow) -> ReviewCommandAction? {
+        _ = revision
+        return registrations[window]?[.metadata]?.actions[command]
+            ?? registrations[window]?[.canvas]?.actions[command]
+    }
+
+    func isChecked(_ command: ShortcutCommand, in window: ReviewWindow) -> Bool {
+        action(command, in: window)?.isChecked == true
+    }
+
+    private func scheduleRefresh() {
+        guard !refreshScheduled else { return }
+        refreshScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            refreshScheduled = false
+            revision += 1
+        }
+    }
+}
+
+struct ReviewShortcutRegistration: NSViewRepresentable {
+    let workspace: Workspace
+    let window: ReviewWindow
+    let kind: ReviewShortcutSurfaces.Kind
+    let actions: [ShortcutCommand: ReviewCommandAction]
+
+    func makeNSView(context: Context) -> RegistrationView {
+        RegistrationView(workspace: workspace, role: window, kind: kind)
+    }
+
+    func updateNSView(_ view: RegistrationView, context: Context) {
+        view.actions = actions
+        view.registerIfAttached()
+    }
+
+    static func dismantleNSView(_ view: RegistrationView, coordinator: ()) {
+        view.unregister()
+    }
+
+    final class RegistrationView: NSView {
+        private weak var workspace: Workspace?
+        private let role: ReviewWindow
+        private let kind: ReviewShortcutSurfaces.Kind
+        private let owner = UUID()
+        var actions: [ShortcutCommand: ReviewCommandAction] = [:]
+
+        init(workspace: Workspace, role: ReviewWindow, kind: ReviewShortcutSurfaces.Kind) {
+            self.workspace = workspace
+            self.role = role
+            self.kind = kind
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { unregister() }
+            else { registerIfAttached() }
+        }
+
+        func registerIfAttached() {
+            guard window != nil else { return }
+            workspace?.reviewShortcutSurfaces.update(window: role, kind: kind, owner: owner, actions: actions)
+        }
+
+        func unregister() {
+            workspace?.reviewShortcutSurfaces.remove(window: role, kind: kind, owner: owner)
+        }
+    }
+}
+
+extension ShortcutCommand {
+    var allowsRepeat: Bool {
+        switch self {
+        case .previousFrame, .nextFrame, .zoomIn, .zoomOut: true
+        default: false
+        }
+    }
+
+    /// Scoped shortcuts stay out of native menu key-equivalent lookup, which can consume even a
+    /// disabled item's key. Only these modifier-based commands have a native registration.
+    func usesNativeShortcut(_ chord: ShortcutChord) -> Bool {
+        guard !chord.modifiers.intersection([.command, .control]).isEmpty else { return false }
+        if scope == .application { return true }
+        switch self {
+        case .findByFilename, .saveMetadata, .saveAndNext, .recheckFolder, .rename,
+             .copyPhotos, .exportPhotos, .openInEditor, .batchTemplate, .toggleFolders,
+             .toggleDetails, .togglePanels:
+            return true
+        default:
+            return false
+        }
+    }
+
+}
+
+extension ShortcutChord {
+    var swiftUIShortcut: KeyboardShortcut? {
+        guard let character = keyEquivalent.first else { return nil }
+        var flags: EventModifiers = []
+        if modifiers.contains(.command) { flags.insert(.command) }
+        if modifiers.contains(.option) { flags.insert(.option) }
+        if modifiers.contains(.control) { flags.insert(.control) }
+        if modifiers.contains(.shift) { flags.insert(.shift) }
+        return KeyboardShortcut(KeyEquivalent(character), modifiers: flags, localization: .custom)
+    }
+}
+
+extension Workspace {
+    func shortcutHelp(_ title: String, for command: ShortcutCommand) -> String {
+        guard let chord = shortcutLibrary.binding(for: command) else { return title }
+        return "\(title) (\(chord.displayLabel))"
+    }
+
+    func reviewCommandAction(_ command: ShortcutCommand, surfaceMode: ReviewMode) -> ReviewCommandAction {
+        guard !isQuitting else { return .unavailable }
+        switch command {
+        case .showLog: return action { self.openJobLog() }
+        case .showShortcutHelp:
+            return action(presentShortcutHelp != nil) { self.presentShortcutHelp?() }
+        default: break
+        }
+        guard !hasReviewModal, !transferReconnectIsKey else { return .unavailable }
+        let window: ReviewWindow = surfaceMode == .grid ? .contactSheet : .preview
+        if command.scope == .preview, window != .preview { return .unavailable }
+        if command.scope == .contactSheet, window != .contactSheet { return .unavailable }
+        if let override = reviewShortcutSurfaces.action(command, in: window) { return override }
+
+        let tab = activeTab
+        let canReview = tab?.canReviewPhotos == true
+        let capture = focusedCapture
+        if let filter = command.filter {
+            return action(canReview) { self.applyReviewFilter(filter) }
+        }
+        if let rating = command.rating {
+            return action(canReview && capture != nil) { self.rate(rating, surfaceMode: surfaceMode) }
+        }
+        if let color = command.color {
+            return action(canReview && capture != nil) { self.setLabel(color, surfaceMode: surfaceMode) }
+        }
+        if let sort = command.sort, let tab, canReview {
+            return action { self.reviewSetting(\.sort, in: tab).wrappedValue = sort }
+        }
+        if let format = command.embed {
+            return action(canEmbedMetadata(in: format)) { self.requestMetadataEmbedding(in: format) }
+        }
+
+        switch command {
+        case .openFolder: return action { self.openFolder() }
+        case .showContactSheet: return action { self.showGrid() }
+        case .showPreview:
+            return action(previewWindow?.isVisible == true || canReview && tab?.visible.isEmpty == false) {
+                self.showPreview()
+            }
+        case .closeFolder:
+            guard let tab else { return .unavailable }
+            return action { self.close(tab) }
+        case .recheckFolder: return action(tab != nil) { self.refresh() }
+        case .reconnectFolder:
+            guard let tab, isSidebarFolderUnavailable(tab) else { return .unavailable }
+            return action { self.reconnectSidebarFolder(at: tab.lease.url.path) }
+        case .includeSubfolders:
+            guard let url = tab?.lease.url else { return .unavailable }
+            return action { self.setFolderIncludesSubfolders(!self.folderIncludesSubfolders(at: url), at: url) }
+        case .favoriteFolder: return action(tab != nil) { self.toggleFavorite() }
+        case .ingest: return action(!exports.isWorking) { self.beginIngest() }
+        case .rename: return action(canRename) { self.beginRename() }
+        case .copyPhotos: return action(canBeginCopyPhotos) { self.beginCopyPhotos() }
+        case .exportPhotos: return action(canBeginExport) { self.beginExport() }
+        case .openInEditor: return action(canOpenInEditor) { self.openInEditor() }
+        case .revealInFinder:
+            guard let capture, canReview else { return .unavailable }
+            return action { NSWorkspace.shared.activateFileViewerSelecting([capture.primary.url]) }
+        case .deselectPhotos:
+            return action(canReview && tab?.selection.isEmpty == false) { self.clearSelection(surfaceMode: surfaceMode) }
+        case .findByFilename: return action(canReview) { self.findFilename() }
+        case .singlePhoto:
+            return action(canReview && capture != nil) { self.setPreviewLayout(.single) }
+        case .compareHorizontally:
+            return action(surfaceMode == .compare || canOpenComparison) { self.setPreviewLayout(.horizontal) }
+        case .compareVertically:
+            return action(surfaceMode == .compare || canOpenComparison) { self.setPreviewLayout(.vertical) }
+        case .pinReference:
+            return action(surfaceMode == .compare && canPinComparisonReference) { self.pinReference() }
+        case .zoomIn, .zoomOut:
+            let direction = command == .zoomIn ? 1 : -1
+            let range = ReviewPreferences.thumbnailSizeRange
+            let canStep = direction > 0 ? preferences.thumbnailSize < range.upperBound
+                : preferences.thumbnailSize > range.lowerBound
+            return action(surfaceMode == .grid && canReview && canStep) { self.adjustContactSheetZoom(by: direction) }
+        case .clearFilters:
+            guard let tab, canReview else { return .unavailable }
+            return action(tab.filterSummary != nil) { self.clearReviewFilters(in: tab) }
+        case .makeArrangement:
+            guard let tab else { return .unavailable }
+            return action(canMakeArrangement(in: tab)) { self.makeArrangement(in: tab) }
+        case .reverseSort:
+            guard let tab, canReview else { return .unavailable }
+            return action { self.reviewSetting(\.reverse, in: tab).wrappedValue.toggle() }
+        case .previousFrame, .nextFrame:
+            guard let tab, canReview, !tab.visible.isEmpty else { return .unavailable }
+            let delta = command == .previousFrame ? -1 : 1
+            let reference = surfaceMode == .compare ? tab.reference.flatMap { tab.position[$0] } : nil
+            let first = reference == 0 ? 1 : 0
+            let last = tab.visible.count - (reference == tab.visible.count - 1 ? 2 : 1)
+            let index = tab.focus.flatMap { tab.position[$0] }
+            let canStep = index.map { delta < 0 ? $0 > first : $0 < last } ?? (first <= last)
+            return action(canStep) { self.moveFocus(by: delta, surfaceMode: surfaceMode) }
+        case .toggleTag:
+            return action(canToggleReviewTag(surfaceMode: surfaceMode)) { self.toggleReviewTag(surfaceMode: surfaceMode) }
+        case .tag, .untag:
+            let tagged = command == .tag
+            return action(canSetReviewTag(tagged, surfaceMode: surfaceMode)) {
+                self.setReviewTag(tagged, surfaceMode: surfaceMode)
+            }
+        case .saveMetadata:
+            guard let capture, canReview, tab?.canWrite == true,
+                  inspectorDraft(for: capture)?.isDirty == true, !metadataPending.contains(capture.id),
+                  transferBlock(for: capture) == nil, sidecarWriteProblem(for: capture) == nil else { return .unavailable }
+            return action { self.saveMetadata(capture, surfaceMode: surfaceMode) }
+        case .batchTemplate:
+            return action(tab?.canWrite == true && canReview && capture != nil) { self.showTemplateEditor = true }
+        default:
+            return .unavailable
+        }
+    }
+
+    private func action(_ enabled: Bool = true, _ perform: @escaping () -> Void) -> ReviewCommandAction {
+        ReviewCommandAction(isEnabled: enabled, perform: perform)
+    }
+}

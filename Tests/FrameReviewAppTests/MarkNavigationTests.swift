@@ -101,7 +101,7 @@ struct MarkNavigationTests {
         }
     }
 
-    @Test func plainAndShiftArrowsNavigateContactSheetAndEscapeClosesPreview() async throws {
+    @Test func plainAndShiftArrowsNavigateContactSheetAndNativeCloseRevealsPreview() async throws {
         try await withReview { workspace, tab, captures in
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             tab.choose(captures[1].id, extending: false, toggling: false)
@@ -122,14 +122,21 @@ struct MarkNavigationTests {
             #expect(workspace.handleReviewShortcut(selectAll, surfaceMode: .preview))
             #expect(tab.selection == Set(captures.map(\.id)))
 
+            let contactSheet = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+            workspace.contactSheetWindow = contactSheet
+            tab.mode = .preview
             let escape = try keyEvent(53, characters: "\u{1B}")
-            #expect(workspace.handleReviewShortcut(escape, surfaceMode: .preview))
+            #expect(!workspace.handleReviewShortcut(escape, surfaceMode: .preview))
+            #expect(tab.mode == .preview)
+            workspace.reviewWindowDidClose(.preview)
             #expect(tab.mode == .grid)
-            #expect(dismissals == 1)
+            #expect(tab.contactSheetReveal?.captureID == captures[1].id)
+            #expect(dismissals == 0)
+            withExtendedLifetime(contactSheet) {}
         }
     }
 
-    @Test func plainTTagsTheFocusedFrameAndOtherKeysPassThrough() async throws {
+    @Test func plainTTogglesTheSheetSelectionOrFocusedPreviewFrame() async throws {
         try await withReview { workspace, tab, captures in
             workspace.preferences.autoAdvance = false
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
@@ -150,10 +157,11 @@ struct MarkNavigationTests {
                 #expect(workspace.saved.marks[focused.id]?.picked != true)
                 #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
                 #expect(workspace.saved.marks[focused.id]?.picked == true)
-                #expect(workspace.saved.marks[other.id] == nil)
+                #expect((workspace.saved.marks[other.id]?.picked == true) == (mode == .grid))
                 #expect(tab.selection == [focused.id, other.id])
                 #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
                 #expect(workspace.saved.marks[focused.id]?.picked == false)
+                #expect(workspace.saved.marks[other.id]?.picked != true)
             }
         }
     }
@@ -220,10 +228,10 @@ struct MarkNavigationTests {
             workspace.preferences.autoAdvance = false
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             let target = captures[1]
-            let fiveStars = try keyEvent(23, characters: "5", modifiers: .control)
+            let fiveStars = try keyEvent(23, characters: "5")
             let trash = try keyEvent(28, characters: "8", modifiers: .command)
             let clearColor = try keyEvent(29, characters: "0", modifiers: .command)
-            let clearRating = try keyEvent(29, characters: "0", modifiers: .control)
+            let clearRating = try keyEvent(29, characters: "0")
             for mode in [ReviewMode.grid, .preview] {
                 tab.choose(target.id, extending: false, toggling: false)
                 #expect(workspace.handleReviewShortcut(fiveStars, surfaceMode: mode))

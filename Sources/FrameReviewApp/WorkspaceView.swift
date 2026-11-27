@@ -38,6 +38,18 @@ struct WorkspaceView: View {
             }
         }
         .background(.background)
+        .background {
+            ReviewShortcutRegistration(workspace: workspace, window: .contactSheet, kind: .canvas, actions: [
+                .toggleFolders: ReviewCommandAction(isEnabled: true) { showsSources.toggle() },
+                .toggleDetails: ReviewCommandAction(isEnabled: true) { details.wrappedValue.toggle() },
+                .resetLayout: ReviewCommandAction(isEnabled: true, perform: resetLayout),
+                .editCustomSorts: ReviewCommandAction(isEnabled: workspace.activeTab?.canReviewPhotos == true) {
+                    editsCustomSorts = true
+                }
+            ])
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+        }
         .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: $showsSources, details: details))
         .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
             panelsAreHidden: false, togglePanels: nil, resetLayout: resetLayout
@@ -71,7 +83,7 @@ struct WorkspaceView: View {
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             fileActions
             ToolbarItem(id: "contact-sheet.details", placement: .secondaryAction) {
-                ReviewSidePaneToggle(pane: .details, isOn: details)
+                ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
                     .disabled(workspace.hasReviewModal || workspace.isQuitting)
             }
             .visibilityPriority(.high)
@@ -121,16 +133,16 @@ struct WorkspaceView: View {
     private var sourceActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         ToolbarItem(id: "contact-sheet.folders", placement: .secondaryAction) {
-            ReviewSidePaneToggle(pane: .folders, isOn: $showsSources)
+            ReviewSidePaneToggle(workspace: workspace, pane: .folders, isOn: $showsSources)
                 .disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
         ToolbarItem(id: "contact-sheet.open-folder", placement: .secondaryAction) {
-            ReviewToolbarButton("Open Folder", systemImage: "folder", help: "Open Folder (⌘O)", action: workspace.openFolder)
+            ReviewToolbarButton("Open Folder", systemImage: "folder", help: workspace.shortcutHelp("Open Folder", for: .openFolder), action: workspace.openFolder)
                 .disabled(commandsBlocked)
         }
         ToolbarItem(id: "contact-sheet.ingest", placement: .secondaryAction) {
-            ReviewToolbarButton("Ingest", systemImage: "sdcard", help: "Ingest (⌘G)", action: workspace.beginIngest)
+            ReviewToolbarButton("Ingest", systemImage: "sdcard", help: workspace.shortcutHelp("Ingest", for: .ingest), action: workspace.beginIngest)
                 .disabled(commandsBlocked || workspace.runningTransfer || workspace.exports.isWorking)
         }
     }
@@ -149,7 +161,7 @@ struct WorkspaceView: View {
         }
         .visibilityPriority(.high)
         ToolbarItem(id: "contact-sheet.find-filename", placement: .secondaryAction) {
-            ReviewToolbarButton("Find", systemImage: "magnifyingglass", help: "Find Photos (⌘F)", action: workspace.findFilename)
+            ReviewToolbarButton("Find", systemImage: "magnifyingglass", help: workspace.shortcutHelp("Find by Filename", for: .findByFilename), action: workspace.findFilename)
                 .disabled(commandsBlocked)
         }
     }
@@ -158,22 +170,22 @@ struct WorkspaceView: View {
     private var reviewActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         ToolbarItem(id: "contact-sheet.preview", placement: .secondaryAction) {
-            ReviewToolbarButton("Preview", systemImage: "photo", help: "Open 1-Up Preview (Return, Enter, Space, or ⌥⌘2)",
-                                action: workspace.openPreviewFromContactSheet)
+            ReviewToolbarButton("Preview", systemImage: "photo", help: workspace.shortcutHelp("Show Preview", for: .showPreview),
+                                action: workspace.showPreview)
                 .disabled(commandsBlocked || workspace.focusedCapture == nil)
         }
         ToolbarItem(id: "contact-sheet.compare", placement: .secondaryAction) {
-            ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Compare Frames (⌥⌘3)", action: workspace.openComparison)
+            ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Open Preview in Compare", action: workspace.openComparison)
                 .disabled(commandsBlocked || !workspace.canOpenComparison)
         }
         .defaultCustomization(.hidden)
         ToolbarItem(id: "contact-sheet.tag", placement: .secondaryAction) {
-            let tagged = workspace.focusedCapture.flatMap { workspace.saved.marks[$0.id]?.picked } == true
-            ReviewToolbarButton(tagged ? "Untag" : "Tag", systemImage: tagged ? "tag.fill" : "tag",
-                                help: tagged ? "Untag Frame (T)" : "Tag Frame (T)") {
-                workspace.togglePick(surfaceMode: .grid)
-            }
-            .disabled(commandsBlocked || workspace.focusedCapture == nil)
+            let action = workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid)
+            let tags = workspace.canSetReviewTag(true, surfaceMode: .grid)
+            ReviewToolbarButton(tags ? "Tag" : "Untag", systemImage: tags ? "tag" : "tag.fill",
+                                help: workspace.shortcutHelp("Toggle Tag", for: .toggleTag),
+                                action: action.perform)
+            .disabled(commandsBlocked || !action.isEnabled)
         }
         .defaultCustomization(.hidden)
     }
@@ -182,25 +194,25 @@ struct WorkspaceView: View {
     private var fileActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         ToolbarItem(id: "contact-sheet.rename", placement: .secondaryAction) {
-            ReviewToolbarButton("Rename", systemImage: "pencil.and.outline", help: "Rename Selection (⇧⌘M)", action: workspace.beginRename)
+            ReviewToolbarButton("Rename", systemImage: "pencil.and.outline", help: workspace.shortcutHelp("Rename Selection", for: .rename), action: workspace.beginRename)
                 .disabled(commandsBlocked || !workspace.canRename)
         }
         ToolbarItem(id: "contact-sheet.copy-photos", placement: .secondaryAction) {
-            ReviewToolbarButton("Copy Photos", systemImage: "document.on.document", help: "Copy the selected photos in view", action: workspace.beginCopyPhotos)
+            ReviewToolbarButton("Copy Photos", systemImage: "document.on.document", help: workspace.shortcutHelp("Copy the selected photos in view", for: .copyPhotos), action: workspace.beginCopyPhotos)
                 .disabled(commandsBlocked || !workspace.canBeginCopyPhotos)
         }
         ToolbarItem(id: "contact-sheet.export-photos", placement: .secondaryAction) {
-            ReviewToolbarButton("Export Photos", systemImage: "square.and.arrow.up", help: "Export the selected photos in view", action: workspace.beginExport)
+            ReviewToolbarButton("Export Photos", systemImage: "square.and.arrow.up", help: workspace.shortcutHelp("Export the selected photos in view", for: .exportPhotos), action: workspace.beginExport)
                 .disabled(!workspace.canBeginExport)
         }
         .defaultCustomization(.hidden)
         ToolbarItem(id: "contact-sheet.external-editor", placement: .secondaryAction) {
-            ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square", help: "Open in Editor (⌘E)", action: workspace.openInEditor)
+            ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square", help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
                 .disabled(!workspace.canOpenInEditor)
         }
         .defaultCustomization(.hidden)
         ToolbarItem(id: "contact-sheet.transfer-history", placement: .secondaryAction) {
-            ReviewToolbarButton("Log", systemImage: "list.bullet.rectangle", help: "Log (⌘J)") { workspace.openJobLog() }
+            ReviewToolbarButton("Log", systemImage: "list.bullet.rectangle", help: workspace.shortcutHelp("Log", for: .showLog)) { workspace.openJobLog() }
                 .disabled(commandsBlocked)
         }
         .defaultCustomization(.hidden)
@@ -608,7 +620,8 @@ struct ReviewToolbarFilters: View {
         .accessibilityLabel("View Scope Filter")
         .accessibilityValue(scope.title)
         .accessibilityAddTraits(scope == .picks ? .isSelected : [])
-        .help(scope == .all ? "Show tagged photos (F3)" : "\(scope.title). Show all photos (F1)")
+        .help(scope == .all ? workspace.shortcutHelp("Show tagged photos", for: .showTagged)
+              : workspace.shortcutHelp("Show all photos", for: .showAll))
     }
 
     private var ratingStrip: some View {
@@ -632,7 +645,8 @@ struct ReviewToolbarFilters: View {
                 .accessibilityLabel(command.title)
                 .accessibilityValue(included ? "On" : "Off")
                 .accessibilityAddTraits(included ? .isSelected : [])
-                .help("\(included ? "Hide" : "Show") \(rating)-star photos (⇧⌘F\(rating)). \(commandClick).")
+                .help(filterHelp("\(included ? "Hide" : "Show") \(rating)-star photos",
+                                 command: command) + ". " + commandClick + ".")
             }
         }
         .background {
@@ -694,7 +708,15 @@ struct ReviewToolbarFilters: View {
         .accessibilityLabel(title)
         .accessibilityValue(included ? "On" : "Off")
         .accessibilityAddTraits(included ? .isSelected : [])
-        .help("\(included ? "Hide" : "Show") \(photos) (⌃⌘F\(option.photoMechanicClass)). \(commandClick).")
+        .help(filterHelp("\(included ? "Hide" : "Show") \(photos)", command: .label(option))
+              + ". " + commandClick + ".")
+    }
+
+    private func filterHelp(_ title: String, command: ReviewFilterCommand) -> String {
+        let bindings = ShortcutCommand.filterScopeCommands + ShortcutCommand.filterRatingCommands
+            + ShortcutCommand.filterColorCommands
+        guard let binding = bindings.first(where: { $0.filter == command }) else { return title }
+        return workspace.shortcutHelp(title, for: binding)
     }
 
     private func apply(_ command: ReviewFilterCommand) {
@@ -703,7 +725,7 @@ struct ReviewToolbarFilters: View {
     }
 }
 
-private extension Workspace {
+extension Workspace {
     func reviewSetting<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<ReviewTab, Value>, in tab: ReviewTab) -> Binding<Value> {
         Binding(get: { tab[keyPath: keyPath] }, set: { value in
             guard tab.id == self.activeID, tab[keyPath: keyPath] != value else { return }
@@ -862,14 +884,19 @@ private struct JobStatusDetails: View {
 }
 
 struct SettingsView: View {
+    private enum Pane {
+        case review, autoIngest, shortcuts
+    }
+
     @Bindable var workspace: Workspace
+    @State private var pane: Pane = .review
 
     var body: some View {
-        TabView {
-            Tab("Review", systemImage: "photo.on.rectangle") {
+        TabView(selection: $pane) {
+            Tab("Review", systemImage: "photo.on.rectangle", value: .review) {
                 reviewSettings
             }
-            Tab("Auto Ingest", systemImage: "externaldrive.badge.plus") {
+            Tab("Auto Ingest", systemImage: "externaldrive.badge.plus", value: .autoIngest) {
                 Form {
                     AutoIngestSettings(
                         rules: workspace.saved.autoIngestRules ?? [], presets: workspace.saved.ingestPresets ?? [],
@@ -884,8 +911,11 @@ struct SettingsView: View {
                 }
                 .formStyle(.grouped)
             }
+            Tab("Keyboard Shortcuts", systemImage: "keyboard", value: .shortcuts) {
+                ShortcutSettingsView(library: workspace.shortcutLibrary)
+            }
         }
-        .frame(width: 535, height: 350)
+        .frame(width: pane == .shortcuts ? 720 : 535, height: pane == .shortcuts ? 520 : 350)
     }
 
     private var reviewSettings: some View {
