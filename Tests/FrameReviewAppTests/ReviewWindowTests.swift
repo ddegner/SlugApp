@@ -8,6 +8,91 @@ import os
 
 @MainActor
 struct ReviewWindowTests {
+    @Test func aSaveNoticeWithoutReviewWindowsWaitsForAnOrdinaryReopen() async throws {
+        try await withReview { workspace, tab, _ in
+            let log = UnorderedTestWindow()
+            workspace.jobLogWindow = log
+            var requestedWindows: [ReviewWindow] = []
+            workspace.presentReviewWindow = { requestedWindows.append($0) }
+            let state = tab.lease.url.deletingLastPathComponent()
+                .appending(path: "Support/Workspace.json", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false)
+
+            workspace.saveWorkspace()
+            await workspace.writeTask?.value
+
+            #expect(workspace.notice?.contains("Couldn’t save local review state.") == true)
+            #expect(workspace.noticeWindow == nil)
+            #expect(!workspace.hasReviewModal)
+            #expect(requestedWindows.isEmpty)
+            workspace.reviewWindowDidBecomeKey(log)
+            #expect(workspace.noticeWindow == nil)
+
+            workspace.showGrid()
+            #expect(requestedWindows == [.contactSheet])
+            workspace.claimPendingNotice(in: .contactSheet)
+            #expect(workspace.noticeWindow == .contactSheet)
+            #expect(workspace.hasReviewModal)
+            workspace.notice = nil
+            #expect(!workspace.hasReviewModal)
+        }
+    }
+
+    @Test func closingTheOnlyPreviewLeavesItsNoticePending() async throws {
+        try await withReview { workspace, _, _ in
+            let preview = UnorderedTestWindow()
+            workspace.previewWindow = preview
+            preview.reportVisible(true)
+            var requestedWindows: [ReviewWindow] = []
+            workspace.presentReviewWindow = { requestedWindows.append($0) }
+            workspace.notice = "The selected photo could not be opened."
+            try #require(workspace.noticeWindow == .preview)
+            #expect(workspace.hasReviewModal)
+
+            workspace.reviewWindowDidClose(.preview)
+
+            #expect(workspace.notice == "The selected photo could not be opened.")
+            #expect(workspace.noticeWindow == nil)
+            #expect(!workspace.hasReviewModal)
+            #expect(requestedWindows.isEmpty)
+        }
+    }
+
+    @Test func closingTheAlertOwnerMovesTheNoticeToAVisibleReviewWindow() async throws {
+        try await withReview { workspace, _, _ in
+            let contactSheet = UnorderedTestWindow()
+            let preview = UnorderedTestWindow()
+            workspace.contactSheetWindow = contactSheet
+            workspace.previewWindow = preview
+            contactSheet.reportVisible(true)
+            preview.reportVisible(true)
+            workspace.notice = "The arrangement could not be saved."
+            try #require(workspace.noticeWindow == .contactSheet)
+
+            workspace.reviewWindowDidClose(.contactSheet)
+
+            #expect(workspace.notice == "The arrangement could not be saved.")
+            #expect(workspace.noticeWindow == .preview)
+            #expect(workspace.hasReviewModal)
+        }
+    }
+
+    @Test func makingARegisteredReviewWindowKeyShowsThePendingNotice() async throws {
+        try await withReview { workspace, _, _ in
+            let contactSheet = UnorderedTestWindow()
+            workspace.contactSheetWindow = contactSheet
+            workspace.notice = "The local review state could not be saved."
+            #expect(workspace.noticeWindow == nil)
+            #expect(!workspace.hasReviewModal)
+
+            contactSheet.reportVisible(true)
+            workspace.reviewWindowDidBecomeKey(contactSheet)
+
+            #expect(workspace.noticeWindow == .contactSheet)
+            #expect(workspace.hasReviewModal)
+        }
+    }
+
     @Test(arguments: [true, false])
     func focusMetadataOnlyPublishesRatingChanges(_ hasViewportRating: Bool) async throws {
         try await withReview { workspace, tab, captures in
@@ -898,6 +983,7 @@ struct ReviewWindowTests {
             styleMask: [.titled], backing: .buffered, defer: true
         )
         window.contentView = scroll
+        if !filmstrip { workspace.contactSheetWindow = window }
         defer {
             controller.cancelPrefetch()
             window.contentView = nil

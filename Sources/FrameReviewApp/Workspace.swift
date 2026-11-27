@@ -113,11 +113,15 @@ final class Workspace {
     }
     var metadataEmbeddingProgress: MetadataEmbeddingProgress?
     var batchTemplateExecutions: [BatchTemplateExecution] = []
-    var noticeWindow: ReviewWindow = .contactSheet
+    private(set) var noticeWindow: ReviewWindow?
     var notice: String? {
         didSet {
-            if oldValue == nil, notice != nil { noticeWindow = keyReviewWindow }
-            if notice == nil { startQueuedAutoIngest() }
+            if notice == nil {
+                noticeWindow = nil
+                startQueuedAutoIngest()
+            } else if noticeWindow == nil {
+                noticeWindow = visibleNoticeWindow
+            }
         }
     }
     var dialog: TransferDraft? {
@@ -221,7 +225,7 @@ final class Workspace {
     var hasReviewModal: Bool {
         let hasWorkflowPicker = transferPickerDraftID != nil && transferPickerDraftID == dialog?.id
         let hasReviewPicker = lastPicker != nil && !hasWorkflowPicker
-        return dialog?.purpose == .rename || notice != nil || hasReviewPicker || showTemplateEditor
+        return dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker || showTemplateEditor
             || metadataEmbeddingRequest != nil
     }
 
@@ -903,6 +907,13 @@ final class Workspace {
                 self?.reviewFolderCheckTask = nil
             }
             .store(in: &reviewNotifications)
+        NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] event in
+                guard let window = event.object as? NSWindow, window.isKeyWindow else { return }
+                self?.reviewWindowDidBecomeKey(window)
+            }
+            .store(in: &reviewNotifications)
         if NSApp?.isActive == true { startReviewFolderChecks() }
         refreshHistory()
     }
@@ -1258,10 +1269,32 @@ final class Workspace {
         showGrid()
     }
 
-    func previewDidClose() {
-        previewWindow = nil
-        activeTab?.mode = .grid
-        if noticeWindow == .preview { noticeWindow = .contactSheet }
+    private var visibleNoticeWindow: ReviewWindow? {
+        let contactSheetIsVisible = contactSheetWindow?.isVisible == true && contactSheetWindow?.isMiniaturized == false
+        let previewIsVisible = previewWindow?.isVisible == true && previewWindow?.isMiniaturized == false
+        if contactSheetIsVisible { return previewIsVisible ? keyReviewWindow : .contactSheet }
+        return previewIsVisible ? .preview : nil
+    }
+
+    func claimPendingNotice(in role: ReviewWindow) {
+        if notice != nil, noticeWindow == nil { noticeWindow = role }
+    }
+
+    func reviewWindowDidBecomeKey(_ window: NSWindow) {
+        if window === contactSheetWindow { claimPendingNotice(in: .contactSheet) }
+        else if window === previewWindow { claimPendingNotice(in: .preview) }
+    }
+
+    func reviewWindowDidClose(_ role: ReviewWindow) {
+        switch role {
+        case .contactSheet: contactSheetWindow = nil
+        case .preview:
+            previewWindow = nil
+            activeTab?.mode = .grid
+        }
+        guard noticeWindow == role else { return }
+        noticeWindow = visibleNoticeWindow
+        if noticeWindow == nil { startQueuedAutoIngest() }
     }
 
     func findFilename() {
