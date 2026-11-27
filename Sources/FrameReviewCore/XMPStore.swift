@@ -1023,6 +1023,7 @@ public actor XMPStore {
             usesAuthoritativeLegacyFields: usesAuthoritativeJPEGFields, preservesSupplementalCategoryPositions: inheritsSupplemental,
             requiresUnambiguousMetadata: !protectedAppends.isEmpty
         )
+        try Task.checkCancellation()
         if requiresReadablePacket, JPEGXMPLayout.hasJPEGExtension(image), jpegHeader == nil {
             throw XMPStoreError.unsupportedJPEG
         }
