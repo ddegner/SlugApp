@@ -63,12 +63,16 @@ struct JPEGXMPLayout {
     /// Reads the metadata before the first scan, where JPEG stores its standard XMP and IIM resources.
     static func readHeaderMetadata(
         _ url: URL, version: HeaderVersion = .bounded, includesAllLegacyFields: Bool = false,
-        usesAuthoritativeLegacyFields: Bool = false
+        usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false
     ) throws -> HeaderMetadata? {
         guard let header = try readHeader(url, purpose: .xmpAndIPTC, version: version) else { return nil }
         let legacy = header.ambiguousIPTC ? nil
             : try? JPEGIPTC.metadata(in: header.photoshop, includesAllMappedFields: includesAllLegacyFields,
-                                     usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields)
+                                     usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields,
+                                     preservesSupplementalCategoryPositions: preservesSupplementalCategoryPositions)
+        if preservesSupplementalCategoryPositions, legacy == nil || legacy?.hasPhotoshopXMP == true {
+            throw XMPStoreError.unsupportedJPEG
+        }
         return HeaderMetadata(packet: header.packet, legacy: legacy?.fields ?? XMPMetadata(),
                               legacyCreators: legacy?.creators ?? [], hasPhotoshopXMP: legacy?.hasPhotoshopXMP ?? false,
                               legacyOwnedDatasets: legacy?.ownedDatasets ?? [],

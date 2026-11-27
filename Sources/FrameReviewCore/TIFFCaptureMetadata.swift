@@ -12,8 +12,9 @@ enum ImageMetadataReaderVersion: Int, Codable, Sendable {
     case authoritativeJPEGFields
     case authoritativeSidecarFields
     case creatorIdentityTemplateAppend
+    case supplementalCategoryPositions
 
-    static let current = Self.creatorIdentityTemplateAppend
+    static let current = Self.supplementalCategoryPositions
 
     var jpegHeaders: JPEGXMPLayout.HeaderVersion {
         rawValue >= Self.boundedJPEGAndHEIFXMP.rawValue ? .bounded : .original
@@ -28,6 +29,7 @@ enum ImageMetadataReaderVersion: Int, Codable, Sendable {
     var usesAuthoritativeJPEGFields: Bool { rawValue >= Self.authoritativeJPEGFields.rawValue }
     var usesAuthoritativeSidecarFields: Bool { rawValue >= Self.authoritativeSidecarFields.rawValue }
     var deduplicatesCreatorIdentityAppend: Bool { rawValue >= Self.creatorIdentityTemplateAppend.rawValue }
+    var preservesSupplementalCategoryPositions: Bool { rawValue >= Self.supplementalCategoryPositions.rawValue }
 }
 
 struct TIFFCaptureMetadata {

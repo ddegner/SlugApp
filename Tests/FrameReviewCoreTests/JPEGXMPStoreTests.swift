@@ -749,6 +749,182 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
+    func testSupplementalSlotClearKeepsLegacyNeighborsAndEmbedsOneSpace() async throws {
+        let preamble = dataset(0, "\u{0}\u{4}") + dataset(90, "\u{1b}%G", record: 1)
+        let baseline = ["One", "Two", "Three", "Fourth", "Fifth"]
+        let sentinel = dataset(105, "Keep the legacy headline")
+        let legacy = preamble + baseline.reduce(into: Data()) { $0.append(dataset(20, $1)) } + sentinel
+        try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+            let store = XMPStore()
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let before = try await store.read(sidecar)
+            let original = try Data(contentsOf: image.url)
+            let patch = XMPPatch(supplementalCategoryEdits: [.first: .clear, .second: .unchanged])
+            XCTAssertEqual(patch.supplementalCategoryEdits, [.first: .clear])
+            XCTAssertEqual(try JSONDecoder().decode(XMPPatch.self, from: JSONEncoder().encode(patch)), patch)
+            let expected = [" "] + baseline.dropFirst()
+            let copy = try XCTUnwrap(XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image.url))
+            let written = try await store.apply(patch, to: sidecar, expected: before.version, inheritingKeywordsFrom: image)
+            XCTAssertEqual(written.metadata.iptc[.supplementalCategories], .list(expected))
+            XCTAssertEqual(try XMPPacket(copy).metadata().iptc[.supplementalCategories], .list(expected))
+            XCTAssertEqual(try Data(contentsOf: image.url), original)
+            let revised = try await store.apply(XMPPatch(credit: .set("New credit")), to: sidecar, expected: written.version)
+            XCTAssertEqual(revised.metadata.iptc[.supplementalCategories], .list(expected))
+            let sidecarBytes = try Data(contentsOf: sidecar)
+            XCTAssertNotNil(String(decoding: sidecarBytes, as: UTF8.self).range(
+                of: #"<rdf:li(?:\s[^>]*)?> </rdf:li>"#, options: .regularExpression
+            ))
+            let embedded = try await store.embedSavedMetadata(from: sidecar, in: image)
+            let readback = try await store.readEmbedded(embedded.url)
+            XCTAssertEqual(readback.iptc[.supplementalCategories], .list(expected))
+            XCTAssertEqual(readback.headline, "Keep the legacy headline")
+
+            let stored = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(
+                embedded.url, usesAuthoritativeLegacyFields: true
+            ))
+            XCTAssertEqual(stored.legacy.iptc[.supplementalCategories], .list(expected))
+            let packet = try XCTUnwrap(stored.packet)
+            XCTAssertEqual(try XMPPacket(packet).metadata().iptc[.supplementalCategories], .list(expected))
+            XCTAssertNotNil(String(decoding: packet, as: UTF8.self).range(
+                of: #"<rdf:li(?:\s[^>]*)?> </rdf:li>"#, options: .regularExpression
+            ))
+            let actualBytes = try Data(contentsOf: embedded.url)
+            let expectedIIM = preamble + expected.reduce(into: Data()) { $0.append(dataset(20, $1)) } + sentinel
+            XCTAssertEqual(try splitLegacy(from: actualBytes).payload,
+                           Self.photoshopIdentifier + resource(0x0404, data: expectedIIM))
+            XCTAssertEqual(try splitXMP(from: splitLegacy(from: actualBytes).remainder).remainder,
+                           try splitLegacy(from: original).remainder)
+            XCTAssertEqual(try Data(contentsOf: sidecar), sidecarBytes)
+            let repeated = try await store.embedSavedMetadata(from: sidecar, in: embedded)
+            XCTAssertEqual(repeated, embedded)
+            XCTAssertEqual(try Data(contentsOf: embedded.url), actualBytes)
+        }
+    }
+
+    func testSupplementalSlotSetUsesSidecarOwnershipAndKeepsEarlierReplayBytes() async throws {
+        let embedded = dataset(20, "Embedded first") + dataset(20, "Embedded second")
+        try await withJPEG(resources: resource(0x0404, data: embedded)) { image in
+            let store = XMPStore()
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let initial = try await store.read(sidecar)
+            let clear = try await store.apply(
+                XMPPatch(iptc: [.supplementalCategories: .clear]), to: sidecar, expected: initial.version
+            )
+            XCTAssertEqual(clear.metadata.iptc[.supplementalCategories], .list([]))
+            let slot = XMPPatch(supplementalCategoryEdits: [.first: .set("New first")])
+            let changed = try await store.apply(slot, to: sidecar, expected: clear.version, inheritingKeywordsFrom: image)
+            XCTAssertEqual(changed.metadata.iptc[.supplementalCategories], .list(["New first"]))
+            let unchanged = try await store.apply(slot, to: sidecar, expected: changed.version, inheritingKeywordsFrom: image)
+            XCTAssertEqual(unchanged, changed)
+            let earlierWholeList = XMPPatch(iptc: [.supplementalCategories: .set(.list([" ", "Old second"]))])
+            let replay = try XCTUnwrap(XMPStore.renderCopySidecar(
+                earlierWholeList, sourceSidecar: sidecar, sourceImage: image.url, metadataReaderVersion: .creatorIdentityTemplateAppend
+            ))
+            XCTAssertEqual(try XMPPacket(replay).metadata().iptc[.supplementalCategories], .list(["Old second"]))
+            let current = try XCTUnwrap(XMPStore.renderCopySidecar(
+                earlierWholeList, sourceSidecar: sidecar, sourceImage: image.url
+            ))
+            XCTAssertEqual(try XMPPacket(current).metadata().iptc[.supplementalCategories], .list([" ", "Old second"]))
+
+            try current.write(to: sidecar)
+            let unrelated = XMPPatch(headline: .set("New headline"))
+            let legacyRead = try XCTUnwrap(XMPStore.renderCopySidecar(
+                unrelated, sourceSidecar: sidecar, sourceImage: image.url, metadataReaderVersion: .creatorIdentityTemplateAppend
+            ))
+            XCTAssertEqual(try XMPPacket(legacyRead).metadata().iptc[.supplementalCategories], .list(["", "Old second"]))
+            let currentRead = try XCTUnwrap(XMPStore.renderCopySidecar(unrelated, sourceSidecar: sidecar, sourceImage: image.url))
+            XCTAssertEqual(try XMPPacket(currentRead).metadata().iptc[.supplementalCategories], .list([" ", "Old second"]))
+        }
+    }
+
+    func testSupplementalSlotsPadOnlySetsAndTrimOnlyNewlyClearedTrailingSlots() async throws {
+        let cases: [([String], [SupplementalCategorySlot: XMPChange<String>], [String]?)] = [
+            (["One"], [.second: .clear], nil),
+            (["One"], [.third: .clear], nil),
+            (["One"], [.second: .set("Two")], ["One", "Two"]),
+            (["One"], [.third: .set("Three")], ["One", " ", "Three"]),
+            (["One", "Two", "Three"], [.third: .clear], ["One", "Two"]),
+            (["One", "Two", "Three", "Fourth"], [.third: .clear], ["One", "Two", " ", "Fourth"]),
+            (["One", "Two", "Three", " "], [.third: .clear], ["One", "Two", " ", " "]),
+            (["One", "Two", " "], [.third: .clear], nil),
+            (["One", "Two", "Three"], [.second: .clear, .third: .clear], ["One"])
+        ]
+        for (baseline, edits, expected) in cases {
+            let legacy = baseline.reduce(into: Data()) { $0.append(dataset(20, $1)) }
+            try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let patch = XMPPatch(supplementalCategoryEdits: edits)
+                let output = try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image.url)
+                if let expected {
+                    let data = try XCTUnwrap(output)
+                    XCTAssertEqual(try XMPPacket(data).metadata().iptc[.supplementalCategories], .list(expected))
+                } else {
+                    XCTAssertNil(output)
+                }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+            }
+        }
+    }
+
+    func testSupplementalSlotKeepsPhysicalEmptyLegacyPositions() async throws {
+        let records = ["First", "", "Third", "Extra"]
+        let legacy = records.reduce(into: Data()) { $0.append(dataset(20, $1)) }
+        try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let patch = XMPPatch(supplementalCategoryEdits: [.first: .set("New first")])
+            let output = try XCTUnwrap(XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image.url))
+            XCTAssertEqual(try XMPPacket(output).metadata().iptc[.supplementalCategories],
+                           .list(["New first", " ", "Third", "Extra"]))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+        }
+    }
+
+    func testSupplementalSlotsRefuseAmbiguousLegacyAndQualifiedXMP() async throws {
+        let legacy = resource(0x0404, data: dataset(20, "First")) + resource(0x0404, data: dataset(20, "Second"))
+        let qualified = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                 xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:local="https://example.test/data/">
+          <rdf:Description rdf:about="">
+            <photoshop:SupplementalCategories><rdf:Bag><rdf:li local:qualifier="keep">First</rdf:li>
+              <rdf:li>Second</rdf:li></rdf:Bag></photoshop:SupplementalCategories>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+        let xmpPayload = Data("http://ns.adobe.com/xap/1.0/\0".utf8) + qualified
+        let xmpSegment = try JPEGTestFixture.segment(0xE1, payload: xmpPayload)
+        for (resources, segments, expected): (Data?, [Data], XMPStoreError) in [
+            (legacy, [], .unsupportedJPEG),
+            (nil, [xmpSegment], .unsupportedProperty("photoshop:SupplementalCategories"))
+        ] {
+            try await withJPEG(segments: segments, resources: resources) { image in
+                let original = try Data(contentsOf: image.url)
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let patch = XMPPatch(supplementalCategoryEdits: [.first: .set("New")])
+                XCTAssertThrowsError(try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image.url)) {
+                    XCTAssertEqual($0 as? XMPStoreError, expected)
+                }
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+            }
+        }
+    }
+
+    func testSupplementalSlotsRefuseCompetingWholeListEdits() async throws {
+        try await withJPEG { image in
+            let store = XMPStore()
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let before = try await store.read(sidecar)
+            let patch = XMPPatch(iptc: [.supplementalCategories: .clear], supplementalCategoryEdits: [.first: .set("New")])
+            do {
+                _ = try await store.apply(patch, to: sidecar, expected: before.version, inheritingKeywordsFrom: image)
+                XCTFail("A slot edit cannot compete with a full category replacement")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .unsupportedProperty("photoshop:SupplementalCategories"))
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+        }
+    }
+
     func testRefusesLegacyTruncationAndUnmarkedNonASCIIWithoutPublishing() async throws {
         let unknown = Data([0x1c, 5, 200, 0, 1, 0xf1])
         let caption = dataset(120, "Old caption")

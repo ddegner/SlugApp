@@ -44,7 +44,8 @@ enum JPEGIPTC {
     }
 
     static func metadata(
-        in payloads: [Data], includesAllMappedFields: Bool, usesAuthoritativeLegacyFields: Bool = false
+        in payloads: [Data], includesAllMappedFields: Bool, usesAuthoritativeLegacyFields: Bool = false,
+        preservesSupplementalCategoryPositions: Bool = false
     ) throws -> Metadata {
         var iim: Data?
         var hasPhotoshopXMP = false
@@ -59,7 +60,8 @@ enum JPEGIPTC {
         }
         guard let iim else { return Metadata(fields: XMPMetadata(), hasPhotoshopXMP: hasPhotoshopXMP) }
         var parsed = try metadata(inIIM: iim, includesAllMappedFields: includesAllMappedFields,
-                                  usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields)
+                                  usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields,
+                                  preservesSupplementalCategoryPositions: preservesSupplementalCategoryPositions)
         parsed.hasPhotoshopXMP = hasPhotoshopXMP
         return parsed
     }
@@ -70,7 +72,7 @@ enum JPEGIPTC {
 
     private static func metadata(
         inIIM iim: Data, includesAllMappedFields: Bool, wordPadding: Bool = false,
-        usesAuthoritativeLegacyFields: Bool = false
+        usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false
     ) throws -> Metadata {
         let datasets = try readDatasets(iim, wordPadding: wordPadding)
         let application = Dictionary(grouping: datasets.filter { $0.record == 2 }, by: \.id)
@@ -91,7 +93,9 @@ enum JPEGIPTC {
             charset == utf8Designation || ((charsets.isEmpty || charset == asciiDesignation) && isUnmarkedASCII(bytes))
         }
         var unreadableDatasets: Set<UInt8> = []
-        func preservesPosition(_ id: UInt8) -> Bool { id == 80 || id == 85 }
+        func preservesPosition(_ id: UInt8) -> Bool {
+            id == 80 || id == 85 || (id == 20 && preservesSupplementalCategoryPositions)
+        }
         func decodedValues(_ id: UInt8) -> [String] {
             let stored = values(id)
             let decoded = stored.compactMap { compatibleText($0) ? String(data: $0, encoding: .utf8) : nil }
@@ -100,6 +104,9 @@ enum JPEGIPTC {
             guard canRead else {
                 if usesAuthoritativeLegacyFields, stored.contains(where: { !$0.isEmpty }) { unreadableDatasets.insert(id) }
                 return []
+            }
+            if id == 20, preservesSupplementalCategoryPositions {
+                return decoded.map { $0.isEmpty ? SupplementalCategorySlot.blank : $0 }
             }
             // Byline titles are tied to the author in the same position, including empty slots.
             if usesAuthoritativeLegacyFields, !preservesPosition(id) { return decoded.filter { !$0.isEmpty } }
