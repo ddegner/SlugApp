@@ -7,6 +7,15 @@ struct FocusedMetadataRequest: Equatable {
     let token = UUID()
 }
 
+struct MetadataDraftRevision: Equatable {
+    let verified: String
+    var awaitingScanFrom: String? = nil
+
+    func matches(_ signature: String) -> Bool {
+        verified == signature || awaitingScanFrom == signature
+    }
+}
+
 typealias ReviewMarkRead = (rating: Int?, label: String?)
 typealias ReviewMarkBatchReader = @MainActor ([PhotoCapture]) async throws -> [ReviewMarkRead?]
 
@@ -39,8 +48,11 @@ extension Workspace {
                 cancelFocusedMetadata()
                 return
             }
-        } else if !force, drafts[capture.id] != nil, draftVersions[capture.id] == version,
+        } else if !force, drafts[capture.id] != nil, let revision = draftVersions[capture.id], revision.matches(version),
                   metadataErrors[capture.id] == nil {
+            if revision.verified == version, revision.awaitingScanFrom != nil {
+                draftVersions[capture.id] = MetadataDraftRevision(verified: version)
+            }
             cancelFocusedMetadata()
             return
         }
@@ -86,16 +98,16 @@ extension Workspace {
                         } else {
                             // The verified sidecar can already contain the edits when Quit interrupted checkpoint cleanup.
                             setMetadataDraft(recovered, for: id)
-                            draftVersions[id] = version
+                            draftVersions[id] = MetadataDraftRevision(verified: version)
                             metadataErrors.removeValue(forKey: id)
                         }
                     } else {
-                        draftVersions[id] = version
+                        draftVersions[id] = MetadataDraftRevision(verified: version)
                         metadataErrors.removeValue(forKey: id)
                     }
                 } else {
                     drafts[id] = MetadataDraft(source: capture.primary, snapshot: snapshot, baseline: values, value: values)
-                    draftVersions[id] = version
+                    draftVersions[id] = MetadataDraftRevision(verified: version)
                     metadataErrors.removeValue(forKey: id)
                 }
                 let rating = values.rating ?? 0
@@ -383,8 +395,8 @@ extension Workspace {
         let task = Task {
             defer {
                 withExtendedLifetime(lease) {}
-                metadataPending.remove(id)
                 focusedMetadataWrites.removeValue(forKey: id)
+                finishFocusedMetadataWrite(id, in: tab)
             }
             do {
                 let prior: XMPSnapshot
@@ -396,13 +408,15 @@ extension Workspace {
                       canWriteMetadata(for: current, in: tab) else { return }
                 guard !migrating || (!hasReviewModal && saved.marks[id]?.label == label && drafts[id]?.isDirty != true) else { return }
                 let value = label == .none ? "" : label.title
-                let result = try await metadata.apply(
+                let write = try await metadata.applyWithSidecarRevision(
                     XMPPatch(label: value.isEmpty ? .clear : .set(value)),
                     to: capture.sidecar, expected: prior.version, sourceFiles: imageFiles
                 )
+                let result = write.snapshot
                 guard result.hasExplicitLabel, (result.metadata.label ?? "") == value else {
                     throw XMPStoreError.invalidPacket
                 }
+                certifyDraftWrite(for: capture, sidecarRevision: write.sidecarRevision)
                 displaySavedLabel(value, snapshot: result, for: capture, in: tab, surfaceMode: surfaceMode,
                                   followsRemovedFocus: !migrating)
             } catch {
@@ -446,7 +460,7 @@ extension Workspace {
 
     func updateMetadata(_ capture: PhotoCapture, edit: (inout XMPMetadata) -> Void) {
         guard !capture.hasAmbiguousCompanions, !handoffAdmissionCaptureIDs.contains(capture.id),
-              var draft = drafts[capture.id] else { return }
+              var draft = inspectorDraft(for: capture) else { return }
         edit(&draft.value)
         if draft.value.label == "" { draft.value.label = nil }
         draft.value.iptc = draft.value.iptc.filter { !$0.value.isEmptyForEditing }
@@ -455,11 +469,23 @@ extension Workspace {
 
     func inspectorDraft(for capture: PhotoCapture) -> MetadataDraft? {
         guard let draft = drafts[capture.id], draft.source == capture.primary else { return nil }
-        if !draft.isDirty, focusedMetadataRequest?.captureID == capture.id || metadataErrors[capture.id] != nil,
-           draftVersions[capture.id] != metadataSignature(capture) {
-            return nil
-        }
+        guard draft.isDirty || draftVersions[capture.id]?.matches(metadataSignature(capture)) == true else { return nil }
         return draft
+    }
+
+    private func certifyDraftWrite(for capture: PhotoCapture, sidecarRevision: String?) {
+        let previous = metadataSignature(capture)
+        // The published sidecar can only carry forward metadata read against these same image revisions.
+        guard draftVersions[capture.id]?.matches(previous) == true else { return }
+        let verified = metadataSignature(capture, sidecarRevision: sidecarRevision)
+        draftVersions[capture.id] = MetadataDraftRevision(verified: verified, awaitingScanFrom: previous)
+    }
+
+    private func finishFocusedMetadataWrite(_ id: String, in tab: ReviewTab) {
+        metadataPending.remove(id)
+        guard activeTab === tab, let capture = tab.focused, capture.id == id,
+              metadataErrors[id] == nil, inspectorDraft(for: capture) == nil else { return }
+        loadFocusedMetadata()
     }
 
     func reloadMetadata(_ capture: PhotoCapture) {
@@ -510,7 +536,7 @@ extension Workspace {
                     MetadataDraft(source: source, snapshot: review.snapshot, baseline: newBaseline, value: rebased), for: id
                 )
                 let version = metadataSignature(current)
-                draftVersions[id] = version
+                draftVersions[id] = MetadataDraftRevision(verified: version)
                 ratingVersions[id] = version
                 metadataErrors.removeValue(forKey: id)
                 let rating = newBaseline.rating ?? 0
@@ -549,15 +575,20 @@ extension Workspace {
         metadataErrors.removeValue(forKey: id)
         focusedMetadataWrites[id] = Task {
             defer {
-                metadataPending.remove(id)
                 focusedMetadataWrites.removeValue(forKey: id)
+                finishFocusedMetadataWrite(id, in: tab)
             }
             do {
-                let result = try await metadata.apply(patch, to: capture.sidecar, expected: draft.snapshot.version, sourceFiles: capture.files.filter { $0.kind.isImage })
+                let write = try await metadata.applyWithSidecarRevision(
+                    patch, to: capture.sidecar, expected: draft.snapshot.version,
+                    sourceFiles: capture.files.filter { $0.kind.isImage }
+                )
+                let result = write.snapshot
                 withExtendedLifetime(lease) {}
                 let latest = drafts[id]?.value ?? draft.value
                 let updated = MetadataDraft(source: draft.source, snapshot: result, baseline: draft.value, value: latest)
                 recoveredDraftIDs.remove(id)
+                certifyDraftWrite(for: capture, sidecarRevision: write.sidecarRevision)
                 setMetadataDraft(updated, for: id)
                 let previousRating = ratings[id]
                 let rating = draft.value.rating ?? 0
@@ -659,7 +690,7 @@ extension Workspace {
         defer {
             withExtendedLifetime(lease) {}
             requestedRatings.removeValue(forKey: id)
-            metadataPending.remove(id)
+            finishFocusedMetadataWrite(id, in: tab)
         }
         let sourceFiles = capture.files.filter { $0.kind.isImage }
         var lastSaved: (snapshot: XMPSnapshot, mode: ReviewMode)?
@@ -673,10 +704,12 @@ extension Workspace {
                     if let lastSaved { displaySavedRating(lastSaved.snapshot, for: capture, in: tab, surfaceMode: lastSaved.mode) }
                     return
                 }
-                let result = try await metadata.apply(
+                let write = try await metadata.applyWithSidecarRevision(
                     XMPPatch(rating: .set(request.number)), to: capture.sidecar, expected: previous.version,
                     sourceFiles: sourceFiles
                 )
+                let result = write.snapshot
+                certifyDraftWrite(for: capture, sidecarRevision: write.sidecarRevision)
                 lastSaved = (result, request.surfaceMode)
                 // A correction must build on this verified write. Reading a fresh version here
                 // could silently override a competing editor's change.
@@ -863,8 +896,12 @@ extension Workspace {
     }
 
     private func metadataSignature(_ capture: PhotoCapture) -> String {
+        metadataSignature(capture, sidecarRevision: capture.files.first { $0.kind == .xmp }?.revision)
+    }
+
+    private func metadataSignature(_ capture: PhotoCapture, sidecarRevision: String?) -> String {
         let paired = capture.isPair ? capture.raster?.revision ?? "" : ""
-        return capture.primary.revision + ":" + paired + ":" + (capture.files.first { $0.kind == .xmp }?.revision ?? "")
+        return capture.primary.revision + ":" + paired + ":" + (sidecarRevision ?? "")
     }
 
     func sidecarWriteProblem(for capture: PhotoCapture) -> String? {

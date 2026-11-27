@@ -171,7 +171,7 @@ final class Workspace {
     @ObservationIgnored var jobLeases: [UUID: [FolderLease]] = [:]
     @ObservationIgnored var ratingVersions: [String: String] = [:]
     @ObservationIgnored var knownLabelIDs: Set<String> = []
-    @ObservationIgnored var draftVersions: [String: String] = [:]
+    @ObservationIgnored var draftVersions: [String: MetadataDraftRevision] = [:]
     @ObservationIgnored var metadataWriteGeneration: [String: Int] = [:]
     @ObservationIgnored var focusedMetadataWrites: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var metadataEmbeddingRefresh: MetadataEmbeddingRefresh?

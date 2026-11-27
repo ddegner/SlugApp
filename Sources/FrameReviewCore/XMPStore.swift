@@ -1637,13 +1637,24 @@ public actor XMPStore {
             before: original,
             directory: directory,
             current: current
-        )
+        ).snapshot
     }
 
     public func apply(
         _ patch: XMPPatch, to sidecar: URL, expected: XMPVersion, sourceFiles: [PhotoFile] = [],
         inheritingKeywordsFrom image: PhotoFile? = nil, fixedDateTimeZone: TimeZone = .current
     ) throws -> XMPSnapshot {
+        try applyWithSidecarRevision(
+            patch, to: sidecar, expected: expected, sourceFiles: sourceFiles,
+            inheritingKeywordsFrom: image, fixedDateTimeZone: fixedDateTimeZone
+        ).snapshot
+    }
+
+    /// Also returns the scan revision of the file read back by the writer.
+    public func applyWithSidecarRevision(
+        _ patch: XMPPatch, to sidecar: URL, expected: XMPVersion, sourceFiles: [PhotoFile] = [],
+        inheritingKeywordsFrom image: PhotoFile? = nil, fixedDateTimeZone: TimeZone = .current
+    ) throws -> (snapshot: XMPSnapshot, sidecarRevision: String?) {
         let directory = try MetadataFileDirectory(sidecar)
         let current = try directory.checked(expected)
         let packet = try XMPPacket(current.data)
@@ -1657,10 +1668,12 @@ public actor XMPStore {
         let creators = try Self.inheritedJPEGCreators(
             for: effectivePatch.creator, into: packet, sidecar: sidecar, sources: sources
         )
-        return try write(
+        let saved = try write(
             effectivePatch, packet: packet, before: before, directory: directory, current: current,
             sourceFiles: sources, creatorSequence: creators
         )
+        let revision = saved.state.map { PhotoFile(url: sidecar, kind: .xmp, fileState: $0).revision }
+        return (saved.snapshot, revision)
     }
 
     public func planSidecarWrite(
@@ -2089,20 +2102,20 @@ public actor XMPStore {
         current: MetadataFileContents,
         sourceFiles: [PhotoFile] = [],
         creatorSequence: [String]? = nil
-    ) throws -> XMPSnapshot {
+    ) throws -> (snapshot: XMPSnapshot, state: stat?) {
         let previous = try XMPSnapshot(
             metadata: before, version: current.version,
             hasExplicitKeywords: packet.hasExplicitKeywords(), hasExplicitLabel: packet.hasExplicitLabel()
         )
         guard let replacement = try Self.replacementPacket(
             patch, packet: packet, before: previous, creatorSequence: creatorSequence
-        ) else { return previous }
+        ) else { return (previous, current.state) }
 
         let saved = try directory.publish(replacement.data, replacing: current) { [beforePublish] in
             try beforePublish?()
             guard sourceFiles.allSatisfy({ $0.isCurrent() }) else { throw XMPStoreError.sourceChanged }
         }
-        return try saved.snapshot()
+        return (try saved.snapshot(), saved.state)
     }
 
     private static func replacementPacket(

@@ -2,6 +2,12 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Centered Contact Sheet and single keyword field
+
+The signed app centered four columns of square slots and aligned the two-photo last row to the same positions. The ten mixed-aspect images showed lighter labels and a single outline around the selected photo. Geometry tests cover equal margins at several widths, partial rows, and stable placement as new photos arrive. AppKit tests verify that selected tiles draw borders and the current unselected tile remains identifiable. [Contact Sheet screenshot](../Build/Benchmarks/review-layout-polish/contact-sheet.png)
+
+One native Keywords field displayed `"Washington, D.C.", portrait, office`. Adding `Cambridge, MA` turned Save & Next from gray to blue. Command-Return wrote five separate sidecar entries, preserved `Washington, D.C.` as one keyword, and restored Keywords focus with the next photo's own values. The ten JPEG hashes matched their originals. The Inspector readiness tests cover clean drafts during external changes, a progressive reopen, and the watcher reporting a verified in-app save or mark. The full suite passed 811 tests with two optional fixture skips. [Clean Preview](../Build/Benchmarks/review-layout-polish/preview-clean.png) · [Edited Preview](../Build/Benchmarks/review-layout-polish/preview-draft.png) · [Color and XMP readback](../Build/Benchmarks/review-layout-polish/native-readback.json)
+
 ## Stable Contact Sheet and Details
 
 The signed build showed 12 mixed portrait, square, landscape, and panoramic JPEGs in equal square cells. The visible borders on all the fixtures confirmed that the complete photos fit inside the cells. Geometry tests check that loading aspect ratios and adding photos leave the existing cell positions alone at a fixed window size and zoom. [Contact Sheet screenshot](../Build/Benchmarks/stable-review-layout/contact-sheet-final.png)
