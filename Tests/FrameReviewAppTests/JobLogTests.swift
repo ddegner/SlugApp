@@ -151,15 +151,37 @@ struct JobLogTests {
         let workspace = Workspace(supportDirectory: root)
         let window = NSWindow()
         workspace.jobLogWindow = window
+        var raises = 0
+        workspace.presentJobLogWindow = { raises += 1 }
+        let currentJob = UUID()
+        let panel = NSOpenPanel()
+        workspace.openJobLog(jobID: currentJob)
+        let currentRequest = workspace.jobLogRequest
         workspace.transferReconnectOwner = window
-        workspace.transferReconnectPanel = NSOpenPanel()
-        let nextJob = UUID()
+        workspace.transferReconnectPanel = panel
 
-        workspace.openJobLog(jobID: nextJob)
+        workspace.openJobLog()
 
-        #expect(workspace.jobLogRequest.jobID == nextJob)
-        #expect(workspace.transferReconnectPanel == nil)
-        #expect(workspace.transferReconnectOwner == nil)
+        #expect(raises == 2)
+        #expect(workspace.jobLogRequest == currentRequest)
+        #expect(workspace.transferReconnectPanel === panel)
+        #expect(workspace.transferReconnectOwner === window)
+
+        let requests: [(UUID?, JobLogWorkflow?)] = [(currentJob, nil), (UUID(), nil), (nil, .export)]
+        for (job, workflow) in requests {
+            workspace.transferReconnectOwner = window
+            workspace.transferReconnectPanel = panel
+            let previousRequest = workspace.jobLogRequest
+
+            workspace.openJobLog(jobID: job, workflow: workflow)
+
+            #expect(workspace.jobLogRequest != previousRequest)
+            #expect(workspace.jobLogRequest.jobID == job)
+            #expect(workspace.jobLogRequest.workflow == workflow)
+            #expect(workspace.transferReconnectPanel == nil)
+            #expect(workspace.transferReconnectOwner == nil)
+        }
+        #expect(raises == 5)
     }
 
     private func withLogPath(_ body: (URL) async throws -> Void) async throws {

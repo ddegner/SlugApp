@@ -11,8 +11,11 @@ struct JobLogRequest: Equatable {
 extension Workspace {
     func openJobLog(jobID: UUID? = nil, workflow: JobLogWorkflow? = nil) {
         guard !isQuitting else { return }
-        if let jobLogWindow { cancelTransferReconnect(in: jobLogWindow) }
-        jobLogRequest = JobLogRequest(jobID: jobID, workflow: workflow)
+        let hasLogReconnect = transferReconnectPanel != nil && jobLogWindow.map { $0 === transferReconnectOwner } == true
+        if jobID != nil || workflow != nil || !hasLogReconnect {
+            if let jobLogWindow { cancelTransferReconnect(in: jobLogWindow) }
+            jobLogRequest = JobLogRequest(jobID: jobID, workflow: workflow)
+        }
         presentJobLogWindow?()
     }
 
