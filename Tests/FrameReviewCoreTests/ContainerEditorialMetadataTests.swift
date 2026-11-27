@@ -219,6 +219,10 @@ struct ContainerEditorialMetadataTests {
             #expect(throws: XMPStoreError.invalidPacket) {
                 try XMPStore.renderCopySidecar(slotEdit, sourceSidecar: sidecar, sourceImage: image)
             }
+            let append = XMPPatch(iptcAppends: [.creatorIdentity: .list(["New identity"])])
+            #expect(throws: XMPStoreError.invalidPacket) {
+                try XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: image)
+            }
             let prior = try await store.read(sidecar)
             let file = try #require(PhotoFile(url: image, kind: .raw))
             await #expect(throws: XMPStoreError.invalidPacket) {

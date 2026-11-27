@@ -149,6 +149,10 @@ final class IPTCLegacyDateTests: XCTestCase {
                 XCTAssertThrowsError(try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: url), name) {
                     XCTAssertEqual($0 as? XMPStoreError, .invalidPacket, name)
                 }
+                let append = XMPPatch(iptcAppends: [.creatorIdentity: .list(["New identity"])])
+                XCTAssertThrowsError(try XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: url), name) {
+                    XCTAssertEqual($0 as? XMPStoreError, .invalidPacket, name)
+                }
                 XCTAssertEqual(try Data(contentsOf: url), image, name)
                 XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path), name)
             }

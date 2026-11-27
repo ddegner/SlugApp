@@ -1429,10 +1429,13 @@ public actor XMPStore {
             replacements[$0] == nil && before.iptc[$0] == nil && canInheritEditorial($0)
         }
         if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || appendedKeywords != nil || !inheritedIPTC.isEmpty {
-            let creatorIdentityAppend = metadataReaderVersion.deduplicatesCreatorIdentityAppend && inheritedIPTC.contains(.creatorIdentity)
-                ? output.iptcAppends[.creatorIdentity] : nil
+            let protectsCreatorIdentity = metadataReaderVersion.protectsInheritedCreatorIdentityAppend
+            // Accepted plans using readers 11–13 keep their original Creator Identity lookup.
+            let creatorIdentityAppend = metadataReaderVersion.deduplicatesCreatorIdentityAppend &&
+                !protectsCreatorIdentity && inheritedIPTC.contains(.creatorIdentity) ? output.iptcAppends[.creatorIdentity] : nil
             let protectedAppends = metadataReaderVersion.protectsInheritedEditorialAppends
-                ? output.iptcAppends.filter { $0.key != .creatorIdentity && inheritedIPTC.contains($0.key) } : [:]
+                ? output.iptcAppends.filter { inheritedIPTC.contains($0.key) && (protectsCreatorIdentity || $0.key != .creatorIdentity) }
+                : [:]
             let inheritance = EmbeddedTemplateInheritance(
                 caption: inheritsCaption, keywords: appendedKeywords != nil, editorial: inheritedIPTC,
                 creatorIdentityAppend: creatorIdentityAppend, supplementalCategoryPositions: inheritsSupplemental,

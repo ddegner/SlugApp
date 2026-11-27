@@ -161,6 +161,10 @@ struct HEIFCaptureMetadataTests {
                 #expect(throws: XMPStoreError.invalidPacket) {
                     try XMPStore.renderCopySidecar(change, sourceSidecar: sidecar, sourceImage: image)
                 }
+                let append = XMPPatch(iptcAppends: [.creatorIdentity: .list(["New identity"])])
+                #expect(throws: XMPStoreError.invalidPacket) {
+                    try XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: image)
+                }
                 #expect(try Data(contentsOf: image) == bytes)
                 #expect(!FileManager.default.fileExists(atPath: sidecar.path))
                 let unrelated = XMPPatch(caption: .set("Desk caption"), captionPlacement: .append)

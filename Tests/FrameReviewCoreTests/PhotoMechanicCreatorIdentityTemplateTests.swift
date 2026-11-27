@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ImageIO
 import Testing
@@ -162,6 +163,104 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
         let output = try #require(try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image))
         #expect(try XMPPacket(output).metadata().iptc[.creatorIdentity] == .list([Operation.b, Operation.c]))
         #expect(try Data(contentsOf: sidecar) == empty)
+    }
+
+    @Test func alternateOrUnreadableJPEGXMPCannotBeShadowedByCreatorIdentityAppend() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Authority.JPG")
+        let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+        let extended = Self.identityPacket(entries: "<rdf:li>\(Operation.a)</rdf:li>")
+        let guid = Insecure.MD5.hash(data: extended).map { String(format: "%02X", $0) }.joined()
+        let standard = Data("""
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                   xmlns:xmpNote="http://ns.adobe.com/xmp/note/">
+            <rdf:Description rdf:about="" xmpNote:HasExtendedXMP="\(guid)"/>
+          </rdf:RDF>
+          """.utf8)
+        try writeJPEG(standard, to: image)
+        var extensionPayload = Data("http://ns.adobe.com/xmp/extension/\0".utf8) + Data(guid.utf8)
+        withUnsafeBytes(of: UInt32(extended.count).bigEndian) { extensionPayload.append(contentsOf: $0) }
+        extensionPayload.append(Data(repeating: 0, count: 4)) // Segment offset.
+        extensionPayload.append(extended)
+        let extensionSegment = try JPEGTestFixture.segment(0xe1, payload: extensionPayload)
+        let withExtendedAuthority = try JPEGTestFixture.inserting([extensionSegment], in: Data(contentsOf: image))
+        try writeJPEG(Data([0xff]), to: image)
+        let withUnreadablePacket = try Data(contentsOf: image)
+
+        let ordinaryID = "https://example.test/frame-review/creator-z"
+        try writeJPEG(Self.identityPacket(entries: "<rdf:li>\(ordinaryID)</rdf:li>"), to: image)
+        var photoshopPayload = Data("Photoshop 3.0\0".utf8) + Data("8BIM".utf8) + Data([0x04, 0x24, 0, 0])
+        withUnsafeBytes(of: UInt32(extended.count).bigEndian) { photoshopPayload.append(contentsOf: $0) }
+        photoshopPayload.append(extended)
+        if !extended.count.isMultiple(of: 2) { photoshopPayload.append(0) }
+        let photoshopSegment = try JPEGTestFixture.segment(0xed, payload: photoshopPayload)
+        let withPhotoshopAuthority = try JPEGTestFixture.inserting([photoshopSegment], in: Data(contentsOf: image))
+
+        let fixtures: [(Data, [String]?)] = [
+            (withExtendedAuthority, nil), // Older ImageIO may return the extended IDs.
+            (withUnreadablePacket, [Operation.b, Operation.c]),
+            (withPhotoshopAuthority, [ordinaryID, Operation.b, Operation.c]),
+        ]
+        let store = XMPStore()
+        for (original, priorIDs) in fixtures {
+            try original.write(to: image)
+            #expect(throws: XMPStoreError.unsupportedJPEG) {
+                try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image)
+            }
+            let source = try #require(PhotoFile(url: image, kind: .raster))
+            let before = try await store.read(sidecar)
+            await #expect(throws: XMPStoreError.unsupportedJPEG) {
+                try await store.apply(Operation.append.patch, to: sidecar, expected: before.version, inheritingKeywordsFrom: source)
+            }
+            let priorReaders: [ImageMetadataReaderVersion] = [
+                .creatorIdentityTemplateAppend, .supplementalCategoryPositions, .qualifiedEditorialInheritance,
+            ]
+            let originalReplay = try #require(try XMPStore.renderCopySidecar(
+                Operation.append.patch, sourceSidecar: sidecar, sourceImage: image, metadataReaderVersion: priorReaders[0]
+            ))
+            let originalIdentities = try XMPPacket(originalReplay).metadata().iptc[.creatorIdentity]
+            if let priorIDs { #expect(originalIdentities == .list(priorIDs)) }
+            for prior in priorReaders.dropFirst() {
+                let replay = try #require(try XMPStore.renderCopySidecar(
+                    Operation.append.patch, sourceSidecar: sidecar, sourceImage: image, metadataReaderVersion: prior
+                ))
+                #expect(try XMPPacket(replay).metadata().iptc[.creatorIdentity] == originalIdentities)
+            }
+            #expect(try Data(contentsOf: image) == original)
+            #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        }
+
+        // An explicitly owned Creator Identity doesn't inherit from the JPEG.
+        try withExtendedAuthority.write(to: image)
+        let owned = Self.identityPacket(entries: "<rdf:li>\(Operation.a)</rdf:li>")
+        try owned.write(to: sidecar)
+        let output = try #require(try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image))
+        #expect(try XMPPacket(output).metadata().iptc[.creatorIdentity] == .list([Operation.a, Operation.b, Operation.c]))
+        #expect(try Data(contentsOf: sidecar) == owned)
+    }
+
+    @Test func embeddedCreatorIdentityBlankCanStayInPlaceButCannotBeDroppedByAnAppend() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Blank.JPG")
+        let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+        let packet = Self.identityPacket(entries: "<rdf:li>\(Operation.b)</rdf:li><rdf:li/>")
+        try writeJPEG(packet, to: image)
+        let original = try Data(contentsOf: image)
+        #expect(throws: XMPStoreError.unsupportedProperty("photomechanic:CreatorIdentity")) {
+            try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image)
+        }
+        let noOp = XMPPatch(iptcAppends: [.creatorIdentity: .list([Operation.b])])
+        #expect(try XMPStore.renderCopySidecar(noOp, sourceSidecar: sidecar, sourceImage: image) == nil)
+        let replay = try #require(try XMPStore.renderCopySidecar(
+            Operation.append.patch, sourceSidecar: sidecar, sourceImage: image, metadataReaderVersion: .qualifiedEditorialInheritance
+        ))
+        #expect(try XMPPacket(replay).metadata().iptc[.creatorIdentity] == .list([Operation.b, Operation.c]))
+        #expect(try Data(contentsOf: image) == original)
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
     }
 
     @Test func qualifiedEmbeddedDNGCannotBeShadowedByAnAppend() throws {
