@@ -680,7 +680,8 @@ extension Workspace {
         historyTask?.cancel()
         historyTask = nil
         transferReservations?[job.id] = TransferReservation(job: job)
-        currentJob = job
+        // An already-open Log should only discover this job after the journal accepts it.
+        currentJob = firstRun ? nil : job
         let jobSummary = currentJobSummary ?? job.summary
         let logWorkflow = JobLogWorkflow(jobSummary)
         transferStopRequested = false
@@ -743,7 +744,10 @@ extension Workspace {
                 }
             }
             do {
-                if firstRun { try await operations.persist(job) }
+                if firstRun {
+                    try await operations.persist(job)
+                    currentJob = job
+                }
                 recordJobLog(jobID: job.id, workflow: logWorkflow, step: "Start",
                              message: "Working on \(jobSummary.totalCount) file actions.",
                              affectedPath: jobSummary.primaryDirectory?.path)
@@ -784,6 +788,10 @@ extension Workspace {
                     if job.kind == .rename {
                         updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                     }
+                } else if firstRun, currentJob == nil {
+                    let reservation = transferReservations?.removeValue(forKey: job.id)
+                    jobLeases.removeValue(forKey: job.id)
+                    if isIngest, let reservation { refreshReleasedIngestCaptures(reservation.captureIDs) }
                 }
                 if job.isPhotoCopy {
                     let reason = error is CancellationError ? "Copy stopped." : error.localizedDescription

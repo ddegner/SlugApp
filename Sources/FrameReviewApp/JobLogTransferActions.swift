@@ -82,7 +82,7 @@ struct TransferRecoverySnapshot: Sendable {
 extension Workspace {
     func readTransferRecovery(jobID: UUID) async throws -> TransferRecoverySnapshot? {
         let job: FileJob?
-        if let currentJob, currentJob.id == jobID { job = currentJob }
+        if runningTransfer, let currentJob, currentJob.id == jobID { job = currentJob }
         else { job = try await operations?.historyReader.job(id: jobID) }
         guard let job else { return nil }
         try Task.checkCancellation()

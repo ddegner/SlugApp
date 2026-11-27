@@ -1,5 +1,6 @@
 import AppKit
 import FrameReviewCore
+import SQLite3
 import Testing
 @testable import FrameReviewApp
 
@@ -36,6 +37,8 @@ struct TransferLogWorkflowTests {
         workspace.retry(second)
         let run = try #require(workspace.transferTask)
         #expect(workspace.currentJob?.id == second.id)
+        #expect(workspace.displayedJobStatus?.phase == .running)
+        #expect(workspace.displayedJobStatus?.canStop == true)
         #expect(workspace.jobLogRequest.jobID == complete.id)
         await run.value
         await workspace.historyTask?.value
@@ -44,6 +47,57 @@ struct TransferLogWorkflowTests {
         #expect(saved.primary.verified == 1 && saved.primary.total == 1)
         #expect(saved.unfinishedFiles.isEmpty)
         #expect(workspace.jobLogRequest.jobID == complete.id)
+    }
+
+    @Test func rejectedInitialJournalWriteHasALogErrorButNoRecoveryActions() async throws {
+        let fixture = try HistoryFixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let operations = try #require(workspace.operations)
+        let photo = try fixture.photo("NotAdmitted.JPG")
+        let plan = try await operations.previewCopy(groups: [[photo]], primary: fixture.output)
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+
+        // Reject a file row after the job insert to exercise rollback of the real journal transaction.
+        let journal = fixture.root.appending(path: "Support/Transfers.sqlite")
+        var database: OpaquePointer?
+        let openStatus = sqlite3_open_v2(journal.path, &database, SQLITE_OPEN_READWRITE, nil)
+        defer { sqlite3_close(database) }
+        try #require(openStatus == SQLITE_OK)
+        try #require(sqlite3_exec(database, """
+            CREATE TRIGGER reject_fixture_transfer BEFORE INSERT ON file_job_items
+            WHEN NEW.job_id = '\(plan.id.uuidString)'
+            BEGIN SELECT RAISE(ABORT, 'Fixture rejected initial journal write'); END;
+            """, nil, nil, nil) == SQLITE_OK)
+
+        let draft = TransferDraft(purpose: .ingest, prefix: "")
+        let run = try #require(workspace.startConfirmedTransfer(draft, job: plan))
+        #expect(workspace.currentJobSummary == nil)
+        await run.value
+        await workspace.historyTask?.value
+
+        let result = try #require(workspace.displayedJobStatus)
+        #expect(result.id == plan.id)
+        #expect(result.phase == .needsAttention)
+        #expect(result.message?.contains("Fixture rejected initial journal write") == true)
+        #expect(!result.canStop)
+        #expect(!workspace.runningTransfer)
+        #expect(workspace.currentJobSummary == nil)
+        #expect(workspace.jobLeases[plan.id] == nil)
+        #expect(workspace.transferReservations?[plan.id] == nil)
+        #expect(try await operations.historyReader.jobSummaries().isEmpty)
+        #expect(try Data(contentsOf: photo) == Data("NotAdmitted.JPG".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path).isEmpty)
+
+        workspace.openJobLog(jobID: result.id)
+        #expect(workspace.jobLogRequest.jobID == plan.id)
+        #expect(try await workspace.readTransferRecovery(jobID: plan.id) == nil)
+        await workspace.jobLog.flush()
+        let reopenedLog = JobLog(fileURL: fixture.root.appending(path: "Support/Jobs.log"))
+        let entries = await reopenedLog.snapshot(matching: .init(jobID: plan.id)).entries
+        #expect(entries.map(\.severity) == [.error])
+        #expect(entries.map(\.message) == [result.message])
     }
 
     @Test func reconnectChecksTheRecordedFolderAndSharesTheGrantAcrossNestedDestinations() throws {
