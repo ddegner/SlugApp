@@ -879,6 +879,36 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
+    func testSupplementalSlotSetKeepsWhitespaceOnlyPhysicalLegacyPositions() async throws {
+        for blank in ["  ", "\t"] {
+            let records = ["One", blank, "Three", "Fourth", "Fifth"]
+            let charset = dataset(90, "\u{1b}%G", record: 1)
+            let legacy = records.reduce(into: charset) { $0.append(dataset(20, $1)) }
+            try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+                let store = XMPStore()
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                let original = try Data(contentsOf: image.url)
+                let earlierRead = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(
+                    image.url, usesAuthoritativeLegacyFields: true, preservesSupplementalCategoryPositions: false
+                ))
+                XCTAssertEqual(earlierRead.legacy.iptc[.supplementalCategories], .list(records))
+
+                let clearBlank = XMPPatch(supplementalCategoryEdits: [.second: .clear])
+                XCTAssertNil(try XMPStore.renderCopySidecar(clearBlank, sourceSidecar: sidecar, sourceImage: image.url))
+                let patch = XMPPatch(supplementalCategoryEdits: [.third: .set("New Three")])
+                let expected: IPTCValue = .list(["One", " ", "New Three", "Fourth", "Fifth"])
+                let output = try XCTUnwrap(XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image.url))
+                XCTAssertEqual(try XMPPacket(output).metadata().iptc[.supplementalCategories], expected)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+
+                let before = try await store.read(sidecar)
+                let applied = try await store.apply(patch, to: sidecar, expected: before.version, inheritingKeywordsFrom: image)
+                XCTAssertEqual(applied.metadata.iptc[.supplementalCategories], expected)
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+            }
+        }
+    }
+
     func testSupplementalSlotsRefuseAmbiguousLegacyAndQualifiedXMP() async throws {
         let legacy = resource(0x0404, data: dataset(20, "First")) + resource(0x0404, data: dataset(20, "Second"))
         let qualified = Data("""

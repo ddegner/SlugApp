@@ -1489,7 +1489,11 @@ public actor XMPStore {
     ) throws -> XMPChange<IPTCValue> {
         let field = IPTCField.supplementalCategories
         let key = XMPProperty(field.descriptor.property)
-        guard case .list(let original) = existing ?? .list([]) else { throw key.unsupported }
+        guard case .list(let stored) = existing ?? .list([]) else { throw key.unsupported }
+        // A legacy blank must keep its position when the resulting list is written to XMP.
+        let original = stored.map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? SupplementalCategorySlot.blank : $0
+        }
         var values = original
         var newlyCleared = Set<Int>()
         for slot in SupplementalCategorySlot.allCases {

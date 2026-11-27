@@ -39,7 +39,6 @@ enum JPEGIPTC {
         var hasPhotoshopXMP = false
         var ownedDatasets: Set<UInt8> = []
         var unreadableDatasets: Set<UInt8> = []
-        func preservesPosition(_ id: UInt8) -> Bool { id == 80 || id == 85 }
         var imageIORecordCounts: [UInt8: Int] = [:]
     }
 
