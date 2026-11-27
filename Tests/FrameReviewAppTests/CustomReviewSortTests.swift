@@ -49,12 +49,12 @@ struct CustomReviewSortTests {
         if let pairedRAW {
             try FileManager.default.copyItem(at: pairedRAW, to: photos.appending(path: "E.ARW"))
             try writeImage(photos.appending(path: "E.JPG"), width: 24, height: 64, iso: 3200, orientation: 1,
-                           serial: "Body 20", focalLength: 12, byteCount: 2_048)
+                           serial: "Body 30", focalLength: 12, byteCount: 2_048)
             try cropPacket(#"c:HasCrop="False""#).write(to: photos.appending(path: "E.xmp"))
         }
 
         let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
-        workspace.preferences.preferPairedJPEG = true
+        workspace.preferences.preferPairedJPEG = false
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -84,16 +84,16 @@ struct CustomReviewSortTests {
 
         // The second value is the paired RAW's position when the public fixture is enabled.
         let orders: [(stems: [String], pairedIndex: Int)] = [
-            (["A", "B2", "B10", "D", "C"], 0), // File Type
-            (["C", "B2", "B10", "A", "D"], 1), // Camera Serial Number
+            (["A", "B2", "B10", "D", "C"], 4), // File Type
+            (["C", "B2", "B10", "A", "D"], 5), // Camera Serial Number
             (["C", "B2", "B10", "D", "A"], 1), // Tag and Color Class
-            (["C", "D", "B2", "B10", "A"], 5), // File Size
+            (["C", "D", "B2", "B10", "A"], 1), // File Size
             (["B2", "B10", "C", "D", "A"], 4), // Sound
             (["C", "B2", "B10", "D", "A"], 4), // Crop
-            (["C", "D", "B2", "B10", "A"], 5), // Width
-            (["C", "A", "B2", "B10", "D"], 5), // Height
-            (["C", "D", "A", "B2", "B10"], 2), // Lens (focal length)
-            (["C", "A", "D", "B2", "B10"], 2), // ISO
+            (["C", "D", "B2", "B10", "A"], 0), // Width
+            (["C", "B2", "B10", "A", "D"], 1), // Height
+            (["C", "D", "A", "B2", "B10"], 1), // Lens (focal length)
+            (["C", "A", "D", "B2", "B10"], 5), // ISO
         ]
         for (preset, order) in zip(ReviewCustomSortPreset.defaults, orders) {
             var expected = order.stems
@@ -109,6 +109,29 @@ struct CustomReviewSortTests {
             #expect(tab.selection == selection && tab.focus == focused.id, "\(preset.name)")
             tab.reverse = false
             workspace.changeFilters()
+        }
+    }
+
+    @Test func stockFileTypeGroupsJPEGAliasesAndPairsByFilename() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["B.JPG", "C.PNG", "M.ARW", "M.JPEG", "Z.JPEG"] {
+            // Indexing and File Type only need recognized filenames.
+            try Data([0]).write(to: folder.appending(path: name))
+        }
+        let captures = try await readCaptures(folder)
+        #expect(captures.count == 4)
+        let pair = try #require(captures.first { $0.isPair })
+        #expect(pair.filename == "M.ARW" && pair.formatLabel == "ARW + JPEG")
+
+        var renamedStock = ReviewCustomSortPreset.defaults[0]
+        renamedStock.name = "My File Type"
+        let customType = ReviewCustomSortPreset(slot: 2, name: "My Type Expression", primary: "{type}")
+        for (preset, expected) in [(renamedStock, ["B.JPG", "M.ARW", "Z.JPEG", "C.PNG"]),
+                                   (customType, ["M.ARW", "Z.JPEG", "B.JPG", "C.PNG"])] {
+            let sort = try preset.compiled()
+            let rows = captures.map { ReviewCustomSort.Row(capture: $0, keys: sort.keys(for: $0)) }
+            #expect(names(sort.ordered(rows), captures) == expected)
         }
     }
 
@@ -185,23 +208,29 @@ struct CustomReviewSortTests {
         #expect(names(sort.ordered(rows), captures) == ["C_A10.JPG", "B_A12.JPG", "D_B10.JPG", "A_B12.JPG"])
     }
 
-    @Test func cameraDimensionsAreUnrotatedAndSoundUsesTheGroupedCompanion() async throws {
+    @MainActor @Test func stockDimensionsUseEXIFOrientationAndCustomDimensionsStayStored() async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        try writeImage(folder.appending(path: "A.JPG"), width: 20, height: 9, iso: 100, orientation: 6)
-        try writeImage(folder.appending(path: "B.JPG"), width: 12, height: 18, iso: 1600, orientation: 1)
-        try Data(count: 1).write(to: folder.appending(path: "B.WAV"))
-        let captures = try await readCaptures(folder)
-        let facts = Dictionary(uniqueKeysWithValues: captures.compactMap { capture in
-            ReviewSortCameraFacts.read(from: capture.primary.url).map { (capture.id, $0) }
-        })
-        #expect(facts.count == 2)
+        let photos = folder.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        try writeImage(photos.appending(path: "A.JPG"), width: 20, height: 9, orientation: 6)
+        try writeImage(photos.appending(path: "B.JPG"), width: 12, height: 18)
+        let workspace = Workspace(supportDirectory: folder.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.preferences.preferPairedJPEG = false
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
 
-        for (slot, expected) in [(5, ["A.JPG", "B.JPG"]), (7, ["B.JPG", "A.JPG"]),
-                                 (8, ["A.JPG", "B.JPG"]), (10, ["A.JPG", "B.JPG"])] {
-            let sort = try ReviewCustomSortPreset.defaults[slot - 1].compiled()
-            let rows = captures.map { ReviewCustomSort.Row(capture: $0, keys: sort.keys(for: $0, camera: facts[$0.id])) }
-            #expect(names(sort.ordered(rows), captures) == expected)
+        var presets = ReviewCustomSortPreset.defaults
+        presets[0].primary = "{width}"
+        presets[1].primary = "{height}"
+        try workspace.saveCustomSorts(presets)
+        for (preset, expected) in [(presets[6], ["A.JPG", "B.JPG"]), (presets[7], ["B.JPG", "A.JPG"]),
+                                   (presets[0], ["B.JPG", "A.JPG"]), (presets[1], ["A.JPG", "B.JPG"])] {
+            workspace.selectCustomSort(preset, in: tab)
+            await tab.customSortTask?.value
+            #expect(tab.visible.map(\.filename) == expected)
         }
     }
 

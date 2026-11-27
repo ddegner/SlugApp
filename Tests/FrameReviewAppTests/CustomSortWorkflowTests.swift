@@ -205,6 +205,41 @@ struct CustomSortWorkflowTests {
         #expect(tab.selection == [target.id])
     }
 
+    @Test func warmFileSizeInvalidatesWhenOnlyThePairedJPEGChanges() async throws {
+        let (root, photos, support) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let raw = photos.appending(path: "Pair.ARW")
+        let jpeg = photos.appending(path: "Pair.JPG")
+        try Data(count: 80).write(to: raw)
+        try Data(count: 5).write(to: jpeg)
+
+        let workspace = Workspace(supportDirectory: support)
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+        let pair = try #require(tab.captures.first { $0.isPair })
+        workspace.selectCustomSort(.fileSize, in: tab)
+        await tab.customSortTask?.value
+        #expect(tab.visible.map(\.filename) == ["take B.jpg", "take C.jpg", "Pair.ARW", "take A.jpg"])
+        #expect(tab.customSortResult?.completeFileSizeCacheKey != nil)
+
+        tab.sort = .filename
+        workspace.changeFilters()
+        let revision = tab.captureGeneration
+        try Data(count: 60).write(to: jpeg, options: .atomic)
+        workspace.refresh()
+        await tab.scanTask?.value
+        #expect(tab.byID[pair.id]?.primary == pair.primary)
+        #expect(tab.byID[pair.id]?.raster?.bytes == 60)
+        try #require(tab.captureGeneration != revision)
+
+        workspace.selectCustomSort(.fileSize, in: tab)
+        let worker = try #require(tab.customSortTask)
+        await worker.value
+        #expect(tab.visible.map(\.filename) == ["take B.jpg", "take C.jpg", "take A.jpg", "Pair.ARW"])
+    }
+
     @Test func fileSizeResolvesAgainForPendingWritesAndAnIncompleteOrder() async throws {
         let (root, photos, support) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

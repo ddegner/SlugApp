@@ -185,7 +185,7 @@ extension Workspace {
                 try Task.checkCancellation()
                 let info = sort.needsEditorialMetadata ? try? await metadata.readReviewMetadata(for: capture) : nil
                 let readMarks = reviewMarks.indices.contains(index) ? reviewMarks[index] : nil
-                let camera = sort.needsCameraFacts ? ReviewSortCameraFacts.read(from: capture.primary.url) : nil
+                let camera = sort.readCameraFacts(for: capture)
                 let crop = sort.needsCrop ? PhotoCropMetadata.hasCrop(for: capture) : nil
                 let mark = marks[capture.id]
                 let portable = info?.portableLabel ?? readMarks?.label

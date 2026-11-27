@@ -41,7 +41,8 @@ struct ReviewCustomSortPreset: Codable, Equatable, Identifiable, Sendable {
         return try ReviewCustomSort(
             primary: ReviewSortPattern(primary),
             secondary: secondaryPattern.isEmpty ? nil : ReviewSortPattern(secondaryPattern),
-            reverseSecondary: reverseSecondary
+            reverseSecondary: reverseSecondary,
+            stockSlot: hasSameOrdering(as: Self.defaults[slot - 1]) ? slot : nil
         )
     }
 }
@@ -83,11 +84,13 @@ struct ReviewCustomSort: Sendable {
     private let secondary: ReviewSortPattern?
     private let reverseSecondary: Bool
     private let variables: Set<ReviewSortVariable>
+    private let stockSlot: Int?
 
-    fileprivate init(primary: ReviewSortPattern, secondary: ReviewSortPattern?, reverseSecondary: Bool) {
+    fileprivate init(primary: ReviewSortPattern, secondary: ReviewSortPattern?, reverseSecondary: Bool, stockSlot: Int?) {
         self.primary = primary
         self.secondary = secondary
         self.reverseSecondary = reverseSecondary
+        self.stockSlot = stockSlot
         variables = primary.variables.union(secondary?.variables ?? [])
     }
 
@@ -104,6 +107,31 @@ struct ReviewCustomSort: Sendable {
     }
     var needsCrop: Bool { variables.contains(.crop) }
 
+    func readCameraFacts(for capture: PhotoCapture) -> ReviewSortCameraFacts? {
+        guard needsCameraFacts else { return nil }
+        let source = imageFactsSource(for: capture)
+        return ReviewSortCameraFacts.read(from: source.url, usesEXIFOrientation: stockSlot == 7 || stockSlot == 8)
+    }
+
+    private func imageFactsSource(for capture: PhotoCapture) -> PhotoFile {
+        let primary = capture.primary
+        guard primary.kind == .raw else { return primary }
+        return stockJPEG(for: capture) ?? primary
+    }
+
+    private func stockJPEG(for capture: PhotoCapture) -> PhotoFile? {
+        // These stock criteria follow the JPEG shown in Photo Mechanic's combined view.
+        // A user-defined expression still addresses Frame Review's primary image.
+        switch stockSlot {
+        case 1, 2, 4, 7, 8, 9, 10:
+            guard let raster = capture.raster else { return nil }
+            let ext = raster.url.pathExtension.lowercased()
+            return ext == "jpg" || ext == "jpeg" ? raster : nil
+        default:
+            return nil
+        }
+    }
+
     func keys(
         for capture: PhotoCapture,
         metadata: XMPMetadata? = nil,
@@ -117,6 +145,8 @@ struct ReviewCustomSort: Sendable {
     ) -> Keys {
         func value(for variable: ReviewSortVariable) -> ReviewSortValue? {
             switch variable {
+            case .file(.type) where stockSlot == 1 && stockJPEG(for: capture) != nil: .text("JPEG")
+            case .file(.fileSize) where stockSlot == 4: .number(Decimal(imageFactsSource(for: capture).bytes))
             case .file(let field): field.value(for: capture, captureDate: captureDate)
             case .camera(let field): camera?[field]
             case .editorial(let field): field.value(in: metadata)
@@ -389,7 +419,7 @@ struct ReviewSortCameraFacts: Sendable {
 
     fileprivate subscript(field: ReviewSortVariable.Camera) -> ReviewSortValue? { values[field] }
 
-    static func read(from url: URL) -> Self? {
+    fileprivate static func read(from url: URL, usesEXIFOrientation: Bool) -> Self? {
         guard !Task.isCancelled else { return nil }
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
@@ -399,8 +429,11 @@ struct ReviewSortCameraFacts: Sendable {
         let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
         let auxiliary = properties[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]
         let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
-        let width = number(properties[kCGImagePropertyPixelWidth])
-        let height = number(properties[kCGImagePropertyPixelHeight])
+        var width = number(properties[kCGImagePropertyPixelWidth])
+        var height = number(properties[kCGImagePropertyPixelHeight])
+        if usesEXIFOrientation, (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? 1) {
+            swap(&width, &height)
+        }
         let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first
         var values: [ReviewSortVariable.Camera: ReviewSortValue] = [:]
         values[.width] = width.map(ReviewSortValue.number)
