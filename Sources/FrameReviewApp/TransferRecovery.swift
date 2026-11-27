@@ -8,7 +8,10 @@ extension Workspace {
     }
 
     var transferReconnectIsKey: Bool {
-        guard let panel = transferReconnectPanel, let key = NSApp?.keyWindow else { return false }
+        guard let panel = transferReconnectPanel else { return false }
+        // Refresh command validation when AppKit sends a key-window change.
+        _ = transferReconnectKeyRevision
+        guard let key = NSApp?.keyWindow else { return false }
         return key === panel || key === transferReconnectOwner
     }
 

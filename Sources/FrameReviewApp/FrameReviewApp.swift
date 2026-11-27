@@ -322,7 +322,9 @@ private struct ReviewCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Review") {
-            Button("Show Contact Sheet", action: workspace.showGrid)
+            Button("Show Contact Sheet") {
+                if !workspace.transferReconnectIsKey { workspace.showGrid() }
+            }
                 .keyboardShortcut("1", modifiers: [.command, .option])
                 .disabled(workspace.hasReviewModal || workspace.transferReconnectIsKey || workspace.isQuitting)
             reviewActions.disabled(!canUseReviewCommands)
