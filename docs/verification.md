@@ -2,6 +2,14 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Supplemental Category template slots
+
+Photo Mechanic 2026.6 exported Set and Clear for each of the three positions. Applying slots two and three to eight disposable JPEGs established the position, padding, and clear behavior. An independent read matched their XMP and legacy IPTC-IIM lists, verified unchanged rights and decoded pixels, and confirmed that Photo Mechanic dropped the fourth category on the four-entry copies. Photo Mechanic reopened Frame Review’s mixed Set 1 and Clear 3 export and reproduced its exact Apply mask and category values. The pre-test template export and restored export matched byte for byte. [Native packets and image readback](../Build/Benchmarks/supplemental-category-slots-2026-11-26/native-verification.json)
+
+Frame Review retains categories beyond the first three. Tests cover checked clears, empty and unchecked positions, sidecar ownership, ambiguous inherited metadata, repeat JPEG embedding, and the legacy replay version. Copy and Ingest separately recovered a journal interruption immediately after sidecar publication, retained the same byte sequence on resume, and verified the source image, source sidecar, and unrelated rights. The Neon follow-up reproduced and fixed a position shift on inherited whitespace and a blocked unrelated save on qualified XMP. It also verifies rejection of damaged or competing TIFF, HEIF, AVIF, and CR3 packets. At `853a704`, 218 Core and 413 App Swift Testing cases passed. XCTest reported 174 cases, one optional fixture skip, and zero failures. The Release app passed strict signature verification. [Full tests](../Build/Benchmarks/supplemental-category-slots-2026-11-26/reviewed-full-swift-tests.log) · [Release signature](../Build/Benchmarks/supplemental-category-slots-2026-11-26/reviewed-release-signature.log)
+
+The signed native QA app opened all eight disposable photos and displayed Supplemental Categories in Customize Fields. Desktop control timed out before the imported slot rows could be inspected or captured. [Customize Fields screenshot](../Build/Benchmarks/supplemental-category-slots-2026-11-26/customize-fields-qa.png)
+
 ## Creator Identity template interchange
 
 Photo Mechanic 2026.6 exported and applied Creator Identity on a disposable JPEG. Append kept first occurrences in order and preserved rights and decoded pixels. Frame Review round-tripped three native template files, applied their Set, Clear, and Append operations to sidecars, and matched the native Append value when inheriting from a JPEG without a sidecar. The imported Append also survived a saved workspace and Ingest preset. The Photo Mechanic draft's restored export matched its pre-test export byte for byte. [Captured templates and image readback](../Build/Benchmarks/native-creator-identity-2026-11-26/native-verification.json)
