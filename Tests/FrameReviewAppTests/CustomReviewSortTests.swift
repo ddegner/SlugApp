@@ -17,6 +17,101 @@ struct CustomReviewSortTests {
         #expect(compiled.allSatisfy { !$0.needsEditorialMetadata && !$0.needsCaptureDate })
     }
 
+    @MainActor @Test func allTenStockSortsResolveFilesAndReverseEveryResult() async throws {
+        try await verifyStockSortOrders()
+    }
+
+    @MainActor @Test(arguments: [ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_STOCK_SORT_ARW"]].compactMap { $0 })
+    func allTenStockSortsKeepARealRAWAndItsJPEGInOneCapture(_ path: String) async throws {
+        // The public Sony ILCE-7M3 _DSC0009.ARW is 6000 × 4000, 32 mm, and ISO 400.
+        try await verifyStockSortOrders(pairedRAW: URL(filePath: path))
+    }
+
+    @MainActor
+    private func verifyStockSortOrders(pairedRAW: URL? = nil) async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        try writeImage(photos.appending(path: "A.JPG"), width: 300, height: 180, iso: 100, orientation: 6,
+                       serial: "Body 10", focalLength: 70, byteCount: 12_288)
+        let tie = photos.appending(path: "B2.JPG")
+        try writeImage(tie, width: 160, height: 200, iso: 1600, orientation: 1,
+                       serial: "Body 2", focalLength: 200, byteCount: 8_192)
+        try FileManager.default.copyItem(at: tie, to: photos.appending(path: "B10.JPG"))
+        try writeImage(photos.appending(path: "C.PNG"), format: .png, width: 32, height: 32)
+        try writeImage(photos.appending(path: "D.JPG"), width: 100, height: 300, iso: 800, orientation: 1,
+                       serial: "Body 20", focalLength: 24, byteCount: 4_096)
+        try Data([0]).write(to: photos.appending(path: "A.WAV"))
+        try cropPacket(#"c:HasCrop="True" c:CropLeft="0.1" c:CropTop="0.2" c:CropRight="0.8" c:CropBottom="0.7""#)
+            .write(to: photos.appending(path: "A.xmp"))
+        try cropPacket(#"c:HasCrop="True""#).write(to: photos.appending(path: "C.xmp"))
+        if let pairedRAW {
+            try FileManager.default.copyItem(at: pairedRAW, to: photos.appending(path: "E.ARW"))
+            try writeImage(photos.appending(path: "E.JPG"), width: 24, height: 64, iso: 3200, orientation: 1,
+                           serial: "Body 20", focalLength: 12, byteCount: 2_048)
+            try cropPacket(#"c:HasCrop="False""#).write(to: photos.appending(path: "E.xmp"))
+        }
+
+        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.preferences.preferPairedJPEG = true
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+        let stems = pairedRAW == nil ? ["A", "B2", "B10", "C", "D"] : ["A", "B2", "B10", "C", "D", "E"]
+        try #require(tab.captures.count == stems.count && Set(tab.captures.map(\.storageStem)) == Set(stems))
+        let byStem = Dictionary(uniqueKeysWithValues: tab.captures.map { ($0.storageStem, $0) })
+        if pairedRAW != nil {
+            let pair = try #require(byStem["E"])
+            #expect(pair.isPair)
+            #expect(pair.filename == "E.ARW")
+            #expect(pair.raster?.url.lastPathComponent == "E.JPG")
+            #expect(pair.formatLabel == "ARW + JPG")
+        }
+
+        let selected = try #require(byStem["A"])
+        let focused = try #require(byStem["B2"])
+        let selection = Set([selected.id, focused.id])
+        workspace.select(selected.id)
+        workspace.select(focused.id, modifiers: .command)
+        try #require(tab.selection == selection && tab.focus == focused.id)
+        for (stem, isTagged, color) in [("A", true, LocalLabel.red), ("B2", false, .blue),
+                                       ("B10", false, .blue), ("D", true, .green)] {
+            let capture = try #require(byStem[stem])
+            workspace.saved.marks[capture.id] = LocalMark(picked: isTagged, label: color)
+        }
+
+        // The second value is the paired RAW's position when the public fixture is enabled.
+        let orders: [(stems: [String], pairedIndex: Int)] = [
+            (["A", "B2", "B10", "D", "C"], 0), // File Type
+            (["C", "B2", "B10", "A", "D"], 1), // Camera Serial Number
+            (["C", "B2", "B10", "D", "A"], 1), // Tag and Color Class
+            (["C", "D", "B2", "B10", "A"], 5), // File Size
+            (["B2", "B10", "C", "D", "A"], 4), // Sound
+            (["C", "B2", "B10", "D", "A"], 4), // Crop
+            (["C", "D", "B2", "B10", "A"], 5), // Width
+            (["C", "A", "B2", "B10", "D"], 5), // Height
+            (["C", "D", "A", "B2", "B10"], 2), // Lens (focal length)
+            (["C", "A", "D", "B2", "B10"], 2), // ISO
+        ]
+        for (preset, order) in zip(ReviewCustomSortPreset.defaults, orders) {
+            var expected = order.stems
+            if pairedRAW != nil { expected.insert("E", at: order.pairedIndex) }
+            workspace.selectCustomSort(preset, in: tab)
+            await tab.customSortTask?.value
+            #expect(tab.customSortResult?.preset == preset, "\(preset.name)")
+            #expect(tab.visible.map(\.storageStem) == expected, "\(preset.name)")
+
+            tab.reverse = true
+            workspace.changeFilters()
+            #expect(tab.visible.map(\.storageStem) == Array(expected.reversed()), "\(preset.name) reversed")
+            #expect(tab.selection == selection && tab.focus == focused.id, "\(preset.name)")
+            tab.reverse = false
+            workspace.changeFilters()
+        }
+    }
+
     @Test func invalidExpressionsFailBeforeReplacingThePreset() throws {
         var preset = ReviewCustomSortPreset.defaults[0]
         preset.primary = "Literal without a variable"
@@ -93,8 +188,8 @@ struct CustomReviewSortTests {
     @Test func cameraDimensionsAreUnrotatedAndSoundUsesTheGroupedCompanion() async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        try writeJPEG(folder.appending(path: "A.JPG"), width: 20, height: 9, iso: 100, orientation: 6)
-        try writeJPEG(folder.appending(path: "B.JPG"), width: 12, height: 18, iso: 1600, orientation: 1)
+        try writeImage(folder.appending(path: "A.JPG"), width: 20, height: 9, iso: 100, orientation: 6)
+        try writeImage(folder.appending(path: "B.JPG"), width: 12, height: 18, iso: 1600, orientation: 1)
         try Data(count: 1).write(to: folder.appending(path: "B.WAV"))
         let captures = try await readCaptures(folder)
         let facts = Dictionary(uniqueKeysWithValues: captures.compactMap { capture in
@@ -134,8 +229,8 @@ struct CustomReviewSortTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let image = folder.appending(path: "Crop.JPG")
         let plain = folder.appending(path: "Plain.JPG")
-        try writeJPEG(image, width: 20, height: 18, iso: 100, orientation: 1)
-        try writeJPEG(plain, width: 20, height: 18, iso: 100, orientation: 1)
+        try writeImage(image, width: 20, height: 18, iso: 100, orientation: 1)
+        try writeImage(plain, width: 20, height: 18, iso: 100, orientation: 1)
         let crop = cropPacket(#"c:HasCrop="True" c:CropLeft="0.1" c:CropTop="0.2" c:CropRight="0.8" c:CropBottom="0.7""#)
         try embed(crop, in: image)
         let captures = try await readCaptures(folder)
@@ -192,16 +287,27 @@ struct CustomReviewSortTests {
         return ids.compactMap { byID[$0] }
     }
 
-    private func writeJPEG(_ url: URL, width: Int, height: Int, iso: Int, orientation: Int) throws {
+    private func writeImage(
+        _ url: URL, format: UTType = .jpeg, width: Int, height: Int, iso: Int? = nil, orientation: Int = 1,
+        serial: String? = nil, focalLength: Int? = nil, byteCount: Int? = nil
+    ) throws {
         let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let image = try #require(context.makeImage())
-        let target = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(target, image, [
-            kCGImagePropertyOrientation: orientation,
-            kCGImagePropertyExifDictionary: [kCGImagePropertyExifISOSpeedRatings: [iso]]
-        ] as CFDictionary)
-        #expect(CGImageDestinationFinalize(target))
+        let target = try #require(CGImageDestinationCreateWithURL(url as CFURL, format.identifier as CFString, 1, nil))
+        var exif: [CFString: Any] = [:]
+        if let iso { exif[kCGImagePropertyExifISOSpeedRatings] = [iso] }
+        if let serial { exif[kCGImagePropertyExifBodySerialNumber] = serial }
+        if let focalLength { exif[kCGImagePropertyExifFocalLength] = focalLength }
+        let properties: [CFString: Any] = [kCGImagePropertyOrientation: orientation, kCGImagePropertyExifDictionary: exif]
+        CGImageDestinationAddImage(target, image, properties as CFDictionary)
+        try #require(CGImageDestinationFinalize(target))
+        if let byteCount {
+            let data = try Data(contentsOf: url)
+            try #require(data.count <= byteCount)
+            // Trailing bytes preserve the JPEG image and make the size order independent of the encoder.
+            try (data + Data(count: byteCount - data.count)).write(to: url)
+        }
     }
 }
