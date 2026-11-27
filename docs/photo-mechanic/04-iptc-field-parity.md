@@ -20,7 +20,7 @@ Each row uses a standard wire property where documented. The two vendor namespac
 | Featured Org. Name | `Iptc4xmpExt:OrganisationInImageName`, Bag of text | | Pending |
 | Featured Org. Code | `Iptc4xmpExt:OrganisationInImageCode`, Bag of text | | Pending |
 | IPTC Scene | `Iptc4xmpCore:Scene`, Bag of six-digit codes | | Pending |
-| IPTC Subject Code | `Iptc4xmpCore:SubjectCode`, Bag of eight-digit codes | `2:12` has its own structured representation | Pending |
+| IPTC Subject Code | `Iptc4xmpCore:SubjectCode`, Bag of eight-digit codes | `2:12` has its own structured representation | Photo Mechanic Template Set and Clear use `0x8002`. |
 | Intellectual Genre | `Iptc4xmpCore:IntellectualGenre`, text | `2:04` has its own structured representation | Pending |
 | Title/Object Name | `dc:title`, Lang Alt | `2:05` | Pending |
 | Event | `Iptc4xmpExt:Event`, Lang Alt in the current IPTC standard | | Pending |
@@ -102,7 +102,7 @@ The installed Info field registry includes the Getty Images fields alongside the
 | Model Release IDs | `plus:ModelReleaseID`, Bag of text | Pending |
 | Property Release Status | `plus:PropertyReleaseStatus`, controlled URI | Pending |
 | Property Release IDs | `plus:PropertyReleaseID`, Bag of text | Pending |
-| Artwork or Object | `Iptc4xmpExt:ArtworkOrObject`, Bag of artwork structures | Pending |
+| Artwork or Object | `Iptc4xmpExt:ArtworkOrObject`, Bag of artwork structures | Photo Mechanic Template Set, Append, and Clear use `0x8024`. |
 | Image Creators | `plus:ImageCreator`, Seq of creator structures | Pending |
 | Copyright Owners | `plus:CopyrightOwner`, Seq of owner structures | Pending |
 | Image Supplier Name | `plus:ImageSupplier`, Seq of supplier structures containing `plus:ImageSupplierName` | Pending |
@@ -112,7 +112,7 @@ The installed Info field registry includes the Getty Images fields alongside the
 | Licensors | `plus:Licensor`, ordered structures | Editable in Frame Details and native templates. Literal Replace, Append, and Clear exchange with Photo Mechanic as field `0x801b`. |
 | Max. Image Dimensions | `Iptc4xmpExt:MaxAvailWidth` and `MaxAvailHeight`, integers | Pending |
 | Digital Source Type | `Iptc4xmpExt:DigitalSourceType`, IPTC controlled URI | Pending |
-| Data Mining | `plus:DataMining`, PLUS controlled URI | Pending |
+| Data Mining | `plus:DataMining`, PLUS controlled URI | Photo Mechanic Template Set uses `0x8033`. The checked Unspecified choice writes its own URI. |
 | Other Constraints | `plus:OtherConstraints`, Lang Alt | Pending |
 
 The PLUS entities have separate names and identifiers. Image Creators use `ImageCreatorName` and `ImageCreatorID`. Copyright Owners use `CopyrightOwnerName` and `CopyrightOwnerID`. The IPTC schema caps each at three rows and the supplier at one. Registry rows pair the nonempty `Iptc4xmpExt:RegOrgId` and `RegItemId`. The standard allows an additional `RegEntryRole`. [IPTC field and registry definitions](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [PLUS XMP field definitions](https://ns.useplus.org/LDF/ldf-XMPSpecification)
@@ -121,7 +121,7 @@ The PLUS specification serializes `plus:Licensor` as a Seq while the IPTC summar
 
 ### Artwork or Object child properties
 
-The table contains the IPTC wire schema for each artwork row. Photo Mechanic’s Info export included all 17 artwork properties in the IPTC reference image. In the signed Frame Review editor, changed the artwork title and saved a month-only date. ExifTool and a Photo Mechanic Info export from the embedded-only JPEG both retained the two edits and all 15 other properties. The JPEG kept its photo-level editorial date and every byte outside the existing standard XMP segment. Mapping the native Template apply flag and verifying its batch behavior remain open. [Native readback](../../Build/Benchmarks/iptc-artwork-2026-11-26/cross-app-readback.json) [IPTC Artwork or Object structure](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [Camera Bits catalog field reference](https://docs.camerabits.com/support/solutions/articles/48001252543--legacy-searchable-fields)
+The table contains the IPTC wire schema for each artwork row. Photo Mechanic’s Info export included all 17 artwork properties in the IPTC reference image. In the signed Frame Review editor, changed the artwork title and saved a month-only date. ExifTool and a Photo Mechanic Info export from the embedded-only JPEG both retained the two edits and all 15 other properties. The JPEG kept its photo-level editorial date and every byte outside the existing standard XMP segment. A separate native Template test verified whole-list replacement, checked blank, and Append. [Native readback](../../Build/Benchmarks/iptc-artwork-2026-11-26/cross-app-readback.json) [IPTC Artwork or Object structure](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html) · [Camera Bits catalog field reference](https://docs.camerabits.com/support/solutions/articles/48001252543--legacy-searchable-fields)
 
 | Meaning | `Iptc4xmpExt` child | Type |
 | --- | --- | --- |
@@ -176,19 +176,25 @@ Photo Mechanic uses apply flags `0x1214`, `0x2214`, and `0x3214` for Supplementa
 
 A Set fills missing earlier positions with a single space. Clearing an absent position leaves the list unchanged. A checked Clear within the list leaves a one-space placeholder when a later position remains. Applying these operations in Photo Mechanic preserved unchecked entries within the first three and dropped a fourth entry on the test JPEGs. Frame Review preserves later entries, and keeps complete-list editing available in its own metadata editor. The explicit JPEG embed command carries the spaces through XMP and an existing IPTC-IIM category dataset. [Native templates and Set/Clear readback](../../Build/Benchmarks/supplemental-category-slots-2026-11-26/native-verification.json) · [Camera Bits field reference](https://docs.camerabits.com/support/solutions/articles/48001174616-metadata-iptc-template-map)
 
+### Subject Codes, Artwork or Object, and Data Mining
+
+Photo Mechanic 2026.6 wrote two checked Subject Codes to standard XMP and legacy IPTC on a disposable JPEG. The checked blank removed the seeded XMP codes. The resulting JPEG also had no legacy Subject Reference. Artwork or Object uses a Bag of nested RDF descriptions with literal attributes and child lists. A checked blank carries one empty record and clears the existing photo records. Append uses `0x8024` in both the apply and merge masks. It retained the existing record and added the new one. Subject Codes and Data Mining kept their original values during that Append.
+
+The Data Mining template stores a literal PLUS URI. The checked Unspecified choice wrote `DMI-UNSPECIFIED` into the JPEG. Frame Review carries this explicit value through import and export. Its own Clear action still removes Data Mining from a photo. A Photo Mechanic template export reports that removal as unsupported, since Photo Mechanic’s Unspecified choice would write a value. The original caption and JPEG image data stayed the same in all three tests. [Native exports and JPEG readback](../../Build/Benchmarks/template-field-wire-2026-11-27) · [Camera Bits field map](https://docs.camerabits.com/support/solutions/articles/48001174616-metadata-iptc-template-map)
+
 ### Remaining standalone template mappings
 
-The current codec has no standalone Photo Mechanic template mapping for these 25 editable registry entries. The list counts Frame Review fields. For example, its single Image Supplier record represents two Photo Mechanic rows.
+The current codec has no standalone Photo Mechanic template mapping for these 22 editable registry entries. The list counts Frame Review fields. For example, its single Image Supplier record represents two Photo Mechanic rows.
 
 | Area | Fields to verify in native templates |
 | --- | --- |
-| Editorial taxonomy | IPTC Scene Codes and IPTC Subject Codes |
+| Editorial taxonomy | IPTC Scene Codes |
 | Models and properties | Model Ages, Additional Model Information, Minor Model Age Disclosure, Model Release Status and IDs, and Property Release Status and IDs |
-| Artwork and rights | Artwork or Objects, Other Constraints, and Data Mining |
+| Rights | Other Constraints |
 | Licensing and media | Image Supplier, Supplier’s Image ID, Image Registry Entries, Digital Source Type, and maximum available width and height |
 | Getty | Personality, Routing Destinations, Routing Exclusions, Image Rank, Composition, Call for Image, and Exclusive Coverage |
 
-Subject Codes, Artwork or Objects, and Data Mining use standard XMP properties in photo metadata. A Photo Mechanic Info export records those properties without a Template apply mask. Verify the active mask and wire shape from Template exports before adding a mapping. Check the native effect of a checked blank, an unchecked value, and any available merge control on disposable photos. [Codec map](../../Sources/FrameReviewCore/PhotoMechanicTemplate.swift) · [Photo Mechanic template field map](https://docs.camerabits.com/support/solutions/articles/48001174616-metadata-iptc-template-map) · [Native Artwork Info and field readback](../../Build/Benchmarks/iptc-artwork-2026-11-26/cross-app-readback.json)
+Verify the mask and wire format against a native Template export. Use a disposable photo to distinguish a checked blank, an unchecked value, and any merge setting. [Codec map](../../Sources/FrameReviewCore/PhotoMechanicTemplate.swift) · [Photo Mechanic template field map](https://docs.camerabits.com/support/solutions/articles/48001174616-metadata-iptc-template-map)
 
 ## Imported template variables
 
