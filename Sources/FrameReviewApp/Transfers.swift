@@ -245,7 +245,7 @@ final class TransferDraft: Identifiable {
 
 extension Workspace {
     func beginIngest() {
-        guard !isQuitting else { return }
+        guard !isQuitting, !transferReconnectIsKey else { return }
         if let draft = dialog, draft.purpose == .ingest {
             if let window = transferWindow(for: draft) { window.makeKeyAndOrderFront(nil) }
             else { presentTransferWindow?(.ingest) }

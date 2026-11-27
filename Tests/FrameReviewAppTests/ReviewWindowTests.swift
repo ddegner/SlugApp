@@ -8,6 +8,59 @@ import os
 
 @MainActor
 struct ReviewWindowTests {
+    @Test func reconnectFocusChangesInvalidateTheCommandScope() async throws {
+        try await withReview { workspace, _, _ in
+            let log = NSWindow()
+            let contactSheet = NSWindow()
+            let panel = NSOpenPanel()
+            workspace.jobLogWindow = log
+            workspace.contactSheetWindow = contactSheet
+            workspace.transferReconnectOwner = log
+            workspace.transferReconnectPanel = panel
+            for window in [contactSheet, log, panel] {
+                let invalidated = OSAllocatedUnfairLock(initialState: false)
+                withObservationTracking {
+                    _ = workspace.transferReconnectIsKey
+                } onChange: {
+                    invalidated.withLock { $0 = true }
+                }
+                workspace.reviewWindowDidBecomeKey(window)
+                #expect(invalidated.withLock { $0 })
+                #expect(workspace.transferReconnectPanel === panel)
+            }
+        }
+    }
+
+    @Test func trackedReconnectDoesNotCaptureReviewShortcutsInAnotherWindow() async throws {
+        try await withReview { workspace, tab, captures in
+            let contactSheet = NSWindow()
+            let preview = NSWindow()
+            let log = NSWindow()
+            let panel = NSOpenPanel()
+            workspace.contactSheetWindow = contactSheet
+            workspace.previewWindow = preview
+            workspace.jobLogWindow = log
+            workspace.transferReconnectOwner = log
+            workspace.transferReconnectPanel = panel
+            workspace.select(captures[0].id, surfaceMode: .grid)
+
+            #expect(workspace.permitsReviewShortcuts(in: contactSheet, surfaceMode: .grid))
+            #expect(workspace.permitsReviewShortcuts(in: preview, surfaceMode: .preview))
+            for window in [log, panel] {
+                #expect(!workspace.permitsReviewShortcuts(in: window, surfaceMode: .grid))
+                #expect(!workspace.permitsReviewShortcuts(in: window, surfaceMode: .preview))
+            }
+            let right = try keyEvent(124, characters: "\u{F703}", modifiers: .numericPad)
+            #expect(workspace.handleReviewShortcut(right, surfaceMode: .grid))
+            #expect(tab.focus == captures[1].id)
+            let left = try keyEvent(123, characters: "\u{F702}", modifiers: .numericPad)
+            #expect(workspace.handleReviewShortcut(left, surfaceMode: .preview))
+            #expect(tab.focus == captures[0].id)
+            #expect(workspace.transferReconnectPanel === panel)
+            #expect(!workspace.canResumeTransfers)
+        }
+    }
+
     @Test func aSaveNoticeWithoutReviewWindowsWaitsForAnOrdinaryReopen() async throws {
         try await withReview { workspace, tab, _ in
             let log = UnorderedTestWindow()

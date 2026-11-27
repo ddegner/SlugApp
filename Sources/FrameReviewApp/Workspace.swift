@@ -193,6 +193,7 @@ final class Workspace {
     @ObservationIgnored weak var exportWindow: NSWindow?
     @ObservationIgnored weak var jobLogWindow: NSWindow?
     @ObservationIgnored weak var transferReconnectOwner: NSWindow?
+    private(set) var transferReconnectKeyRevision = 0
     var transferReconnectPanel: NSOpenPanel? {
         didSet {
             if transferReconnectPanel == nil { startQueuedAutoIngest() }
@@ -658,6 +659,7 @@ final class Workspace {
     }
 
     func openFolder() {
+        guard !transferReconnectIsKey else { return }
         if keyReviewWindow == .preview { showGrid() }
         let profile = FolderOpenProfile.enabled ? FolderOpenProfile() : nil
         pickFolder("Open a photo folder", prompt: "Open Folder", profile: profile) { [weak self] url in
@@ -1281,6 +1283,7 @@ final class Workspace {
     }
 
     func reviewWindowDidBecomeKey(_ window: NSWindow) {
+        if transferReconnectPanel != nil { transferReconnectKeyRevision += 1 }
         if window === contactSheetWindow { claimPendingNotice(in: .contactSheet) }
         else if window === previewWindow { claimPendingNotice(in: .preview) }
     }
