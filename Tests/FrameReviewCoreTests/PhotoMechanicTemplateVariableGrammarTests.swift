@@ -34,8 +34,17 @@ struct PhotoMechanicTemplateVariableGrammarTests {
         #expect(expanded == "Québec {date}/Québec {date}/QUÉBEC {DATE}/québec {date}/New México/NEW MÉXICO/")
     }
 
+    @Test func documentedSubstringRangesAndCaseConversion() throws {
+        let pattern = "{filenamebase:0,3}/{filenamebase:-4,4}/{filenamebase:-4}/{filenamebase:2,3}/{filenamebase:0,-4}/{filenamebase:0,3:lc}"
+        #expect(try Grammar.references(in: pattern, field: "Caption") == [.filenameBase])
+        #expect(try Grammar.expand(pattern, values: [.filenameBase: "DSC_1234"], field: "Caption") ==
+                "DSC/1234/1234/C_1/DSC_/dsc")
+        let edgeCases = "{city:1,1}/{city:20}/{city:2,-20}/{city:-20,1}/{city:lc}/{city:PC}"
+        #expect(try Grammar.expand(edgeCases, values: [.city: "Aé👩🏾‍💻Z"], field: "Caption") == "é///A/Aé👩🏾‍💻Z/Aé👩🏾‍💻Z")
+    }
+
     @Test func unsupportedModifiersAndUnknownTokensStillReportTheField() {
-        for token in ["{city:lc}", "{city:0:uc}", "{city:0,2:UC}", "{city:0:UC:lc}", "{Creator/Photographer}"] {
+        for token in ["{city:0:uc}", "{city:0,}", "{city:,2}", "{city:0,2,3}", "{city:0:UC:lc}", "{Creator/Photographer}"] {
             #expect(throws: Grammar.unsupported("Headline")) {
                 try Grammar.references(in: token, field: "Headline")
             }

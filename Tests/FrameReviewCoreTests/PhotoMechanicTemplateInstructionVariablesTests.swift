@@ -4,7 +4,7 @@ import Testing
 
 struct PhotoMechanicTemplateInstructionVariablesTests {
     @Test func activeInstructionsKeepNativeVariablesThroughExportAndReimport() throws {
-        let text = "Digital original {filenamebase}\n{state:0:UC} {iptcmonthname} {iyr4}"
+        let text = "Digital original {filenamebase:-4,4}\n{state:0,3:UC} {iptcmonthname} {iyr4}"
         let template = packet(active: ["0x228"], body: "<photoshop:Instructions>\(text)</photoshop:Instructions>")
         let expected = XMPPatch(iptc: [.instructions: .set(.text(text))], templateVariableStyle: .photoMechanic)
         let imported = try PhotoMechanicTemplate.decode(template)
@@ -24,7 +24,7 @@ struct PhotoMechanicTemplateInstructionVariablesTests {
     }
 
     @Test func unsupportedInstructionsSyntaxStillReportsItsDestination() {
-        for text in ["{unknown}", #"\match\"#, "{city:0,2:UC}"] {
+        for text in ["{unknown}", #"\match\"#, "{city:0,:UC}"] {
             let template = packet(active: ["0x228"], body: "<photoshop:Instructions>\(text)</photoshop:Instructions>")
             #expect(throws: PhotoMechanicTemplateError.unsupported(["Instructions variables or code replacements"])) {
                 try PhotoMechanicTemplate.decode(template)

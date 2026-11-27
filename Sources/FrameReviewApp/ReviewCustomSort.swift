@@ -187,67 +187,7 @@ private enum ReviewSortValue: Equatable, Sendable {
 private struct ReviewSortPattern: Sendable {
     private enum Part: Sendable {
         case literal(String)
-        case variable(ReviewSortVariable, Modifier)
-    }
-
-    private struct Modifier: Sendable {
-        private enum Conversion: String, Sendable {
-            case uppercase = "UC"
-            case lowercase = "lc"
-            case properCase = "PC"
-
-            func apply(to text: String) -> String {
-                switch self {
-                case .uppercase: text.uppercased()
-                case .lowercase: text.lowercased()
-                case .properCase: text.capitalized
-                }
-            }
-        }
-
-        private var index = 0
-        private var count: Int?
-        private var conversion: Conversion?
-
-        init(_ suffix: Substring) throws {
-            guard !suffix.isEmpty else { return }
-            let pieces = suffix.dropFirst().split(separator: ":", omittingEmptySubsequences: false)
-            // Photo Mechanic ignores a case conversion supplied without a start index.
-            if pieces.count == 1, Conversion(rawValue: String(pieces[0])) != nil { return }
-            guard let start = pieces.first, pieces.count <= 2 else {
-                throw ReviewCustomSortError.unsupportedModifier(String(suffix))
-            }
-            let range = start.split(separator: ",", omittingEmptySubsequences: false)
-            guard let first = range.first, let index = Int(first), range.count <= 2 else {
-                throw ReviewCustomSortError.unsupportedModifier(String(suffix))
-            }
-            self.index = index
-            if range.count == 2 {
-                guard let count = Int(range[1]) else { throw ReviewCustomSortError.unsupportedModifier(String(suffix)) }
-                self.count = count
-            }
-            if pieces.count == 2 {
-                guard let conversion = Conversion(rawValue: String(pieces[1])) else {
-                    throw ReviewCustomSortError.unsupportedModifier(String(suffix))
-                }
-                self.conversion = conversion
-            }
-        }
-
-        func apply(to value: ReviewSortValue) -> ReviewSortValue? {
-            guard index != 0 || count != nil || conversion != nil else { return value }
-            let text = value.text
-            let length = text.count
-            let start = index >= 0 ? min(index, length) : max(0, length + index)
-            let available = length - start
-            let take = if let count {
-                count >= 0 ? min(available, count) : max(0, available + count)
-            } else {
-                available
-            }
-            let substring = String(text.dropFirst(start).prefix(take))
-            return .textValue(conversion?.apply(to: substring) ?? substring)
-        }
+        case variable(ReviewSortVariable, PhotoMechanicVariableSubstring)
     }
 
     private let parts: [Part]
@@ -269,7 +209,11 @@ private struct ReviewSortPattern: Sendable {
             let separator = spelling.firstIndex(of: ":") ?? spelling.endIndex
             let name = spelling[..<separator].lowercased()
             guard let variable = ReviewSortVariable.aliases[name] else { throw ReviewCustomSortError.unknownVariable(name) }
-            parts.append(try .variable(variable, Modifier(spelling[separator...])))
+            let suffix = spelling[separator...]
+            guard let modifier = PhotoMechanicVariableSubstring(suffix: suffix) else {
+                throw ReviewCustomSortError.unsupportedModifier(String(suffix))
+            }
+            parts.append(.variable(variable, modifier))
             variables.insert(variable)
             cursor = match.range.upperBound
         }
@@ -281,7 +225,7 @@ private struct ReviewSortPattern: Sendable {
 
     func value(for resolve: (ReviewSortVariable) -> ReviewSortValue?) -> ReviewSortValue? {
         if parts.count == 1, case .variable(let variable, let modifier) = parts[0] {
-            return resolve(variable).flatMap(modifier.apply)
+            return resolve(variable).flatMap(modifier.applying)
         }
         var foundValue = false
         var text = ""
@@ -289,13 +233,19 @@ private struct ReviewSortPattern: Sendable {
             switch part {
             case .literal(let piece): text += piece
             case .variable(let variable, let modifier):
-                if let value = resolve(variable).flatMap(modifier.apply) {
+                if let value = resolve(variable).flatMap(modifier.applying) {
                     text += value.text
                     foundValue = true
                 }
             }
         }
         return foundValue ? ReviewSortValue.textValue(text) : nil
+    }
+}
+
+private extension PhotoMechanicVariableSubstring {
+    func applying(to value: ReviewSortValue) -> ReviewSortValue? {
+        isIdentity ? value : .textValue(applying(to: value.text))
     }
 }
 

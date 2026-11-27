@@ -36,34 +36,10 @@ enum PhotoMechanicTemplateVariables {
         }
     }
 
-    fileprivate enum Modifier {
-        case unchanged, uppercase, lowercase, properCase
-
-        init?(suffix: Substring) {
-            switch suffix {
-            // Photo Mechanic resolves the variable without converting it when this index is omitted.
-            case "", ":UC": self = .unchanged
-            case ":0:UC": self = .uppercase
-            case ":0:lc": self = .lowercase
-            case ":0:PC": self = .properCase
-            default: return nil
-            }
-        }
-
-        func apply(to value: String) -> String {
-            switch self {
-            case .unchanged: value
-            case .uppercase: value.uppercased()
-            case .lowercase: value.lowercased()
-            case .properCase: value.capitalized
-            }
-        }
-    }
-
     private struct Expression {
         let range: Range<String.Index>
         let variable: Variable
-        let modifier: Modifier
+        let modifier: PhotoMechanicVariableSubstring
     }
 
     static func references(in text: String, field: String) throws -> Set<Variable> {
@@ -78,7 +54,7 @@ enum PhotoMechanicTemplateVariables {
         for expression in expressions {
             result.append(contentsOf: text[cursor..<expression.range.lowerBound])
             let value = values[expression.variable] ?? ""
-            result += expression.modifier.apply(to: value)
+            result += expression.modifier.applying(to: value)
             cursor = expression.range.upperBound
         }
         result.append(contentsOf: text[cursor...])
@@ -105,7 +81,7 @@ enum PhotoMechanicTemplateVariables {
             if spelling.isEmpty { continue }
             let separator = spelling.firstIndex(of: ":") ?? spelling.endIndex
             guard let variable = Variable(spelling: spelling[..<separator]),
-                  let modifier = Modifier(suffix: spelling[separator...]) else { throw unsupported(field) }
+                  let modifier = PhotoMechanicVariableSubstring(suffix: spelling[separator...]) else { throw unsupported(field) }
             result.append(Expression(range: match.range, variable: variable, modifier: modifier))
         }
         if hasUnbalancedBraces && !result.isEmpty { throw unsupported(field) }
@@ -114,5 +90,62 @@ enum PhotoMechanicTemplateVariables {
 
     private static func hasCodeReplacement(in text: String) -> Bool {
         text.contains(/\\[^\r\n\\]+\\/)
+    }
+}
+
+/// Numeric substring and case suffixes shared by templates and custom sort expressions.
+public struct PhotoMechanicVariableSubstring: Sendable {
+    private enum Conversion: String, Sendable {
+        case uppercase = "UC"
+        case lowercase = "lc"
+        case properCase = "PC"
+
+        func apply(to value: String) -> String {
+            switch self {
+            case .uppercase: value.uppercased()
+            case .lowercase: value.lowercased()
+            case .properCase: value.capitalized
+            }
+        }
+    }
+
+    private var index = 0
+    private var count: Int?
+    private var conversion: Conversion?
+
+    public var isIdentity: Bool { index == 0 && count == nil && conversion == nil }
+
+    public init?(suffix: Substring) {
+        if suffix.isEmpty { return }
+        guard suffix.first == ":" else { return nil }
+        let parts = suffix.dropFirst().split(separator: ":", omittingEmptySubsequences: false)
+        guard let first = parts.first, parts.count <= 2 else { return nil }
+        // Photo Mechanic ignores case conversions supplied without a start index.
+        if parts.count == 1, Conversion(rawValue: String(first)) != nil { return }
+        let range = first.split(separator: ",", omittingEmptySubsequences: false)
+        guard let start = range.first, range.count <= 2, let index = Int(start) else { return nil }
+        self.index = index
+        if range.count == 2 {
+            guard let count = Int(range[1]) else { return nil }
+            self.count = count
+        }
+        if parts.count == 2 {
+            guard let conversion = Conversion(rawValue: String(parts[1])) else { return nil }
+            self.conversion = conversion
+        }
+    }
+
+    public func applying(to value: String) -> String {
+        guard !isIdentity else { return value }
+        let length = value.count
+        let start = index >= 0 ? min(index, length) : max(0, length + index)
+        let available = length - start
+        let take = if let count {
+            count >= 0 ? min(available, count) : max(0, available + count)
+        } else {
+            available
+        }
+        let substring = String(value.dropFirst(start).prefix(take))
+        return conversion?.apply(to: substring) ?? substring
     }
 }

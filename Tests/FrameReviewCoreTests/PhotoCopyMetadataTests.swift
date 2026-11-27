@@ -345,7 +345,7 @@ struct PhotoCopyMetadataTests {
         }
         let patch = XMPPatch(
             caption: .set("{city}, {country} ({loc})"),
-            headline: .set("{yr4}{mn0}{day0} {evnt}"),
+            headline: .set("{yr4}{mn0}{day0} {evnt} {filenamebase:0,3:UC}"),
             copyright: .set("©{year4} Example"),
             iptc: [
                 .city: .set(.text("Template city")),
@@ -382,11 +382,11 @@ struct PhotoCopyMetadataTests {
         #expect(clockReads.withLock { $0 } == 1)
 
         let cameraXMP = try await store.read(destination.appending(path: "Camera.xmp"))
-        #expect(cameraXMP.metadata.headline == "20270304 Soccer")
+        #expect(cameraXMP.metadata.headline == "20270304 Soccer CAM")
         #expect(cameraXMP.metadata.caption == "Template city, Canada (North stand)")
         #expect(cameraXMP.metadata.copyright == "©2027 Example")
         let birthXMP = try await store.read(destination.appending(path: "Birth.xmp"))
-        #expect(birthXMP.metadata.headline == "20240102 Soccer")
+        #expect(birthXMP.metadata.headline == "20240102 Soccer BIR")
         #expect(birthXMP.metadata.caption == "Template city, France (North stand)")
         #expect(birthXMP.metadata.copyright == "©2024 Example")
         #expect(birthXMP.metadata.iptc[.dateCreated] == .text("2031-12-31T23:59:58-03:30"))
@@ -397,7 +397,7 @@ struct PhotoCopyMetadataTests {
         #expect(try await reopened.run(jobID: next.id).isComplete)
         #expect(clockReads.withLock { $0 } == 2)
         let nextBirth = try await store.read(newDestination.appending(path: "Birth.xmp"))
-        #expect(nextBirth.metadata.headline == "20240101 Soccer")
+        #expect(nextBirth.metadata.headline == "20240101 Soccer BIR")
         #expect(try originalFiles.map { try Data(contentsOf: $0) } == originalBytes)
         for (image, bytes) in zip(images, originalBytes) {
             #expect(try Data(contentsOf: destination.appending(path: image.lastPathComponent)) == bytes)
