@@ -123,6 +123,51 @@ struct TransferLogWorkflowTests {
         #expect(grants.map(\.url.path) == [fixture.output.path])
     }
 
+    @Test(arguments: [TransferPurpose?.some(.ingest), .some(.copyPhotos), .some(.rename), nil])
+    func reconnectCompletionRecordsAccessWhileAnotherWorkflowKeepsResumeLocked(_ setupPurpose: TransferPurpose?) async throws {
+        let fixture = try HistoryFixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let operations = try #require(workspace.operations)
+        let photo = try fixture.photo("Pending.JPG")
+        let preview = try await operations.previewIngest(groups: [IngestGroup(files: [photo])], primary: fixture.output)
+        let job = try await operations.confirmIngest(preview)
+        try #require(job.canReconnectTransferFolder(fixture.source))
+
+        switch setupPurpose {
+        case .ingest: workspace.beginIngest()
+        case .copyPhotos, .rename:
+            let purpose = try #require(setupPurpose)
+            workspace.dialog = TransferDraft(purpose: purpose, prefix: "")
+        case nil: workspace.exports.activity = .sending(UUID(), stopRequested: false)
+        }
+        let setup = workspace.dialog
+        let export = workspace.exports.activity
+        try #require(setup?.purpose == setupPurpose)
+        try #require(workspace.exports.isWorking == (setupPurpose == nil))
+        let deselected = workspace.recordTransferReconnectSelection(fixture.source, covering: fixture.source,
+                                                                    for: job, isSelected: { false })
+        #expect(deselected == nil)
+        #expect(workspace.jobLeases[job.id] == nil)
+        let message = workspace.recordTransferReconnectSelection(fixture.source, covering: fixture.source,
+                                                                 for: job, isSelected: { true })
+
+        #expect(message?.contains("Folder access updated") == true)
+        #expect(message?.contains("after the other setup or job finishes") == true)
+        #expect(workspace.jobLeases[job.id]?.map(\.url.path) == [fixture.source.path])
+        let reopenedAccess = FolderAccess(defaults: fixture.defaults)
+        #expect(try reopenedAccess.authorization(for: fixture.source).url.path == fixture.source.path)
+        #expect(workspace.dialog === setup)
+        #expect(workspace.exports.activity == export)
+        #expect(!workspace.canResumeTransfers)
+        workspace.resumeLoggedTransfer(job)
+        #expect(workspace.transferTask == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path).isEmpty)
+        if let setup { workspace.cancelTransferDraft(setup, closeNativeWindow: false) }
+        else { workspace.exports.activity = nil }
+        #expect(workspace.canResumeTransfers)
+    }
+
     @Test func logReadsOneCommittedIngestAndUsesGuardedResume() async throws {
         let fixture = try HistoryFixture()
         defer { fixture.remove() }
