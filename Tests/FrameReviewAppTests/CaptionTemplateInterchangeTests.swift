@@ -426,6 +426,79 @@ struct CaptionTemplateInterchangeTests {
         #expect(reopened.xmpPatch.supplementalCategoryEdits == [.first: .clear, .second: .clear, .third: .set("City Desk")])
     }
 
+    @Test func checkingASlotAfterFieldSuspensionAppliesOnlyThatPosition() throws {
+        let field = MetadataTemplateField.iptc(.supplementalCategories)
+        let original: [SupplementalCategorySlot: XMPChange<String>] = [
+            .first: .set("Desk"), .third: .clear
+        ]
+        var template = try CaptionTemplate(importing: XMPPatch(supplementalCategoryEdits: original))
+        template.setTemplateFieldChecked(false, for: field)
+        #expect(!template.isApplied(field))
+        #expect(!template.isSupplementalCategorySlotChecked(.first))
+        #expect(!template.isSupplementalCategorySlotChecked(.third))
+        #expect(template.supplementalCategoryEdits == original)
+
+        template.setSupplementalCategorySlotChecked(true, for: .first)
+        #expect(template.isApplied(field))
+        #expect(template.isSupplementalCategorySlotChecked(.first))
+        #expect(!template.isSupplementalCategorySlotChecked(.third))
+        #expect(template.supplementalCategoryEdits == original)
+        #expect(template.xmpPatch.supplementalCategoryEdits == [.first: .set("Desk")])
+
+        template.setSupplementalCategorySlotChecked(true, for: .third)
+        #expect(template.xmpPatch.supplementalCategoryEdits == original)
+    }
+
+    @Test func switchingSupplementalCategoryEditorsLeavesBothModesUnarmed() throws {
+        let iptc = IPTCField.supplementalCategories
+        let field = MetadataTemplateField.iptc(iptc)
+        let wholeList: IPTCValue = .list(["Fourth", "Other Desk"])
+        var template = CaptionTemplate(iptc: [iptc: .set(wholeList)])
+        #expect(template.iptcAction(for: iptc) == .set)
+        #expect(template.isApplied(field))
+        template.setSupplementalCategorySlotMode(true)
+        #expect(template.iptcAction(for: iptc) == .slots)
+        #expect(!template.canApply(field))
+        template.setTemplateFieldChecked(true, for: field)
+        #expect(template.xmpPatch == XMPPatch())
+
+        template.editSupplementalCategorySlot(.third, value: "Third")
+        #expect(!template.isSupplementalCategorySlotChecked(.third))
+        template.setSupplementalCategorySlotChecked(true, for: .third)
+        #expect(template.xmpPatch == XMPPatch(supplementalCategoryEdits: [.third: .set("Third")]))
+        template.setSupplementalCategorySlotMode(false)
+        #expect(template.iptcAction(for: iptc) == .set)
+        #expect(template.iptcValue(for: iptc) == wholeList)
+        #expect(template.interchangePatch == XMPPatch())
+
+        let saved = try JSONEncoder().encode(template)
+        var reopened = try JSONDecoder().decode(CaptionTemplate.self, from: saved)
+        reopened.setTemplateFieldChecked(true, for: field)
+        #expect(reopened.xmpPatch == XMPPatch(iptc: [iptc: .set(wholeList)]))
+        reopened.setSupplementalCategorySlotMode(true)
+        #expect(reopened.xmpPatch == XMPPatch())
+        #expect(reopened.supplementalCategoryEdits == [.third: .set("Third")])
+        reopened.setSupplementalCategorySlotChecked(true, for: .third)
+        #expect(reopened.interchangePatch == XMPPatch(supplementalCategoryEdits: [.third: .set("Third")]))
+    }
+
+    @Test func switchingFromImportedSlotClearRequiresAnExplicitWholeListClear() throws {
+        let iptc = IPTCField.supplementalCategories
+        let field = MetadataTemplateField.iptc(iptc)
+        var template = try CaptionTemplate(importing: XMPPatch(supplementalCategoryEdits: [.second: .clear]))
+        template.setSupplementalCategorySlotMode(false)
+        #expect(!template.isApplied(field))
+        #expect(!template.isExplicitClear(field))
+        #expect(template.xmpPatch == XMPPatch())
+
+        template.setTemplateFieldChecked(true, for: field)
+        #expect(template.isExplicitClear(field))
+        #expect(template.xmpPatch == XMPPatch(iptc: [iptc: .clear]))
+        template.setSupplementalCategorySlotMode(true)
+        #expect(template.xmpPatch == XMPPatch())
+        #expect(template.supplementalCategoryEdits == [.second: .clear])
+    }
+
     @Test func supplementalCategorySlotModeDoesNotProjectIntoWholeListEdits() throws {
         let field = IPTCField.supplementalCategories
         let edits: [SupplementalCategorySlot: XMPChange<String>] = [.second: .set("City Desk")]

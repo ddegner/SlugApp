@@ -537,6 +537,7 @@ struct CaptionTemplate: Codable, Equatable {
     private var storedIPTC: [IPTCField: XMPChange<IPTCValue>]?
     private var storedIPTCAppends: [IPTCField: IPTCValue]?
     private var storedSupplementalCategorySlots: [SupplementalCategorySlot: SupplementalCategorySlotDraft]?
+    private var storedSupplementalCategorySlotMode: Bool?
     private var storedIPTCValuesBeforeClear: [IPTCField: IPTCValueBeforeClear]?
     private var storedXMPLabelBeforeClear: String?
     private var storedHierarchicalKeywordAppend: Bool?
@@ -552,9 +553,11 @@ struct CaptionTemplate: Codable, Equatable {
         get { storedIPTC ?? [:] }
         set {
             let changes = newValue.filter { $0.value != .unchanged }
+            if let wholeList = changes[.supplementalCategories], wholeList != storedIPTC?[.supplementalCategories] {
+                discardSupplementalSlotModeForWholeListEdit()
+            }
             storedIPTC = changes.isEmpty ? nil : changes
             if changes[.dateCreated] != nil { dateCreatedSource = nil }
-            if changes[.supplementalCategories] != nil { storedSupplementalCategorySlots = nil }
             if let appends = storedIPTCAppends {
                 iptcAppends = appends.filter { changes[$0.key] == nil }
             }
@@ -588,21 +591,36 @@ struct CaptionTemplate: Codable, Equatable {
         storedKeywords ?? legacyKeywords
     }
 
+    var supplementalCategorySlotMode: Bool {
+        storedSupplementalCategorySlotMode ?? (storedSupplementalCategorySlots?.isEmpty == false)
+    }
+
+    mutating func setSupplementalCategorySlotMode(_ enabled: Bool) {
+        guard enabled != supplementalCategorySlotMode else { return }
+        // Changing editors never arms either draft. A whole-list clear needs a separate action.
+        setApplied(false, for: .iptc(.supplementalCategories))
+        storedSupplementalCategorySlotMode = enabled
+    }
+
     var supplementalCategoryEdits: [SupplementalCategorySlot: XMPChange<String>] {
-        storedSupplementalCategorySlots?.mapValues(\.change) ?? [:]
+        supplementalCategorySlotMode ? storedSupplementalCategorySlots?.mapValues(\.change) ?? [:] : [:]
     }
 
     func isSupplementalCategorySlotChecked(_ slot: SupplementalCategorySlot) -> Bool {
-        storedSupplementalCategorySlots?[slot]?.isChecked == true
+        supplementalCategorySlotMode && allowsOperation(.iptc(.supplementalCategories))
+            && storedSupplementalCategorySlots?[slot]?.isChecked == true
     }
 
     mutating func setSupplementalCategorySlotChecked(_ checked: Bool, for slot: SupplementalCategorySlot) {
-        if var draft = storedSupplementalCategorySlots?[slot] {
-            draft.isChecked = checked
-            storeSupplementalCategorySlot(draft, for: slot)
-        } else if checked {
-            storeSupplementalCategorySlot(.init(change: .clear), for: slot)
+        let field = MetadataTemplateField.iptc(.supplementalCategories)
+        if checked && storedFieldApplication?[field]?.isExcluded == true {
+            // An individual check after suspending the field applies just that position.
+            uncheckSupplementalCategorySlots()
         }
+        guard checked || storedSupplementalCategorySlots?[slot] != nil else { return }
+        let change = storedSupplementalCategorySlots?[slot]?.change ?? .clear
+        storeSupplementalCategorySlot(.init(change: change, isChecked: checked), for: slot)
+        if checked { setApplied(true, for: field) }
     }
 
     mutating func editSupplementalCategorySlot(_ slot: SupplementalCategorySlot, value: String) {
@@ -616,15 +634,25 @@ struct CaptionTemplate: Codable, Equatable {
         storedSupplementalCategorySlots?.filter { $0.value.isChecked }.mapValues(\.change) ?? [:]
     }
 
-    private mutating func storeSupplementalCategorySlot(_ draft: SupplementalCategorySlotDraft, for slot: SupplementalCategorySlot) {
-        let field = IPTCField.supplementalCategories
-        if storedSupplementalCategorySlots == nil {
-            iptc[field] = nil
-            iptcAppends[field] = nil
-            _ = takeIPTCValueBeforeClear(for: field)
-            storedSupplementalCategorySlots = [:]
+    private mutating func uncheckSupplementalCategorySlots() {
+        storedSupplementalCategorySlots = storedSupplementalCategorySlots?.mapValues {
+            SupplementalCategorySlotDraft(change: $0.change, isChecked: false)
         }
+    }
+
+    private mutating func storeSupplementalCategorySlot(_ draft: SupplementalCategorySlotDraft, for slot: SupplementalCategorySlot) {
+        if !supplementalCategorySlotMode {
+            uncheckSupplementalCategorySlots()
+            storedSupplementalCategorySlotMode = true
+        }
+        if storedSupplementalCategorySlots == nil { storedSupplementalCategorySlots = [:] }
         storedSupplementalCategorySlots?[slot] = draft
+    }
+
+    private mutating func discardSupplementalSlotModeForWholeListEdit() {
+        guard supplementalCategorySlotMode else { return }
+        storedSupplementalCategorySlots = nil
+        storedSupplementalCategorySlotMode = nil
     }
 
     mutating func setKeywords(_ entries: [String]) {
@@ -681,7 +709,7 @@ struct CaptionTemplate: Codable, Equatable {
             if case .common(let common) = field, action(for: common) == .leaveAsIs {
                 setAction(common == .keywords && appendKeywords ? .append : .replace, for: common)
             }
-            if field == .iptc(.supplementalCategories), checkedSupplementalCategoryEdits.isEmpty {
+            if field == .iptc(.supplementalCategories), supplementalCategorySlotMode, checkedSupplementalCategoryEdits.isEmpty {
                 storedSupplementalCategorySlots = storedSupplementalCategorySlots?.mapValues {
                     SupplementalCategorySlotDraft(change: $0.change)
                 }
@@ -705,6 +733,8 @@ struct CaptionTemplate: Codable, Equatable {
                 setIPTCAction(.clear, for: .hierarchicalKeywords)
             case .iptc(.dateCreated) where iptcAction(for: .dateCreated) == .fixedDay:
                 clearsEmptyFixedDay = true
+            case .iptc(.supplementalCategories) where supplementalCategorySlotMode:
+                return
             case .iptc(let iptc):
                 setIPTCAction(.clear, for: iptc)
             case .rating: clearsEmptyRating = true
@@ -793,6 +823,7 @@ struct CaptionTemplate: Codable, Equatable {
         let id = MetadataTemplateField.iptc(field)
         let wasChecked = isApplied(id)
         markAuthored(id)
+        if field == .supplementalCategories { discardSupplementalSlotModeForWholeListEdit() }
         _ = takeIPTCValueBeforeClear(for: field)
         let hasValue = Self.hasIPTCValue(value, for: field)
         if field == .dateCreated, iptcAction(for: field) == .fixedDay {
@@ -958,7 +989,7 @@ struct CaptionTemplate: Codable, Equatable {
         case .common(.keywords): return normalizedKeywords.contains(where: Self.hasIPTCText)
         case .common(let common): return Self.hasIPTCText(self[keyPath: common.text])
         case .iptc(let iptc):
-            if iptcAction(for: iptc) == .slots { return true }
+            if iptcAction(for: iptc) == .slots { return storedSupplementalCategorySlots?.isEmpty == false }
             if iptc == .dateCreated, iptcAction(for: iptc) == .today || iptcAction(for: iptc) == .captureTime {
                 return true
             }
@@ -972,7 +1003,7 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     func iptcAction(for field: IPTCField) -> IPTCTemplateAction {
-        if field == .supplementalCategories, storedSupplementalCategorySlots?.isEmpty == false { return .slots }
+        if field == .supplementalCategories, supplementalCategorySlotMode { return .slots }
         if iptcAppends[field] != nil { return .append }
         switch iptc[field] {
         case .set: return .set
@@ -989,6 +1020,7 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     func iptcValue(for field: IPTCField) -> IPTCValue? {
+        if field == .supplementalCategories, supplementalCategorySlotMode { return nil }
         if let value = iptcAppends[field] { return value }
         if case .set(let value) = iptc[field] { return value }
         if field == .dateCreated, case .fixedDay(let day) = dateCreatedSource { return .text(day) }
@@ -1007,13 +1039,15 @@ struct CaptionTemplate: Codable, Equatable {
             iptc[field] = nil
             iptcAppends[field] = nil
             if field == .dateCreated { dateCreatedSource = nil }
-            if field == .supplementalCategories { storedSupplementalCategorySlots = nil }
+            if field == .supplementalCategories { discardSupplementalSlotModeForWholeListEdit() }
         case .slots:
             break
         case .clear:
+            if field == .supplementalCategories { discardSupplementalSlotModeForWholeListEdit() }
             iptc[field] = .clear
         case .set:
             let value = field == .dateCreated && invalidFixedDay ? nil : iptcValue(for: field)
+            if field == .supplementalCategories { discardSupplementalSlotModeForWholeListEdit() }
             iptc[field] = .set(value ?? field.kind.emptyValue)
         case .fixedDay:
             guard field == .dateCreated, iptcAction(for: field) != .fixedDay else { return }
@@ -1039,6 +1073,7 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     mutating func editIPTC(_ field: IPTCField, value: IPTCValue) {
+        if field == .supplementalCategories { discardSupplementalSlotModeForWholeListEdit() }
         switch iptcAction(for: field) {
         case .fixedDay:
             if case .text(let day) = value { dateCreatedSource = .fixedDay(day) }
@@ -1169,6 +1204,7 @@ struct CaptionTemplate: Codable, Equatable {
     ) -> XMPPatch {
         let appliesDateCreated = isApplied(.iptc(.dateCreated))
         let clearsFixedDay = appliesDateCreated && clearsEmptyFixedDay == true
+        let editsSlots = supplementalCategorySlotMode
         var patch = XMPPatch(
             rating: isApplied(.rating) ? .set(rating ?? 0) : .unchanged,
             label: isApplied(.xmpLabel) ? xmpLabel ?? .unchanged : .unchanged,
@@ -1177,16 +1213,16 @@ struct CaptionTemplate: Codable, Equatable {
             creator: textChange(for: .creator, clear: clearText),
             credit: textChange(for: .credit, clear: clearText),
             copyright: textChange(for: .copyright, clear: clearText),
-            iptc: iptc.filter { isApplied(.iptc($0.key)) }.mapValues { change in
+            iptc: iptc.filter { isApplied(.iptc($0.key)) && (!editsSlots || $0.key != .supplementalCategories) }.mapValues { change in
                 guard case .set(let value) = change else { return change }
                 return .set(value.removingBlankTemplateEntries())
             },
-            supplementalCategoryEdits: isApplied(.iptc(.supplementalCategories)) ? checkedSupplementalCategoryEdits : [:],
+            supplementalCategoryEdits: editsSlots && isApplied(.iptc(.supplementalCategories)) ? checkedSupplementalCategoryEdits : [:],
             dateCreatedSource: appliesDateCreated && !clearsFixedDay ? dateCreatedSource : nil
         )
         if clearsFixedDay { patch.iptc[.dateCreated] = .clear }
         var appends: [IPTCField: IPTCValue] = [:]
-        for (field, value) in iptcAppends where isApplied(.iptc(field)) {
+        for (field, value) in iptcAppends where isApplied(.iptc(field)) && (!editsSlots || field != .supplementalCategories) {
             appends[field] = Self.populatedIPTCAppend(value, for: field)
         }
         patch.iptcAppends = appends

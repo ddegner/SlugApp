@@ -97,7 +97,7 @@ private struct MetadataTemplateFieldRow: View {
     @State private var textInput: String?
 
     private var editsSupplementalSlots: Bool {
-        field == .iptc(.supplementalCategories) && template.iptcAction(for: .supplementalCategories) == .slots
+        field == .iptc(.supplementalCategories) && template.supplementalCategorySlotMode
     }
 
     var body: some View {
@@ -109,6 +109,7 @@ private struct MetadataTemplateFieldRow: View {
             .labelsHidden()
             .toggleStyle(.checkbox)
             .frame(width: 16, height: 20)
+            .disabled(editsSupplementalSlots && !template.canApply(field))
             .help(editsSupplementalSlots ? "Apply the checked categories by position."
                   : "Apply \(field.title). Check an empty field to clear it.")
 
@@ -137,6 +138,16 @@ private struct MetadataTemplateFieldRow: View {
                 .controlSize(.small)
                 .accessibilityLabel("Append \(field.title)")
                 .help("Add to existing \(field.title.lowercased())")
+            } else if field == .iptc(.supplementalCategories) {
+                Spacer(minLength: 4)
+                Toggle("Numbered Slots", isOn: Binding(
+                    get: { template.supplementalCategorySlotMode },
+                    set: { template.setSupplementalCategorySlotMode($0) }
+                ))
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .accessibilityLabel("Edit Supplemental Categories by Slot")
+                .help("Switch between editing individual slots and replacing the whole list.")
             }
         }
     }
@@ -279,21 +290,20 @@ struct MetadataTemplateApplySummary: View {
                 } else {
                     let patch = template.xmpPatch
                     let clears = Set(CaptionTemplateSummary(patch).clearedTemplateFields)
+                    let slotSummary = supplementalSlotSummary(patch.supplementalCategoryEdits)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 7) {
                             ForEach(hidden + visible) { field in
-                                HStack {
-                                    Text(field.title)
+                                HStack(alignment: .top) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(field.title)
+                                        if field == .iptc(.supplementalCategories), let slotSummary {
+                                            Text(slotSummary).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
                                     Spacer()
                                     if clears.contains(field) {
                                         Text("Clear").foregroundStyle(.secondary)
-                                    }
-                                    if field == .iptc(.supplementalCategories), !patch.supplementalCategoryEdits.isEmpty {
-                                        let slots = SupplementalCategorySlot.allCases
-                                            .filter { patch.supplementalCategoryEdits[$0] != nil }
-                                            .map { $0.rawValue.formatted() }
-                                            .joined(separator: ", ")
-                                        Text("Slots \(slots)").foregroundStyle(.secondary)
                                     }
                                     if layout.section(for: field) == nil {
                                         Image(systemName: "eye.slash")
@@ -304,12 +314,27 @@ struct MetadataTemplateApplySummary: View {
                             }
                         }
                     }
-                    .frame(height: min(CGFloat(fields.count * 25), 290))
+                    .frame(height: min(CGFloat(fields.count * 25 + (slotSummary == nil ? 0 : 16)), 290))
                 }
             }
             .padding(14)
             .frame(width: 300)
         }
+    }
+
+    private func supplementalSlotSummary(_ edits: [SupplementalCategorySlot: XMPChange<String>]) -> String? {
+        guard !edits.isEmpty else { return nil }
+        let replaced = SupplementalCategorySlot.allCases.filter { slot in
+            if case .set = edits[slot] { return true }
+            return false
+        }
+        let cleared = SupplementalCategorySlot.allCases.filter { edits[$0] == .clear }
+        func describe(_ action: String, _ slots: [SupplementalCategorySlot]) -> String? {
+            guard !slots.isEmpty else { return nil }
+            let numbers = slots.map { $0.rawValue.formatted() }.joined(separator: ", ")
+            return "\(action) \(slots.count == 1 ? "slot" : "slots") \(numbers)"
+        }
+        return [describe("Set", replaced), describe("Clear", cleared)].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
