@@ -664,6 +664,12 @@ public actor XMPStore {
         } else if data == nil, expectsSidecar {
             throw XMPStoreError.sourceChanged
         }
+        // ImageIO can omit an explicit RAW label. Prefer the bounded TIFF packet before falling back.
+        if readsLabel, label == nil, let packet = Self.storedTIFFReviewPacket(from: image) {
+            label = try? packet.labelText()
+            if label == nil { classLabel = classLabel ?? packet.photoMechanicReviewLabel() }
+            try Task.checkCancellation()
+        }
         guard needsEmbeddedRating || (readsLabel && label == nil) else { return (rating?.integer, label) }
 
         let container = BMFFCaptureMetadata(image: image)
@@ -710,6 +716,10 @@ public actor XMPStore {
         _ image: URL, readsColorClass: Bool
     ) throws -> (label: String?, classLabel: String?) {
         try Task.checkCancellation()
+        if let packet = Self.storedTIFFReviewPacket(from: image), let label = try? packet.labelText() {
+            try Task.checkCancellation()
+            return (label, nil)
+        }
         if let container = BMFFCaptureMetadata(image: image) {
             let packet = try Self.storedContainerEditorial(container, image: image, includesAttribution: false).packet
             let label = try? packet?.labelText()
@@ -776,6 +786,19 @@ public actor XMPStore {
         return (packet, stored.attribution)
     }
 
+    private static func usesStoredTIFFReviewLabels(_ fileExtension: String) -> Bool {
+        switch fileExtension {
+        case "arw", "dng", "nef": true
+        default: false
+        }
+    }
+
+    private static func storedTIFFReviewPacket(from image: URL) -> XMPPacket? {
+        guard usesStoredTIFFReviewLabels(image.pathExtension.lowercased()),
+              let data = TIFFCaptureMetadata.readEditorialPacket(from: image, trimmingUTF8Padding: true) else { return nil }
+        return try? XMPPacket(data)
+    }
+
     private static func standardJPEGPacket(_ data: Data?) throws -> XMPPacket? {
         guard let data else { return nil }
         let packet = try XMPPacket(data)
@@ -830,20 +853,28 @@ public actor XMPStore {
 
     private static func readEmbeddedForReview(_ image: URL, requiresReadableMetadata: Bool = false) throws -> XMPMetadata {
         try Task.checkCancellation()
-        var storedNikonPacket: XMPPacket?
+        let fileExtension = image.pathExtension.lowercased()
+        let usesStoredLabels = usesStoredTIFFReviewLabels(fileExtension)
+        var storedTIFFPacket: XMPPacket?
         var storedTIFFDate: TIFFCaptureMetadata.EditorialDate?
         if BMFFCaptureMetadata(image: image) == nil,
            TIFFCaptureMetadata.mayContainClassicTIFF(image) {
-            let isNikon = image.pathExtension.caseInsensitiveCompare("nef") == .orderedSame
             storedTIFFDate = TIFFCaptureMetadata.readEditorialDate(from: image) { data in
                 let packet = try? XMPPacket(data)
-                if isNikon { storedNikonPacket = packet }
+                if usesStoredLabels { storedTIFFPacket = packet }
                 return try? packet?.editorialValue(.dateCreated)
             }
         }
         var result = try Self.readEmbeddedIfAvailable(image, requiresStoredJPEGDate: true,
-                                                       storedNikonPacket: storedNikonPacket,
+                                                       storedNikonPacket: fileExtension == "nef" ? storedTIFFPacket : nil,
                                                        requiresReadableMetadata: requiresReadableMetadata)
+        if let packet = storedTIFFPacket {
+            if let label = try? packet.labelText() { result.label = label }
+            if let colorClass = try? packet.editorialValue(.photoMechanicColorClass),
+               case .text(let number) = colorClass, PhotoMechanicReviewClass.label(number) != nil {
+                result.iptc[.photoMechanicColorClass] = colorClass
+            }
+        }
         if let storedTIFFDate { result.iptc[.dateCreated] = storedTIFFDate.value }
         try Task.checkCancellation()
         return result

@@ -103,9 +103,10 @@ struct TIFFCaptureMetadata {
         return PhotoFile.Kind.from(extension: ext) == .raw || ext == "tif" || ext == "tiff"
     }
 
-    static func readEditorialPacket(from image: URL) -> Data? {
+    static func readEditorialPacket(from image: URL, trimmingUTF8Padding: Bool = false) -> Data? {
         withEditorialDirectory(image) { header, root, read in
-            root.flatMap { editorialField(.xmp, root: $0, order: header.order, read: read)?.data }
+            let packet = root.flatMap { editorialField(.xmp, root: $0, order: header.order, read: read)?.data }
+            return trimmingUTF8Padding ? packet.map(removingUTF8Padding) : packet
         }
     }
 

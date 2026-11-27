@@ -101,7 +101,7 @@ struct InspectorLabelPicker: View {
         }
         .controlSize(.small)
         .accessibilityLabel("Color label")
-        .accessibilityValue(current.isEmpty ? "None" : current)
+        .accessibilityValue(current.isEmpty ? "No color label" : current)
         .help("Choose a color label")
         .popover(isPresented: $isShowing, arrowEdge: .bottom) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 3), count: 4), spacing: 3) {

@@ -149,6 +149,135 @@ struct NEFCaptionInheritanceTests {
         #expect(try Data(contentsOf: jpeg) == jpegBytes)
     }
 
+    @Test(.enabled(if: fixtureDirectory != nil), arguments: ["Nikon-898.NEF", "Nikon-3581.NEF"])
+    func nefReviewLabelParityAfterEmbeddingAClear(_ sample: String) async throws {
+        let samples = URL(filePath: try #require(Self.fixtureDirectory), directoryHint: .isDirectory)
+        let original = samples.appending(path: sample)
+        let originalBytes = try Data(contentsOf: original)
+        let folder = try makeFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let nef = folder.appending(path: "Frame.NEF")
+        let jpeg = folder.appending(path: "Frame.JPG")
+        try FileManager.default.copyItem(at: original, to: nef)
+        try writePairedJPEG(to: jpeg, label: "Purple")
+        let pairedBytes = try Data(contentsOf: jpeg)
+        let store = XMPStore()
+        let before = try await readPair(in: folder)
+        try #require(try XMPPacket(TIFFCaptureMetadata.readEditorialPacket(from: nef)).labelText() == nil)
+        try await checkReviewLabel("Purple", for: before, store: store, context: "\(sample), absent physical label")
+
+        let missing = try await store.read(before.sidecar)
+        let saved = try await store.apply(XMPPatch(label: .clear), to: before.sidecar, expected: missing.version)
+        try #require(saved.hasExplicitLabel && saved.metadata.label == nil)
+        let result = try await store.embedSavedMetadata(from: before.sidecar, in: before.primary,
+                                                       sourceFiles: [try #require(before.raster)])
+        try #require(result.revision != before.primary.revision)
+        try FileManager.default.removeItem(at: before.sidecar)
+
+        let after = try await readPair(in: folder)
+        let physicalPacket = try #require(TIFFCaptureMetadata.readEditorialPacket(from: nef))
+        #expect(try XMPPacket(physicalPacket).labelText() == "")
+        try await checkReviewLabel("", for: after, store: store, context: "\(sample), physical blank label")
+        #expect(try Data(contentsOf: jpeg) == pairedBytes)
+        #expect(try Data(contentsOf: original) == originalBytes)
+    }
+
+    @Test(arguments: [false, true])
+    func metadataOnlyNefReviewLabelParityWithAPhysicalBlank(_ padsPacket: Bool) async throws {
+        let packet = colorLabelPacket("") + Data(count: padsPacket ? 4 : 0)
+        let folder = try makeFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try writePairedJPEG(to: folder.appending(path: "Frame.JPG"), label: "Purple")
+        let capture = try await writeUndecodableCapture(metadataOnlyNikon(packet: packet), in: folder)
+        try #require(capture.isPair && capture.primary.kind == .raw)
+        #expect(TIFFCaptureMetadata.readEditorialPacket(from: capture.primary.url) == packet)
+        let store = XMPStore()
+        try await checkReviewLabel("", for: capture, store: store, context: "metadata-only NEF, physical blank label")
+        #expect(try await store.readEmbeddedLabel(capture.primary.url) == "")
+
+        let empty = try await store.read(capture.sidecar)
+        _ = try await store.apply(
+            XMPPatch(rating: .set(4), iptc: [.photoMechanicColorClass: .set(.text("6"))]),
+            to: capture.sidecar, expected: empty.version
+        )
+        let ratedPair = try await readPair(in: folder)
+        let marks = try await store.readReviewMarks(for: [ratedPair])
+        let full = try await store.readReviewMetadata(for: ratedPair)
+        #expect(marks[0]?.rating == 4)
+        #expect(full.values.rating == 4)
+        #expect(marks[0]?.label == "")
+        #expect(full.portableLabel == "")
+        #expect(try await store.readRating(sidecar: capture.sidecar, embedded: capture.primary.url) == 4)
+    }
+
+    @Test func metadataOnlyNefPreservesPhotoMechanicColorClassFallback() async throws {
+        let folder = try makeFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try writePairedJPEG(to: folder.appending(path: "Frame.JPG"))
+        let raw = metadataOnlyNikon(packet: colorLabelPacket(nil, photoMechanicClass: 4))
+        let capture = try await writeUndecodableCapture(raw, in: folder)
+        try #require(capture.isPair && capture.primary.kind == .raw)
+        let store = XMPStore()
+
+        let initial = try await store.readReviewMarks(for: [capture])
+        #expect(initial[0]?.label == "Green")
+        #expect(try await store.readReviewMetadata(for: capture).portableLabel == "Green")
+        #expect(try await store.readEmbeddedLabel(capture.primary.url) == nil)
+
+        let empty = try await store.read(capture.sidecar)
+        _ = try await store.apply(XMPPatch(iptc: [.photoMechanicColorClass: .set(.text("2"))]),
+                                  to: capture.sidecar, expected: empty.version)
+        let updated = try await readPair(in: folder)
+        let latest = try await store.readReviewMarks(for: [updated])
+        #expect(latest[0]?.label == "Orange")
+        #expect(try await store.readReviewMetadata(for: updated).portableLabel == "Orange")
+    }
+
+    private func readPair(in folder: URL) async throws -> PhotoCapture {
+        var captures: [PhotoCapture] = []
+        for try await scan in PhotoLibrary.scan(folder) where scan.isComplete { captures = scan.captures }
+        try #require(captures.count == 1)
+        let capture = try #require(captures.first)
+        try #require(capture.isPair && capture.primary.kind == .raw && capture.raster?.kind == .raster)
+        return capture
+    }
+
+    private func checkReviewLabel(_ expected: String, for capture: PhotoCapture, store: XMPStore, context: String) async throws {
+        let raster = try #require(capture.raster)
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        let full = try await store.readReviewMetadata(for: capture)
+        let lightweight = try await store.readReviewMarks(for: [capture])
+        let direct = try await store.readReviewMarks(sidecar: capture.sidecar, embedded: capture.primary.url, pairedJPEG: raster.url)
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        let imageSource = CGImageSourceCreateWithURL(capture.primary.url as CFURL, options)
+        let nativeMetadata = imageSource.flatMap {
+            CGImageSourceCopyMetadataAtIndex($0, CGImageSourceGetPrimaryImageIndex($0), options)
+        }
+        let nativeLabel = nativeMetadata.flatMap {
+            CGImageMetadataCopyStringValueWithPath($0, nil, "xmp:Label" as CFString) as String?
+        }
+        print("NEF-PROBE \(context): RAW ImageIO=\(String(reflecting: nativeLabel)) full=\(String(reflecting: full.portableLabel)) batch=\(String(reflecting: lightweight.first.flatMap { $0?.label })) direct=\(String(reflecting: direct.label))")
+        #expect(try await store.readEmbeddedLabel(raster.url) == "Purple")
+        #expect(!full.snapshot.hasExplicitLabel)
+        #expect(full.portableLabel == expected)
+        #expect(lightweight.first.flatMap { $0?.label } == expected)
+        #expect(direct.label == expected)
+    }
+
+    private func colorLabelPacket(_ label: String?, photoMechanicClass: Int? = nil) -> Data {
+        let labelAttribute = label.map { "xmp:Label=\"\($0)\"" } ?? ""
+        let classAttribute = photoMechanicClass.map { "pm:ColorClass=\"\($0)\"" } ?? ""
+        return Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+              <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                    xmlns:pm="http://ns.camerabits.com/photomechanic/1.0/" \(labelAttribute) \(classAttribute)/>
+              </rdf:RDF>
+            </x:xmpmeta>
+            """.utf8)
+    }
+
     private func d750WithConflictingCaptions(_ original: Data) throws -> Data {
         // Reuse the D750's 37-byte Artist allocation for ImageDescription. Keep offsets
         // and tag order intact, then fill the existing writable tag-700 packet slot.
@@ -225,7 +354,7 @@ struct NEFCaptionInheritanceTests {
         return bytes + Data(count: 4) + values
     }
 
-    private func writePairedJPEG(to url: URL) throws {
+    private func writePairedJPEG(to url: URL, label: String? = nil) throws {
         let context = try #require(CGContext(
             data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
@@ -235,5 +364,9 @@ struct NEFCaptionInheritanceTests {
         let editorial = [kCGImagePropertyIPTCCaptionAbstract: Self.pairedCaption] as CFDictionary
         CGImageDestinationAddImage(encoder, image, [kCGImagePropertyIPTCDictionary: editorial] as CFDictionary)
         try #require(CGImageDestinationFinalize(encoder))
+        if let label {
+            let image = try Data(contentsOf: url)
+            try JPEGTestFixture.inserting([try JPEGTestFixture.xmpSegment(colorLabelPacket(label))], in: image).write(to: url)
+        }
     }
 }
