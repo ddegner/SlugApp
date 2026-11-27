@@ -2894,10 +2894,14 @@ struct XMPPacket {
     fileprivate func preserveSupplementalCategorySpaces() {
         let key = XMPProperty.supplementalCategories
         guard let node = try? property(key), let list = try? propertyArray(node, key: key, kind: "Bag") else { return }
-        for (index, member) in (list.children ?? []).enumerated() {
-            guard let element = member as? XMLElement, (element.attributes ?? []).isEmpty,
-                  Self.isLiteralSupplementalCategorySpace(element) else { continue }
-            list.replaceChild(at: index, with: item(SupplementalCategorySlot.blank))
+        for (index, node) in (list.children ?? []).enumerated() {
+            guard let member = node as? XMLElement, let name = member.name,
+                  Self.isLiteralSupplementalCategorySpace(member) else { continue }
+            // A fresh node avoids doubling Foundation's retained whitespace during serialization.
+            let restored = XMLElement(name: name, stringValue: SupplementalCategorySlot.blank)
+            restored.namespaces = member.namespaces?.compactMap { $0.copy() as? XMLNode }
+            restored.attributes = member.attributes?.compactMap { $0.copy() as? XMLNode }
+            list.replaceChild(at: index, with: restored)
         }
     }
 

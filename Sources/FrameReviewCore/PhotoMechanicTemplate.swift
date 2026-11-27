@@ -224,16 +224,20 @@ public enum PhotoMechanicTemplate {
         }
         var categories: [String] = []
         for entry in supplementalCategoryFields {
+            let change = patch.supplementalCategoryEdits[entry.slot] ?? .unchanged
             let text: String
-            switch patch.supplementalCategoryEdits[entry.slot] ?? .unchanged {
+            switch change {
             case .unchanged: continue
             case .clear: text = ""
-            case .set(let value): text = value
+            case .set(let value):
+                guard case .set = try supplementalCategoryChange(value) else {
+                    throw PhotoMechanicTemplateError.invalidValue("Supplemental Category \(entry.slot.rawValue)")
+                }
+                text = value
             }
-            let change = try supplementalCategoryChange(text)
             // Photo Mechanic leaves a space for unchecked positions before the last checked slot.
             categories.append(contentsOf: repeatElement(" ", count: entry.slot.rawValue - categories.count - 1))
-            categories.append(change == .clear ? "" : text)
+            categories.append(text)
             expected.supplementalCategoryEdits[entry.slot] = change
             included.append(String(format: "0x%x", entry.id))
         }

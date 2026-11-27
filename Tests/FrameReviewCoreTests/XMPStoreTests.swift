@@ -471,6 +471,43 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
+    func testUnrelatedEditPreservesQualifiedSupplementalCategorySpace() async throws {
+        try await withFixture { sidecar in
+            let input = opaqueRDF("""
+              <ps:SupplementalCategories xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <r:Bag>
+                  <r:li xmlns:q="https://example.test/qualified/" q:item="retained" opaque:rank="one"> </r:li>
+                  <r:li>Two</r:li>
+                </r:Bag>
+              </ps:SupplementalCategories>
+              """)
+            try input.write(to: sidecar)
+            let store = XMPStore()
+            let before = try await store.read(sidecar)
+            XCTAssertEqual(before.metadata.iptc[.supplementalCategories], .list([" ", "Two"]))
+
+            let saved = try await store.apply(XMPPatch(rating: .set(3)), to: sidecar, expected: before.version)
+            let readback = try await store.read(sidecar)
+            XCTAssertEqual(readback.metadata.rating, 3)
+            XCTAssertEqual(readback.metadata.iptc[.supplementalCategories], .list([" ", "Two"]))
+            let bytes = try Data(contentsOf: sidecar)
+            let document = try XMLDocument(data: bytes, options: [.nodeLoadExternalEntitiesNever])
+            let item = try XCTUnwrap(document.nodes(forXPath: "//*[local-name()='SupplementalCategories']//*[local-name()='li']").first as? XMLElement)
+            XCTAssertEqual(item.name, "r:li")
+            XCTAssertEqual(item.attribute(forLocalName: "item", uri: "https://example.test/qualified/")?.name, "q:item")
+            XCTAssertEqual(item.attribute(forLocalName: "item", uri: "https://example.test/qualified/")?.stringValue, "retained")
+            XCTAssertEqual(item.attribute(forLocalName: "rank", uri: "https://example.test/opaque/")?.stringValue, "one")
+            XCTAssertNotNil(String(decoding: bytes, as: UTF8.self).range(of: #"<r:li\b[^>]*> </r:li>"#, options: .regularExpression))
+
+            for edit: XMPChange<String> in [.set("New"), .clear] {
+                try await assertOpaqueWriteRejected(
+                    XMPPatch(supplementalCategoryEdits: [.first: edit]), property: "photoshop:SupplementalCategories",
+                    current: saved, sidecar: sidecar, bytes: bytes, store: store
+                )
+            }
+        }
+    }
+
     func testQualifiedScalarKeywordsCannotBeDiscardedWhenConvertingToABag() async throws {
         try await withFixture { sidecar in
             let input = opaqueRDF("<dc:subject opaque:id=\"retained\">Prior</dc:subject>")

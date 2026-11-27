@@ -609,6 +609,15 @@ final class PhotoMechanicTemplateTests: XCTestCase {
         }
     }
 
+    func testSupplementalCategoryExportRejectsBlankSets() {
+        for text in ["", " ", "  ", "\t\n"] {
+            let patch = XMPPatch(supplementalCategoryEdits: [.second: .set(text)])
+            XCTAssertThrowsError(try PhotoMechanicTemplate.encode(patch)) {
+                XCTAssertEqual($0 as? PhotoMechanicTemplateError, .invalidValue("Supplemental Category 2"))
+            }
+        }
+    }
+
     func testSupplementalCategoryTemplateRejectsMissingPositionsAndUnsupportedMerge() {
         let unpadded = """
             <photoshop:SupplementalCategories><r:Bag><r:li>Unpadded</r:li></r:Bag></photoshop:SupplementalCategories>
