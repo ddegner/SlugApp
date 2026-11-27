@@ -2,6 +2,12 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Photo Mechanic template variable substrings
+
+The parser, template import and export, and saved Copy Photos and Ingest workflows now accept supported numeric substring modifiers such as `{filenamebase:0,3:UC}`. The Copy and Ingest tests resolved the source-specific value, checked the written XMP, and compared image bytes across plan execution and journal replay. The template round-trip tests preserved the expression, and the same parser continued to resolve custom sort criteria.
+
+The focused suite reproduced four issues before the change and passed 71 tests after it. The full serial run at `48e3973` passed 205 Core and 406 App Swift Testing cases, plus 159 XCTest cases with one optional fixture skip and no failures. The Release app passed strict code-signature verification. [Camera Bits substring syntax](https://docs.camerabits.com/support/solutions/articles/48001077381-variable-substring-extraction) · [Focused baseline](../Build/Benchmarks/template-substrings-2026-11-26/focused-baseline.log) · [Fixture-enabled suite](../Build/Benchmarks/template-substrings-2026-11-26/full-swift-tests.log) · [Release signature](../Build/Benchmarks/template-substrings-2026-11-26/signed-release-verification.log)
+
 ## Trackpad pinch and Compare viewport
 
 The Contact Sheet tests route magnification phases through the native collection and scroll views. They verify the shared thumbnail slider value, fractional input, limits, cancellation, and retention of the current capture list. Preview and Compare tests route phases through the native image canvas, check Fit and 100%, and confirm that the point under the cursor survives the switch from a draft to original pixels. The tests also cover linked and independent zoom. Physical trackpad input remains unverified. [AppKit Contact Sheet test](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) · [AppKit Preview tests](../Tests/FrameReviewAppTests/NativePreviewTests.swift)
