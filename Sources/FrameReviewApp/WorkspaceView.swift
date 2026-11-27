@@ -23,6 +23,7 @@ struct WorkspaceView: View {
                         if workspace.preferences.showInspector {
                             Divider()
                             MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
+                                              coalescesBackgroundPresentation: Self.fastContactInspector,
                                               onReordering: { reordersInspector = $0 })
                                 .frame(width: 294)
                                 .background(.regularMaterial)
@@ -68,6 +69,12 @@ struct WorkspaceView: View {
             fileActions
         }
     }
+
+    #if FRAME_REVIEW_PROFILE_PREVIEW
+    private static let fastContactInspector = ProcessInfo.processInfo.arguments.contains("--fast-contact-inspector")
+    #else
+    private static let fastContactInspector = true
+    #endif
 
     @ToolbarContentBuilder
     private var sourceActions: some CustomizableToolbarContent {

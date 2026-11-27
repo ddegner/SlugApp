@@ -1805,21 +1805,26 @@ final class ReviewTab: Identifiable {
         focus = id
     }
 
-    func advance(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
-        guard !visible.isEmpty else { return }
-        let mode = surfaceMode ?? self.mode
+    func navigationTarget(by delta: Int, surfaceMode: ReviewMode) -> PhotoCapture? {
+        guard !visible.isEmpty else { return nil }
         let index = focus.flatMap { position[$0] }
         var target = index.map { min(max($0 + delta, 0), visible.count - 1) } ?? (delta < 0 ? visible.count - 1 : 0)
-        if mode == .compare, visible[target].id == reference {
+        if surfaceMode == .compare, visible[target].id == reference {
             let next = target + (delta < 0 ? -1 : 1)
-            guard visible.indices.contains(next) else { return }
+            guard visible.indices.contains(next) else { return nil }
             target = next
         }
+        return visible[target]
+    }
+
+    func advance(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
+        let mode = surfaceMode ?? self.mode
+        guard let target = navigationTarget(by: delta, surfaceMode: mode) else { return }
         cancelPendingReviewPosition()
         if mode == .grid {
-            choose(visible[target].id, extending: extend, toggling: false)
+            choose(target.id, extending: extend, toggling: false)
         } else {
-            focusKeepingMultipleSelection(on: visible[target].id)
+            focusKeepingMultipleSelection(on: target.id)
         }
     }
 
