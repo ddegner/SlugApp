@@ -145,21 +145,21 @@ struct JobLogTests {
         #expect(opened == root.appending(path: "Jobs.log"))
     }
 
-    @MainActor @Test func changingLogScopeCancelsItsReconnectPanel() async throws {
-        try await withLogPath { url in
-            let workspace = Workspace(supportDirectory: url.deletingLastPathComponent())
-            let window = NSWindow()
-            workspace.jobLogWindow = window
-            workspace.transferReconnectOwner = window
-            workspace.transferReconnectPanel = NSOpenPanel()
-            let nextJob = UUID()
+    @MainActor @Test func changingLogScopeCancelsItsReconnectPanel() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = Workspace(supportDirectory: root)
+        let window = NSWindow()
+        workspace.jobLogWindow = window
+        workspace.transferReconnectOwner = window
+        workspace.transferReconnectPanel = NSOpenPanel()
+        let nextJob = UUID()
 
-            workspace.openJobLog(jobID: nextJob)
+        workspace.openJobLog(jobID: nextJob)
 
-            #expect(workspace.jobLogRequest.jobID == nextJob)
-            #expect(workspace.transferReconnectPanel == nil)
-            #expect(workspace.transferReconnectOwner == nil)
-        }
+        #expect(workspace.jobLogRequest.jobID == nextJob)
+        #expect(workspace.transferReconnectPanel == nil)
+        #expect(workspace.transferReconnectOwner == nil)
     }
 
     private func withLogPath(_ body: (URL) async throws -> Void) async throws {
