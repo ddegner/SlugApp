@@ -31,11 +31,6 @@ struct JobLogCatalog: Sendable {
               destination: summary.primaryDirectory?.lastPathComponent)
     }
 
-    static func export(_ record: ExportJobRecord) -> JobLogSnapshot.Job {
-        .init(id: record.id, workflow: .export, date: record.createdAt,
-              destination: record.exporterName)
-    }
-
     func jobs(in snapshot: JobLogSnapshot?, currentTransfer: FileJobSummary?,
               currentExports: [ExportJobRecord]) -> [JobLogSnapshot.Job] {
         var byID: [UUID: JobLogSnapshot.Job] = [:]
@@ -43,7 +38,7 @@ struct JobLogCatalog: Sendable {
         for job in transfers { byID[job.id] = job }
         for job in exports { byID[job.id] = job }
         if let currentTransfer { byID[currentTransfer.id] = Self.transfer(currentTransfer) }
-        for record in currentExports { byID[record.id] = Self.export(record) }
+        for record in currentExports { byID[record.id] = record.logJob }
         return byID.values.sorted {
             if $0.date != $1.date { return $0.date > $1.date }
             return $0.id.uuidString < $1.id.uuidString
@@ -67,11 +62,6 @@ struct JobLogView: View {
     private struct TransferIndexRequest: Equatable {
         let focus: JobLogRequest
         let currentJobID: UUID?
-    }
-
-    private struct ExportIndexRequest: Equatable {
-        let focus: JobLogRequest
-        let newestExportID: UUID?
     }
 
     let workspace: Workspace
@@ -151,12 +141,11 @@ struct JobLogView: View {
                 transferIndexError = error.localizedDescription
             }
         }
-        .task(id: ExportIndexRequest(focus: workspace.jobLogRequest,
-                                     newestExportID: workspace.exports.records.first?.id)) {
+        .task(id: workspace.exports.records.first?.id, priority: .utility) {
             do {
-                let records = try await workspace.exports.store.recent()
+                let jobs = try await workspace.exports.store.jobsForLog()
                 try Task.checkCancellation()
-                catalog.exports = records.map(JobLogCatalog.export)
+                catalog.exports = jobs
                 exportIndexError = nil
             } catch {
                 guard !Task.isCancelled else { return }

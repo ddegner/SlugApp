@@ -167,6 +167,7 @@ final class ExportWorkflow {
     private let jobLog: JobLog
     var draft: ExportDraft?
     var activity: Activity?
+    private(set) var checkingResultID: UUID?
     var records: [ExportJobRecord] = []
     private var loadingPluginDraftID: UUID?
     private var jobIssues: [UUID: Issue] = [:]
@@ -179,6 +180,7 @@ final class ExportWorkflow {
     }
 
     var isWorking: Bool { activity != nil }
+    var canPerformJobAction: Bool { !isWorking && checkingResultID == nil }
     var loadingPlugins: Bool { draft != nil && loadingPluginDraftID == draft?.id }
 
     func record(for jobID: UUID) -> ExportJobRecord? { records.first { $0.id == jobID } }
@@ -218,18 +220,18 @@ final class ExportWorkflow {
     @discardableResult
     func checkResult(
         _ id: UUID, onSuccess: @escaping @MainActor (ExportJobRecord) -> Void = { _ in }
-    ) -> Task<Void, Never> {
-        let issue = Issue()
-        jobIssues[id] = issue
+    ) -> Task<Void, Never>? {
+        guard canPerformJobAction else { return nil }
+        checkingResultID = id
+        resetIssues(for: id)
         return Task {
-            guard jobIssues[id]?.requestID == issue.requestID else { return }
+            defer { checkingResultID = nil }
             do {
                 let record = try await store.reconcile(id)
                 upsert(record)
-                if jobIssues[id]?.requestID == issue.requestID { onSuccess(record) }
+                onSuccess(record)
             } catch {
-                let message = logFailure(error, step: "Check Result", jobID: id)
-                if jobIssues[id]?.requestID == issue.requestID { jobIssues[id]?.message = message }
+                jobIssues[id]?.message = logFailure(error, step: "Check Result", jobID: id)
             }
         }
     }
@@ -241,7 +243,7 @@ final class ExportWorkflow {
         onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onSettled: @escaping @MainActor () -> Void
     ) {
-        guard !isWorking, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
+        guard canPerformJobAction, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
         let jobID = UUID()
         let destination = draft.destination
         let options = draft.options
@@ -335,13 +337,12 @@ final class ExportWorkflow {
 
     func retry(_ id: UUID, onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
                onSettled: @escaping @MainActor () -> Void) {
-        guard !isWorking, let record = record(for: id), record.canRetry, let retry = record.retry else { return }
+        guard canPerformJobAction, let record = record(for: id), record.canRetry, let retry = record.retry else { return }
         resetIssues(for: id)
         activity = .checkingRetry(id)
         task = Task { [weak self] in
             guard let self else { return }
             defer {
-                publishOutcome(id: id, handler: onOutcome)
                 activity = nil
                 task = nil
                 if !windowVisible { draft = nil }
@@ -360,6 +361,12 @@ final class ExportWorkflow {
                 defer { withExtendedLifetime(destination) {} }
                 try Task.checkCancellation()
                 upsert(try await store.beginRetry(id, plugin: plugin.identity))
+                if Task.isCancelled {
+                    let message = "Retry stopped before the exporter started."
+                    upsert(try await store.finishRetryBeforeLaunch(id, message: message))
+                    jobIssues[id]?.message = message
+                    return
+                }
                 activity = .sending(id, stopRequested: false)
                 let store = self.store
                 do {
@@ -368,8 +375,10 @@ final class ExportWorkflow {
                         try store.validateRetryReceipt(id)
                         try destination?.validate()
                     }
+                    publishOutcome(id: id, handler: onOutcome)
                 } catch let error as ExportPluginRunner.BeforeLaunch {
                     upsert(try await store.finishRetryBeforeLaunch(id, message: error.localizedDescription))
+                    jobIssues[id]?.message = logFailure(error, step: "Retry Export", jobID: id)
                 }
             } catch is CancellationError {
                 jobIssues[id]?.message = "Retry stopped before the exporter started."
@@ -507,7 +516,7 @@ extension Workspace {
     }
 
     func startExport(_ draft: ExportDraft, runPlugin: @escaping ExportWorkflow.PluginLauncher = ExportPluginRunner.launch) {
-        guard exports.draft === draft, !exports.isWorking else { return }
+        guard exports.draft === draft, exports.canPerformJobAction else { return }
         guard !isQuitting, !hasReviewModal, dialog == nil, !runningTransfer, transferCommitTask == nil else {
             draft.error = "Finish the current operation before starting the export."
             return
@@ -539,7 +548,7 @@ extension Workspace {
     }
 
     func checkExportResult(_ id: UUID) {
-        guard !exports.isWorking else { return }
+        guard !isQuitting else { return }
         exports.checkResult(id) { [weak self] record in
             self?.updateCheckedExport(record)
         }
