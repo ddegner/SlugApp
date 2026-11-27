@@ -516,6 +516,122 @@ final class PhotoMechanicTemplateTests: XCTestCase {
         XCTAssertEqual(try PhotoMechanicTemplate.decode(inactive), XMPPatch())
     }
 
+    func testSupplementalCategoryBagIsInactiveWithoutAPositionalApplyFlag() throws {
+        let packet = makePacket(
+            included: ["0x20f"], merged: ["0x1214"], attributes: #"photoshop:Category="SCI""#,
+            body: """
+            <photoshop:SupplementalCategories><r:Bag>
+              <r:li>Unchecked</r:li><r:li/>
+            </r:Bag></photoshop:SupplementalCategories>
+            """
+        )
+        XCTAssertEqual(try PhotoMechanicTemplate.decode(packet), XMPPatch(iptc: [.category: .set(.text("SCI"))]))
+    }
+
+    func testNativeSupplementalCategorySlotsUseTheirPositionsAndIgnoreUncheckedText() throws {
+        let first = makePacket(included: ["0x1214"], body: """
+            <photoshop:SupplementalCategories><r:Bag>
+              <r:li>FR-SLOT-ONE</r:li>
+            </r:Bag></photoshop:SupplementalCategories>
+            """)
+        XCTAssertEqual(try PhotoMechanicTemplate.decode(first),
+                       XMPPatch(supplementalCategoryEdits: [.first: .set("FR-SLOT-ONE")]))
+
+        let second = makePacket(included: ["0x2214"], body: """
+            <photoshop:SupplementalCategories><r:Bag>
+              <r:li>{ignored}</r:li><r:li>  Sports &amp; culture  </r:li><r:li>Unchecked third</r:li>
+            </r:Bag></photoshop:SupplementalCategories>
+            """)
+        XCTAssertEqual(try PhotoMechanicTemplate.decode(second),
+                       XMPPatch(supplementalCategoryEdits: [.second: .set("  Sports & culture  ")]))
+
+        let secondClear = makePacket(included: ["0x2214"], body: """
+            <photoshop:SupplementalCategories><r:Bag>
+              <r:li> </r:li><r:li/>
+            </r:Bag></photoshop:SupplementalCategories>
+            """)
+        XCTAssertEqual(try PhotoMechanicTemplate.decode(secondClear),
+                       XMPPatch(supplementalCategoryEdits: [.second: .clear]))
+
+        let third = makePacket(included: ["0x3214"], body: """
+            <photoshop:SupplementalCategories><r:Bag>
+              <r:li> </r:li><r:li> </r:li><r:li>FR-SLOT-THREE</r:li>
+            </r:Bag></photoshop:SupplementalCategories>
+            """)
+        XCTAssertEqual(try PhotoMechanicTemplate.decode(third),
+                       XMPPatch(supplementalCategoryEdits: [.third: .set("FR-SLOT-THREE")]))
+
+        let mixed = makePacket(included: ["0x3214", "0x1214", "0x269"],
+                               attributes: #"photoshop:Headline="Other field""#, body: """
+            <photoshop:SupplementalCategories><r:Bag>
+              <r:li/><r:li>{ignored}</r:li><r:li>Third &amp; final</r:li>
+            </r:Bag></photoshop:SupplementalCategories>
+            """)
+        XCTAssertEqual(try PhotoMechanicTemplate.decode(mixed), XMPPatch(
+            headline: .set("Other field"), supplementalCategoryEdits: [.first: .clear, .third: .set("Third & final")]
+        ))
+    }
+
+    func testSupplementalCategoryExportUsesNativeMasksSpacesAndEmptyItems() throws {
+        let examples: [(XMPPatch, [String], [String])] = [
+            (XMPPatch(supplementalCategoryEdits: [.first: .set("One")]), ["0x1214"], ["One"]),
+            (XMPPatch(supplementalCategoryEdits: [.second: .set("Two")]), ["0x2214"], [" ", "Two"]),
+            (XMPPatch(supplementalCategoryEdits: [.second: .clear]), ["0x2214"], [" ", ""]),
+            (XMPPatch(supplementalCategoryEdits: [.third: .set("Three")]), ["0x3214"], [" ", " ", "Three"]),
+            (XMPPatch(supplementalCategoryEdits: [.third: .clear]), ["0x3214"], [" ", " ", ""]),
+            (XMPPatch(supplementalCategoryEdits: [.first: .set("One"), .third: .clear]),
+             ["0x1214", "0x3214"], ["One", " ", ""]),
+            (XMPPatch(supplementalCategoryEdits: [.first: .clear, .second: .set("Two")]),
+             ["0x1214", "0x2214"], ["", "Two"]),
+            (XMPPatch(supplementalCategoryEdits: [.first: .clear, .third: .set("Three")]),
+             ["0x1214", "0x3214"], ["", " ", "Three"]),
+            (XMPPatch(supplementalCategoryEdits: [.first: .set("One"), .second: .clear, .third: .set("Three")]),
+             ["0x1214", "0x2214", "0x3214"], ["One", "", "Three"])
+        ]
+        let items = try NSRegularExpression(pattern: #"<rdf:li\b[^>]*?(?:>([^<]*)</rdf:li>|/>)"#)
+        for (patch, flags, entries) in examples {
+            let data = try PhotoMechanicTemplate.encode(patch)
+            let xml = try XMLDocument(data: data)
+            XCTAssertEqual(try xml.nodes(forXPath: "//*[local-name()='FieldsToApply']//*[local-name()='li']")
+                .compactMap(\.stringValue), ["0x00"] + flags)
+            XCTAssertEqual(try xml.nodes(forXPath: "//*[local-name()='FieldsToMerge']//*[local-name()='li']")
+                .compactMap(\.stringValue), ["0x00"])
+            // XMLDocument normalizes the single-space padding to empty when parsing.
+            let wire = String(decoding: data, as: UTF8.self)
+            let start = try XCTUnwrap(wire.range(of: "<photoshop:SupplementalCategories"))
+            let end = try XCTUnwrap(wire.range(of: "</photoshop:SupplementalCategories>"))
+            let bag = String(wire[start.upperBound..<end.lowerBound])
+            let literals = items.matches(in: bag, range: NSRange(bag.startIndex..., in: bag)).map {
+                Range($0.range(at: 1), in: bag).map { String(bag[$0]) } ?? ""
+            }
+            XCTAssertEqual(literals, entries)
+            XCTAssertEqual(try PhotoMechanicTemplate.decode(data), patch)
+        }
+    }
+
+    func testSupplementalCategoryTemplateRejectsMissingPositionsAndUnsupportedMerge() {
+        let unpadded = """
+            <photoshop:SupplementalCategories><r:Bag><r:li>Unpadded</r:li></r:Bag></photoshop:SupplementalCategories>
+            """
+        XCTAssertThrowsError(try PhotoMechanicTemplate.decode(makePacket(included: ["0x2214"], body: unpadded))) {
+            XCTAssertEqual($0 as? PhotoMechanicTemplateError, .invalidValue("Supplemental Category 2"))
+        }
+        XCTAssertThrowsError(try PhotoMechanicTemplate.decode(makePacket(included: ["0x1214"], merged: ["0x1214"], body: unpadded))) {
+            XCTAssertEqual($0 as? PhotoMechanicTemplateError, .unsupported(["Append Supplemental Category 1"]))
+        }
+    }
+
+    func testStandaloneTemplateCannotReplaceAnEntireSupplementalCategoryList() {
+        let changes: [XMPChange<IPTCValue>] = [
+            .clear, .set(.list(["One", "Two", "Three", "Four"]))
+        ]
+        for change in changes {
+            XCTAssertThrowsError(try PhotoMechanicTemplate.encode(XMPPatch(iptc: [.supplementalCategories: change]))) {
+                XCTAssertEqual($0 as? PhotoMechanicTemplateError, .unsupported(["Supplemental Categories"]))
+            }
+        }
+    }
+
     private func makePacket(included: [String]?, merged: [String] = [], style: String = "1",
                             attributes: String = "", body: String = "") -> Data {
         func mask(_ name: String, _ entries: [String]) -> String {

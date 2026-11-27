@@ -33,14 +33,19 @@ public enum PhotoMechanicTemplate {
         }
         let merged = try (mask("FieldsToMerge", in: packet) ?? []).intersection(included)
         let entries = fields.filter { included.contains($0.id) }
+        let supplementalEntries = supplementalCategoryFields.filter { included.contains($0.id) }
+        let supportedIDs = entries.map(\.id) + supplementalEntries.map(\.id)
         let dateMode = try included.contains(dateCreatedFieldID)
             ? scalar(vendor("ApplyDateType"), in: packet).flatMap(DateMode.init(rawValue:)) : nil
-        var unavailable: [String] = included.subtracting(entries.map(\.id)).sorted().compactMap { id in
+        var unavailable: [String] = included.subtracting(supportedIDs).sorted().compactMap { id in
             guard id == dateCreatedFieldID else { return String(format: "0x%x", id) }
             guard dateMode != nil else { return "Date Created" }
             return merged.contains(id) ? "Append Date Created" : nil
         }
         unavailable += entries.filter { merged.contains($0.id) && !$0.field.supportsAppend }.map { "Append \($0.field.title)" }
+        unavailable += supplementalEntries.filter { merged.contains($0.id) }.map {
+            "Append Supplemental Category \($0.slot.rawValue)"
+        }
         if try scalar(vendor("ApplyAPCustom"), in: packet).map({ $0 != "0" && $0.lowercased() != "false" }) == true {
             unavailable.append("AP custom fields")
         }
@@ -63,6 +68,16 @@ public enum PhotoMechanicTemplate {
         case nil: dateSource = nil
         }
         var patch = XMPPatch(dateCreatedSource: dateSource)
+        if let last = supplementalEntries.last {
+            let categories = try packet.templateValues(supplementalCategories, array: "Bag", requiresArray: true) ?? []
+            guard categories.count >= last.slot.rawValue else {
+                throw PhotoMechanicTemplateError.invalidValue("Supplemental Category \(last.slot.rawValue)")
+            }
+            for entry in supplementalEntries {
+                let value = categories[entry.slot.rawValue - 1]
+                patch.supplementalCategoryEdits[entry.slot] = try supplementalCategoryChange(value)
+            }
+        }
         for mark in ReviewMark.allCases {
             guard try isEnabled(mark.rawValue + "Apply", in: packet) else { continue }
             guard let evaluation = try scalar(vendor(mark.rawValue + "Eval"), in: packet),
@@ -207,6 +222,24 @@ public enum PhotoMechanicTemplate {
             packet.setTemplateValues(field.property, values: [value], array: field.array)
             included.append(entry.wireID)
         }
+        var categories: [String] = []
+        for entry in supplementalCategoryFields {
+            let text: String
+            switch patch.supplementalCategoryEdits[entry.slot] ?? .unchanged {
+            case .unchanged: continue
+            case .clear: text = ""
+            case .set(let value): text = value
+            }
+            let change = try supplementalCategoryChange(text)
+            // Photo Mechanic leaves a space for unchecked positions before the last checked slot.
+            categories.append(contentsOf: repeatElement(" ", count: entry.slot.rawValue - categories.count - 1))
+            categories.append(change == .clear ? "" : text)
+            expected.supplementalCategoryEdits[entry.slot] = change
+            included.append(String(format: "0x%x", entry.id))
+        }
+        if !categories.isEmpty {
+            packet.setTemplateValues(supplementalCategories, values: categories, array: "Bag")
+        }
         let style = switch expected.captionPlacement {
         case .prefix: "0"
         case nil: "1"
@@ -248,6 +281,15 @@ public enum PhotoMechanicTemplate {
 
     private static let dateCreated = XMPProperty(IPTCField.dateCreated.descriptor.property)
     private static let createDate = XMPProperty(prefix: "xmp", namespace: XMPProperty.xmp, name: "CreateDate")
+    private static let supplementalCategories = XMPProperty(IPTCField.supplementalCategories.descriptor.property)
+    private static let supplementalCategoryFields: [(id: UInt16, slot: SupplementalCategorySlot)] = [
+        (0x1214, .first), (0x2214, .second), (0x3214, .third)
+    ]
+
+    private static func supplementalCategoryChange(_ value: String) throws -> XMPChange<String> {
+        try validate([value], for: .iptc(.supplementalCategories))
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .clear : .set(value)
+    }
 
     private static let fields: [Entry] = [
         .init(0x205, .iptc(.objectTitle)),
