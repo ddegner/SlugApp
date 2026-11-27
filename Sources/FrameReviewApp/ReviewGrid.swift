@@ -975,7 +975,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private func scheduleViewportRatings() {
         cancelViewportRatings()
-        guard allowsThumbnailWork, isViewLoaded, view.window != nil else { return }
+        guard allowsThumbnailWork, !tab.visible.isEmpty, isViewLoaded, view.window != nil else { return }
         viewportRatingBatch = Task(priority: .utility) { [weak self] in
             do { try await Task.sleep(for: .milliseconds(160)) }
             catch { return }

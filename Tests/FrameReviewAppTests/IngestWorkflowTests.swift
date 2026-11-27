@@ -1005,7 +1005,7 @@ struct IngestWorkflowTests {
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.selectAll()
         workspace.setFilenameQuery("Retain", in: tab)
-        #expect(tab.selection.count == 2)
+        #expect(tab.selection.count == 1)
         #expect(workspace.currentSelection.map(\.filename) == ["Retain.JPG"])
 
         workspace.beginIngest()
@@ -1022,7 +1022,7 @@ struct IngestWorkflowTests {
         let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Folder preview unavailable"))
         #expect(preview.captureCount == 2)
         #expect(Set(preview.items.map(\.source.lastPathComponent)) == ["Hide.JPG", "Retain.JPG", "Retain.xmp"])
-        #expect(tab.selection.count == 2)
+        #expect(tab.selection.count == 1)
         workspace.dialog = nil
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
     }

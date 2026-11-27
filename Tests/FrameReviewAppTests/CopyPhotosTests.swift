@@ -477,7 +477,8 @@ struct CopyPhotosTests {
         try FileManager.default.createDirectory(at: destinationRoot, withIntermediateDirectories: false)
         _ = workspace.access.authorize(destinationRoot)
         workspace.selectAll()
-        workspace.setFilenameQuery("Pair", in: tab)
+        tab.filenameQuery = "Pair"
+        workspace.changeFilters()
         #expect(tab.selection.count == 2)
         #expect(workspace.currentSelection.map(\.filename) == ["Pair.ARW"])
 

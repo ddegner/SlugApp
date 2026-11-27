@@ -99,6 +99,50 @@ struct ReviewSessionTests {
         #expect(restored.focused?.id == last.id)
     }
 
+    @Test func restoresFilenameFindFromASessionWithTheLegacyMetadataOption() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let photos = try makePhotos(["A.jpg", "Jetty.jpg"], in: root)
+        let lease = FolderLease(photos)
+        let captures = try #require(try await scan(photos).last).captures
+        let captionMatch = try #require(captures.first { $0.filename == "A.jpg" })
+        let nameMatch = try #require(captures.first { $0.filename == "Jetty.jpg" })
+        let metadata = XMPStore()
+        let baseline = try await metadata.read(captionMatch.sidecar)
+        _ = try await metadata.apply(
+            XMPPatch(caption: .set("Jetty at sunset")), to: captionMatch.sidecar,
+            expected: baseline.version, sourceFiles: [captionMatch.primary]
+        )
+        let session = SavedReviewSession(
+            folderPath: lease.url.path, scope: .all, sort: .filename, reverse: false,
+            enabledRatings: ReviewTab.allRatings, enabledColors: ReviewTab.allColors, query: "Jetty",
+            position: ReviewPosition(captureID: nameMatch.id, index: 0), selectedIDs: nil,
+            findSelectsMatches: true
+        )
+        let encoded = try JSONEncoder().encode(session)
+        var legacy = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy["findIncludesMetadata"] = true
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: [legacy]).write(to: support.appending(path: "ReviewSessions.json"))
+
+        let reopened = Workspace(supportDirectory: support)
+        reopened.addTab(lease)
+        let restored = try #require(reopened.activeTab)
+        defer { reopened.close(restored) }
+        await restored.scanTask?.value
+        #expect(restored.filenameQuery == "Jetty")
+        #expect(restored.showsFilenameFind)
+        #expect(restored.visible.map(\.filename) == ["Jetty.jpg"])
+        #expect(reopened.currentSelection.map(\.filename) == ["Jetty.jpg"])
+        #expect(restored.filenameFindStatus == "1 photo found")
+        #expect(restored.focused?.id == nameMatch.id)
+        #expect(restored.anchor == nameMatch.id)
+        let saved = try JSONEncoder().encode(restored.reviewSession)
+        let savedValues = try #require(try JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        #expect(savedValues["findIncludesMetadata"] == nil)
+    }
+
     @Test(arguments: [false, true])
     func restoresALateFocusUnlessThePhotographerNavigatesFirst(_ navigates: Bool) async throws {
         let root = try makeRoot()

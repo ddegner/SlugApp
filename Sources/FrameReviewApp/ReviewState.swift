@@ -280,16 +280,18 @@ struct SavedReviewSession: Codable, Equatable {
     let query: String
     let position: ReviewPosition?
     let selectedIDs: Set<String>?
+    let findSelectsMatches: Bool
 
     private enum CodingKeys: String, CodingKey {
         case folderPath, scope, sort, reverse, enabledRatings, enabledColors, query, position, selectedIDs, customSortSlot
-        case minimumRating, label
+        case minimumRating, label, findSelectsMatches
     }
 
     init(
         folderPath: String, scope: ReviewScope, sort: ReviewSort, reverse: Bool,
         enabledRatings: Set<Int>, enabledColors: Set<LocalLabel>, query: String,
-        position: ReviewPosition?, selectedIDs: Set<String>?, customSortSlot: Int? = nil
+        position: ReviewPosition?, selectedIDs: Set<String>?, customSortSlot: Int? = nil,
+        findSelectsMatches: Bool = false
     ) {
         self.folderPath = folderPath
         self.scope = scope
@@ -301,6 +303,7 @@ struct SavedReviewSession: Codable, Equatable {
         self.query = query
         self.position = position
         self.selectedIDs = selectedIDs
+        self.findSelectsMatches = findSelectsMatches
     }
 
     init(from decoder: Decoder) throws {
@@ -329,7 +332,8 @@ struct SavedReviewSession: Codable, Equatable {
             query: values.decode(String.self, forKey: .query),
             position: values.decodeIfPresent(ReviewPosition.self, forKey: .position),
             selectedIDs: values.decodeIfPresent(Set<String>.self, forKey: .selectedIDs),
-            customSortSlot: values.decodeIfPresent(Int.self, forKey: .customSortSlot)
+            customSortSlot: values.decodeIfPresent(Int.self, forKey: .customSortSlot),
+            findSelectsMatches: values.decodeIfPresent(Bool.self, forKey: .findSelectsMatches) ?? false
         )
     }
 
@@ -345,6 +349,7 @@ struct SavedReviewSession: Codable, Equatable {
         try values.encode(query, forKey: .query)
         try values.encodeIfPresent(position, forKey: .position)
         try values.encodeIfPresent(selectedIDs, forKey: .selectedIDs)
+        if findSelectsMatches { try values.encode(true, forKey: .findSelectsMatches) }
     }
 }
 
@@ -1441,6 +1446,19 @@ final class FolderOpenProfile {
     }
 }
 
+private struct FilenameFindSelection {
+    let originalSelection: Set<String>
+    var selectedScope: Set<String>?
+    var excluded: Set<String> = []
+    var followsMatches = true
+}
+
+private struct FilenameFindCounts: Equatable {
+    var missing = 0
+    var ambiguous = 0
+    var filtered = 0
+}
+
 @MainActor @Observable
 final class ReviewTab: Identifiable {
     nonisolated static let allRatings = Set(0...5)
@@ -1452,19 +1470,41 @@ final class ReviewTab: Identifiable {
     private(set) var includesSubfolders: Bool
     private(set) var captures: [PhotoCapture] = []
     var visible: [PhotoCapture] = []
-    var selection: Set<String> = []
+    var selection: Set<String> = [] {
+        didSet {
+            guard !appliesFilenameFindSelection, oldValue != selection, filenameFindSelection != nil else { return }
+            filenameFindSelection?.followsMatches = false
+            filenameFindSelection?.excluded.subtract(selection)
+        }
+    }
     var focus: String?
     var contactSheetReveal: ContactSheetRevealRequest?
     var anchor: String?
     var reference: String?
-    var scope: ReviewScope = .all
+    var scope: ReviewScope = .all {
+        didSet {
+            if scope != oldValue { filenameFindSelection?.selectedScope = nil }
+        }
+    }
     var sort: ReviewSort = .filename
     var customSortSlot: Int?
     var reverse = false
     var enabledRatings = ReviewTab.allRatings
     var enabledColors = ReviewTab.allColors
     var showsFilenameFind = false
-    var filenameQuery = ""
+    var filenameQuery = "" {
+        didSet {
+            guard filenameQuery != oldValue else { return }
+            if replacesFilenameFindOnEdit || (
+                filenameFindSelection?.excluded.isEmpty == false &&
+                !makeFilenameFindQuery(filenameQuery).retainsDeselections(from: makeFilenameFindQuery(oldValue))
+            ) {
+                filenameFindSelection?.excluded.removeAll()
+            }
+            replacesFilenameFindOnEdit = false
+        }
+    }
+    private var filenameFindCounts = FilenameFindCounts()
     var mode: ReviewMode = .grid
     private var pendingReviewPosition: ReviewPosition?
     var isLoading = true
@@ -1511,9 +1551,30 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored private var authorizedVolumeUUID: String?
     @ObservationIgnored private var disconnectedLease: FolderLease?
     @ObservationIgnored private var searchableFilenames: [SearchableFilenames]?
+    @ObservationIgnored private var exactSearchableFilenames: Set<String>?
+    @ObservationIgnored private var hasIndexedFrameNumbers = false
+    @ObservationIgnored private var filenameFindSelection: FilenameFindSelection?
+    @ObservationIgnored private var appliesFilenameFindSelection = false
+    @ObservationIgnored private var replacesFilenameFindOnEdit = false
 
     var title: String { lease.url.lastPathComponent }
     var canReviewPhotos: Bool { !isDriveDisconnected && scanError == nil }
+    var hasFilenameQuery: Bool { !filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var filenameFindStatus: String? {
+        guard hasFilenameQuery else { return nil }
+        let count = visible.count
+        let photos = "\(count.formatted()) \(count == 1 ? "photo" : "photos")"
+        if isLoading || metadataLoading {
+            return count == 0 ? "Searching…" : "\(photos) so far"
+        }
+        var details: [String] = []
+        if filenameFindCounts.missing > 0 { details.append("\(filenameFindCounts.missing) not found") }
+        if filenameFindCounts.ambiguous > 0 { details.append("\(filenameFindCounts.ambiguous) ambiguous") }
+        if filenameFindCounts.filtered > 0 { details.append("\(filenameFindCounts.filtered) filtered out") }
+        let selected = selection.count { position[$0] != nil }
+        if selected != count { details.append("\(selected) selected") }
+        return details.isEmpty ? "\(photos) found" : ([photos] + details).joined(separator: " · ")
+    }
     var arrangementFolderIdentity: String? { scanRootIdentity?.physicalKey(volumeUUID: authorizedVolumeUUID) }
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
     var hasRatingFilter: Bool { enabledRatings != Self.allRatings }
@@ -1599,17 +1660,25 @@ final class ReviewTab: Identifiable {
             filenameQuery = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
             showsFilenameFind = !filenameQuery.isEmpty
             if scope == .selected { selection = session.selectedIDs ?? [] }
+            if showsFilenameFind, session.findSelectsMatches {
+                filenameFindSelection = FilenameFindSelection(
+                    originalSelection: selection, selectedScope: scope == .selected ? selection : nil
+                )
+            }
             pendingReviewPosition = session.position
         }
     }
 
     var reviewSession: SavedReviewSession {
         let current = focus.flatMap { id in position[id].map { ReviewPosition(captureID: id, index: $0) } }
+        let restoresFindSelection = filenameFindSelection.map { $0.followsMatches && $0.excluded.isEmpty } ?? false
+        let selectedScope = restoresFindSelection ? filenameFindSelection?.selectedScope ?? selection : selection
         return SavedReviewSession(
             folderPath: lease.url.path, scope: scope, sort: sort, reverse: reverse,
             enabledRatings: enabledRatings, enabledColors: enabledColors, query: filenameQuery,
-            position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selection : nil,
-            customSortSlot: customSortSlot
+            position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selectedScope : nil,
+            customSortSlot: customSortSlot,
+            findSelectsMatches: hasFilenameQuery && restoresFindSelection
         )
     }
 
@@ -1633,6 +1702,7 @@ final class ReviewTab: Identifiable {
         pendingReviewPosition = nil
         let changed = focus != next
         if changed { focus = next }
+        if filenameFindSelection?.followsMatches == true { anchor = next }
         return changed
     }
 
@@ -1701,6 +1771,8 @@ final class ReviewTab: Identifiable {
         } else {
             searchableFilenames = nil
         }
+        exactSearchableFilenames = nil
+        hasIndexedFrameNumbers = false
         self.captures = captures
         captureGeneration &+= 1
         var capturesByID = [String: PhotoCapture](minimumCapacity: captures.count)
@@ -1710,7 +1782,7 @@ final class ReviewTab: Identifiable {
         }
         byID = capturesByID
         if complete {
-            selection = selection.filter { byID[$0] != nil }
+            if filenameFindSelection?.followsMatches != true { replaceFindSelection(with: selection.filter { byID[$0] != nil }) }
             if let reference, byID[reference] == nil { self.reference = nil }
         }
         let migratedMarks = complete ? migrateAmbiguousMarks(marks) : nil
@@ -1741,33 +1813,71 @@ final class ReviewTab: Identifiable {
     func updateVisible(
         marks: [String: LocalMark], ratings: [String: Int], labels: [String: String] = [:],
         knownLabelIDs: Set<String> = [],
-        afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil, focusFirstVisibleIfNeeded: Bool = false
+        afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil,
+        focusFirstVisibleIfNeeded: Bool = false, selectsFilenameMatches: Bool = false
     ) {
         let focusMode = surfaceMode ?? mode
         let previousIndex = afterMark.flatMap { _ in focus.flatMap { position[$0] } }
         let previousOrder = previousIndex != nil ? visible : []
-        let query = filenameQuery.isEmpty ? "" :
-            SearchableFilenames.fold(filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines))
+        let query = makeFilenameFindQuery(filenameQuery)
+        if query.isEmpty {
+            if let find = filenameFindSelection, find.followsMatches, visible.isEmpty, selection.isEmpty {
+                let prior = find.selectedScope ?? find.originalSelection
+                replaceFindSelection(with: prior.filter { byID[$0] != nil })
+            }
+            filenameFindSelection = nil
+        } else if selectsFilenameMatches {
+            if filenameFindSelection == nil {
+                filenameFindSelection = FilenameFindSelection(originalSelection: selection)
+            }
+            filenameFindSelection?.followsMatches = true
+        }
+        // Searching Selected must keep the starting set available as the query changes.
+        if scope == .selected, filenameFindSelection?.selectedScope == nil {
+            filenameFindSelection?.selectedScope = selection
+        }
+        let selectedScope = filenameFindSelection.flatMap { $0.followsMatches ? $0.selectedScope : nil } ?? selection
         let filtersRatings = hasRatingFilter
         let filtersColors = hasColorFilter
+        var counts = FilenameFindCounts()
+        var foundReferences = Set<Int>()
+        var visibleReferenceCounts = Array(repeating: 0, count: query.referenceCount)
         var filtered = captures
-        if enabledRatings.isEmpty || enabledColors.isEmpty {
+        if query.isEmpty && (enabledRatings.isEmpty || enabledColors.isEmpty) {
             filtered = []
         } else if scope != .all || filtersRatings || filtersColors || !query.isEmpty {
             if !query.isEmpty, searchableFilenames == nil {
                 searchableFilenames = captures.map(SearchableFilenames.init)
             }
+            if query.usesFrameNumbers, !hasIndexedFrameNumbers, let indices = searchableFilenames?.indices {
+                for index in indices { searchableFilenames?[index].names.indexFrameNumbers() }
+                hasIndexedFrameNumbers = true
+            }
             let filenames = query.isEmpty ? nil : searchableFilenames
             filtered = captures.enumerated().compactMap { index, capture in
-                if scope.filtersByTag, (marks[capture.id]?.picked == true) != (scope == .picks) { return nil }
-                if scope == .selected, !selection.contains(capture.id) { return nil }
-                if filtersRatings, !includesRating(ratings[capture.id]) { return nil }
-                if filtersColors, !includesColor(labels[capture.id], local: marks[capture.id]?.label ?? .none,
-                                                  isKnown: knownLabelIDs.contains(capture.id)) { return nil }
-                if let filenames, !filenames[index].contains(query) { return nil }
-                return capture
+                let id = capture.id
+                let inScope = (!scope.filtersByTag || (marks[id]?.picked == true) == (scope == .picks))
+                    && (scope != .selected || selectedScope.contains(id))
+                    && (!filtersRatings || includesRating(ratings[id]))
+                    && (!filtersColors || includesColor(labels[id], local: marks[id]?.label ?? .none,
+                                                         isKnown: knownLabelIDs.contains(id)))
+                guard let filenames else { return inScope ? capture : nil }
+                let names = filenames[index].names
+                if query.referenceCount > 0 {
+                    let references = query.matchingReferenceIndices(names)
+                    guard !references.isEmpty else { return nil }
+                    foundReferences.formUnion(references)
+                    if inScope {
+                        for reference in references { visibleReferenceCounts[reference] += 1 }
+                    }
+                } else if !query.matches(names) { return nil }
+                if !inScope { counts.filtered += 1 }
+                return inScope ? capture : nil
             }
         }
+        counts.missing = query.referenceCount - foundReferences.count
+        counts.ambiguous = visibleReferenceCounts.count { $0 > 1 }
+        if filenameFindCounts != counts { filenameFindCounts = counts }
         switch sort {
         case .filename: break
         case .captured, .modified:
@@ -1806,6 +1916,9 @@ final class ReviewTab: Identifiable {
             position = positions
             layoutGeneration += 1
         }
+        if let find = filenameFindSelection, find.followsMatches {
+            replaceFindSelection(with: Set(filtered.lazy.map(\.id).filter { !find.excluded.contains($0) }))
+        }
         if let afterMark, let previousIndex {
             advanceAfterMark(afterMark, from: previousIndex, in: previousOrder, mode: focusMode)
             return
@@ -1814,6 +1927,26 @@ final class ReviewTab: Identifiable {
            focus.flatMap({ position[$0] }) == nil {
             focus = visible.first { selection.contains($0.id) && isCandidate($0, in: focusMode) }?.id
                 ?? visible.first { isCandidate($0, in: focusMode) }?.id
+        }
+        if filenameFindSelection?.followsMatches == true {
+            anchor = focus.flatMap { selection.contains($0) ? $0 : nil } ?? visibleSelectionOrFirst?.id
+        }
+    }
+
+    private func replaceFindSelection(with ids: Set<String>) {
+        guard selection != ids else { return }
+        appliesFilenameFindSelection = true
+        selection = ids
+        appliesFilenameFindSelection = false
+    }
+
+    private func makeFilenameFindQuery(_ text: String) -> FilenameFindQuery {
+        FilenameFindQuery(text) { name in
+            if exactSearchableFilenames == nil {
+                if searchableFilenames == nil { searchableFilenames = captures.map(SearchableFilenames.init) }
+                exactSearchableFilenames = Set((searchableFilenames ?? []).lazy.flatMap(\.names.exactNames))
+            }
+            return exactSearchableFilenames?.contains(name) == true
         }
     }
 
@@ -1831,18 +1964,28 @@ final class ReviewTab: Identifiable {
         }
     }
 
-    private func isCandidate(_ capture: PhotoCapture, in mode: ReviewMode) -> Bool {
+    func isCandidate(_ capture: PhotoCapture, in mode: ReviewMode) -> Bool {
         mode != .compare || capture.id != reference
+    }
+
+    func beginFilenameFindReplacement() {
+        replacesFilenameFindOnEdit = true
+    }
+
+    func stopFollowingFindMatches() {
+        filenameFindSelection?.followsMatches = false
     }
 
     func choose(_ id: String, extending: Bool, toggling: Bool) {
         guard let index = position[id] else { return }
         cancelPendingReviewPosition()
+        stopFollowingFindMatches()
         if extending, let anchor, let start = position[anchor] {
             let range = min(index, start)...max(index, start)
             selection.formUnion(visible[range].map(\.id))
         } else if toggling {
-            if selection.remove(id) == nil { selection.insert(id) }
+            if selection.remove(id) != nil { filenameFindSelection?.excluded.insert(id) }
+            else { selection.insert(id) }
             anchor = id
         } else {
             selection = [id]
@@ -1896,15 +2039,14 @@ final class ReviewTab: Identifiable {
 }
 
 private struct SearchableFilenames {
-    private static let locale = Locale(identifier: "en_US_POSIX")
-
-    let primary: String
-    let companion: String?
+    var names: FilenameFindNames
 
     init(_ capture: PhotoCapture) {
         let file = capture.primary
-        primary = Self.fold(file.url.lastPathComponent)
-        companion = file.kind == .raw ? capture.raster.map { Self.fold($0.url.lastPathComponent) } : nil
+        names = FilenameFindNames(
+            primary: file.url.lastPathComponent,
+            companion: file.kind == .raw ? capture.raster?.url.lastPathComponent : nil
+        )
     }
 
     static func retaining(_ cached: [Self], from previous: [PhotoCapture], in captures: [PhotoCapture]) -> [Self] {
@@ -1934,14 +2076,5 @@ private struct SearchableFilenames {
         let newPrimary = current.primary
         guard oldPrimary.kind == newPrimary.kind, oldPrimary.url == newPrimary.url else { return false }
         return oldPrimary.kind != .raw || previous.raster?.url == current.raster?.url
-    }
-
-    func contains(_ query: String) -> Bool {
-        primary.range(of: query, options: .literal) != nil || companion?.range(of: query, options: .literal) != nil
-    }
-
-    static func fold(_ name: String) -> String {
-        if name.utf8.allSatisfy({ $0 < 128 }) { return name.lowercased() }
-        return name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
     }
 }

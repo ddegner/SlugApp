@@ -246,6 +246,248 @@ struct ReviewTabTests {
         }
     }
 
+    @Test func liveFindSelectsEveryMatchingCaptureAndKeepsTheSelectionOnClear() async throws {
+        try await withFolder { root in
+            for name in [
+                "Café Waterfront 0056.ARW", "Café Waterfront 0056.JPG", "DSC_0007.JPG",
+                "Z8_0056.NEF", "DSC_1002.JPG", "DSC_1056.JPG",
+            ] {
+                try Data([0]).write(to: root.appendingPathComponent(name))
+            }
+            let captures = try await scan(root)
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.isLoading = false
+            tab.showsFilenameFind = true
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            let unrelatedResult = captures.first { $0.filename == "Frame_20.JPG" }
+            let unrelated = try #require(unrelatedResult)
+            workspace.select(unrelated.id)
+
+            workspace.setFilenameQuery("We’d like 002, 007, 056 and 074.", in: tab)
+            let matches: Set<String> = ["Café Waterfront 0056.ARW", "DSC_0007.JPG", "Frame_2.JPG", "Z8_0056.NEF"]
+            let expected = captures.filter { matches.contains($0.filename) }
+            try #require(expected.count == 4)
+            expectVisible(tab, expected)
+            #expect(tab.selection == Set(expected.map(\.id)))
+            #expect(workspace.currentSelection == expected)
+            #expect(tab.focused == expected.first)
+            #expect(tab.filenameFindStatus == "4 photos · 1 not found · 1 ambiguous")
+
+            workspace.setFilenameQuery("074", in: tab)
+            expectVisible(tab, [])
+            #expect(tab.selection.isEmpty)
+            #expect(workspace.currentSelection.isEmpty)
+            #expect(tab.filenameFindStatus == "0 photos · 1 not found")
+
+            workspace.setFilenameQuery("Café Waterfront 0056.JPG\nDSC_0007.JPG, Frame_2.JPG", in: tab)
+            let named = expected.filter { $0.filename != "Z8_0056.NEF" }
+            expectVisible(tab, named)
+            #expect(workspace.currentSelection == named)
+
+            tab.showsFilenameFind = false
+            workspace.setFilenameQuery("", in: tab)
+            expectVisible(tab, captures)
+            #expect(workspace.currentSelection == named)
+
+            workspace.setPickedForSelection(true)
+            await workspace.writeTask?.value
+            await workspace.focusedMetadataTask?.value
+            #expect(Set(workspace.saved.marks.filter { $0.value.picked }.keys) == Set(named.map(\.id)))
+        }
+    }
+
+    @Test func liveFindCanBroadenWithinTheStartingSelectedScope() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            let firstResult = captures.first { $0.filename == "Frame_2.JPG" }
+            let secondResult = captures.first { $0.filename == "Frame_10.ARW" }
+            let first = try #require(firstResult)
+            let second = try #require(secondResult)
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.isLoading = false
+            tab.showsFilenameFind = true
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            workspace.select(first.id)
+            workspace.select(second.id, modifiers: .command)
+            workspace.applyReviewFilter(.scope(.selected))
+            expectVisible(tab, [first, second])
+
+            workspace.setFilenameQuery("002", in: tab)
+            expectVisible(tab, [first])
+            #expect(tab.selection == [first.id])
+
+            workspace.setFilenameQuery("074", in: tab)
+            expectVisible(tab, [])
+            #expect(tab.selection.isEmpty)
+            workspace.closeFilenameFind(in: tab)
+            expectVisible(tab, [first, second])
+            #expect(tab.selection == [first.id, second.id])
+            #expect(tab.contactSheetReveal?.captureID == tab.focused?.id)
+
+            tab.showsFilenameFind = true
+            workspace.setFilenameQuery("010, 020", in: tab)
+            expectVisible(tab, [second])
+            #expect(workspace.currentSelection == [second])
+            #expect(tab.filenameFindStatus == "1 photo · 1 filtered out")
+
+            workspace.setFilenameQuery("", in: tab)
+            expectVisible(tab, [second])
+            #expect(tab.scope == .selected)
+            #expect(tab.selection == [second.id])
+            await workspace.focusedMetadataTask?.value
+        }
+    }
+
+    @Test func liveFindSelectsArrivalsUntilThePhotographerChangesTheSelection() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.isLoading = false
+            tab.showsFilenameFind = true
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            workspace.setFilenameQuery("002, 020", in: tab)
+            #expect(workspace.currentSelection.map(\.filename) == ["Frame_2.JPG", "Frame_20.JPG"])
+
+            try Data([0]).write(to: root.appendingPathComponent("Second_0002.JPG"))
+            tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
+            #expect(workspace.currentSelection == tab.visible)
+            #expect(workspace.currentSelection.map(\.filename) == ["Frame_2.JPG", "Frame_20.JPG", "Second_0002.JPG"])
+
+            let manuallyChosen = try #require(tab.visible.first)
+            let excluded = try #require(tab.visible.last)
+            workspace.select(excluded.id, modifiers: .command)
+            #expect(tab.filenameFindStatus == "3 photos · 1 ambiguous · 2 selected")
+            workspace.setFilenameQuery("002, 020, 010", in: tab)
+            #expect(!tab.selection.contains(excluded.id))
+            #expect(tab.selection.count == 3)
+            workspace.select(manuallyChosen.id)
+            try Data([0]).write(to: root.appendingPathComponent("Third_0002.JPG"))
+            tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
+            #expect(tab.visible.count == 5)
+            #expect(workspace.currentSelection == [manuallyChosen])
+            await workspace.focusedMetadataTask?.value
+        }
+    }
+
+    @Test func liveFindSelectsMatchesAfterClickingNavigatingOrClearing() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            let first = try #require(captures.first)
+            let last = try #require(captures.last)
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.isLoading = false
+            tab.showsFilenameFind = true
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+
+            workspace.setFilenameQuery("002, 020", in: tab)
+            workspace.select(first.id)
+            #expect(workspace.currentSelection == [first])
+            workspace.setFilenameQuery("020", in: tab)
+            expectVisible(tab, [last])
+            #expect(workspace.currentSelection == [last])
+
+            workspace.setFilenameQuery("", in: tab)
+            workspace.setFilenameQuery("002, 020", in: tab)
+            workspace.moveFocus(by: -1)
+            #expect(workspace.currentSelection == [first])
+            workspace.setFilenameQuery("020", in: tab)
+            #expect(workspace.currentSelection == [last])
+
+            workspace.setFilenameQuery("", in: tab)
+            workspace.setFilenameQuery("002, 020", in: tab)
+            workspace.clearSelection()
+            #expect(workspace.currentSelection.isEmpty)
+            workspace.setFilenameQuery("020", in: tab)
+            #expect(workspace.currentSelection == [last])
+            await workspace.focusedMetadataTask?.value
+        }
+    }
+
+    @Test func liveFindResetsExplicitExclusionsForReplacementQueries() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            let last = try #require(captures.last)
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.isLoading = false
+            tab.showsFilenameFind = true
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+
+            workspace.setFilenameQuery("002, 020.", in: tab)
+            workspace.select(last.id, modifiers: .command)
+            workspace.setFilenameQuery("002, 020", in: tab)
+            #expect(!tab.selection.contains(last.id))
+            workspace.setFilenameQuery("020", in: tab)
+            #expect(workspace.currentSelection == [last])
+
+            workspace.setFilenameQuery("002, 020", in: tab)
+            workspace.select(last.id, modifiers: .command)
+            tab.beginFilenameFindReplacement()
+            #expect(!tab.selection.contains(last.id))
+            workspace.setFilenameQuery("002, 020, 010", in: tab)
+            #expect(workspace.currentSelection == captures)
+            await workspace.focusedMetadataTask?.value
+        }
+    }
+
+    @Test func closingFindKeepsThePinnedMatchWithoutFocusingItInCompare() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            let pinned = try #require(captures.first)
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.isLoading = false
+            tab.mode = .compare
+            tab.reference = pinned.id
+            tab.showsFilenameFind = true
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+
+            workspace.setFilenameQuery(pinned.filename, in: tab)
+            #expect(workspace.currentSelection == [pinned])
+            workspace.closeFilenameFind(in: tab)
+            #expect(workspace.currentSelection == [pinned])
+            #expect(tab.focus != pinned.id)
+            await workspace.focusedMetadataTask?.value
+        }
+    }
+
+    @Test func liveFindUpdatesSuffixMatchesWhenAnExactFilenameArrives() async throws {
+        try await withFolder { root in
+            try Data([0]).write(to: root.appendingPathComponent("Beach Sunset.JPG"))
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.isLoading = false
+            tab.showsFilenameFind = true
+            tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
+
+            workspace.setFilenameQuery("Sunset.JPG", in: tab)
+            #expect(workspace.currentSelection.map(\.filename) == ["Beach Sunset.JPG"])
+
+            try Data([0]).write(to: root.appendingPathComponent("Sunset.JPG"))
+            tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
+            #expect(workspace.currentSelection.map(\.filename) == ["Sunset.JPG"])
+            await workspace.focusedMetadataTask?.value
+        }
+    }
+
     @Test func findsImageFilenamesAndPreservesHiddenSelection() async throws {
         try await withFolder { root in
             for name in ["Café Take.ARW", "Café Take.JpG", "Café Take.xmp"] {

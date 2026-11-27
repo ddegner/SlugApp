@@ -374,12 +374,12 @@ struct FolderRefreshTests {
         feed.requests[0].stream.yield(original)
         feed.requests[0].stream.finish()
         await initial.value
+        tab.reverse = true
+        workspace.setFilenameQuery("Frame-", in: tab)
         tab.selection = [focused.id, reference.id]
         tab.focus = focused.id
         tab.anchor = focused.id
         tab.reference = reference.id
-        tab.reverse = true
-        workspace.setFilenameQuery("Frame-", in: tab)
 
         let newLease = FolderLease(photos)
         workspace.addTab(newLease)

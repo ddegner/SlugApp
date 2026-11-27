@@ -18,10 +18,10 @@ struct FolderSidebarTests {
         await tab.scanTask?.value
         let focused = try #require(tab.captures.first { $0.filename == "Focus.JPG" })
         let reference = try #require(tab.captures.first { $0.filename == "Reference.JPG" })
+        workspace.setFilenameQuery("Focus", in: tab)
         tab.selection = [focused.id, reference.id]
         tab.focus = focused.id
         tab.reference = reference.id
-        workspace.setFilenameQuery("Focus", in: tab)
         let previousLease = tab.lease
 
         let offline = fixture.root.appending(path: "Offline", directoryHint: .isDirectory)
@@ -242,7 +242,8 @@ struct FolderSidebarTests {
         tab.enabledRatings = Set(3...5)
         tab.enabledColors = [.amber]
         tab.showsFilenameFind = true
-        workspace.setFilenameQuery("A", in: tab)
+        tab.filenameQuery = "A"
+        workspace.changeFilters()
         #expect(tab.visible.map(\.id) == [first.id])
         #expect(tab.filterSummary == "Selected · 3 Stars, 4 Stars, 5 Stars · \(LocalLabel.amber.title) · “A”")
         let generation = tab.layoutGeneration

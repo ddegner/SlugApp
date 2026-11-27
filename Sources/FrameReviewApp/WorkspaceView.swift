@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct WorkspaceView: View {
     @Bindable var workspace: Workspace
-    @FocusState private var filenameField: UUID?
+    @State private var filenameFocus: (tabID: UUID, request: UUID)?
     @AppStorage("reviewContactSheetShowsSources") private var showsSources = true
     @State private var isFolderDropTarget = false
     @State private var editsCustomSorts = false
@@ -67,8 +67,12 @@ struct WorkspaceView: View {
                     .accessibilityHidden(true)
             }
         }
-        .onChange(of: workspace.filenameFindRequest) { _, _ in
-            filenameField = workspace.activeID
+        .onChange(of: workspace.filenameFindRequest) { _, request in
+            guard let tabID = workspace.activeID else { return }
+            filenameFocus = (tabID, request)
+        }
+        .onChange(of: workspace.activeID) { _, tabID in
+            if filenameFocus?.tabID != tabID { filenameFocus = nil }
         }
         .sheet(isPresented: $editsCustomSorts) {
             CustomReviewSortEditor(workspace: workspace)
@@ -127,7 +131,7 @@ struct WorkspaceView: View {
         }
         .visibilityPriority(.high)
         ToolbarItem(id: "contact-sheet.find-filename", placement: .secondaryAction) {
-            ReviewToolbarButton("Find", systemImage: "magnifyingglass", help: "Find Filename (⌘F)", action: workspace.findFilename)
+            ReviewToolbarButton("Find", systemImage: "magnifyingglass", help: "Find Photos (⌘F)", action: workspace.findFilename)
                 .disabled(commandsBlocked)
         }
     }
@@ -204,49 +208,51 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             if tab.showsFilenameFind {
                 filenameFind(tab)
-                    .frame(maxWidth: 250)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(.bar)
                 Divider()
             }
-            if tab.visible.isEmpty {
-                if tab.isLoading || tab.metadataLoading {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text(tab.isLoading ? "Reading folder…" : "Reading ratings and labels…")
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ContentUnavailableView(
-                        tab.captures.isEmpty ? "No supported photos" : "No frames match",
-                        systemImage: "photo.on.rectangle.angled",
-                        description: Text(tab.captures.isEmpty ? "Choose a folder containing images." : "Change or clear the filters to see more frames.")
+            ZStack {
+                if !tab.captures.isEmpty {
+                    ReviewGrid(
+                        workspace: workspace, tab: tab, lease: tab.lease, filmstrip: false, surfaceMode: .grid, layout: tab.layoutGeneration,
+                        selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
+                        marks: workspace.saved.marks, ratings: workspace.ratings,
+                        labels: workspace.portableLabels,
+                        thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG
                     )
+                    .allowsHitTesting(!tab.visible.isEmpty)
+                    .accessibilityHidden(tab.visible.isEmpty)
                 }
-            } else {
-                ReviewGrid(
-                    workspace: workspace, tab: tab, lease: tab.lease, filmstrip: false, surfaceMode: .grid, layout: tab.layoutGeneration,
-                    selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
-                    marks: workspace.saved.marks, ratings: workspace.ratings,
-                    labels: workspace.portableLabels,
-                    thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG
-                )
+                if tab.visible.isEmpty {
+                    if tab.isLoading || tab.metadataLoading {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            if tab.isLoading {
+                                Text("Reading folder…")
+                            } else {
+                                Text("Reading ratings and labels…")
+                            }
+                        }
+                    } else {
+                        ContentUnavailableView(
+                            tab.captures.isEmpty ? "No supported photos" : "No frames match",
+                            systemImage: "photo.on.rectangle.angled",
+                            description: Text(tab.captures.isEmpty ? "Choose a folder containing images." : "Change or clear the filters to see more frames.")
+                        )
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: workspace.preferences.thumbnailSize) { _, _ in workspace.savePreferences() }
-        .onChange(of: tab.showsFilenameFind) { _, showing in
-            guard showing else {
-                if filenameField == tab.id { filenameField = nil }
-                return
-            }
-            DispatchQueue.main.async {
-                guard workspace.activeID == tab.id, tab.showsFilenameFind else { return }
-                filenameField = tab.id
-            }
+        .onChange(of: tab.showsFilenameFind) { wasOpen, isOpen in
+            guard wasOpen, !isOpen, workspace.activeID == tab.id else { return }
+            restoreContactSheetFocus(afterClosingFindIn: tab)
         }
+        .onChange(of: workspace.preferences.thumbnailSize) { _, _ in workspace.savePreferences() }
     }
 
     private func sortMenu(_ tab: ReviewTab?) -> some View {
@@ -293,35 +299,31 @@ struct WorkspaceView: View {
     }
 
     private func filenameFind(_ tab: ReviewTab) -> some View {
-        HStack(spacing: 8) {
-            TextField("Filter by filename", text: Binding(
-                get: { tab.filenameQuery },
-                set: { workspace.setFilenameQuery($0, in: tab) }
-            ))
-            .textFieldStyle(.roundedBorder)
-            .accessibilityIdentifier("filenameFilter")
-            .focused($filenameField, equals: tab.id)
-            .onExitCommand { closeFilenameFind(tab) }
+        HStack(spacing: 12) {
+            FilenameFindField(
+                query: Binding(
+                    get: { tab.filenameQuery },
+                    set: { workspace.setFilenameQuery($0, in: tab) }
+                ),
+                focusRequest: filenameFocus?.tabID == tab.id ? filenameFocus?.request : nil,
+                onCancel: { workspace.closeFilenameFind(in: tab) }
+            )
+            .frame(minWidth: 100, maxWidth: .infinity)
 
-            Button("Clear Filename Filter", systemImage: "xmark.circle.fill") {
-                workspace.setFilenameQuery("", in: tab)
-                filenameField = tab.id
-            }
-            .disabled(tab.filenameQuery.isEmpty)
-
-            Button("Close Filename Find", systemImage: "xmark") { closeFilenameFind(tab) }
+            Button("Close Find", systemImage: "xmark") { workspace.closeFilenameFind(in: tab) }
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
+        .onExitCommand { workspace.closeFilenameFind(in: tab) }
     }
 
-    private func closeFilenameFind(_ tab: ReviewTab) {
-        filenameField = nil
-        tab.showsFilenameFind = false
-        workspace.setFilenameQuery("", in: tab)
-        DispatchQueue.main.async {
+    private func restoreContactSheetFocus(afterClosingFindIn tab: ReviewTab) {
+        filenameFocus = nil
+        guard let window = workspace.contactSheetWindow else { return }
+        FilenameFindField.endEditing(in: window)
+        DispatchQueue.main.async { [weak window] in
             guard workspace.activeID == tab.id, !tab.showsFilenameFind,
-                  let window = NSApp.keyWindow, !(window.firstResponder is NSTextView),
+                  let window, window.isKeyWindow, !(window.firstResponder is NSTextView),
                   let grid = GridSurface.find(in: window.contentView, for: tab) else { return }
             window.makeFirstResponder(grid)
         }
@@ -354,14 +356,27 @@ struct WorkspaceStatusBar: View {
     @Bindable var workspace: Workspace
 
     var body: some View {
+        let tab = workspace.activeTab.flatMap { $0.canReviewPhotos ? $0 : nil }
+        let findStatus = tab.flatMap { $0.showsFilenameFind ? $0.filenameFindStatus : nil }
         HStack(spacing: 12) {
-            if let tab = workspace.activeTab, tab.canReviewPhotos {
+            if let tab {
                 ReviewFolderPath(url: tab.lease.url)
             } else {
                 Spacer(minLength: 0)
             }
+            if let findStatus {
+                Text(verbatim: findStatus)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .layoutPriority(1)
+                    .help(findStatus)
+                    .accessibilityIdentifier("filenameFindMatchCount")
+            }
             HStack(spacing: 12) {
-                if let tab = workspace.activeTab, tab.canReviewPhotos {
+                if let tab {
                     ReviewFilterProgress(tab: tab)
                     if !tab.canWrite {
                         Label("Browse only", systemImage: "lock")
@@ -370,7 +385,7 @@ struct WorkspaceStatusBar: View {
                 }
                 WorkspaceOperationStatus(workspace: workspace)
                     .lineLimit(1)
-                if let tab = workspace.activeTab, tab.canReviewPhotos {
+                if let tab {
                     thumbnailSizeControl
                     ReviewFooterCount(
                         number: tab.visible.count, total: tab.captures.count,
@@ -380,7 +395,8 @@ struct WorkspaceStatusBar: View {
                     ReviewFooterSelection(tab: tab)
                 }
             }
-            .layoutPriority(1)
+            .frame(maxWidth: findStatus == nil ? nil : .infinity, alignment: .trailing)
+            .layoutPriority(findStatus == nil ? 1 : 0)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -495,9 +511,9 @@ struct ReviewToolbarFilters: View {
                         .frame(maxWidth: 82)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("Filename Filter")
+                .accessibilityLabel("Find Filter")
                 .accessibilityValue(tab.filenameQuery)
-                .help("Filename filter (\(tab.filenameQuery))")
+                .help("Find filter (\(tab.filenameQuery))")
             }
         }
         .padding(.horizontal, 8)

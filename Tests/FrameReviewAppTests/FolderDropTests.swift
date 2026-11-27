@@ -98,13 +98,13 @@ struct FolderDropTests {
             for item in workspace.tabs { await item.scanTask?.value }
             let keep = try #require(tab.captures.first { $0.filename == "Keep.jpg" })
             let pinned = try #require(tab.captures.first { $0.filename == "Reference.jpg" })
+            tab.reverse = true
+            workspace.setFilenameQuery("Keep", in: tab)
             tab.selection = [keep.id, pinned.id]
             tab.focus = keep.id
             tab.anchor = keep.id
             tab.reference = pinned.id
             tab.mode = .compare
-            tab.reverse = true
-            workspace.setFilenameQuery("Keep", in: tab)
             let updatedLease = try #require(FolderLease.droppedFolder(second))
             let extraUpdatedLease = try #require(FolderLease.droppedFolder(second))
 

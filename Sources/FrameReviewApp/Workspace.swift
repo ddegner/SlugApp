@@ -1184,20 +1184,42 @@ final class Workspace {
 
     func clearReviewFilters(in tab: ReviewTab) {
         guard tab.id == activeID, tab.filterSummary != nil else { return }
+        let closedFind = tab.showsFilenameFind
         tab.scope = .all
         tab.enabledRatings = ReviewTab.allRatings
         tab.enabledColors = ReviewTab.allColors
         tab.filenameQuery = ""
         tab.showsFilenameFind = false
         changeFilters()
+        if closedFind { revealRetainedFindSelection(in: tab) }
+    }
+
+    func closeFilenameFind(in tab: ReviewTab) {
+        guard tab.id == activeID, tab.showsFilenameFind else { return }
+        tab.showsFilenameFind = false
+        setFilenameQuery("", in: tab)
+        revealRetainedFindSelection(in: tab)
+    }
+
+    private func revealRetainedFindSelection(in tab: ReviewTab) {
+        let selectedCandidate: (PhotoCapture) -> Bool = {
+            tab.selection.contains($0.id) && tab.isCandidate($0, in: tab.mode)
+        }
+        let target = tab.focused.flatMap { selectedCandidate($0) ? $0 : nil }
+            ?? tab.visible.first(where: selectedCandidate)
+        guard let target else { return }
+        tab.focus = target.id
+        tab.contactSheetReveal = ContactSheetRevealRequest(captureID: target.id)
+        loadFocusedMetadata()
     }
 
     func setFilenameQuery(_ query: String, in tab: ReviewTab) {
         guard tab.id == activeID, tab.filenameQuery != query else { return }
-        let interruptedRestore = tab.cancelPendingReviewPosition()
         tab.filenameQuery = query
+        let interruptedRestore = tab.cancelPendingReviewPosition()
+        let isFinding = tab.hasFilenameQuery
         tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
-                          focusFirstVisibleIfNeeded: interruptedRestore)
+                          focusFirstVisibleIfNeeded: interruptedRestore || isFinding, selectsFilenameMatches: isFinding)
         loadFocusedMetadata()
     }
 
@@ -1251,6 +1273,7 @@ final class Workspace {
     func clearSelection(surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         tab.cancelPendingReviewPosition()
+        tab.stopFollowingFindMatches()
         tab.selection.removeAll()
         if (surfaceMode ?? tab.mode) == .grid { tab.focus = nil }
         if tab.scope == .selected {
@@ -1325,6 +1348,7 @@ final class Workspace {
               permitsReviewCommands(in: window) else { return }
         if keyReviewWindow == .preview { showGrid() }
         tab.showsFilenameFind = true
+        tab.beginFilenameFindReplacement()
         filenameFindRequest = UUID()
     }
 
@@ -1470,6 +1494,10 @@ final class Workspace {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if event.keyCode == 53, modifiers.isEmpty, surfaceMode != .grid {
             if !event.isARepeat { closePreview() }
+            return true
+        }
+        if event.keyCode == 53, modifiers.isEmpty, let tab = activeTab, tab.canReviewPhotos, tab.showsFilenameFind {
+            if !event.isARepeat { closeFilenameFind(in: tab) }
             return true
         }
         guard activeTab?.canReviewPhotos == true else { return false }

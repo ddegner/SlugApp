@@ -440,7 +440,7 @@ private struct ReviewCommands: Commands {
 
     private var reviewActions: some View {
         Group {
-            Button("Find Filename…", action: workspace.findFilename)
+            Button("Find Photos…", action: workspace.findFilename)
                 .keyboardShortcut("f")
                 .disabled(workspace.activeTab?.canReviewPhotos != true)
             Button("Recheck Folder", action: workspace.refresh)
