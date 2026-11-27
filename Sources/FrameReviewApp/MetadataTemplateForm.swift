@@ -96,6 +96,10 @@ private struct MetadataTemplateFieldRow: View {
     let field: MetadataTemplateField
     @State private var textInput: String?
 
+    private var editsSupplementalSlots: Bool {
+        field == .iptc(.supplementalCategories) && template.iptcAction(for: .supplementalCategories) == .slots
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Toggle("Apply \(field.title)", isOn: Binding(
@@ -105,7 +109,8 @@ private struct MetadataTemplateFieldRow: View {
             .labelsHidden()
             .toggleStyle(.checkbox)
             .frame(width: 16, height: 20)
-            .help("Apply \(field.title). Check an empty field to clear it.")
+            .help(editsSupplementalSlots ? "Apply the checked categories by position."
+                  : "Apply \(field.title). Check an empty field to clear it.")
 
             VStack(alignment: .leading, spacing: 4) {
                 fieldHeading
@@ -166,6 +171,8 @@ private struct MetadataTemplateFieldRow: View {
                 if case .list(let paths) = template.iptcValue(for: .hierarchicalKeywords) { return paths }
                 return []
             }, set: { template.editTemplateIPTC(.list($0), for: .hierarchicalKeywords) }), showsEmptyEntry: true)
+        case .iptc(.supplementalCategories) where editsSupplementalSlots:
+            supplementalSlots
         case .iptc(let iptc):
             if iptc == .dateCreated { dateSourcePicker }
             IPTCFieldsEditor(value: { template.iptcValue(for: $0) },
@@ -192,6 +199,35 @@ private struct MetadataTemplateFieldRow: View {
             }), prompt: Text(""))
                 .textFieldStyle(.roundedBorder)
         }
+    }
+
+    private var supplementalSlots: some View {
+        VStack(spacing: 4) {
+            ForEach(SupplementalCategorySlot.allCases, id: \.self) { slot in
+                HStack(spacing: 6) {
+                    Toggle("Apply Supplemental Category \(slot.rawValue)", isOn: Binding(
+                        get: { template.isSupplementalCategorySlotChecked(slot) },
+                        set: { template.setSupplementalCategorySlotChecked($0, for: slot) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.checkbox)
+                    .help("Check this position to apply it. A checked blank clears the position.")
+                    Text(slot.rawValue.formatted())
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("Supplemental Category \(slot.rawValue)", text: Binding(
+                        get: {
+                            if case .set(let text) = template.supplementalCategoryEdits[slot] { return text }
+                            return ""
+                        },
+                        set: { template.editSupplementalCategorySlot(slot, value: $0) }
+                    ), prompt: Text(""))
+                    .textFieldStyle(.roundedBorder)
+                }
+            }
+        }
+        .controlSize(.small)
     }
 
     private var dateSourcePicker: some View {
@@ -241,7 +277,8 @@ struct MetadataTemplateApplySummary: View {
                 if fields.isEmpty {
                     Text("No fields will change.").foregroundStyle(.secondary)
                 } else {
-                    let clears = Set(CaptionTemplateSummary(template.xmpPatch).clearedTemplateFields)
+                    let patch = template.xmpPatch
+                    let clears = Set(CaptionTemplateSummary(patch).clearedTemplateFields)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 7) {
                             ForEach(hidden + visible) { field in
@@ -250,6 +287,13 @@ struct MetadataTemplateApplySummary: View {
                                     Spacer()
                                     if clears.contains(field) {
                                         Text("Clear").foregroundStyle(.secondary)
+                                    }
+                                    if field == .iptc(.supplementalCategories), !patch.supplementalCategoryEdits.isEmpty {
+                                        let slots = SupplementalCategorySlot.allCases
+                                            .filter { patch.supplementalCategoryEdits[$0] != nil }
+                                            .map { $0.rawValue.formatted() }
+                                            .joined(separator: ", ")
+                                        Text("Slots \(slots)").foregroundStyle(.secondary)
                                     }
                                     if layout.section(for: field) == nil {
                                         Image(systemName: "eye.slash")
