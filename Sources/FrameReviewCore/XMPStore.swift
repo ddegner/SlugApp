@@ -797,12 +797,23 @@ public actor XMPStore {
 
     private static func storedContainerEditorial(
         _ container: BMFFCaptureMetadata, image: URL, includesAttribution: Bool,
-        metadataReaderVersion: ImageMetadataReaderVersion = .current
+        metadataReaderVersion: ImageMetadataReaderVersion = .current, requiresReadablePacket: Bool = false
     ) throws -> (packet: XMPPacket?, attribution: TIFFCaptureMetadata.Attribution) {
-        let stored = container.storedEditorial(from: image, includesAttribution: includesAttribution)
+        let stored: BMFFCaptureMetadata.StoredEditorial?
+        do {
+            stored = try container.storedEditorial(from: image, includesAttribution: includesAttribution,
+                                                  requiresReadablePacket: requiresReadablePacket)
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            throw XMPStoreError.invalidPacket
+        }
         try Task.checkCancellation()
         guard let stored else { throw XMPStoreError.invalidLocation }
-        let packet = stored.packet.flatMap { try? XMPPacket($0, metadataReaderVersion: metadataReaderVersion) }
+        let packet = try stored.packet.flatMap {
+            if requiresReadablePacket { return try XMPPacket($0, metadataReaderVersion: metadataReaderVersion) }
+            return try? XMPPacket($0, metadataReaderVersion: metadataReaderVersion)
+        }
         try Task.checkCancellation()
         return (packet, stored.attribution)
     }
@@ -956,8 +967,10 @@ public actor XMPStore {
         let creatorIdentityAppend = inheriting?.creatorIdentityAppend
         let inheritsSupplemental = inheriting?.supplementalCategoryPositions == true
         if metadataReaderVersion.usesStoredContainerEditorial, let container = BMFFCaptureMetadata(image: image) {
-            let stored = try storedContainerEditorial(container, image: image, includesAttribution: true,
-                                                      metadataReaderVersion: metadataReaderVersion)
+            let stored = try storedContainerEditorial(
+                container, image: image, includesAttribution: true,
+                metadataReaderVersion: metadataReaderVersion, requiresReadablePacket: inheritsSupplemental
+            )
             var result = XMPPacket.containerMetadata(stored.packet, attribution: stored.attribution)
             if let packet = stored.packet {
                 if let creatorIdentityAppend {

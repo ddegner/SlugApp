@@ -168,6 +168,48 @@ struct ContainerEditorialMetadataTests {
         try PhotoMechanicCreatorIdentityTemplateTests.checkEmbeddedIdentityProtection(image, sidecar: sidecar)
     }
 
+    @Test func positionalCategoriesDistinguishMissingFromCompetingOrUnreadableCanonPackets() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let image = folder.appendingPathComponent("Fixture.CR3")
+        let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+        let slotEdit = XMPPatch(supplementalCategoryEdits: [.second: .set("Desk")])
+        let allowed = canonRAW() + box("uuid", Data(repeating: 0x22, count: 16) + Data("Unrelated".utf8))
+        try allowed.write(to: image)
+        let copy = try #require(try XMPStore.renderCopySidecar(slotEdit, sourceSidecar: sidecar, sourceImage: image))
+        #expect(try XMPPacket(copy).metadata().iptc[.supplementalCategories] == .list([" ", "Desk"]))
+
+        let competing = canonRAW(xmp: Self.editorial) + box("uuid", BMFFCaptureMetadata.adobeXMPID + Self.editorial)
+        let malformed = canonRAW(xmp: Data([0xff]))
+        let empty = canonRAW() + box("uuid", BMFFCaptureMetadata.adobeXMPID)
+        let store = XMPStore()
+        for (name, bytes) in [("Competing", competing), ("Malformed", malformed), ("Empty", empty)] {
+            let image = folder.appendingPathComponent("\(name).CR3")
+            let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+            try bytes.write(to: image)
+            #expect(throws: XMPStoreError.invalidPacket) {
+                try XMPStore.renderCopySidecar(slotEdit, sourceSidecar: sidecar, sourceImage: image)
+            }
+            let prior = try await store.read(sidecar)
+            let file = try #require(PhotoFile(url: image, kind: .raw))
+            await #expect(throws: XMPStoreError.invalidPacket) {
+                try await store.apply(slotEdit, to: sidecar, expected: prior.version, inheritingKeywordsFrom: file)
+            }
+            #expect(try Data(contentsOf: image) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+            let unrelated = XMPPatch(caption: .set("Desk caption"), captionPlacement: .append)
+            let unchangedRoute = try #require(try XMPStore.renderCopySidecar(unrelated, sourceSidecar: sidecar, sourceImage: image))
+            #expect(try XMPPacket(unchangedRoute).metadata().caption == "Desk caption")
+        }
+
+        try malformed.write(to: image)
+        let authored = XMPPatch(iptc: [.supplementalCategories: .set(.list(["Assignment", "Sports", "News", "Tail"]))])
+        let prior = try await store.read(sidecar)
+        _ = try await store.apply(authored, to: sidecar, expected: prior.version)
+        let inherited = try #require(try XMPStore.renderCopySidecar(slotEdit, sourceSidecar: sidecar, sourceImage: image))
+        #expect(try XMPPacket(inherited).metadata().iptc[.supplementalCategories] == .list(["Assignment", "Desk", "News", "Tail"]))
+    }
+
     private func assertNoImageIOMetadata(_ image: URL) {
         let source = CGImageSourceCreateWithURL(image as CFURL, nil)
         let index = source.map(CGImageSourceGetPrimaryImageIndex) ?? 0

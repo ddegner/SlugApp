@@ -50,20 +50,19 @@ enum HEIFCaptureMetadata {
     private static func metadata(
         _ kind: Kind, in reader: BMFFCaptureReader, boxes: [Box], primaryDescriptionsOnly: Bool
     ) throws -> Data? {
-        guard try hasStillImageBrand(boxes, in: reader),
-              let meta = try unique("meta", in: boxes) else { return nil }
+        guard try hasStillImageBrand(boxes, in: reader) else { throw ParseError.invalid }
+        guard let meta = try unique("meta", in: boxes) else { return nil }
         var header = Cursor(try prefix(4, of: meta, in: reader))
         guard try header.version() == 0 else { throw ParseError.invalid }
         let children = try reader.boxes(in: (meta.payload.lowerBound + 4)..<meta.payload.upperBound)
         guard let handler = try unique("hdlr", in: children),
               let primary = try unique("pitm", in: children),
-              let information = try unique("iinf", in: children),
-              let references = try unique("iref", in: children),
-              let locations = try unique("iloc", in: children) else { return nil }
+              let information = try unique("iinf", in: children) else { throw ParseError.invalid }
+        guard let references = try unique("iref", in: children) else { return nil }
 
         var handlerHeader = Cursor(try prefix(12, of: handler, in: reader))
         guard try handlerHeader.version() == 0, try handlerHeader.read(4) == 0,
-              try handlerHeader.read(4) == BMFFCaptureReader.code("pict") else { return nil }
+              try handlerHeader.read(4) == BMFFCaptureReader.code("pict") else { throw ParseError.invalid }
 
         var primaryHeader = Cursor(try smallPayload(of: primary, in: reader, maximum: 8))
         let primaryVersion = try primaryHeader.version()
@@ -97,23 +96,25 @@ enum HEIFCaptureMetadata {
             guard selected == nil, count == 1 else { throw ParseError.invalid }
             selected = (id, readable)
         }
-        guard let selected, selected.readable,
-              let item = try location(of: selected.id, locations, in: reader) else { return nil }
+        guard let selected else { return nil }
+        guard selected.readable, let locations = try unique("iloc", in: children),
+              let item = try location(of: selected.id, locations, in: reader) else { throw ParseError.invalid }
 
         let allowedRanges: [Range<UInt64>]
         let origin: UInt64
         switch item.constructionMethod {
         case 0:
-            guard try item.dataReference == 0 || isLocalReference(item.dataReference, children, in: reader) else { return nil }
+            guard try item.dataReference == 0 || isLocalReference(item.dataReference, children, in: reader)
+            else { throw ParseError.invalid }
             origin = 0
             let mediaData = BMFFCaptureReader.code("mdat")
             allowedRanges = boxes.filter { $0.type == mediaData }.map(\.payload)
         case 1:
-            guard item.dataReference == 0, let idat = try unique("idat", in: children) else { return nil }
+            guard item.dataReference == 0, let idat = try unique("idat", in: children) else { throw ParseError.invalid }
             origin = idat.payload.lowerBound
             allowedRanges = [idat.payload]
         default:
-            return nil
+            throw ParseError.invalid
         }
 
         let (base, baseOverflow) = origin.addingReportingOverflow(item.baseOffset)

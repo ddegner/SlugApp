@@ -66,7 +66,11 @@ struct BMFFCaptureReader {
     var length: UInt64 { file.length }
 
     static func readFile<Value>(_ image: URL, extracting: (Self) throws -> Value?) -> Value? {
-        CaptureMetadataFile.readFile(image) { try extracting(Self(file: $0)) }
+        try? withFile(image, extracting: extracting)
+    }
+
+    static func withFile<Value>(_ image: URL, extracting: (Self) throws -> Value?) throws -> Value? {
+        try CaptureMetadataFile.withFile(image) { try extracting(Self(file: $0)) }
     }
 
     func read(_ bounds: Range<UInt64>) throws -> Data {
@@ -192,11 +196,17 @@ enum BMFFCaptureMetadata {
         var attribution = TIFFCaptureMetadata.Attribution()
     }
 
-    func storedEditorial(from image: URL, includesAttribution: Bool) -> StoredEditorial? {
-        BMFFCaptureReader.readFile(image) { reader in
-            // A readable container with no attributable packet still has a conclusive result.
-            guard let boxes = try? reader.boxes(in: 0..<reader.length) else { return StoredEditorial() }
-            let packet = try? editorialPacket(in: reader, boxes: boxes, version: .current)
+    func storedEditorial(
+        from image: URL, includesAttribution: Bool, requiresReadablePacket: Bool = false
+    ) throws -> StoredEditorial? {
+        try BMFFCaptureReader.withFile(image) { reader in
+            // A positional edit must distinguish an unreadable metadata graph from an absent packet.
+            let boxes = try requiresReadablePacket
+                ? reader.boxes(in: 0..<reader.length) : (try? reader.boxes(in: 0..<reader.length))
+            guard let boxes else { return StoredEditorial() }
+            let packet = try requiresReadablePacket
+                ? editorialPacket(in: reader, boxes: boxes, version: .current)
+                : (try? editorialPacket(in: reader, boxes: boxes, version: .current))
             var result = StoredEditorial(packet: packet)
             if includesAttribution, let tiff = try? attributionTIFF(in: reader, boxes: boxes) {
                 result.attribution = TIFFCaptureMetadata.attribution(inTIFF: tiff)
@@ -215,10 +225,11 @@ enum BMFFCaptureMetadata {
                 primaryDescriptionsOnly: version.validatesPrimaryHEIFDescriptionsOnly
             )
         case .canonRAW:
-            guard try Self.isCanonRAW(reader, boxes: boxes) else { return nil }
+            guard try Self.isCanonRAW(reader, boxes: boxes) else { throw BMFFCaptureReader.ParseError.invalid }
             let packets = boxes.filter { $0.userType == Self.adobeXMPID }
-            guard packets.count == 1, !packets[0].payload.isEmpty else { return nil }
-            return try reader.read(packets[0].payload)
+            guard let packet = packets.first else { return nil }
+            guard packets.count == 1, !packet.payload.isEmpty else { throw BMFFCaptureReader.ParseError.invalid }
+            return try reader.read(packet.payload)
         }
     }
 

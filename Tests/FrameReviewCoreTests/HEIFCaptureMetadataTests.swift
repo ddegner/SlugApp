@@ -113,6 +113,36 @@ struct HEIFCaptureMetadataTests {
         }
     }
 
+    @Test(arguments: ["heif", "avif"])
+    func positionalCategoriesDistinguishMissingFromCompetingOrUnreadablePrimaryXMP(_ suffix: String) throws {
+        try withTemporaryDirectory { directory in
+            let native = try nativeHEIC(in: directory)
+            let tiff = try #require(exifTIFF(in: native))
+            let image = directory.appendingPathComponent("Positional.\(suffix)")
+            let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+            let brand = suffix == "avif" ? "avif" : "mif1"
+            let change = XMPPatch(supplementalCategoryEdits: [.third: .set("Photo desk")])
+            try fixture(.valid, exif: tiff, xmpAttachedToPrimary: false, stillBrand: brand).write(to: image)
+            let absent = try #require(try XMPStore.renderCopySidecar(change, sourceSidecar: sidecar, sourceImage: image))
+            #expect(try XMPPacket(absent).metadata().iptc[.supplementalCategories] == .list([" ", " ", "Photo desk"]))
+
+            let competing = fixture(.ambiguous, exif: tiff, stillBrand: brand)
+            let malformed = fixture(.valid, exif: tiff, xmp: Data([0xff]), stillBrand: brand)
+            let unavailable = fixture(.valid, exif: tiff, xmpLocationReadable: false, stillBrand: brand)
+            for bytes in [competing, malformed, unavailable] {
+                try bytes.write(to: image)
+                #expect(throws: XMPStoreError.invalidPacket) {
+                    try XMPStore.renderCopySidecar(change, sourceSidecar: sidecar, sourceImage: image)
+                }
+                #expect(try Data(contentsOf: image) == bytes)
+                #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+                let unrelated = XMPPatch(caption: .set("Desk caption"), captionPlacement: .append)
+                let rendered = try #require(try XMPStore.renderCopySidecar(unrelated, sourceSidecar: sidecar, sourceImage: image))
+                #expect(try XMPPacket(rendered).metadata().caption == "Desk caption")
+            }
+        }
+    }
+
     @Test func stripsOneTrailingNULFromUTF8EditorialXMP() throws {
         try withTemporaryDirectory { directory in
             let native = try nativeHEIC(in: directory)
@@ -226,7 +256,8 @@ struct HEIFCaptureMetadataTests {
 
     private func fixture(
         _ layout: Layout, exif: Data, xmp: Data? = nil, auxiliaryName: String = "",
-        primaryDescriptionIncludesName: Bool = true, referencePadding: Int = 0
+        primaryDescriptionIncludesName: Bool = true, referencePadding: Int = 0,
+        xmpAttachedToPrimary: Bool = true, xmpLocationReadable: Bool = true, stillBrand: String = "mif1"
     ) -> Data {
         // Use the extended item-ID forms and put the first Exif extent after the second.
         let imageID: UInt64 = 70_000
@@ -242,7 +273,7 @@ struct HEIFCaptureMetadataTests {
         let packet = xmp ?? editorial
         let itemData = remaining + Data(repeating: 0xff, count: 10) + Data(exifItem.prefix(2)) + packet
 
-        let brand = layout == .wrongBrand ? "qt  " : "mif1"
+        let brand = layout == .wrongBrand ? "qt  " : stillBrand
         let fileType = box("ftyp", Data(brand.utf8) + be(0) + Data(brand.utf8))
         let handler = box("hdlr", be(0) + be(0) + Data("pict".utf8) + Data(repeating: 0, count: 13))
         let primary = box("pitm", be(0x01000000) + be(imageID))
@@ -259,7 +290,7 @@ struct HEIFCaptureMetadataTests {
             + reference(auxiliaryExifID, to: layout == .ambiguous ? imageID : auxiliaryID)
             + reference(auxiliaryXMPID, to: layout == .ambiguous ? imageID : auxiliaryID)
             + reference(exifID, to: layout == .unrelated ? auxiliaryID : imageID)
-            + reference(xmpID, to: imageID))
+            + reference(xmpID, to: xmpAttachedToPrimary ? imageID : auxiliaryID))
 
         let first = layout == .outsideItemData ? UInt64(itemData.count) : firstOffset
         let base = layout == .overflow ? UInt64.max : 0
@@ -267,7 +298,8 @@ struct HEIFCaptureMetadataTests {
             method: layout == .externalReference ? 0 : 1,
             dataReference: layout == .externalReference ? 1 : 0,
             base: base, extents: [(first, 2), (0, UInt64(remaining.count))])
-        let xmpLocation = location(xmpID, extents: [(editorialOffset, UInt64(packet.count))])
+        let xmpLocation = location(xmpID, method: xmpLocationReadable ? 1 : 0, dataReference: xmpLocationReadable ? 0 : 1,
+                                   extents: [(editorialOffset, UInt64(packet.count))])
         let duplicate = layout == .duplicateLocation ? exifLocation : Data()
         let count: UInt64 = layout == .duplicateLocation ? 3 : 2
         let locations = box("iloc", be(0x02000000) + be(0x4480, width: 2) + be(count)
