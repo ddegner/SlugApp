@@ -44,17 +44,22 @@ struct OriginalAspectGeometry {
         contentSize = CGSize(width: x - Self.spacing + Self.inset, height: height)
     }
 
-    private mutating func buildContactSheet(_ count: Int, width: CGFloat, preferredWidth: CGFloat) {
+    static func contactSheetColumns(width: CGFloat, preferredWidth: CGFloat) -> (capacity: CGFloat, side: CGFloat, inset: CGFloat) {
         let horizontalInset = min(Self.inset, max(0, (width - 1) / 2))
         let rowWidth = width - 2 * horizontalInset
         let requestedWidth = preferredWidth.isFinite ? preferredWidth : Self.minimumTileWidth
-        let side = min(rowWidth, max(Self.minimumTileWidth, requestedWidth))
+        let widthWithGutter = rowWidth + Self.spacing
+        let maximumColumns = (widthWithGutter / (Self.minimumTileWidth + Self.spacing)).rounded(.down)
+        let preferredColumns = (widthWithGutter / (max(Self.minimumTileWidth, requestedWidth) + Self.spacing)).rounded()
+        let capacity = max(1, min(maximumColumns, preferredColumns))
+        return (capacity, widthWithGutter / capacity - Self.spacing, horizontalInset)
+    }
+
+    private mutating func buildContactSheet(_ count: Int, width: CGFloat, preferredWidth: CGFloat) {
+        // Density depends on the viewport so arrivals keep their places, including in incomplete rows.
+        let (capacity, side, leading) = Self.contactSheetColumns(width: width, preferredWidth: preferredWidth)
         let step = side + Self.spacing
-        let capacity = max(1, ((rowWidth + Self.spacing) / step).rounded(.down))
         let columns = Int(min(CGFloat(count), capacity))
-        // Center the available columns so new arrivals keep their positions within the grid.
-        let occupiedWidth = capacity * step - Self.spacing
-        let leading = horizontalInset + max(0, rowWidth - occupiedWidth) / 2
         var y = Self.inset
 
         for start in stride(from: 0, to: count, by: columns) {
@@ -130,7 +135,10 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
 
     var preferredWidth: CGFloat = 174 {
         didSet {
-            if oldValue != preferredWidth, !filmstrip { invalidateGeometry() }
+            guard oldValue != preferredWidth, !filmstrip, geometry != nil else { return }
+            let previous = OriginalAspectGeometry.contactSheetColumns(width: preparedExtent, preferredWidth: oldValue)
+            let updated = OriginalAspectGeometry.contactSheetColumns(width: preparedExtent, preferredWidth: preferredWidth)
+            if previous.capacity != updated.capacity { invalidateGeometry() }
         }
     }
     var aspectRatioAtIndex: (Int) -> CGFloat? = { _ in nil }
@@ -207,6 +215,6 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
     }
 
     private func relevantExtent(_ size: NSSize) -> CGFloat {
-        (filmstrip ? size.height : size.width).rounded()
+        filmstrip ? size.height.rounded() : size.width
     }
 }

@@ -171,7 +171,7 @@ If Auto Ingest cannot start, show the card and reason in the footer and link to 
 
 ## Review interface
 
-Give Contact Sheet thumbnails equal square slots with consistent gutters. Center the available columns between equal margins and align the final row to the same columns. Fit each photo inside its slot at the original aspect ratio. Image discovery and decoding can fill a slot without moving the surrounding photos. The thumbnail slider and window width determine the grid geometry. Use light filename labels and draw outlines only on selected photos.
+Give Contact Sheet thumbnails equal square slots with the same gutters between cells and at the edges of a full row. Align the final row to the same columns. Fit each photo inside its slot at the original aspect ratio. Image discovery and decoding can fill a slot without moving the surrounding photos. The thumbnail slider and window width determine the column count, and the available width determines the fitted square size. Use light filename labels and draw outlines only on selected photos.
 
 Give each discovered photo a quiet square with its filename while its thumbnail is loading. Let the photographer scroll and select as soon as the photos are listed. Fill each square when its own thumbnail arrives. Keep an already visible thumbnail during a size change, and mark an empty tile if its thumbnail is unavailable.
 

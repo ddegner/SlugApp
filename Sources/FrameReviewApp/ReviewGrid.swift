@@ -365,6 +365,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var aspectUpdate: Task<Void, Never>?
     private var prefetch: [String: Task<Void, Never>] = [:]
     private var prefetchRendition: ThumbnailRendition?
+    private var visibleThumbnailRendition: ThumbnailRendition?
     private var viewportRatingBatch: Task<Void, Never>?
     private var layoutGeneration = -1
     private var pendingLayoutSnapshot: Int?
@@ -459,6 +460,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     override func viewDidLayout() {
         super.viewDidLayout()
         layout.updateViewportSize(scroll.contentSize)
+        if !filmstrip, allowsThumbnailWork, visibleThumbnailRendition != thumbnailRendition() {
+            configureVisibleTiles()
+        }
         revealPendingFocus()
     }
 
@@ -566,7 +570,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             }
             if aspects.count != previousCount { layout.invalidateGeometry() }
         }
-        reconcileImagePrefetch(for: rendition)
         let resizeAnchor = pendingPinchResize?.width == size ? pendingPinchResize?.anchor : nil
         if pendingPinchResize != nil, size == workspace.preferences.thumbnailSize { pendingPinchResize = nil }
         if changedSize {
@@ -716,7 +719,12 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private func thumbnailRendition() -> ThumbnailRendition {
         let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let size = min(MediaPipeline.maximumGridThumbnailPixelSize, Int((filmstrip ? 106 : currentSize) * scale))
+        let viewportWidth = scroll.contentView.bounds.width
+        let tileWidth = if filmstrip { CGFloat(106) }
+        else if viewportWidth > 0 {
+            OriginalAspectGeometry.contactSheetColumns(width: viewportWidth, preferredWidth: currentSize).side
+        } else { CGFloat(currentSize) }
+        let size = Int(min(CGFloat(MediaPipeline.maximumGridThumbnailPixelSize), (tileWidth * scale).rounded(.up)))
         return ThumbnailRendition(
             pixels: max(128, ((size + 63) / 64) * 64),
             pairedJPEG: workspace.preferences.preferPairedJPEG,
@@ -820,6 +828,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     @discardableResult
     private func configureVisibleTiles() -> Int {
         guard allowsThumbnailWork else { return 0 }
+        let rendition = thumbnailRendition()
+        visibleThumbnailRendition = rendition
+        reconcileImagePrefetch(for: rendition)
         let visibleItems = sheet.visibleItems()
         for case let item as PhotoTile in visibleItems {
             if let id = item.captureID, tab.position[id] != nil, let capture = tab.byID[id] {

@@ -38,28 +38,46 @@ struct OriginalAspectLayoutTests {
         #expect(aspectReads == 0)
         #expect(loaded.frames == unloaded.frames)
         #expect(loaded.frames == [
-            CGRect(x: 10, y: 6, width: 174, height: 174),
-            CGRect(x: 190, y: 6, width: 174, height: 174),
-            CGRect(x: 10, y: 186, width: 174, height: 174)
+            CGRect(x: 6, y: 6, width: 178, height: 178),
+            CGRect(x: 190, y: 6, width: 178, height: 178),
+            CGRect(x: 6, y: 190, width: 178, height: 178)
         ])
-        #expect(loaded.contentSize == CGSize(width: 374, height: 366))
+        #expect(loaded.contentSize == CGSize(width: 374, height: 374))
     }
 
-    @Test(arguments: [CGFloat(610), 737, 1000])
-    func contactSheetCentersFullColumnsAndAlignsIncompleteRows(_ width: CGFloat) throws {
+    @Test(arguments: [CGFloat(610), 737, 890, 1000.5])
+    func contactSheetMatchesOuterGuttersAndAlignsIncompleteRows(_ width: CGFloat) throws {
         let full = OriginalAspectGeometry(itemCount: 12, viewportExtent: width, preferredWidth: 174, filmstrip: false) { _ in nil }
         let row = full.frames.prefix { $0.minY == OriginalAspectGeometry.inset }
         let first = try #require(row.first)
         let last = try #require(row.last)
         let sparse = OriginalAspectGeometry(itemCount: 1, viewportExtent: width, preferredWidth: 174, filmstrip: false) { _ in nil }
         let growing = OriginalAspectGeometry(itemCount: row.count + 1, viewportExtent: width, preferredWidth: 174, filmstrip: false) { _ in nil }
+        let next = try #require(growing.frames.last)
+        let gutter = OriginalAspectGeometry.spacing
 
-        #expect(first.minX == width - last.maxX)
-        #expect(2 * (first.minX - OriginalAspectGeometry.inset) < first.width + OriginalAspectGeometry.spacing)
+        #expect(first.minX == gutter && first.minY == gutter)
+        #expect(abs(width - last.maxX - gutter) < 1e-6)
+        for (left, right) in zip(row, row.dropFirst()) {
+            #expect(abs(right.minX - left.maxX - gutter) < 1e-6)
+        }
+        #expect(full.frames.allSatisfy { $0.size == CGSize(width: first.width, height: first.width) })
         #expect(sparse.frames == Array(full.frames.prefix(1)))
         #expect(growing.frames == Array(full.frames.prefix(row.count + 1)))
-        #expect(growing.frames.last?.minX == first.minX)
-        #expect(growing.frames.last?.width == 174)
+        #expect(next.minX == first.minX)
+        #expect(abs(next.minY - first.maxY - gutter) < 1e-6)
+        #expect(abs(growing.contentSize.height - next.maxY - gutter) < 1e-6)
+    }
+
+    @Test func contactSheetFitsToTheRequestedDensityWithinTheMinimumSide() {
+        let standard = OriginalAspectGeometry.contactSheetColumns(width: 890, preferredWidth: 174)
+        let larger = OriginalAspectGeometry.contactSheetColumns(width: 890, preferredWidth: 210)
+        let smallest = OriginalAspectGeometry.contactSheetColumns(width: 890, preferredWidth: 44)
+
+        #expect(standard.capacity == 5)
+        #expect(abs(standard.side - 170.8) < 1e-6)
+        #expect(larger.capacity == 4 && larger.side > standard.side)
+        #expect(smallest.capacity == 17 && smallest.side >= 44)
     }
 
     @Test func contactSheetClampsSquaresToTheViewportAndKeepsEarlierPositionsWhileScanning() {
@@ -87,7 +105,7 @@ struct OriginalAspectLayoutTests {
 
     @Test func verticalArrowsChooseTheClosestTileCenterInAnAdjacentRow() throws {
         let ratios: [CGFloat] = [2.2, 0.6, 1.4, 0.7, 1.8, 1.5, 0.6, 1.5, 1.2]
-        let geometry = OriginalAspectGeometry(itemCount: ratios.count, viewportExtent: 470, preferredWidth: 174, filmstrip: false) { ratios[$0] }
+        let geometry = OriginalAspectGeometry(itemCount: ratios.count, viewportExtent: 430, preferredWidth: 174, filmstrip: false) { ratios[$0] }
         let frames = geometry.frames
         let source = 1
         let next = try #require(frames.indices.first { frames[$0].minY > frames[source].minY })

@@ -686,6 +686,13 @@ struct ReviewWindowTests {
                 let start = IndexPath(item: 0, section: 0)
                 let target = IndexPath(item: 64, section: 0)
                 let nextFrame = try #require(layout.layoutAttributesForItem(at: target)?.frame)
+                let viewport = scroll.contentView.bounds
+                let firstRow = layout.layoutAttributesForElements(in: viewport).map(\.frame)
+                    .filter { $0.minY == OriginalAspectGeometry.inset }
+                let gutter = OriginalAspectGeometry.spacing
+                #expect(firstRow.count == 5)
+                #expect(abs((firstRow.first?.minX ?? 0) - gutter) < 1e-6)
+                #expect(abs(viewport.width - (firstRow.last?.maxX ?? 0) - gutter) < 1e-6)
                 #expect(layout.collectionViewContentSize.height > scroll.contentView.bounds.height)
                 #expect(!scroll.documentVisibleRect.intersects(nextFrame))
                 grid.layoutSubtreeIfNeeded()
@@ -763,6 +770,7 @@ struct ReviewWindowTests {
                 }
                 controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
                 let updated = try #require(layout.layoutAttributesForItem(at: index)?.frame)
+                #expect(updated.width > original.width)
                 let updatedOffset = updated.midY - scroll.documentVisibleRect.minY
 
                 if interruptsWithNotice {
