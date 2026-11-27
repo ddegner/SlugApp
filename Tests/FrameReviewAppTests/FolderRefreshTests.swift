@@ -426,10 +426,22 @@ struct FolderRefreshTests {
         let request = reviewRequest(capture, representation: .thumbnail, pixels: 128, pairedJPEG: true)
         let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
         let tile = PhotoTile(nibName: nil, bundle: nil)
+        tile.showsThumbnailPlaceholder = true
+        defer { tile.cancelVisible() }
         let original = FolderLease(root)
+        let pixels = try #require(tile.view.subviews.first?.layer)
+        let imageBackground = pixels.backgroundColor
+        tile.show(capture: capture, request: nil, mark: LocalMark(), rating: nil,
+                  selected: false, focused: false, workspace: workspace, lease: original)
+        #expect(tile.view.accessibilityLabel()?.contains("Photo.jpg") == true)
+        #expect(tile.view.accessibilityHelp() == "Thumbnail loading")
+        #expect(pixels.backgroundColor != imageBackground)
+
         tile.show(capture: capture, request: request, mark: LocalMark(), rating: nil,
                   selected: false, focused: false, workspace: workspace, lease: original)
+        #expect(pixels.contents == nil)
         try #require(await eventually { tile.imageState == .failed })
+        #expect(tile.view.accessibilityHelp() == "Thumbnail unavailable")
 
         let context = try #require(CGContext(
             data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
@@ -445,8 +457,15 @@ struct FolderRefreshTests {
         #expect(tile.imageState == .failed)
         let renewed = FolderLease(root)
         tile.show(capture: capture, request: request, mark: LocalMark(), rating: nil,
-                  selected: false, focused: false, workspace: workspace, lease: renewed)
+                  selected: true, focused: true, workspace: workspace, lease: renewed)
+        #expect(tile.view.accessibilityHelp() == "Current frame, Thumbnail loading")
         try #require(await eventually { tile.imageState == .displayed })
+        #expect(pixels.contents != nil)
+        #expect(pixels.backgroundColor == imageBackground)
+        #expect(tile.view.accessibilityHelp() == "Current frame")
+        tile.prepareForReuse()
+        #expect(pixels.contents == nil)
+        #expect(tile.view.accessibilityHelp() == nil)
     }
 
     @Test func aHEIFTileDisplaysAReadyPrimaryRenditionWhenTheGridShrinks() async throws {
@@ -469,11 +488,23 @@ struct FolderRefreshTests {
         let larger = reviewRequest(capture, representation: .thumbnail, pixels: 512, pairedJPEG: true)
         let ready = try await workspace.media.image(for: larger, priority: .visible)
         let tile = PhotoTile(nibName: nil, bundle: nil)
+        tile.showsThumbnailPlaceholder = true
+        defer { tile.cancelVisible() }
+        let pixels = try #require(tile.view.subviews.first?.layer)
+        let imageBackground = pixels.backgroundColor
         var displayed = 0
         tile.imageReady = { displayed += 1 }
         tile.show(capture: capture, request: larger, mark: LocalMark(), rating: nil,
                   selected: false, focused: false, workspace: workspace, lease: lease)
         #expect(tile.imageState == .displayed)
+
+        let upgrade = reviewRequest(capture, representation: .thumbnail, pixels: 576, pairedJPEG: true)
+        tile.show(capture: capture, request: upgrade, mark: LocalMark(), rating: nil,
+                  selected: false, focused: false, workspace: workspace, lease: lease)
+        #expect(tile.imageState == .needsLoad)
+        #expect(pixels.contents != nil)
+        #expect(pixels.backgroundColor == imageBackground)
+        #expect(tile.view.accessibilityHelp() == nil)
 
         let smaller = reviewRequest(capture, representation: .thumbnail, pixels: 320, pairedJPEG: true)
         #expect(workspace.media.peekCachedImage(for: smaller) == nil)

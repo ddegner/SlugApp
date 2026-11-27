@@ -679,6 +679,39 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func knownPhotosCanBeScrolledAndSelectedBeforeTheirThumbnailsLoad() async throws {
+        let names = (1...96).map { String(format: "Frame %03d.JPG", $0) }
+        try await withReview(photoNames: names) { workspace, tab, captures in
+            try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+                let start = IndexPath(item: 0, section: 0)
+                let target = IndexPath(item: 64, section: 0)
+                let nextFrame = try #require(layout.layoutAttributesForItem(at: target)?.frame)
+                #expect(layout.collectionViewContentSize.height > scroll.contentView.bounds.height)
+                #expect(!scroll.documentVisibleRect.intersects(nextFrame))
+                grid.layoutSubtreeIfNeeded()
+                let first = try #require(grid.item(at: start) as? PhotoTile)
+                #expect(first.view.accessibilityLabel()?.contains(names[0]) == true)
+                #expect(first.view.accessibilityHelp()?.contains("Thumbnail loading") == true)
+                #expect(first.view.subviews.first?.layer?.contents == nil)
+
+                // There is no suspension point before the scroll, so the main-actor decode
+                // tasks cannot have completed even on a fast filesystem.
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: nextFrame.minY))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                scroll.layoutSubtreeIfNeeded()
+                grid.layoutSubtreeIfNeeded()
+                #expect(scroll.documentVisibleRect.intersects(nextFrame))
+                let next = try #require(grid.item(at: target) as? PhotoTile)
+                #expect(next.view.accessibilityLabel()?.contains(names[target.item]) == true)
+                #expect(next.view.accessibilityHelp() == "Thumbnail loading")
+                #expect(next.view.subviews.first?.layer?.contents == nil)
+                #expect(next.view.accessibilityPerformPress())
+                #expect(tab.selection == [captures[target.item].id])
+                #expect(layout.layoutAttributesForItem(at: target)?.frame == nextFrame)
+            }
+        }
+    }
+
     @Test func contactSheetRoutesPinchThroughTheGridAndScrollView() async throws {
         try await withReview { workspace, tab, captures in
             try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in

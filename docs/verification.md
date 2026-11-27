@@ -2,6 +2,10 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Contact Sheet thumbnail placeholders
+
+The native AppKit grid test populated 96 known filenames, scrolled from the first row to frame 65, and selected it before any visible thumbnail was assigned. The test confirmed the empty tile had the real filename, reported that the thumbnail was loading, and retained the same frame after selection. A rendered test capture shows the scrolled placeholders. Separate tests verified the transitions from loading to unavailable to ready, reuse cleanup, and retention of existing pixels during a HEIF thumbnail size change. The optimized app passed strict signature verification. The full suite passed 812 tests with two optional fixture skips. [Scrolled placeholders](../Build/Benchmarks/contact-sheet-placeholders/scrolled-placeholders.png)
+
 ## Centered Contact Sheet and single keyword field
 
 The signed app centered four columns of square slots and aligned the two-photo last row to the same positions. The ten mixed-aspect images showed lighter labels and a single outline around the selected photo. Geometry tests cover equal margins at several widths, partial rows, and stable placement as new photos arrive. AppKit tests verify that selected tiles draw borders and the current unselected tile remains identifiable. [Contact Sheet screenshot](../Build/Benchmarks/review-layout-polish/contact-sheet.png)

@@ -436,6 +436,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         data = NSCollectionViewDiffableDataSource<Int, String>(collectionView: sheet) { [weak self] view, index, id in
             guard let self, let capture = tab.byID[id],
                   let item = view.makeItem(withIdentifier: self.itemName, for: index) as? PhotoTile else { return nil }
+            item.showsThumbnailPlaceholder = !filmstrip
             self.configure(item, with: capture)
             return item
         }
@@ -775,17 +776,18 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private func configure(_ item: PhotoTile, with capture: PhotoCapture) {
         let id = capture.id
-        guard allowsThumbnailWork else {
-            item.captureID = id
-            return
-        }
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let loads = item.profileLoads
         #endif
-        let rendition = thumbnailRendition()
-        let request = reviewRequest(
-            capture, representation: .thumbnail, pixels: rendition.pixels, pairedJPEG: rendition.pairedJPEG
-        )
+        let request: ReviewImageRequest?
+        if allowsThumbnailWork {
+            let rendition = thumbnailRendition()
+            request = reviewRequest(
+                capture, representation: .thumbnail, pixels: rendition.pixels, pairedJPEG: rendition.pairedJPEG
+            )
+        } else {
+            request = nil
+        }
         if filmstrip {
             item.imageAspectReady = { [weak self] request, ratio in
                 self?.recordAspect(ratio, for: request, id: id)
@@ -1076,6 +1078,7 @@ final class PhotoTile: NSCollectionViewItem {
     private let surface = AccessiblePhotoTile(frame: NSRect(x: 0, y: 0, width: 174, height: 181))
     private let pixelsView = NSView()
     private let overlay = PhotoTileOverlay()
+    private static let imageBackground = NSColor.black.withAlphaComponent(0.22).cgColor
     private var lastPresentation: Presentation?
     private var request: ReviewImageRequest?
     private var load: Task<Void, Never>?
@@ -1085,6 +1088,7 @@ final class PhotoTile: NSCollectionViewItem {
     private(set) var profileLoads = 0
     #endif
     fileprivate(set) var captureID: String?
+    var showsThumbnailPlaceholder = false
     var imageReady: (() -> Void)?
     var imageAspectReady: ((ReviewImageRequest, CGFloat) -> Void)?
     var accessibilitySelect: (() -> Void)? {
@@ -1104,7 +1108,7 @@ final class PhotoTile: NSCollectionViewItem {
         surface.layer?.cornerRadius = 4
         surface.layer?.masksToBounds = true
         pixelsView.layer?.contentsGravity = .resizeAspect
-        pixelsView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.22).cgColor
+        pixelsView.layer?.backgroundColor = Self.imageBackground
         surface.setAccessibilityElement(true)
         surface.setAccessibilityRole(.button)
         for element in [pixelsView, overlay] {
@@ -1118,13 +1122,14 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     func show(
-        capture: PhotoCapture, request: ReviewImageRequest, mark: LocalMark, rating: Int?, selected: Bool, focused: Bool,
+        capture: PhotoCapture, request: ReviewImageRequest?, mark: LocalMark, rating: Int?, selected: Bool, focused: Bool,
         workspace: Workspace, lease: FolderLease
     ) {
         _ = view
         captureID = capture.id
         let label = workspace.portableLabels[capture.id] ?? (mark.label == .none ? "" : mark.label.title)
         updatePresentation(for: capture, mark: mark, label: label, rating: rating, selected: selected, focused: focused)
+        guard let request else { return }
         let renewedAccess = imageLease !== lease
         imageLease = lease
         var sourceChanged = false
@@ -1145,6 +1150,7 @@ final class PhotoTile: NSCollectionViewItem {
         }
         if sourceChanged { pixelsView.layer?.contents = nil }
         guard load == nil else { return }
+        updateThumbnailPresentation()
         #if FRAME_REVIEW_PROFILE_PREVIEW
         profileLoads += 1
         #endif
@@ -1160,6 +1166,7 @@ final class PhotoTile: NSCollectionViewItem {
             } catch {
                 guard !Task.isCancelled, let self, self.request == request else { return }
                 imageState = .failed
+                updateThumbnailPresentation()
                 load = nil
             }
         }
@@ -1194,10 +1201,31 @@ final class PhotoTile: NSCollectionViewItem {
         surface.toolTip = description
         surface.setAccessibilityLabel(description)
         surface.setAccessibilityValue(selected ? "Selected" : "Unselected")
-        surface.setAccessibilityHelp(focused ? "Current frame" : nil)
+        updateThumbnailPresentation()
         surface.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
         surface.layer?.borderColor = selected ? accent : nil
         surface.layer?.borderWidth = selected ? (focused ? 2 : 1.5) : 0
+    }
+
+    private func updateThumbnailPresentation() {
+        guard let layer = pixelsView.layer else { return }
+        let placeholder = showsThumbnailPlaceholder && lastPresentation != nil && layer.contents == nil
+        let unavailable = placeholder && imageState == .failed
+        overlay.thumbnailUnavailable = unavailable
+        var background = Self.imageBackground
+        if placeholder {
+            surface.effectiveAppearance.performAsCurrentDrawingAppearance {
+                background = NSColor.labelColor.withAlphaComponent(0.075).cgColor
+            }
+        }
+        if layer.backgroundColor != background { layer.backgroundColor = background }
+
+        let status = placeholder ? (unavailable ? "Thumbnail unavailable" : "Thumbnail loading") : nil
+        if lastPresentation?.focused == true {
+            surface.setAccessibilityHelp(status.map { "Current frame, \($0)" } ?? "Current frame")
+        } else {
+            surface.setAccessibilityHelp(status)
+        }
     }
 
     @discardableResult
@@ -1205,6 +1233,7 @@ final class PhotoTile: NSCollectionViewItem {
         guard let layer = pixelsView.layer, let request else { return false }
         layer.contents = image.image
         imageState = .displayed
+        updateThumbnailPresentation()
         imageReady?()
         if image.pixelWidth > 0, image.pixelHeight > 0 {
             imageAspectReady?(request, CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight))
@@ -1227,6 +1256,7 @@ final class PhotoTile: NSCollectionViewItem {
         imageState = .needsLoad
         pixelsView.layer?.contents = nil
         overlay.metadata = nil
+        updateThumbnailPresentation()
         surface.toolTip = nil
         accessibilitySelect = nil
         imageReady = nil
@@ -1258,14 +1288,25 @@ private final class PhotoTileOverlay: NSView {
     private static let tagImage = NSImage(systemSymbolName: "tag", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 10, weight: .regular, scale: .small))?
         .withSymbolConfiguration(.init(paletteColors: [.white]))
+    private static let unavailableImage = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 18, weight: .regular))?
+        .withSymbolConfiguration(.init(hierarchicalColor: .secondaryLabelColor))
 
     var metadata: Metadata? { didSet { needsDisplay = true } }
+    var thumbnailUnavailable = false {
+        didSet { if oldValue != thumbnailUnavailable { needsDisplay = true } }
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let metadata, bounds.width > 12, bounds.height > 19 else { return }
+        if thumbnailUnavailable, let image = Self.unavailableImage {
+            let frame = NSRect(x: bounds.midX - image.size.width / 2, y: bounds.midY - image.size.height / 2,
+                               width: image.size.width, height: image.size.height)
+            image.draw(in: frame)
+        }
         let narrow = bounds.width < 72
         let inset: CGFloat = narrow ? 3 : 5
         let available = bounds.width - 2 * inset
@@ -1278,7 +1319,7 @@ private final class PhotoTileOverlay: NSView {
         if nameWidth >= 35 {
             drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: bottom),
                          width: nameWidth, showCurrent: showCurrent)
-        } else if (metadata.focused || metadata.selected), available >= 29, bounds.height >= 39 {
+        } else if available >= 29, bounds.height >= 39 {
             let top = bounds.maxY - inset - Self.badgeHeight
             drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: top),
                          width: available, showCurrent: showCurrent)
