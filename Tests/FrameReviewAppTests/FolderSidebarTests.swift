@@ -28,7 +28,9 @@ struct FolderSidebarTests {
         workspace.scan(tab)
         await tab.scanTask?.value
         #expect(workspace.isSidebarFolderUnavailable(tab))
-        #expect(tab.visible.map(\.id) == [focused.id])
+        #expect(tab.focused == nil)
+        #expect(tab.pinned == nil)
+        #expect(workspace.currentSelection.isEmpty)
 
         workspace.completeSidebarFolderReconnect(decoy, at: folder.path)
         #expect(workspace.folderReconnectProblems[folder.path] != nil)

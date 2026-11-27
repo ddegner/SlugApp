@@ -8,6 +8,84 @@ import os
 
 @MainActor
 struct ReviewTabTests {
+    @Test func backgroundInspectorCoalescesChangesAndResumesWithTheActualFocus() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            try #require(captures.count == 3)
+            let first = captures[0]
+            let second = captures[1]
+            let third = captures[2]
+            let workspace = Workspace(supportDirectory: root.appendingPathComponent("Support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(first.id, extending: false, toggling: false)
+
+            let gates = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+            var waits = gates.stream.makeAsyncIterator()
+            let presentation = ContactSheetInspectorPresentation {
+                await withCheckedContinuation { gates.continuation.yield($0) }
+            }
+            var authoritativeOverride: InspectorPresentationSnapshot?
+            presentation.deferUpdates(for: tab.id) {
+                authoritativeOverride ?? InspectorPresentationSnapshot(workspace: workspace, tab: tab)
+            }
+            #expect(presentation.snapshot?.capture == first)
+            #expect(presentation.snapshot(for: tab.id)?.capture == first)
+            #expect(presentation.snapshot(for: UUID()) == nil)
+
+            tab.choose(second.id, extending: false, toggling: false)
+            let releaseSecond = try #require(await waits.next())
+            let pendingSecond = try #require(presentation.pending)
+            #expect(workspace.focusedCapture == second)
+            #expect(presentation.snapshot?.capture == first)
+            #expect(!presentation.permitsEditing(first, current: workspace.focusedCapture, in: tab.id))
+            #expect(!presentation.permitsEditing(second, current: workspace.focusedCapture, in: tab.id))
+
+            tab.choose(third.id, extending: false, toggling: false)
+            let releaseThird = try #require(await waits.next())
+            let pendingThird = try #require(presentation.pending)
+            releaseSecond.resume()
+            await pendingSecond.value
+            #expect(pendingSecond.isCancelled)
+            #expect(presentation.snapshot?.capture == first)
+
+            releaseThird.resume()
+            await pendingThird.value
+            #expect(presentation.snapshot?.capture == third)
+
+            let thirdSnapshot = try #require(presentation.snapshot)
+            tab.choose(second.id, extending: false, toggling: false)
+            let releaseDiscarded = try #require(await waits.next())
+            let discarded = try #require(presentation.pending)
+            // Force the timer's authority check to see the newer capture before the observer rearms.
+            authoritativeOverride = thirdSnapshot
+            releaseDiscarded.resume()
+            await discarded.value
+            #expect(presentation.snapshot == thirdSnapshot)
+            authoritativeOverride = nil
+            workspace.ratings[first.id] = 4
+            let releaseRescheduled = try #require(await waits.next())
+            let rescheduled = try #require(presentation.pending)
+            releaseRescheduled.resume()
+            await rescheduled.value
+            #expect(presentation.snapshot?.capture == second)
+
+            tab.choose(third.id, extending: false, toggling: false)
+            let releaseSuperseded = try #require(await waits.next())
+            let superseded = try #require(presentation.pending)
+            presentation.resumeLiveUpdates()
+            #expect(presentation.snapshot == nil)
+            #expect(presentation.permitsEditing(third, current: workspace.focusedCapture, in: tab.id))
+            #expect(!presentation.permitsEditing(second, current: workspace.focusedCapture, in: tab.id))
+            releaseSuperseded.resume()
+            await superseded.value
+            #expect(superseded.isCancelled)
+            #expect(presentation.snapshot == nil)
+        }
+    }
+
     @Test func switchesBetweenUnfilteredAndFilteredViews() async throws {
         try await withFolder { root in
             let captures = try await scan(root)

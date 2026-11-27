@@ -814,7 +814,33 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         #if FRAME_REVIEW_PROFILE_PREVIEW
         found = true
         #endif
+
+        // ImageIO may leave a disk PNG lazy. Let the worker decode its pixels before
+        // the Fit image can reach Core Animation. Budget for both pixel buffers.
+        if request.representation == .fit,
+           let type = CGImageSourceGetType(decoder), CFEqual(type, UTType.png.identifier as CFString),
+           let bitmap = Self.materializedBitmap(image, maximumBytes: min(16 * 1024 * 1024, request.reservation / 2)) {
+            return ReviewImage(image: bitmap, source: source)
+        }
         return ReviewImage(image: image, source: source)
+    }
+
+    private static func materializedBitmap(_ image: CGImage, maximumBytes: Int) -> CGImage? {
+        // Copy the decoded provider, rather than resampling into a different color or alpha format.
+        let (size, overflow) = image.bytesPerRow.multipliedReportingOverflow(by: image.height)
+        guard !image.isMask, !overflow, size > 0, size <= maximumBytes,
+              let colorSpace = image.colorSpace, let bytes = image.dataProvider?.data,
+              CFDataGetLength(bytes) == size, let provider = CGDataProvider(data: bytes),
+              let bitmap = CGImage(
+                width: image.width, height: image.height, bitsPerComponent: image.bitsPerComponent,
+                bitsPerPixel: image.bitsPerPixel, bytesPerRow: image.bytesPerRow, space: colorSpace,
+                bitmapInfo: image.bitmapInfo, provider: provider, decode: image.decode,
+                shouldInterpolate: image.shouldInterpolate, intent: image.renderingIntent
+              ),
+              bitmap.contentHeadroom == image.contentHeadroom,
+              bitmap.contentAverageLightLevel == image.contentAverageLightLevel
+        else { return nil }
+        return bitmap
     }
 
     func write(

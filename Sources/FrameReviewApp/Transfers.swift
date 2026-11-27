@@ -571,7 +571,7 @@ extension Workspace {
     }
 
     func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab) -> Bool {
-        tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock(for: capture) == nil
+        tab.canReviewPhotos && tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock(for: capture) == nil
     }
 
     func retry(_ job: FileJob) {

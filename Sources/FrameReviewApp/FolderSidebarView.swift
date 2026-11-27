@@ -132,7 +132,7 @@ struct FolderSidebarView: View {
         let url = tab.lease.url
         let name = tab.title
         let unavailable = workspace.isSidebarFolderUnavailable(tab)
-        let problem = unavailable ? (workspace.folderReconnectProblems[url.path] ?? tab.scanError ?? "Folder unavailable") : nil
+        let problem = unavailable ? (workspace.folderReconnectProblems[url.path] ?? reviewProblem(for: tab) ?? "Folder unavailable") : nil
         let isFavorite = favoritePaths.contains(url.path)
         return FolderSidebarRow(name: name, path: url.path, problem: problem) {
             if unavailable { reconnect(url.path, name: name).labelStyle(.iconOnly) }
@@ -174,7 +174,11 @@ struct FolderSidebarView: View {
 
     private func savedProblem(at path: String) -> String? {
         workspace.folderReconnectProblems[path]
-            ?? workspace.tabs.first(where: { $0.lease.url.path == path })?.scanError
+            ?? workspace.tabs.first(where: { $0.lease.url.path == path }).flatMap(reviewProblem)
+    }
+
+    private func reviewProblem(for tab: ReviewTab) -> String? {
+        tab.isDriveDisconnected ? "Drive disconnected" : tab.scanError
     }
 
     private func retrySavedFolder(_ reference: FolderReference) {

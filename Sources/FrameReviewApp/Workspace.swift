@@ -57,7 +57,8 @@ final class Workspace {
     @ObservationIgnored let access: FolderAccess
     @ObservationIgnored let media: MediaPipeline
     @ObservationIgnored let metadata = XMPStore()
-    @ObservationIgnored let ratingReader = XMPStore(qos: .utility)
+    @ObservationIgnored let ratingReader: XMPStore
+    @ObservationIgnored let readReviewMarkBatch: ReviewMarkBatchReader
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
     @ObservationIgnored let store: WorkspaceStore
     let exports: ExportWorkflow
@@ -81,7 +82,10 @@ final class Workspace {
     var metadataErrors: [String: String] = [:]
     private(set) var draftCheckpointError: String?
     var metadataPending: Set<String> = [] {
-        didSet { if metadataPending.isEmpty { startQueuedAutoIngest() } }
+        didSet {
+            if !oldValue.isEmpty { loadReleasedReviewMarks(oldValue.subtracting(metadataPending)) }
+            if metadataPending.isEmpty { startQueuedAutoIngest() }
+        }
     }
     var metadataEmbeddingRequest: MetadataEmbeddingRequest? {
         didSet { if metadataEmbeddingRequest == nil { startQueuedAutoIngest() } }
@@ -175,6 +179,9 @@ final class Workspace {
     }
     @ObservationIgnored private weak var transferWindow: NSWindow?
     @ObservationIgnored private var reviewNotifications: Set<AnyCancellable> = []
+    @ObservationIgnored private var reviewFolderCheckTask: Task<Void, Never>?
+    @ObservationIgnored private var reviewFolderCheckInFlight = false
+    @ObservationIgnored private var nextViewportCheck = 0
 
     var keyReviewWindow: ReviewWindow {
         if let key = NSApp?.keyWindow {
@@ -276,7 +283,7 @@ final class Workspace {
     }
     var focusedCapture: PhotoCapture? { activeTab?.focused }
     var currentSelection: [PhotoCapture] {
-        guard let tab = activeTab else { return [] }
+        guard let tab = activeTab, tab.canReviewPhotos else { return [] }
         let visible = tab.visible
         return tab.selection.compactMap { tab.position[$0] }.sorted().map { visible[$0] }
     }
@@ -298,12 +305,16 @@ final class Workspace {
         transferFault: @escaping FileOperations.FaultInjection = { _, _ in },
         folderAccess: FolderAccess? = nil,
         autoIngestDependencies: AutoIngestDependencies? = nil,
-        embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility)
+        embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility),
+        readReviewMarkBatch: ReviewMarkBatchReader? = nil
     ) {
         self.folderScanner = folderScanner ?? { PhotoLibrary.scan($0, previousCaptures: $1, observe: $2) }
         usesTargetedFolderRefresh = folderScanner == nil
         self.autoIngestDependencies = autoIngestDependencies
         self.embeddingMetadataWriter = embeddingMetadataWriter
+        let ratingReader = XMPStore(qos: .utility)
+        self.ratingReader = ratingReader
+        self.readReviewMarkBatch = readReviewMarkBatch ?? { try await ratingReader.readReviewMarks(for: $0) }
         access = folderAccess ?? FolderAccess()
         let manager = FileManager.default
         let support = supportDirectory ?? manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -664,6 +675,7 @@ final class Workspace {
                 if activateTab { activeID = existing.id }
                 existing.isLoading = true
                 existing.scanRootIdentity = nil
+                existing.scanDirectoryRevision = nil
                 resetMetadataReadsAfterReauthorization(in: existing)
                 watchFolder(in: existing)
                 if let stale = existing.scanTask {
@@ -716,7 +728,7 @@ final class Workspace {
         tab.debounce?.cancel()
         tab.debounce = nil
         tab.dateTask?.cancel()
-        tab.allRatingsTask?.cancel()
+        cancelAllReviewMarks(in: tab)
         tab.labelMigration?.cancel()
         tab.watcher = nil
         tabs.remove(at: index)
@@ -737,7 +749,39 @@ final class Workspace {
     }
 
     func recheckAfterActivation() {
-        for tab in tabs where !tab.isLoading { scheduleRefresh(tab) }
+        for tab in tabs where !tab.isLoading && !tab.isDriveDisconnected { scheduleRefresh(tab) }
+    }
+
+    func reviewVolumeDidUnmount(at volume: URL) {
+        for tab in reviewTabs(on: volume) {
+            tab.isDriveDisconnected = true
+            tab.isLoading = false
+            tab.scanRootIdentity = nil
+            tab.scanDirectoryRevision = nil
+            tab.pendingFolderRefresh = nil
+            tab.scanTask?.cancel()
+            tab.debounce?.cancel()
+            tab.debounce = nil
+            tab.watcher = nil
+            tab.dateTask?.cancel()
+            tab.dateTask = nil
+            tab.labelMigration?.cancel()
+            resetMetadataReadsAfterReauthorization(in: tab)
+        }
+    }
+
+    func reviewVolumeDidMount(at volume: URL) {
+        for tab in reviewTabs(on: volume) where tab.isDriveDisconnected {
+            watchFolder(in: tab)
+            scan(tab)
+        }
+    }
+
+    private func reviewTabs(on volume: URL) -> [ReviewTab] {
+        guard volume.isFileURL else { return [] }
+        let path = volume.standardizedFileURL.pathComponents
+        let resolved = volume.resolvingSymlinksInPath().pathComponents
+        return tabs.filter { $0.lease.url.pathComponents.starts(with: path) || $0.resolvedFolderPath.starts(with: resolved) }
     }
 
     func startReviewMonitoring() {
@@ -751,15 +795,21 @@ final class Workspace {
         .receive(on: DispatchQueue.main)
         .sink { [weak self] event in
             guard let self else { return }
-            recheckAfterActivation()
+            let volume = event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+            if event.name == NSWorkspace.didUnmountNotification, let volume { reviewVolumeDidUnmount(at: volume) }
             if let draft = dialog, draft.purpose == .ingest { refreshIngestMountedVolumes(draft) }
-            if let url = event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
-                if event.name == NSWorkspace.didMountNotification { queueAutoIngestMount(at: url) }
+            if let url = volume {
+                if event.name == NSWorkspace.didMountNotification {
+                    reviewVolumeDidMount(at: url)
+                    queueAutoIngestMount(at: url)
+                }
                 if event.name == NSWorkspace.didUnmountNotification {
                     if let draft = dialog, draft.purpose == .ingest { ingestVolumeDidUnmount(at: url, in: draft) }
                     removeAutoIngestMount(at: url)
                 }
             }
+            recheckAfterActivation()
+            if event.name == NSApplication.didBecomeActiveNotification { startReviewFolderChecks() }
         }
         .store(in: &reviewNotifications)
         Publishers.Merge(
@@ -769,11 +819,75 @@ final class Workspace {
         .receive(on: DispatchQueue.main)
         .sink { [weak self] _ in self?.updateHistoryKeyWindow(NSApp?.keyWindow) }
         .store(in: &reviewNotifications)
+        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.reviewFolderCheckTask?.cancel()
+                self?.reviewFolderCheckTask = nil
+            }
+            .store(in: &reviewNotifications)
+        if NSApp?.isActive == true { startReviewFolderChecks() }
         refreshHistory()
     }
 
+    private func startReviewFolderChecks() {
+        guard reviewFolderCheckTask == nil else { return }
+        reviewFolderCheckTask = Task(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2), tolerance: .milliseconds(250)) }
+                catch { return }
+                guard let self else { return }
+                await checkVisibleReviewFolder()
+            }
+        }
+    }
+
+    private func checkVisibleReviewFolder() async {
+        guard NSApp?.isActive == true, let tab = activeTab, canCheckReviewFolder(tab) else { return }
+        let windows = [(contactSheetWindow, false), (previewWindow, true)].filter { window, _ in
+            window?.isVisible == true && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true
+        }
+        guard !windows.isEmpty else { return }
+        let captures = windows.flatMap { window, filmstrip in
+            GridSurface.find(in: window?.contentView, for: tab, filmstrip: filmstrip)?.owner?.capturesInViewport() ?? []
+        }
+        await checkReviewFolder(in: tab, visible: captures)
+    }
+
+    private func canCheckReviewFolder(_ tab: ReviewTab) -> Bool {
+        activeID == tab.id && !isQuitting && tab.canReviewPhotos && tab.scanDirectoryRevision != nil
+            && !tab.isRenaming && !tab.isLoading && tab.scanTask == nil && tab.pendingFolderRefresh == nil
+    }
+
+    func checkReviewFolder(in tab: ReviewTab, visible: [PhotoCapture]) async {
+        guard !reviewFolderCheckInFlight, canCheckReviewFolder(tab), let revision = tab.scanDirectoryRevision else { return }
+        reviewFolderCheckInFlight = true
+        defer { reviewFolderCheckInFlight = false }
+        let lease = tab.lease
+        var seen: Set<String> = []
+        let priority = [tab.focused, tab.pinned].compactMap { $0 }.filter { seen.insert($0.id).inserted }
+        let viewport = visible.filter { seen.insert($0.id).inserted }
+        // A large display may expose more tiles. Rotate through them over successive checks.
+        let count = min(viewport.count, 64 - priority.count)
+        let start = nextViewportCheck
+        let captures = priority + (0..<count).map { viewport[(start + $0) % viewport.count] }
+        nextViewportCheck = viewport.isEmpty ? 0 : (start + count) % viewport.count
+        let check = Task.detached(priority: .utility) {
+            defer { withExtendedLifetime(lease) {} }
+            return try? PhotoLibrary.reviewChanges(in: lease.url, since: revision, checking: captures)
+        }
+        let change = await withTaskCancellationHandler {
+            await check.value
+        } onCancel: {
+            check.cancel()
+        }
+        guard !Task.isCancelled, let change, canCheckReviewFolder(tab),
+              tab.lease === lease, tab.scanDirectoryRevision == revision else { return }
+        scheduleRefresh(tab, change: change)
+    }
+
     func scheduleRefresh(_ tab: ReviewTab, change: FolderEvents.Change = .fullScan) {
-        guard !tab.isRenaming, tabs.contains(where: { $0.id == tab.id }) else { return }
+        guard !tab.isRenaming, !tab.isDriveDisconnected, tabs.contains(where: { $0.id == tab.id }) else { return }
         tab.pendingFolderRefresh = tab.pendingFolderRefresh?.including(change) ?? change
         guard tab.scanTask == nil, tab.debounce == nil else { return }
         if case .files = tab.pendingFolderRefresh, canRefreshChangedNames(in: tab) {
@@ -796,7 +910,7 @@ final class Workspace {
     }
 
     private func canRefreshChangedNames(in tab: ReviewTab) -> Bool {
-        usesTargetedFolderRefresh && tab.scanRootIdentity != nil && tab.completedOnce && !tab.isLoading && tab.scanError == nil
+        usesTargetedFolderRefresh && tab.scanRootIdentity != nil && tab.completedOnce && !tab.isLoading && tab.canReviewPhotos
     }
 
     private func startFolderRefresh(_ tab: ReviewTab) {
@@ -807,14 +921,15 @@ final class Workspace {
         tab.pendingFolderRefresh = nil
         let changedNames: Set<String>? = if case let .files(names) = change, canRefreshChangedNames(in: tab) { names } else { nil }
         let expectedRoot = tab.scanRootIdentity
+        let recovering = !tab.canReviewPhotos
         if !tab.completedOnce {
-            tab.scanError = nil
+            if tab.captures.isEmpty && !tab.isDriveDisconnected { tab.scanError = nil }
             tab.isLoading = true
         }
         let lease = tab.lease
         let profile = tab.folderOpenProfile
         let observer = profile?.observeScan()
-        let previousCaptures = tab.completedOnce ? tab.captures : nil
+        let previousCaptures = tab.completedOnce && !recovering ? tab.captures : nil
         tab.scanTask = Task { [weak self, weak tab, folderScanner] in
             defer {
                 withExtendedLifetime(lease) {}
@@ -834,8 +949,9 @@ final class Workspace {
                 }
                 for try await result in results {
                     guard !Task.isCancelled, let self, let tab else { return }
-                    guard result.isComplete || !tab.completedOnce else { continue }
-                    let held = result.isUnchanged ? nil : retainingStagedMetadataFile(in: result.captures, for: tab)
+                    guard result.isComplete || (!recovering && !tab.completedOnce) else { continue }
+                    if recovering && result.isUnchanged { continue }
+                    let held = recovering || result.isUnchanged ? nil : retainingStagedMetadataFile(in: result.captures, for: tab)
                     let captures = held ?? result.captures
                     let changed = !result.isUnchanged && (!tab.completedOnce || held == nil || captures != tab.captures)
                     if observer != nil, !captures.isEmpty {
@@ -855,12 +971,14 @@ final class Workspace {
                     }
                     if result.isComplete {
                         tab.scanError = nil
+                        tab.isDriveDisconnected = false
                         folderReconnectProblems[lease.url.path] = nil
                         tab.scanRootIdentity = result.rootIdentity
+                        if let revision = result.directoryRevision { tab.scanDirectoryRevision = revision }
                         if completedReauthorization, !changed { tab.layoutGeneration += 1 }
                         if changed, tab.sort == .captured { loadCaptureDates(tab) }
                         if changed || completedReauthorization {
-                            if tab.minimumRating > 0 || tab.sort == .rating || tab.label != nil { loadAllReviewMarks(tab) }
+                            if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
                         }
                         migrateLocalLabels(in: tab)
                     }
@@ -879,21 +997,20 @@ final class Workspace {
 
     func changeFilters() {
         guard let tab = activeTab else { return }
-        tab.cancelPendingReviewPosition()
+        let interruptedRestore = tab.cancelPendingReviewPosition()
         if tab.sort == .captured {
             loadCaptureDates(tab)
         } else if let dateTask = tab.dateTask {
             dateTask.cancel()
             tab.dateTask = nil
         }
-        if tab.minimumRating > 0 || tab.sort == .rating || tab.label != nil {
+        if tab.usesFolderReviewMarks {
             loadAllReviewMarks(tab)
         } else if tab.metadataLoading {
-            tab.allRatingsTask?.cancel()
-            tab.allRatingsTask = nil
-            tab.metadataLoading = false
+            cancelAllReviewMarks(in: tab)
         }
-        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
+        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels,
+                          focusFirstVisibleIfNeeded: interruptedRestore)
         loadFocusedMetadata()
     }
 
@@ -909,9 +1026,10 @@ final class Workspace {
 
     func setFilenameQuery(_ query: String, in tab: ReviewTab) {
         guard tab.id == activeID, tab.filenameQuery != query else { return }
-        tab.cancelPendingReviewPosition()
+        let interruptedRestore = tab.cancelPendingReviewPosition()
         tab.filenameQuery = query
-        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels)
+        tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels,
+                          focusFirstVisibleIfNeeded: interruptedRestore)
         loadFocusedMetadata()
     }
 
@@ -952,7 +1070,7 @@ final class Workspace {
     }
 
     func select(_ id: String, modifiers: NSEvent.ModifierFlags = [], surfaceMode: ReviewMode? = nil) {
-        guard let tab = activeTab else { return }
+        guard let tab = activeTab, tab.canReviewPhotos else { return }
         tab.choose(id, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
         if tab.scope == .selected {
             tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, surfaceMode: surfaceMode)
@@ -961,7 +1079,7 @@ final class Workspace {
     }
 
     func clearSelection(surfaceMode: ReviewMode? = nil) {
-        guard let tab = activeTab else { return }
+        guard let tab = activeTab, tab.canReviewPhotos else { return }
         tab.cancelPendingReviewPosition()
         tab.selection.removeAll()
         if (surfaceMode ?? tab.mode) == .grid { tab.focus = nil }
@@ -971,13 +1089,14 @@ final class Workspace {
     }
 
     func selectAll() {
-        guard let tab = activeTab else { return }
+        guard let tab = activeTab, tab.canReviewPhotos else { return }
         tab.cancelPendingReviewPosition()
         tab.selection = Set(tab.visible.map(\.id))
     }
 
     func moveFocus(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
-        activeTab?.advance(by: delta, extend: extend, surfaceMode: surfaceMode)
+        guard let tab = activeTab, tab.canReviewPhotos else { return }
+        tab.advance(by: delta, extend: extend, surfaceMode: surfaceMode)
         loadFocusedMetadata()
     }
 
@@ -999,7 +1118,8 @@ final class Workspace {
     }
 
     func findFilename() {
-        guard let tab = activeTab, let window = NSApp?.keyWindow, permitsReviewInteraction(in: window) else { return }
+        guard let tab = activeTab, tab.canReviewPhotos, let window = NSApp?.keyWindow,
+              permitsReviewInteraction(in: window) else { return }
         if keyReviewWindow == .preview { showGrid() }
         tab.showsFilenameFind = true
         filenameFindRequest = UUID()
@@ -1051,7 +1171,7 @@ final class Workspace {
     }
 
     func canSetPickedForSelection(_ picked: Bool) -> Bool {
-        guard let tab = activeTab else { return false }
+        guard let tab = activeTab, tab.canReviewPhotos else { return false }
         return tab.selection.contains { id in
             tab.position[id] != nil && (saved.marks[id]?.picked == true) != picked
         }
@@ -1096,6 +1216,7 @@ final class Workspace {
     }
 
     func handleReviewShortcut(_ event: NSEvent, verticalGridStep: Int? = nil, surfaceMode: ReviewMode) -> Bool {
+        guard activeTab?.canReviewPhotos != false else { return false }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if !modifiers.isDisjoint(with: [.command, .option, .control]) {
             guard modifiers.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "a" else { return false }

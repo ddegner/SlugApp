@@ -17,19 +17,24 @@ struct WorkspaceView: View {
                     Divider()
                 }
                 if let tab = workspace.activeTab {
-                    reviewArea(tab).id(tab.id)
-                    if workspace.preferences.showInspector {
-                        Divider()
-                        MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
-                                          onReordering: { reordersInspector = $0 })
-                            .frame(width: 294)
-                            .background(.regularMaterial)
+                    if tab.canReviewPhotos {
+                        reviewArea(tab).id(tab.id)
+                        if workspace.preferences.showInspector {
+                            Divider()
+                            MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
+                                              coalescesBackgroundPresentation: Self.fastContactInspector,
+                                              onReordering: { reordersInspector = $0 })
+                                .frame(width: 294)
+                                .background(.regularMaterial)
+                        }
+                    } else {
+                        ReviewFolderUnavailableView(workspace: workspace, tab: tab)
                     }
                 } else {
                     landing
                 }
             }
-            if workspace.activeTab != nil || workspace.metadataEmbeddingProgress != nil
+            if workspace.activeTab?.canReviewPhotos == true || workspace.metadataEmbeddingProgress != nil
                 || workspace.runningTransfer || workspace.exports.isWorking || workspace.operationMessage != nil {
                 Divider()
                 WorkspaceStatusBar(workspace: workspace)
@@ -60,6 +65,12 @@ struct WorkspaceView: View {
         }
     }
 
+    #if FRAME_REVIEW_PROFILE_PREVIEW
+    private static let fastContactInspector = ProcessInfo.processInfo.arguments.contains("--fast-contact-inspector")
+    #else
+    private static let fastContactInspector = true
+    #endif
+
     @ToolbarContentBuilder
     private var sourceActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
@@ -84,7 +95,7 @@ struct WorkspaceView: View {
     @ToolbarContentBuilder
     private var browsingActions: some CustomizableToolbarContent {
         let tab = workspace.activeTab
-        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting || tab == nil
+        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
         ToolbarItem(id: "contact-sheet.filter", placement: .secondaryAction) {
             filters(tab).disabled(commandsBlocked)
         }
@@ -132,7 +143,7 @@ struct WorkspaceView: View {
             }
             .toggleStyle(.button)
             .help(workspace.preferences.showInspector ? "Hide Frame Details" : "Show Frame Details")
-            .disabled(commandsBlocked || workspace.activeTab == nil)
+            .disabled(commandsBlocked || workspace.activeTab?.canReviewPhotos != true)
         }
     }
 
@@ -197,12 +208,6 @@ struct WorkspaceView: View {
                         Text(tab.isLoading ? "Reading folder…" : "Reading ratings and labels…")
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = tab.scanError {
-                    ContentUnavailableView {
-                        Label("Folder unavailable", systemImage: "externaldrive.badge.exclamationmark")
-                    } description: { Text(error) } actions: {
-                        Button("Reconnect Folder…") { workspace.reconnectSidebarFolder(at: tab.lease.url.path) }
-                    }
                 } else {
                     ContentUnavailableView(
                         tab.captures.isEmpty ? "No supported photos" : "No frames match",
@@ -328,33 +333,49 @@ struct WorkspaceView: View {
     }
 }
 
+struct ReviewFolderUnavailableView: View {
+    let workspace: Workspace
+    let tab: ReviewTab
+
+    var body: some View {
+        Group {
+            if tab.isDriveDisconnected {
+                Text("Drive disconnected.").font(.headline)
+            } else {
+                ContentUnavailableView {
+                    Label("Folder unavailable", systemImage: "externaldrive.badge.exclamationmark")
+                } description: {
+                    if let error = tab.scanError { Text(error) }
+                } actions: {
+                    Button("Reconnect Folder…") { workspace.reconnectSidebarFolder(at: tab.lease.url.path) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 struct WorkspaceStatusBar: View {
     @Bindable var workspace: Workspace
 
     var body: some View {
         HStack(spacing: 12) {
-            if let tab = workspace.activeTab {
+            if let tab = workspace.activeTab, tab.canReviewPhotos {
                 ReviewFolderPath(url: tab.lease.url)
             } else {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 12) {
-                if let tab = workspace.activeTab {
+                if let tab = workspace.activeTab, tab.canReviewPhotos {
                     ReviewFilterStatus(workspace: workspace, tab: tab)
                     if !tab.canWrite {
                         Label("Browse only", systemImage: "lock")
                             .fixedSize()
                     }
-                    if let problem = tab.scanError, !tab.visible.isEmpty {
-                        Label("Folder unavailable", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                            .lineLimit(1)
-                            .help(problem)
-                    }
                 }
                 WorkspaceOperationStatus(workspace: workspace)
                     .lineLimit(1)
-                if let tab = workspace.activeTab {
+                if let tab = workspace.activeTab, tab.canReviewPhotos {
                     thumbnailSizeControl
                     ReviewFooterCount(
                         number: tab.visible.count, total: tab.captures.count,

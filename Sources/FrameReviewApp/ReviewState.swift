@@ -1123,6 +1123,7 @@ final class ReviewTab: Identifiable {
     private var pendingReviewPosition: ReviewPosition?
     var isLoading = true
     var scanError: String?
+    var isDriveDisconnected = false
     var metadataLoading = false
     var layoutGeneration = 0
     @ObservationIgnored var byID: [String: PhotoCapture] = [:]
@@ -1130,20 +1131,25 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var scanTask: Task<Void, Never>?
     @ObservationIgnored var pendingFolderRefresh: FolderEvents.Change?
     @ObservationIgnored var scanRootIdentity: FolderScanRootIdentity?
+    @ObservationIgnored var scanDirectoryRevision: FolderDirectoryRevision?
     @ObservationIgnored var debounce: Task<Void, Never>?
     @ObservationIgnored var isRenaming = false
     @ObservationIgnored var dateTask: Task<Void, Never>?
     @ObservationIgnored var allRatingsTask: Task<Void, Never>?
+    @ObservationIgnored var needsReviewMarkRefresh = false
     @ObservationIgnored var labelMigration: Task<Void, Never>?
     @ObservationIgnored var watcher: FolderEvents?
     @ObservationIgnored var folderOpenProfile: FolderOpenProfile?
     @ObservationIgnored var dates: [String: Date] = [:]
     @ObservationIgnored var datedRevisions: [String: String] = [:]
     @ObservationIgnored var completedOnce = false
+    @ObservationIgnored private(set) var resolvedFolderPath: [String]
     @ObservationIgnored private var searchableFilenames: [SearchableFilenames]?
 
     var title: String { lease.url.lastPathComponent }
+    var canReviewPhotos: Bool { !isDriveDisconnected && scanError == nil }
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
+    var usesFolderReviewMarks: Bool { minimumRating > 0 || sort == .rating || label != nil }
     var filterSummary: String? {
         var filters: [String] = []
         if scope != .all { filters.append(scope == .picks ? "Tagged" : "Selected") }
@@ -1154,17 +1160,19 @@ final class ReviewTab: Identifiable {
         return filters.isEmpty ? nil : filters.joined(separator: " · ")
     }
     var focused: PhotoCapture? {
+        guard canReviewPhotos else { return nil }
         let frames = visible
         return focus.flatMap { id in position[id].map { frames[$0] } }
     }
     var pinned: PhotoCapture? {
-        guard let reference else { return nil }
+        guard canReviewPhotos, let reference else { return nil }
         _ = captures // A filtered-out reference still needs to update after a scan.
         return byID[reference]
     }
 
     init(lease: FolderLease, session: SavedReviewSession? = nil) {
         self.lease = lease
+        resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
         if let session {
             scope = session.scope
@@ -1188,8 +1196,11 @@ final class ReviewTab: Identifiable {
         )
     }
 
-    func cancelPendingReviewPosition() {
-        if pendingReviewPosition != nil { pendingReviewPosition = nil }
+    @discardableResult
+    func cancelPendingReviewPosition() -> Bool {
+        guard pendingReviewPosition != nil else { return false }
+        pendingReviewPosition = nil
+        return true
     }
 
     func resolveReviewPosition(canFallback: Bool) -> Bool {
@@ -1220,6 +1231,7 @@ final class ReviewTab: Identifiable {
     func replaceLease(_ lease: FolderLease) {
         precondition(lease.url.path == self.lease.url.path)
         self.lease = lease
+        resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
     }
 
@@ -1267,7 +1279,7 @@ final class ReviewTab: Identifiable {
 
     func updateVisible(
         marks: [String: LocalMark], ratings: [String: Int], labels: [String: String] = [:],
-        afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil
+        afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil, focusFirstVisibleIfNeeded: Bool = false
     ) {
         let focusMode = surfaceMode ?? mode
         let previousIndex = afterMark.flatMap { _ in focus.flatMap { position[$0] } }
@@ -1325,7 +1337,7 @@ final class ReviewTab: Identifiable {
             advanceAfterMark(afterMark, from: previousIndex, in: previousOrder, mode: focusMode)
             return
         }
-        if !isLoading, !isRestoringReviewPosition, focus != nil || focusMode != .grid || resultsReturned,
+        if !isLoading, !isRestoringReviewPosition, focus != nil || focusMode != .grid || resultsReturned || focusFirstVisibleIfNeeded,
            focus.flatMap({ position[$0] }) == nil {
             focus = visible.first { selection.contains($0.id) && isCandidate($0, in: focusMode) }?.id
                 ?? visible.first { isCandidate($0, in: focusMode) }?.id
@@ -1364,21 +1376,26 @@ final class ReviewTab: Identifiable {
         focus = id
     }
 
-    func advance(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
-        guard !visible.isEmpty else { return }
-        let mode = surfaceMode ?? self.mode
+    func navigationTarget(by delta: Int, surfaceMode: ReviewMode) -> PhotoCapture? {
+        guard !visible.isEmpty else { return nil }
         let index = focus.flatMap { position[$0] }
         var target = index.map { min(max($0 + delta, 0), visible.count - 1) } ?? (delta < 0 ? visible.count - 1 : 0)
-        if mode == .compare, visible[target].id == reference {
+        if surfaceMode == .compare, visible[target].id == reference {
             let next = target + (delta < 0 ? -1 : 1)
-            guard visible.indices.contains(next) else { return }
+            guard visible.indices.contains(next) else { return nil }
             target = next
         }
+        return visible[target]
+    }
+
+    func advance(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
+        let mode = surfaceMode ?? self.mode
+        guard let target = navigationTarget(by: delta, surfaceMode: mode) else { return }
         cancelPendingReviewPosition()
         if mode == .grid {
-            choose(visible[target].id, extending: extend, toggling: false)
+            choose(target.id, extending: extend, toggling: false)
         } else {
-            focusKeepingMultipleSelection(on: visible[target].id)
+            focusKeepingMultipleSelection(on: target.id)
         }
     }
 
