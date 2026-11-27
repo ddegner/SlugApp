@@ -2,6 +2,12 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Creator Identity template interchange
+
+Photo Mechanic 2026.6 exported and applied Creator Identity on a disposable JPEG. Append kept first occurrences in order and preserved rights and decoded pixels. Frame Review round-tripped three native template files, applied their Set, Clear, and Append operations to sidecars, and matched the native Append value when inheriting from a JPEG without a sidecar. The imported Append also survived a saved workspace and Ingest preset. The Photo Mechanic draft's restored export matched its pre-test export byte for byte. [Captured templates and image readback](../Build/Benchmarks/native-creator-identity-2026-11-26/native-verification.json)
+
+A baseline transfer could flatten qualified embedded identities into a plain authoritative sidecar during Append. New plans reject that replacement on JPEG, classic DNG, HEIF, and CR3. A duplicate-only append can leave the qualified packet in place, and explicit saved sidecars keep precedence. The tests also checked version 10 replay. At `87b3c5e`, 214 Core and 407 App Swift Testing cases passed. XCTest reported 159 cases, one optional fixture skip, and zero failures. The Release app passed strict signature verification. [Baseline](../Build/Benchmarks/native-creator-identity-2026-11-26/qualified-baseline.log) · [Full suite](../Build/Benchmarks/native-creator-identity-2026-11-26/qualified-full-swift-tests.log) · [Release signature](../Build/Benchmarks/native-creator-identity-2026-11-26/qualified-release-verification.log)
+
 ## Photo Mechanic template variable substrings
 
 The parser, template import and export, and saved Copy Photos and Ingest workflows now accept supported numeric substring modifiers such as `{filenamebase:0,3:UC}`. The Copy and Ingest tests resolved the source-specific value, checked the written XMP, and compared image bytes across plan execution and journal replay. The template round-trip tests preserved the expression, and the same parser continued to resolve custom sort criteria.
