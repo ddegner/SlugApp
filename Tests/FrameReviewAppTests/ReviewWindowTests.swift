@@ -355,6 +355,67 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func filterShortcutsKeepBothGridsLinkedWithAReverseSortAndSelectedBatch() async throws {
+        let filenames = ["A.JPG", "B.JPG", "C.JPG", "D.JPG", "E.JPG", "F.JPG"]
+        try await withReview(photoNames: filenames) { workspace, tab, captures in
+            let savedMarks: [(Int, LocalLabel)] = [
+                (1, .red), (2, .green), (3, .red), (4, .blue), (4, .red), (5, .blue)
+            ]
+            var sidecars: [URL: Data] = [:]
+            for (capture, (rating, label)) in zip(captures, savedMarks) {
+                let snapshot = try await workspace.metadata.read(capture.sidecar)
+                _ = try await workspace.metadata.apply(
+                    XMPPatch(rating: .set(rating), label: .set(label.title)), to: capture.sidecar,
+                    expected: snapshot.version, sourceFiles: [capture.primary]
+                )
+                sidecars[capture.sidecar] = try Data(contentsOf: capture.sidecar)
+            }
+            tab.sort = .rating
+            tab.reverse = true
+            workspace.changeFilters()
+            await tab.allRatingsTask?.value
+
+            workspace.select(captures[4].id, surfaceMode: .grid)
+            workspace.select(captures[3].id, modifiers: .command, surfaceMode: .grid)
+            workspace.openPreviewFromContactSheet()
+            let batch: Set<String> = [captures[3].id, captures[4].id]
+            let blue = try #require(ReviewFilterCommand.label(.blue).functionKey)
+            let four = try #require(ReviewFilterCommand.rating(4).functionKey)
+            let blueKey = try keyEvent(96, characters: String(blue), modifiers: [.command, .control])
+            let fourKey = try keyEvent(118, characters: String(four), modifiers: [.command, .shift])
+
+            try await withPinchGrid(workspace, tab) { contact, _, grid, _ in
+                try await withPinchGrid(workspace, tab, filmstrip: true) { preview, _, filmstrip, _ in
+                    @MainActor func verify(_ indices: [Int], focus: Int, visibleBatch: [Int]) throws {
+                        let ids = indices.map { captures[$0].id }
+                        for (controller, view) in [(contact, grid), (preview, filmstrip)] {
+                            controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+                            let source = try #require(view.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
+                            #expect(source.snapshot().itemIdentifiers == ids)
+                        }
+                        #expect(tab.focus == captures[focus].id)
+                        #expect(tab.selection == batch)
+                        #expect(workspace.currentSelection.map(\.id) == visibleBatch.map { captures[$0].id })
+                        #expect(tab.sort == .rating)
+                        #expect(tab.reverse)
+                    }
+
+                    try verify([0, 1, 2, 4, 3, 5], focus: 3, visibleBatch: [4, 3])
+                    #expect(workspace.handleReviewShortcut(blueKey, surfaceMode: .grid))
+                    try verify([0, 1, 2, 4], focus: 4, visibleBatch: [4])
+                    #expect(workspace.handleReviewShortcut(fourKey, surfaceMode: .preview))
+                    try verify([0, 1, 2], focus: 0, visibleBatch: [])
+                    #expect(workspace.handleReviewShortcut(blueKey, surfaceMode: .preview))
+                    try verify([0, 1, 2, 5], focus: 0, visibleBatch: [])
+                    #expect(workspace.handleReviewShortcut(fourKey, surfaceMode: .grid))
+                    try verify([0, 1, 2, 4, 3, 5], focus: 0, visibleBatch: [4, 3])
+                }
+            }
+            #expect(workspace.focusedMetadataWrites.isEmpty)
+            for (url, bytes) in sidecars { #expect(try Data(contentsOf: url) == bytes) }
+        }
+    }
+
     @Test func reviewShortcutRoutingDefersToTextControlsAndOtherWindows() async throws {
         try await withReview { workspace, _, _ in
             let grid = NSWindow()

@@ -2,6 +2,14 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Equal Contact Sheet gutters and linked review filters
+
+The grid fits square cells across the available width with 6-point gaps at both edges and between cells in a full row. The final row uses the same columns. Tests cover four widths including a fractional viewport, loading more filenames without moving existing cells, scrolling before decode, and retaining the photo beneath a pinch while the column count changes. [Native AppKit grid render](../Build/Benchmarks/linked-sort-filter-2026-11-27/contact-sheet-even-gutters.png)
+
+The Contact Sheet and Preview filmstrip produced the same ordered photo IDs after each filter shortcut from either surface while Reverse Rating was active. Hiding one and then both selected photos preserved the full selection and limited batch commands to the visible members. Removing the filters restored both members in sorted order. The current photo moved to an eligible frame when necessary, and every XMP file retained its exact bytes. The AppKit test exercises both grid controllers without a foreground window. [Focused test log](../Build/Benchmarks/linked-sort-filter-2026-11-27/linked-filter-focused.log)
+
+All ten stock custom sorts verified exact order and Reverse in the workspace. The fixture includes natural filename ties, missing camera metadata, crop states, and a WAV companion. A second pass supplied the public Sony ILCE-7M3 RAW and a JPEG with deliberately different EXIF and dimensions. The pair stayed one capture, with the expected sort position for each criterion. These tests establish Frame Review behavior. Native Photo Mechanic timing and sort comparisons have their own fixtures and coverage. [Stock-sort tests](../Tests/FrameReviewAppTests/CustomReviewSortTests.swift)
+
 ## Contact Sheet thumbnail placeholders
 
 The native AppKit grid test populated 96 known filenames, scrolled from the first row to frame 65, and selected it before any visible thumbnail was assigned. The test confirmed the empty tile had the real filename, reported that the thumbnail was loading, and retained the same frame after selection. A rendered test capture shows the scrolled placeholders. Separate tests verified the transitions from loading to unavailable to ready, reuse cleanup, and retention of existing pixels during a HEIF thumbnail size change. The optimized app passed strict signature verification. The full suite passed 812 tests with two optional fixture skips. [Scrolled placeholders](../Build/Benchmarks/contact-sheet-placeholders/scrolled-placeholders.png)

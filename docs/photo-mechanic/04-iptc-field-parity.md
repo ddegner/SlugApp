@@ -176,6 +176,20 @@ Photo Mechanic uses apply flags `0x1214`, `0x2214`, and `0x3214` for Supplementa
 
 A Set fills missing earlier positions with a single space. Clearing an absent position leaves the list unchanged. A checked Clear within the list leaves a one-space placeholder when a later position remains. Applying these operations in Photo Mechanic preserved unchecked entries within the first three and dropped a fourth entry on the test JPEGs. Frame Review preserves later entries, and keeps complete-list editing available in its own metadata editor. The explicit JPEG embed command carries the spaces through XMP and an existing IPTC-IIM category dataset. [Native templates and Set/Clear readback](../../Build/Benchmarks/supplemental-category-slots-2026-11-26/native-verification.json) · [Camera Bits field reference](https://docs.camerabits.com/support/solutions/articles/48001174616-metadata-iptc-template-map)
 
+### Remaining standalone template mappings
+
+The current codec has no standalone Photo Mechanic template mapping for these 25 editable registry entries. The list counts Frame Review fields. For example, its single Image Supplier record represents two Photo Mechanic rows.
+
+| Area | Fields to verify in native templates |
+| --- | --- |
+| Editorial taxonomy | IPTC Scene Codes and IPTC Subject Codes |
+| Models and properties | Model Ages, Additional Model Information, Minor Model Age Disclosure, Model Release Status and IDs, and Property Release Status and IDs |
+| Artwork and rights | Artwork or Objects, Other Constraints, and Data Mining |
+| Licensing and media | Image Supplier, Supplier’s Image ID, Image Registry Entries, Digital Source Type, and maximum available width and height |
+| Getty | Personality, Routing Destinations, Routing Exclusions, Image Rank, Composition, Call for Image, and Exclusive Coverage |
+
+Subject Codes, Artwork or Objects, and Data Mining use standard XMP properties in photo metadata. A Photo Mechanic Info export records those properties without a Template apply mask. Verify the active mask and wire shape from Template exports before adding a mapping. Check the native effect of a checked blank, an unchecked value, and any available merge control on disposable photos. [Codec map](../../Sources/FrameReviewCore/PhotoMechanicTemplate.swift) · [Photo Mechanic template field map](https://docs.camerabits.com/support/solutions/articles/48001174616-metadata-iptc-template-map) · [Native Artwork Info and field readback](../../Build/Benchmarks/iptc-artwork-2026-11-26/cross-app-readback.json)
+
 ## Imported template variables
 
 The public sports-ingest template imports and exports with `{city}`, `{country}`, `{evnt}`, `{loc}`, `{day0}`, `{mn0}`, and `{yr4}` intact. Frame Review expands these variables and their supported aliases in Caption, Headline, Copyright, and Special Instructions. It also expands State or Province, editorial date components, the local short capture date, and the original filename without its extension. An active literal or clear in the same template takes precedence over the source sidecar and embedded values. Place fields without values substitute empty text. Values inserted from the photo and existing caption are literal. [Published sports template](https://www.photographie-sportive.com/importer-les-photos-avec-photo-mechanic/) · [Camera Bits variable list](https://docs.camerabits.com/support/solutions/articles/48000358438-list-of-photo-mechanic-variables) · [Camera Bits application order](https://home.camerabits.com/fun-fact-about-photo-mechanic-variables/)
