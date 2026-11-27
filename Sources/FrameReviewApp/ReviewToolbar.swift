@@ -1,4 +1,19 @@
+import AppKit
 import SwiftUI
+
+enum ReviewToolbarLayout: String, CaseIterable {
+    case standard = "Standard"
+    case compact = "Compact"
+
+    @MainActor
+    func apply(to window: NSWindow, role: ReviewWindow) {
+        let style: NSWindow.ToolbarStyle = self == .compact ? .unifiedCompact : .unified
+        if window.toolbarStyle != style { window.toolbarStyle = style }
+
+        let titleVisibility: NSWindow.TitleVisibility = role == .preview ? .hidden : .visible
+        if window.titleVisibility != titleVisibility { window.titleVisibility = titleVisibility }
+    }
+}
 
 enum ReviewToolbarSize: String {
     case small = "Small"
@@ -13,6 +28,7 @@ enum ReviewToolbarSize: String {
 }
 
 extension ReviewWindow {
+    var toolbarLayoutKey: String { "reviewToolbar.\(rawValue).layout" }
     var toolbarSizeKey: String { "reviewToolbar.\(rawValue).size" }
     var toolbarLabelStyleKey: String { "reviewToolbar.\(rawValue).labels" }
 }
@@ -40,13 +56,6 @@ enum ReviewSidePane: CaseIterable {
         switch self {
         case .folders: "sidebar.leading"
         case .details: "sidebar.trailing"
-        }
-    }
-
-    var width: CGFloat {
-        switch self {
-        case .folders: 220
-        case .details: 294
         }
     }
 
@@ -83,14 +92,6 @@ struct ReviewSidePaneToggle: View {
         .toggleStyle(.button)
         .accessibilityLabel(pane.actionTitle(visible: isOn))
         .help(pane.help(visible: isOn))
-    }
-}
-
-extension View {
-    func reviewSidePane(_ pane: ReviewSidePane) -> some View {
-        frame(width: pane.width)
-            .frame(maxHeight: .infinity, alignment: .topLeading)
-            .background(.regularMaterial)
     }
 }
 
@@ -150,17 +151,28 @@ struct ReviewToolbarButton: View {
 
 struct ReviewToolbarCommands: Commands {
     @FocusedValue(\.reviewToolbarWindow) private var reviewWindow
+    @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetLayout = ReviewToolbarLayout.standard
+    @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewLayout = ReviewToolbarLayout.standard
     @AppStorage(ReviewWindow.contactSheet.toolbarSizeKey) private var contactSheetSize = ReviewToolbarSize.small
     @AppStorage(ReviewWindow.preview.toolbarSizeKey) private var previewSize = ReviewToolbarSize.small
 
     var body: some Commands {
         CommandGroup(after: .toolbar) {
-            Toggle("Large Toolbar", isOn: largeToolbar)
+            Menu("Toolbar Layout") {
+                Picker("Toolbar Layout", selection: reviewWindow == .preview ? $previewLayout : $contactSheetLayout) {
+                    ForEach(ReviewToolbarLayout.allCases, id: \.self) { layout in
+                        Text(layout.rawValue).tag(layout)
+                    }
+                }
+                .labelsHidden()
+            }
+            .disabled(reviewWindow == nil)
+            Toggle("Large Toolbar Icons", isOn: largeIcons)
                 .disabled(reviewWindow == nil)
         }
     }
 
-    private var largeToolbar: Binding<Bool> {
+    private var largeIcons: Binding<Bool> {
         let size = reviewWindow == .preview ? $previewSize : $contactSheetSize
         return Binding(get: { size.wrappedValue == .large }, set: { size.wrappedValue = $0 ? .large : .small })
     }

@@ -5,6 +5,8 @@ import SwiftUI
 struct FrameReviewApp: App {
     @State private var workspace = Workspace()
     @NSApplicationDelegateAdaptor(ReviewApplicationDelegate.self) private var applicationDelegate
+    @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetToolbarLayout = ReviewToolbarLayout.standard
+    @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewToolbarLayout = ReviewToolbarLayout.standard
     @AppStorage(ReviewWindow.contactSheet.toolbarSizeKey) private var contactSheetToolbarSize = ReviewToolbarSize.small
     @AppStorage(ReviewWindow.preview.toolbarSizeKey) private var previewToolbarSize = ReviewToolbarSize.small
     @AppStorage(ReviewWindow.contactSheet.toolbarLabelStyleKey) private var contactSheetToolbarLabels = ToolbarLabelStyle.iconOnly
@@ -14,24 +16,31 @@ struct FrameReviewApp: App {
         Group {
             Window("Contact Sheet", id: ReviewWindow.contactSheet.rawValue) {
                 ContactSheetScene(workspace: workspace)
-                    .frame(minWidth: 880, minHeight: 580)
+                    .frame(minWidth: 680, minHeight: 460)
                     .navigationTitle(workspace.activeTab?.title ?? "Contact Sheet")
                     .environment(\.reviewToolbarSize, contactSheetToolbarSize)
-                    .modifier(ReviewScene(workspace: workspace, role: .contactSheet, applicationDelegate: applicationDelegate))
+                    .modifier(ReviewScene(workspace: workspace, role: .contactSheet,
+                                          toolbarLayout: contactSheetToolbarLayout, applicationDelegate: applicationDelegate))
             }
             .defaultSize(width: 1380, height: 880)
-            .windowToolbarStyle(.unified(showsTitle: true))
+            .windowResizability(.contentMinSize)
             .windowToolbarLabelStyle($contactSheetToolbarLabels)
 
             Window("Preview", id: ReviewWindow.preview.rawValue) {
                 PreviewWindowView(workspace: workspace)
                     .disabled(workspace.hasReviewModal)
-                    .frame(minWidth: 780, minHeight: 560)
+                    .frame(minWidth: 620, minHeight: 440)
                     .environment(\.reviewToolbarSize, previewToolbarSize)
-                    .modifier(ReviewScene(workspace: workspace, role: .preview, applicationDelegate: applicationDelegate))
+                    .modifier(ReviewScene(workspace: workspace, role: .preview,
+                                          toolbarLayout: previewToolbarLayout, applicationDelegate: applicationDelegate))
+                    .background {
+                        PreviewWindowFrameRegistration(workspace: workspace)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
             }
             .defaultSize(width: 1160, height: 800)
-            .windowToolbarStyle(.unified(showsTitle: false))
+            .windowResizability(.contentMinSize)
             .windowToolbarLabelStyle($previewToolbarLabels)
             .defaultLaunchBehavior(.suppressed)
             .restorationBehavior(.disabled)
@@ -241,6 +250,7 @@ private struct TransferWindowRegistration: NSViewRepresentable {
 private struct ReviewScene: ViewModifier {
     let workspace: Workspace
     let role: ReviewWindow
+    let toolbarLayout: ReviewToolbarLayout
     let applicationDelegate: ReviewApplicationDelegate
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
@@ -249,7 +259,7 @@ private struct ReviewScene: ViewModifier {
         content
             .focusedSceneValue(\.reviewToolbarWindow, role)
             .background {
-                ReviewWindowRegistration(workspace: workspace, role: role)
+                ReviewWindowRegistration(workspace: workspace, role: role, toolbarLayout: toolbarLayout)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -291,23 +301,30 @@ private struct ReviewScene: ViewModifier {
 private struct ReviewWindowRegistration: NSViewRepresentable {
     let workspace: Workspace
     let role: ReviewWindow
+    let toolbarLayout: ReviewToolbarLayout
 
     func makeNSView(context: Context) -> RegistrationView {
         let view = RegistrationView()
         view.workspace = workspace
         view.role = role
+        view.toolbarLayout = toolbarLayout
         return view
     }
 
-    func updateNSView(_ view: RegistrationView, context: Context) {}
+    func updateNSView(_ view: RegistrationView, context: Context) {
+        view.toolbarLayout = toolbarLayout
+        if let window = view.window { toolbarLayout.apply(to: window, role: role) }
+    }
 
     final class RegistrationView: NSView {
         weak var workspace: Workspace?
         var role: ReviewWindow = .contactSheet
+        var toolbarLayout = ReviewToolbarLayout.standard
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
+            toolbarLayout.apply(to: window, role: role)
             switch role {
             case .contactSheet: workspace?.contactSheetWindow = window
             case .preview: workspace?.previewWindow = window
@@ -320,7 +337,9 @@ private struct ReviewCommands: Commands {
     let workspace: Workspace
     @FocusedValue(\.reviewToolbarWindow) private var focusedReviewWindow
     @FocusedValue(\.reviewSidePanes) private var reviewSidePanes
+    @FocusedValue(\.reviewLayoutCommands) private var reviewLayoutCommands
     @FocusedValue(\.previewFilmstrip) private var previewFilmstrip
+    @FocusedValue(\.previewFilmstripPosition) private var previewFilmstripPosition
     @FocusedValue(\.previewEyeZoom) private var previewEyeZoom
 
     private var reviewWindow: ReviewWindow { focusedReviewWindow ?? workspace.keyReviewWindow }
@@ -339,6 +358,26 @@ private struct ReviewCommands: Commands {
                 }
                 .keyboardShortcut(pane.shortcut)
                 .disabled(binding == nil || !canUseReviewCommands)
+            }
+            if let position = previewFilmstripPosition {
+                Menu("Filmstrip Position") {
+                    Picker("Filmstrip Position", selection: position) {
+                        Text("Bottom").tag(FilmstripPosition.bottom)
+                        Text("Left").tag(FilmstripPosition.left)
+                    }
+                    .labelsHidden()
+                }
+                .disabled(!canUseReviewCommands)
+            }
+            if let layout = reviewLayoutCommands {
+                Divider()
+                if let togglePanels = layout.togglePanels {
+                    Button(layout.panelsAreHidden ? "Show Panels" : "Hide Panels", action: togglePanels)
+                        .keyboardShortcut("p", modifiers: [.control, .command])
+                        .disabled(!canUseReviewCommands)
+                }
+                Button("Reset Layout", action: layout.resetLayout)
+                    .disabled(!canUseReviewCommands)
             }
         }
         CommandMenu("Review") {

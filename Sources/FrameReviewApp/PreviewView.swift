@@ -17,73 +17,42 @@ struct PreviewWindowView: View {
     let workspace: Workspace
     @AppStorage("reviewPreviewShowsFolders") private var showsFolders = false
     @AppStorage("reviewPreviewShowsDetails") private var showsDetails = true
+    @AppStorage("reviewLayout.preview.filmstripPosition") private var filmstripPosition = FilmstripPosition.bottom
+    private var paneSizes = ReviewPaneSizes(window: .preview)
+    @State private var splitPresentation = ReviewSplitPresentation()
+    @State private var previewSession = PreviewSession()
     @State private var showsFilmstrip = true
+    @State private var panelsAreHidden = false
     @State private var foldersHaveFocus = false
 
     var body: some View {
         let tab = workspace.activeTab
         let mode: ReviewMode = tab?.mode == .compare ? .compare : .preview
-        let hasReview = tab?.canReviewPhotos == true
-        let footerSpace = hasReview ? PreviewView.footerHeight : 0
-        let footerOutsets = EdgeInsets(
-            top: 0,
-            leading: showsFolders ? -(ReviewSidePane.folders.width + 1) : 0,
-            bottom: 0,
-            trailing: showsDetails ? -(ReviewSidePane.details.width + 1) : 0
-        )
+        let content = tab.flatMap { $0.canReviewPhotos ? PreviewContent(workspace: workspace, tab: $0,
+                                                                        mode: mode, session: previewSession) : nil }
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         let focusCommandsBlocked = commandsBlocked || tab?.focused == nil
-
-        HStack(spacing: 0) {
-            if showsFolders {
-                FolderSidebarView(workspace: workspace, window: .preview, onFocusChange: { foldersHaveFocus = $0 })
-                    .reviewSidePane(.folders)
-                    .padding(.bottom, footerSpace)
-                Divider().frame(width: 1).padding(.bottom, footerSpace)
-            }
-
-            if let tab, tab.canReviewPhotos {
-                PreviewView(workspace: workspace, tab: tab, mode: mode, showsFilmstrip: showsFilmstrip,
-                            footerOutsets: footerOutsets)
-                    .id(tab.id)
-                    .zIndex(1)
-            } else {
-                VStack(spacing: 0) {
-                    if let tab {
-                        ReviewFolderUnavailableView(workspace: workspace, tab: tab)
-                    } else {
-                        ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    WorkspaceOperationStatus(workspace: workspace, standalone: true)
-                }
-            }
-
-            if showsDetails {
-                Divider().frame(width: 1).padding(.bottom, footerSpace)
-                Group {
-                    if let tab, tab.canReviewPhotos {
-                        MetadataInspector(workspace: workspace, tab: tab, surfaceMode: mode, showsTemplate: false)
-                            .id(tab.id)
-                    } else {
-                        ReviewDetailsPlaceholder()
-                    }
-                }
-                .reviewSidePane(.details)
-                .padding(.bottom, footerSpace)
-            }
-        }
+        let folders = panelBinding($showsFolders)
+        let details = panelBinding($showsDetails)
+        let filmstrip = panelBinding($showsFilmstrip)
+        previewLayout(content, tab: tab)
         .background {
             PreviewKeyRouter(workspace: workspace, tabID: tab?.id,
-                             foldersHaveFocus: showsFolders && foldersHaveFocus)
+                             foldersHaveFocus: splitPresentation.visible.contains(.folders) && foldersHaveFocus)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: $showsFolders, details: $showsDetails))
-        .focusedSceneValue(\.previewFilmstrip, $showsFilmstrip)
+        .onChange(of: tab?.id) { _, _ in previewSession = PreviewSession() }
+        .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: folders, details: details))
+        .focusedSceneValue(\.previewFilmstrip, filmstrip)
+        .focusedSceneValue(\.previewFilmstripPosition, $filmstripPosition)
+        .focusedSceneValue(\.previewEyeZoom, content?.eyeZoomCommand)
+        .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
+            panelsAreHidden: panelsAreHidden, togglePanels: { panelsAreHidden.toggle() }, resetLayout: resetLayout
+        ))
         .toolbar(id: "frame-review.preview.v1") {
             ToolbarItem(id: "preview.folders", placement: .secondaryAction) {
-                ReviewSidePaneToggle(pane: .folders, isOn: $showsFolders)
+                ReviewSidePaneToggle(pane: .folders, isOn: folders)
                     .disabled(commandsBlocked)
             }
             .visibilityPriority(.high)
@@ -92,11 +61,11 @@ struct PreviewWindowView: View {
                     .disabled(commandsBlocked)
             }
             ToolbarItem(id: "preview.filmstrip", placement: .secondaryAction) {
-                Toggle(isOn: $showsFilmstrip) {
+                Toggle(isOn: filmstrip) {
                     ReviewToolbarLabel("Filmstrip", systemImage: "film")
                 }
                 .toggleStyle(.button)
-                .help(showsFilmstrip ? "Hide Filmstrip" : "Show Filmstrip")
+                .help(filmstrip.wrappedValue ? "Hide Filmstrip" : "Show Filmstrip")
                 .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
@@ -138,13 +107,107 @@ struct PreviewWindowView: View {
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "preview.details", placement: .secondaryAction) {
-                ReviewSidePaneToggle(pane: .details, isOn: $showsDetails)
+                ReviewSidePaneToggle(pane: .details, isOn: details)
                     .disabled(commandsBlocked)
             }
             .visibilityPriority(.high)
         }
     }
 
+    private func previewLayout(_ content: PreviewContent?, tab: ReviewTab?) -> some View {
+        let strip = filmstripPosition == .bottom ? ReviewResizablePane.filmstripBottom : .filmstripLeft
+        return VStack(spacing: 0) {
+            ReviewSplitHost(
+                configuration: .init(
+                    folders: !panelsAreHidden && showsFolders ? paneSizes[.folders] : nil,
+                    details: !panelsAreHidden && showsDetails ? paneSizes[.details] : nil,
+                    filmstrip: !panelsAreHidden && showsFilmstrip && content?.tab.visible.isEmpty == false
+                        ? paneSizes[strip] : nil,
+                    position: filmstripPosition, isPreview: true
+                ),
+                presentation: splitPresentation,
+                folders: AnyView(FolderSidebarView(workspace: workspace, window: .preview,
+                                                   onFocusChange: { foldersHaveFocus = $0 }).background(.regularMaterial)),
+                canvas: AnyView(previewCanvas(content, tab: tab)),
+                details: AnyView(previewDetails(content)),
+                filmstrip: AnyView(Group {
+                    if let content {
+                        PreviewFilmstrip(workspace: workspace, tab: content.tab, mode: content.mode,
+                                         position: filmstripPosition).id(content.tab.id)
+                    }
+                }),
+                sizeChanged: { pane, extent in paneSizes[pane] = extent }
+            )
+            if let content {
+                Divider()
+                content.informationBar
+            } else {
+                WorkspaceOperationStatus(workspace: workspace, standalone: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func previewCanvas(_ content: PreviewContent?, tab: ReviewTab?) -> some View {
+        if let content {
+            content.canvas.id(content.tab.id)
+        } else if let tab {
+            ReviewFolderUnavailableView(workspace: workspace, tab: tab)
+        } else {
+            ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
+        }
+    }
+
+    private func previewDetails(_ content: PreviewContent?) -> some View {
+        Group {
+            if let content {
+                MetadataInspector(workspace: workspace, tab: content.tab, surfaceMode: content.mode,
+                                  showsTemplate: false).id(content.tab.id)
+            } else {
+                ReviewDetailsPlaceholder()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.regularMaterial)
+    }
+
+    private func panelBinding(_ preference: Binding<Bool>) -> Binding<Bool> {
+        Binding(get: { !panelsAreHidden && preference.wrappedValue }, set: { visible in
+            if visible { panelsAreHidden = false }
+            preference.wrappedValue = visible
+        })
+    }
+
+    private func resetLayout() {
+        panelsAreHidden = false
+        showsFolders = false
+        showsDetails = true
+        showsFilmstrip = true
+        filmstripPosition = .bottom
+        for pane in [ReviewResizablePane.folders, .details, .filmstripBottom, .filmstripLeft] {
+            paneSizes[pane] = pane.defaultSize
+        }
+    }
+}
+
+private struct PreviewFilmstrip: View {
+    let workspace: Workspace
+    let tab: ReviewTab
+    let mode: ReviewMode
+    let position: FilmstripPosition
+    @Environment(\.reviewPaneIsVisible) private var isVisible
+    @Environment(\.reviewSplitIsResizing) private var isResizing
+
+    var body: some View {
+        ReviewGrid(
+            workspace: workspace, tab: tab, lease: tab.lease, filmstrip: true, surfaceMode: mode, layout: tab.layoutGeneration,
+            selected: tab.selection, focus: tab.focus, revealRequest: nil, marks: workspace.saved.marks,
+            ratings: workspace.ratings, labels: workspace.portableLabels,
+            thumbnailSize: 106, preferPairedJPEG: workspace.preferences.preferPairedJPEG,
+            filmstripPosition: position, filmstripIsVisible: isVisible, filmstripIsResizing: isResizing
+        )
+        .accessibilityLabel("Filmstrip")
+    }
 }
 
 private enum PixelInspectionStatus: Equatable {
@@ -163,81 +226,71 @@ private enum EyeZoomResult {
     case eye(CGPoint), noEye, unavailable
 }
 
-private struct PreviewView: View {
-    static let footerHeight: CGFloat = 35
+@MainActor @Observable
+private final class PreviewSession {
+    var linked = true
+    var magnification: PreviewMagnification = .fit
+    var referenceMagnification: PreviewMagnification = .fit
+    let panLink = PreviewPanLink()
+    var candidateInspection = PixelInspectionStatus.ready
+    var referenceInspection = PixelInspectionStatus.ready
+    var eyeZoomRequest: EyeZoomRequest?
+    var eyeZoomStatus: String?
+}
 
+@MainActor
+private struct PreviewContent {
     let workspace: Workspace
     let tab: ReviewTab
     let mode: ReviewMode
-    let showsFilmstrip: Bool
-    let footerOutsets: EdgeInsets
-    @State private var linked = true
-    @State private var magnification: PreviewMagnification = .fit
-    @State private var referenceMagnification: PreviewMagnification = .fit
-    @State private var panLink = PreviewPanLink()
-    @State private var candidateInspection = PixelInspectionStatus.ready
-    @State private var referenceInspection = PixelInspectionStatus.ready
-    @State private var eyeZoomRequest: EyeZoomRequest?
-    @State private var eyeZoomStatus: String?
+    @Bindable var session: PreviewSession
 
-    var body: some View {
-        VStack(spacing: 0) {
-            reviewArea
-            // Keep the controls with their Preview state and span the space reserved under both panes.
-            VStack(spacing: 0) {
-                Divider().frame(height: 1)
-                informationBar
+    var canvas: some View {
+        HStack(spacing: 1) {
+            if mode == .compare {
+                PreviewPane(
+                    workspace: workspace, capture: tab.pinned, lease: tab.lease,
+                    title: "Reference", magnification: session.linked ? $session.magnification : $session.referenceMagnification,
+                    acceptsKeys: false, panLink: session.panLink,
+                    onInspectionChange: { session.referenceInspection = $0 }
+                )
             }
-            .frame(height: Self.footerHeight)
-            .padding(footerOutsets)
+            PreviewPane(
+                workspace: workspace, capture: tab.focused, lease: tab.lease,
+                title: mode == .compare ? "Candidate" : nil, magnification: $session.magnification,
+                acceptsKeys: true, panLink: session.panLink,
+                onInspectionChange: { session.candidateInspection = $0 }, emptyMessage: emptyMessage,
+                eyeZoom: session.eyeZoomRequest, onEyeZoomComplete: completeEyeZoom,
+                comparisonTab: mode == .compare ? tab : nil
+            )
         }
-        .focusedSceneValue(\.previewEyeZoom, PreviewEyeZoomCommand(isEnabled: canZoomToEye, perform: zoomToEye))
         .onChange(of: tab.focused) { _, _ in resetInspectionGestures() }
-        .onChange(of: tab.pinned) { _, _ in panLink.cancelPinches() }
+        .onChange(of: tab.pinned) { _, _ in session.panLink.cancelPinches() }
         .onChange(of: ObjectIdentifier(tab.lease)) { _, _ in resetInspectionGestures() }
-        .onChange(of: magnification) { _, _ in resetEyeZoom() }
+        .onChange(of: session.magnification) { _, _ in resetEyeZoom() }
         .onChange(of: mode) { _, _ in resetEyeZoom() }
     }
 
-    private var reviewArea: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 1) {
-                if mode == .compare {
-                    PreviewPane(
-                        workspace: workspace, capture: tab.pinned, lease: tab.lease,
-                        title: "Reference", magnification: linked ? $magnification : $referenceMagnification,
-                        acceptsKeys: false, panLink: panLink,
-                        onInspectionChange: { referenceInspection = $0 }
-                    )
-                }
-                PreviewPane(
-                    workspace: workspace, capture: tab.focused, lease: tab.lease,
-                    title: mode == .compare ? "Candidate" : nil, magnification: $magnification,
-                    acceptsKeys: true, panLink: panLink,
-                    onInspectionChange: { candidateInspection = $0 }, emptyMessage: emptyMessage,
-                    eyeZoom: eyeZoomRequest, onEyeZoomComplete: completeEyeZoom,
-                    comparisonTab: mode == .compare ? tab : nil
-                )
-            }
-            if showsFilmstrip && !tab.visible.isEmpty {
-                Divider()
-                ReviewGrid(
-                    workspace: workspace, tab: tab, lease: tab.lease, filmstrip: true, surfaceMode: mode, layout: tab.layoutGeneration,
-                    selected: tab.selection, focus: tab.focus, revealRequest: nil, marks: workspace.saved.marks,
-                    ratings: workspace.ratings, labels: workspace.portableLabels,
-                    thumbnailSize: 106, preferPairedJPEG: workspace.preferences.preferPairedJPEG
-                )
-                .frame(height: 112)
-                .accessibilityLabel("Filmstrip")
-            }
-        }
+    var eyeZoomCommand: PreviewEyeZoomCommand {
+        PreviewEyeZoomCommand(isEnabled: canZoomToEye, perform: zoomToEye)
     }
 
-    private var informationBar: some View {
-        HStack(spacing: 10) {
-            ReviewFolderPath(url: tab.lease.url)
-            informationControls
-                .layoutPriority(1)
+    var informationBar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                ReviewFolderPath(url: tab.lease.url)
+                informationControls(compact: false)
+                    .layoutPriority(1)
+            }
+            HStack(spacing: 8) {
+                ReviewFooterInfo {
+                    ReviewFolderPath(url: tab.lease.url)
+                    ReviewFilterProgress(tab: tab)
+                    ReviewFooterSelection(tab: tab)
+                }
+                Spacer(minLength: 0)
+                informationControls(compact: true)
+            }
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
@@ -246,32 +299,32 @@ private struct PreviewView: View {
         .background(.bar)
     }
 
-    private var informationControls: some View {
-        HStack(spacing: 10) {
-            ReviewFilterProgress(tab: tab)
+    private func informationControls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 6 : 10) {
+            if !compact { ReviewFilterProgress(tab: tab) }
             WorkspaceOperationStatus(workspace: workspace)
                 .lineLimit(1)
             if mode == .compare {
-                Toggle("Link Zoom", isOn: Binding(get: { linked }, set: setLinked))
+                Toggle("Link Zoom", isOn: Binding(get: { session.linked }, set: setLinked))
                     .toggleStyle(.checkbox)
                     .help("Link zoom and pan across both photos")
             }
             inspectionStatus
-            if eyeZoomRequest != nil {
+            if session.eyeZoomRequest != nil {
                 ProgressView().controlSize(.mini).accessibilityLabel("Finding an eye")
-            } else if let eyeZoomStatus {
+            } else if let eyeZoomStatus = session.eyeZoomStatus {
                 Text(eyeZoomStatus).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             HStack(spacing: 6) {
                 Button("Fit", action: fit)
-                    .fontWeight(magnification == .fit ? .semibold : .regular)
+                    .fontWeight(session.magnification == .fit ? .semibold : .regular)
                     .help("Fit the whole photo in the viewer")
                 Slider(value: zoomProgress, in: 0...1)
-                    .frame(width: 80)
+                    .frame(width: compact ? 56 : 80)
                     .accessibilityLabel("Zoom from Fit to 100%")
                     .accessibilityValue(zoomDescription)
                 Button("100%") { setZoom(.pixels) }
-                    .fontWeight(magnification == .pixels ? .semibold : .regular)
+                    .fontWeight(session.magnification == .pixels ? .semibold : .regular)
                     .help("Show one photo pixel per display pixel")
             }
             .disabled(tab.focused == nil)
@@ -280,7 +333,7 @@ private struct PreviewView: View {
                 .help("Zoom to Eye (⇧⌘E)")
                 .disabled(!canZoomToEye)
             frameNavigation
-            ReviewFooterSelection(tab: tab)
+            if !compact { ReviewFooterSelection(tab: tab) }
         }
     }
 
@@ -322,24 +375,24 @@ private struct PreviewView: View {
     }
 
     private var zoomProgress: Binding<Double> {
-        Binding(get: { magnification.progress }, set: { progress in
+        Binding(get: { session.magnification.progress }, set: { progress in
             setZoom(PreviewMagnification(progress: progress))
         })
     }
 
     private var zoomDescription: String {
-        switch magnification {
+        switch session.magnification {
         case .fit: "Fit"
         case .pixels: "100%"
-        case .towardPixels: "\(Int((magnification.progress * 100).rounded()))% of the way from Fit to 100%"
+        case .towardPixels: "\(Int((session.magnification.progress * 100).rounded()))% of the way from Fit to 100%"
         }
     }
 
     @ViewBuilder
     private var inspectionStatus: some View {
-        let candidate = tab.focused != nil && magnification.inspectsPixels ? candidateInspection : .ready
-        let referenceZoom = linked ? magnification : referenceMagnification
-        let reference = mode == .compare && tab.pinned != nil && referenceZoom.inspectsPixels ? referenceInspection : .ready
+        let candidate = tab.focused != nil && session.magnification.inspectsPixels ? session.candidateInspection : .ready
+        let referenceZoom = session.linked ? session.magnification : session.referenceMagnification
+        let reference = mode == .compare && tab.pinned != nil && referenceZoom.inspectsPixels ? session.referenceInspection : .ready
         if candidate == .previewOnly || reference == .previewOnly {
             Text("Preview pixels")
                 .font(.caption)
@@ -357,63 +410,63 @@ private struct PreviewView: View {
     private func setZoom(_ amount: PreviewMagnification) {
         if amount == .fit { fit() }
         else {
-            panLink.cancelPinches()
-            magnification = amount
+            session.panLink.cancelPinches()
+            session.magnification = amount
         }
     }
 
     private func fit() {
         resetInspectionGestures()
-        panLink.centerForFit()
-        magnification = .fit
+        session.panLink.centerForFit()
+        session.magnification = .fit
     }
 
     private func resetInspectionGestures() {
-        panLink.cancelPinches()
+        session.panLink.cancelPinches()
         resetEyeZoom()
     }
 
     private var canZoomToEye: Bool {
-        tab.focused != nil && eyeZoomRequest == nil && !workspace.hasReviewModal && !workspace.isQuitting
+        tab.focused != nil && session.eyeZoomRequest == nil && !workspace.hasReviewModal && !workspace.isQuitting
     }
 
     private func zoomToEye() {
         guard canZoomToEye, workspace.keyReviewWindow == .preview, workspace.activeTab === tab,
               let capture = tab.focused else { return }
-        panLink.cancelPinches()
-        eyeZoomStatus = nil
-        eyeZoomRequest = EyeZoomRequest(capture: capture, leaseID: ObjectIdentifier(tab.lease),
-                                       magnification: magnification, anchor: panLink.candidateAnchor)
+        session.panLink.cancelPinches()
+        session.eyeZoomStatus = nil
+        session.eyeZoomRequest = EyeZoomRequest(capture: capture, leaseID: ObjectIdentifier(tab.lease),
+                                       magnification: session.magnification, anchor: session.panLink.candidateAnchor)
     }
 
     private func resetEyeZoom() {
-        eyeZoomRequest = nil
-        eyeZoomStatus = nil
+        session.eyeZoomRequest = nil
+        session.eyeZoomStatus = nil
     }
 
     private func completeEyeZoom(_ request: EyeZoomRequest, _ result: EyeZoomResult) {
-        guard eyeZoomRequest?.token == request.token else { return }
-        eyeZoomRequest = nil
+        guard session.eyeZoomRequest?.token == request.token else { return }
+        session.eyeZoomRequest = nil
         guard workspace.keyReviewWindow == .preview, workspace.activeTab === tab, tab.focused == request.capture,
               ObjectIdentifier(tab.lease) == request.leaseID, !workspace.hasReviewModal, !workspace.isQuitting,
-              magnification == request.magnification, panLink.candidateAnchor == request.anchor
+              session.magnification == request.magnification, session.panLink.candidateAnchor == request.anchor
         else { return }
 
         switch result {
         case .eye(let point):
-            panLink.focusCandidate(at: point)
-            magnification = .pixels
+            session.panLink.focusCandidate(at: point)
+            session.magnification = .pixels
         case .noEye:
-            eyeZoomStatus = "No eye found"
+            session.eyeZoomStatus = "No eye found"
         case .unavailable:
-            eyeZoomStatus = "Eye detection unavailable"
+            session.eyeZoomStatus = "Eye detection unavailable"
         }
     }
 
     private func setLinked(_ value: Bool) {
-        if !value { referenceMagnification = magnification }
-        linked = value
-        panLink.setLinked(value)
+        if !value { session.referenceMagnification = session.magnification }
+        session.linked = value
+        session.panLink.setLinked(value)
     }
 }
 
@@ -474,6 +527,11 @@ private struct PreviewKeyRouter: NSViewRepresentable {
 }
 
 private struct PreviewPane: View {
+    private struct FitExtent: Equatable {
+        let pixels: Int
+        let isDragging: Bool
+    }
+
     private struct ScopedWork<Request: Equatable>: Equatable {
         let request: Request?
         let lease: ObjectIdentifier
@@ -511,6 +569,8 @@ private struct PreviewPane: View {
     var onEyeZoomComplete: ((EyeZoomRequest, EyeZoomResult) -> Void)? = nil
     var comparisonTab: ReviewTab? = nil
     @Environment(\.displayScale) private var backingScale
+    @Environment(\.reviewSplitIsResizing) private var isSplitResizing
+    @State private var fitPixels: Int?
     @State private var rendered: RenderedFrame?
     @State private var failure: (request: ReviewImageRequest, message: String)?
     @State private var inspection: (work: ScopedWork<ReviewImageRequest>, request: ReviewImageRequest)?
@@ -566,7 +626,8 @@ private struct PreviewPane: View {
             let width = max(1, geometry.size.width)
             let height = max(1, geometry.size.height)
             let physical = Int(max(width, height) * backingScale)
-            let fitBucket = min(4800, max(768, ((physical + 255) / 256) * 256))
+            let measuredPixels = min(4800, max(768, ((physical + 255) / 256) * 256))
+            let fitBucket = fitPixels ?? measuredPixels
             let pairedJPEG = workspace.preferences.preferPairedJPEG
             let fitRequest = capture.map {
                 reviewRequest($0, representation: .fit, pixels: fitBucket, pairedJPEG: pairedJPEG)
@@ -695,6 +756,14 @@ private struct PreviewPane: View {
                 }
             }
             .onChange(of: pixelStatus, initial: true) { _, status in onInspectionChange(status) }
+            .task(id: FitExtent(pixels: measuredPixels, isDragging: isSplitResizing)) {
+                guard !isSplitResizing, fitPixels != measuredPixels else { return }
+                if fitPixels != nil {
+                    do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                fitPixels = measuredPixels
+            }
             .task(id: inspectionWork, priority: .utility) {
                 guard let base = inspectionWork.request, inspection?.work != inspectionWork else { return }
                 defer { withExtendedLifetime(lease) {} }

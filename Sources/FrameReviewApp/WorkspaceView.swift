@@ -6,6 +6,8 @@ struct WorkspaceView: View {
     @Bindable var workspace: Workspace
     @State private var filenameFocus: (tabID: UUID, request: UUID)?
     @AppStorage("reviewContactSheetShowsSources") private var showsSources = true
+    private var paneSizes = ReviewPaneSizes(window: .contactSheet)
+    @State private var splitPresentation = ReviewSplitPresentation()
     @State private var isFolderDropTarget = false
     @State private var editsCustomSorts = false
 
@@ -21,33 +23,13 @@ struct WorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                if showsSources {
-                    sidebar
-                    Divider()
-                }
-                if let tab = workspace.activeTab {
-                    if tab.canReviewPhotos {
-                        reviewArea(tab).id(tab.id)
-                    } else {
-                        ReviewFolderUnavailableView(workspace: workspace, tab: tab)
-                    }
-                } else {
-                    landing
-                }
-                if workspace.preferences.showInspector {
-                    Divider()
-                    Group {
-                        if let tab = workspace.activeTab, tab.canReviewPhotos {
-                            MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
-                                              coalescesBackgroundPresentation: Self.fastContactInspector)
-                        } else {
-                            ReviewDetailsPlaceholder()
-                        }
-                    }
-                    .reviewSidePane(.details)
-                }
-            }
+            ReviewSplitHost(
+                configuration: .init(folders: showsSources ? paneSizes[.folders] : nil,
+                                     details: details.wrappedValue ? paneSizes[.details] : nil),
+                presentation: splitPresentation,
+                folders: AnyView(sidebar), canvas: AnyView(centerPane), details: AnyView(detailsPane),
+                sizeChanged: { pane, extent in paneSizes[pane] = extent }
+            )
             if workspace.activeTab?.canReviewPhotos == true {
                 Divider()
                 WorkspaceStatusBar(workspace: workspace)
@@ -57,6 +39,9 @@ struct WorkspaceView: View {
         }
         .background(.background)
         .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: $showsSources, details: details))
+        .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
+            panelsAreHidden: false, togglePanels: nil, resetLayout: resetLayout
+        ))
         .onDrop(of: [.fileURL], isTargeted: $isFolderDropTarget, perform: workspace.receiveFolderDrop)
         .overlay {
             if isFolderDropTarget, !workspace.hasReviewModal {
@@ -91,6 +76,39 @@ struct WorkspaceView: View {
             }
             .visibilityPriority(.high)
         }
+    }
+
+    @ViewBuilder
+    private var centerPane: some View {
+        if let tab = workspace.activeTab {
+            if tab.canReviewPhotos {
+                reviewArea(tab).id(tab.id)
+            } else {
+                ReviewFolderUnavailableView(workspace: workspace, tab: tab)
+            }
+        } else {
+            landing
+        }
+    }
+
+    private var detailsPane: some View {
+        Group {
+            if let tab = workspace.activeTab, tab.canReviewPhotos {
+                MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
+                                  coalescesBackgroundPresentation: Self.fastContactInspector)
+            } else {
+                ReviewDetailsPlaceholder()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.regularMaterial)
+    }
+
+    private func resetLayout() {
+        showsSources = true
+        details.wrappedValue = false
+        paneSizes[.folders] = ReviewResizablePane.folders.defaultSize
+        paneSizes[.details] = ReviewResizablePane.details.defaultSize
     }
 
     #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -190,14 +208,14 @@ struct WorkspaceView: View {
 
     private var sidebar: some View {
         FolderSidebarView(workspace: workspace)
-            .reviewSidePane(.folders)
+            .background(.regularMaterial)
     }
 
     private var landing: some View {
         ContentUnavailableView {
             Label("Drop a photo folder here", systemImage: "folder")
         } actions: {
-            if !showsSources {
+            if !splitPresentation.visible.contains(.folders) {
                 Button("Open Folder…", action: workspace.openFolder)
             }
         }
@@ -358,51 +376,79 @@ struct WorkspaceStatusBar: View {
     var body: some View {
         let tab = workspace.activeTab.flatMap { $0.canReviewPhotos ? $0 : nil }
         let findStatus = tab.flatMap { $0.showsFilenameFind ? $0.filenameFindStatus : nil }
-        HStack(spacing: 12) {
-            if let tab {
-                ReviewFolderPath(url: tab.lease.url)
-            } else {
-                Spacer(minLength: 0)
-            }
-            if let findStatus {
-                Text(verbatim: findStatus)
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .layoutPriority(1)
-                    .help(findStatus)
-                    .accessibilityIdentifier("filenameFindMatchCount")
-            }
+        ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 if let tab {
-                    ReviewFilterProgress(tab: tab)
-                    if !tab.canWrite {
-                        Label("Browse only", systemImage: "lock")
-                            .fixedSize()
-                    }
+                    ReviewFolderPath(url: tab.lease.url)
+                } else {
+                    Spacer(minLength: 0)
                 }
-                WorkspaceOperationStatus(workspace: workspace)
-                    .lineLimit(1)
+                findCount(findStatus)
+                if let tab {
+                    ReviewFilterProgress(tab: tab)
+                    browseOnly(tab)
+                }
+                operationStatus
                 if let tab {
                     thumbnailSizeControl
-                    ReviewFooterCount(
-                        number: tab.visible.count, total: tab.captures.count,
-                        label: "Photos in View",
-                        explanation: "\(tab.visible.count) of \(tab.captures.count) photos in view"
-                    )
-                    ReviewFooterSelection(tab: tab)
+                    photoCounts(tab)
                 }
             }
-            .frame(maxWidth: findStatus == nil ? nil : .infinity, alignment: .trailing)
-            .layoutPriority(findStatus == nil ? 1 : 0)
+            HStack(spacing: 8) {
+                if let tab {
+                    ReviewFooterInfo {
+                        ReviewFolderPath(url: tab.lease.url)
+                        ReviewFilterProgress(tab: tab)
+                        browseOnly(tab)
+                        photoCounts(tab)
+                    }
+                }
+                findCount(findStatus)
+                Spacer(minLength: 0)
+                operationStatus
+                if tab != nil { thumbnailSizeControl }
+            }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 13)
         .frame(height: 29)
         .background(.bar)
+    }
+
+    private var operationStatus: some View {
+        WorkspaceOperationStatus(workspace: workspace)
+            .lineLimit(1)
+    }
+
+    @ViewBuilder
+    private func findCount(_ status: String?) -> some View {
+        if let status {
+            Text(verbatim: status)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.primary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .layoutPriority(1)
+                .help(status)
+                .accessibilityIdentifier("filenameFindMatchCount")
+        }
+    }
+
+    @ViewBuilder
+    private func browseOnly(_ tab: ReviewTab) -> some View {
+        if !tab.canWrite { Label("Browse only", systemImage: "lock").fixedSize() }
+    }
+
+    @ViewBuilder
+    private func photoCounts(_ tab: ReviewTab) -> some View {
+        ReviewFooterCount(
+            number: tab.visible.count, total: tab.captures.count,
+            label: "Photos in View",
+            explanation: "\(tab.visible.count) of \(tab.captures.count) photos in view"
+        )
+        ReviewFooterSelection(tab: tab)
     }
 
     private var thumbnailSizeControl: some View {
@@ -424,6 +470,23 @@ struct WorkspaceStatusBar: View {
         .controlSize(.small)
         .help("Resize Contact Sheet photos")
         .disabled(workspace.hasReviewModal || workspace.isQuitting)
+    }
+}
+
+struct ReviewFooterInfo<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var isPresented = false
+
+    var body: some View {
+        Button("Review Information", systemImage: "info.circle") { isPresented.toggle() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .help("Show folder and selection information")
+            .popover(isPresented: $isPresented) {
+                VStack(alignment: .leading, spacing: 8, content: content)
+                    .padding(12)
+                    .frame(idealWidth: 340)
+            }
     }
 }
 

@@ -1,5 +1,15 @@
 import AppKit
 
+enum FilmstripPosition: String, CaseIterable {
+    case bottom, left
+
+    var scrollsHorizontally: Bool { self == .bottom }
+
+    func crossAxisExtent(of size: CGSize) -> CGFloat {
+        (scrollsHorizontally ? size.height : size.width).rounded()
+    }
+}
+
 struct OriginalAspectGeometry {
     private struct Row {
         let items: Range<Int>
@@ -14,15 +24,17 @@ struct OriginalAspectGeometry {
     private(set) var frames: [CGRect] = []
     private(set) var contentSize: CGSize = .zero
     private var rows: [Row] = []
-    private let filmstrip: Bool
+    private let filmstripPosition: FilmstripPosition?
 
     init(itemCount: Int, viewportExtent: CGFloat, preferredWidth: CGFloat, filmstrip: Bool,
+         filmstripPosition: FilmstripPosition = .bottom,
          aspectRatioAtIndex: (Int) -> CGFloat?) {
-        self.filmstrip = filmstrip
+        self.filmstripPosition = filmstrip ? filmstripPosition : nil
         guard itemCount > 0, viewportExtent.isFinite, viewportExtent > 0 else { return }
         frames.reserveCapacity(itemCount)
         if filmstrip {
-            buildFilmstrip(itemCount, height: viewportExtent, aspectRatioAtIndex: aspectRatioAtIndex)
+            buildFilmstrip(itemCount, crossAxisExtent: viewportExtent, position: filmstripPosition,
+                           aspectRatioAtIndex: aspectRatioAtIndex)
         } else {
             buildContactSheet(itemCount, width: viewportExtent, preferredWidth: preferredWidth)
         }
@@ -33,15 +45,25 @@ struct OriginalAspectGeometry {
         return min(3, max(0.5, proposed))
     }
 
-    private mutating func buildFilmstrip(_ count: Int, height: CGFloat, aspectRatioAtIndex: (Int) -> CGFloat?) {
-        let tileHeight = max(1, height - 2 * Self.inset)
-        var x = Self.inset
+    private mutating func buildFilmstrip(
+        _ count: Int, crossAxisExtent: CGFloat, position: FilmstripPosition, aspectRatioAtIndex: (Int) -> CGFloat?
+    ) {
+        let crossInset = min(Self.inset, max(0, (crossAxisExtent - 1) / 2))
+        let tileExtent = crossAxisExtent - 2 * crossInset
+        let horizontal = position.scrollsHorizontally
+        var origin = Self.inset
         for index in 0..<count {
-            let width = max(Self.minimumTileWidth, tileHeight * Self.ratio(aspectRatioAtIndex(index)))
-            frames.append(CGRect(x: x, y: Self.inset, width: width, height: tileHeight))
-            x += width + Self.spacing
+            let ratio = Self.ratio(aspectRatioAtIndex(index))
+            let length = max(Self.minimumTileWidth, horizontal ? tileExtent * ratio : tileExtent / ratio)
+            let frame = horizontal
+                ? CGRect(x: origin, y: crossInset, width: length, height: tileExtent)
+                : CGRect(x: crossInset, y: origin, width: tileExtent, height: length)
+            frames.append(frame)
+            origin += length + Self.spacing
         }
-        contentSize = CGSize(width: x - Self.spacing + Self.inset, height: height)
+        let length = origin - Self.spacing + Self.inset
+        contentSize = horizontal ? CGSize(width: length, height: crossAxisExtent)
+            : CGSize(width: crossAxisExtent, height: length)
     }
 
     static func contactSheetColumns(width: CGFloat, preferredWidth: CGFloat) -> (capacity: CGFloat, side: CGFloat, inset: CGFloat) {
@@ -77,30 +99,35 @@ struct OriginalAspectGeometry {
     func items(in rect: CGRect) -> [Int] {
         guard !frames.isEmpty, !rect.isEmpty else { return [] }
         var indices: [Int] = []
-        if filmstrip {
-            appendMatches(in: frames.indices, rect: rect, to: &indices)
+        if filmstripPosition == .left {
+            appendMatches(in: frames.indices, rect: rect, minimum: \.minY, maximum: \.maxY, to: &indices)
+        } else if filmstripPosition != nil {
+            appendMatches(in: frames.indices, rect: rect, minimum: \.minX, maximum: \.maxX, to: &indices)
         } else {
             var rowIndex = firstIndex(in: rows.indices) { rows[$0].maxY > rect.minY }
             while rowIndex < rows.endIndex {
                 let row = rows[rowIndex]
                 guard frames[row.items.lowerBound].minY < rect.maxY else { break }
-                appendMatches(in: row.items, rect: rect, to: &indices)
+                appendMatches(in: row.items, rect: rect, minimum: \.minX, maximum: \.maxX, to: &indices)
                 rowIndex += 1
             }
         }
         return indices
     }
 
-    private func appendMatches(in items: Range<Int>, rect: CGRect, to indices: inout [Int]) {
-        var index = firstIndex(in: items) { frames[$0].maxX > rect.minX }
-        while index < items.upperBound, frames[index].minX < rect.maxX {
+    private func appendMatches(in items: Range<Int>, rect: CGRect, minimum: KeyPath<CGRect, CGFloat>,
+                               maximum: KeyPath<CGRect, CGFloat>, to indices: inout [Int]) {
+        let start = rect[keyPath: minimum]
+        let end = rect[keyPath: maximum]
+        var index = firstIndex(in: items) { frames[$0][keyPath: maximum] > start }
+        while index < items.upperBound, frames[index][keyPath: minimum] < end {
             if frames[index].intersects(rect) { indices.append(index) }
             index += 1
         }
     }
 
     func verticalDestination(from index: Int, step: Int) -> Int? {
-        guard !filmstrip, frames.indices.contains(index), step != 0 else { return nil }
+        guard filmstripPosition == nil, frames.indices.contains(index), step != 0 else { return nil }
         let current = firstIndex(in: rows.indices) { rows[$0].items.upperBound > index }
         let (destination, overflow) = current.addingReportingOverflow(step)
         guard !overflow, rows.indices.contains(destination) else { return nil }
@@ -142,9 +169,17 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
         }
     }
     var aspectRatioAtIndex: (Int) -> CGFloat? = { _ in nil }
+    var filmstripPosition: FilmstripPosition {
+        didSet {
+            guard filmstrip, oldValue != filmstripPosition else { return }
+            viewportExtent = 0
+            invalidateGeometry()
+        }
+    }
 
-    init(filmstrip: Bool) {
+    init(filmstrip: Bool, filmstripPosition: FilmstripPosition = .bottom) {
         self.filmstrip = filmstrip
+        self.filmstripPosition = filmstripPosition
         super.init()
     }
 
@@ -209,12 +244,13 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
         let extent = max(1, measuredExtent > 0 ? measuredExtent : viewportExtent)
         guard geometry == nil || count != preparedCount || extent != preparedExtent else { return }
         geometry = OriginalAspectGeometry(itemCount: count, viewportExtent: extent, preferredWidth: preferredWidth,
-                                          filmstrip: filmstrip, aspectRatioAtIndex: aspectRatioAtIndex)
+                                          filmstrip: filmstrip, filmstripPosition: filmstripPosition,
+                                          aspectRatioAtIndex: aspectRatioAtIndex)
         preparedCount = count
         preparedExtent = extent
     }
 
     private func relevantExtent(_ size: NSSize) -> CGFloat {
-        filmstrip ? size.height.rounded() : size.width
+        filmstrip ? filmstripPosition.crossAxisExtent(of: size) : size.width
     }
 }

@@ -8,6 +8,44 @@ import os
 
 @MainActor
 struct ReviewWindowTests {
+    @Test func toolbarLayoutChangesChromeInPlaceAndKeepsWindowTitlePolicy() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 600),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let toolbar = NSToolbar(identifier: "FrameReview.ReviewWindowTests")
+        window.toolbar = toolbar
+
+        ReviewToolbarLayout.standard.apply(to: window, role: .contactSheet)
+        let standardHeight = window.frame.height - window.contentLayoutRect.height
+        #expect(window.toolbarStyle == .unified)
+        #expect(window.titleVisibility == .visible)
+
+        ReviewToolbarLayout.compact.apply(to: window, role: .contactSheet)
+        let compactHeight = window.frame.height - window.contentLayoutRect.height
+        #expect(compactHeight < standardHeight)
+        #expect(window.toolbarStyle == .unifiedCompact)
+        #expect(window.titleVisibility == .visible)
+        #expect(window.toolbar === toolbar)
+
+        for layout in ReviewToolbarLayout.allCases {
+            layout.apply(to: window, role: .preview)
+            #expect(window.titleVisibility == .hidden)
+            #expect(window.toolbar === toolbar)
+        }
+    }
+
+    @Test func existingPhotoTileRefreshesLayerColorWhenWindowAppearanceChanges() throws {
+        let window = NSWindow()
+        let tile = PhotoTile(nibName: nil, bundle: nil)
+        window.contentView?.addSubview(tile.view)
+
+        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = NSAppearance(named: .darkAqua)
+        let dark = try #require(tile.view.layer?.backgroundColor)
+        window.appearance = NSAppearance(named: .aqua)
+        let light = try #require(tile.view.layer?.backgroundColor)
+        #expect(light != dark)
+    }
+
     @Test func reconnectFocusChangesInvalidateTheCommandScope() async throws {
         try await withReview { workspace, _, _ in
             let log = NSWindow()

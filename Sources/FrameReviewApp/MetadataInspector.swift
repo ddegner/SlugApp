@@ -56,6 +56,7 @@ struct MetadataInspector: View {
     var surfaceMode: ReviewMode? = nil
     var showsTemplate = true
     var coalescesBackgroundPresentation = false
+    @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @State private var presentation = ContactSheetInspectorPresentation()
     @FocusState private var focusedField: FieldFocus?
     @FocusState private var focusedIPTC: IPTCEditTarget?
@@ -82,6 +83,15 @@ struct MetadataInspector: View {
             InspectorFieldChooser(section: section, layout: layoutBinding)
         }
         .onAppear(perform: synchronizePresentation)
+        .onChange(of: isPaneVisible) { _, visible in
+            if !visible {
+                focusedField = nil
+                focusedIPTC = nil
+                focusRestoration = nil
+                sectionDrag.cancel()
+            }
+            synchronizePresentation()
+        }
         .onDisappear {
             presentation.resumeLiveUpdates()
             sectionDrag.cancel()
@@ -150,6 +160,10 @@ struct MetadataInspector: View {
 
     private func synchronizePresentation() {
         guard coalescesBackgroundPresentation else { return }
+        guard isPaneVisible else {
+            presentation.resumeLiveUpdates()
+            return
+        }
         if tab.mode == .preview, workspace.activeTab === tab, workspace.previewWindow?.isKeyWindow == true {
             presentation.deferUpdates(for: tab.id) { [workspace, tab] in
                 guard tab.mode == .preview, workspace.activeTab === tab,
@@ -191,7 +205,7 @@ struct MetadataInspector: View {
     }
 
     private var captureInfoRequest: CaptureRead? {
-        guard let source = displayedCapture?.primary else { return nil }
+        guard isPaneVisible, let source = displayedCapture?.primary else { return nil }
         var fields = layout.expanded.contains(.photoInfo) ? layout.photoInfoFields : layout.summaryFields
         if layout.expanded.contains(.metadata) { fields += layout.metadataFields }
         let requested = fields.compactMap { field -> CaptureInfoField? in

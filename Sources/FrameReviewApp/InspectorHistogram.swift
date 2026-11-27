@@ -89,6 +89,7 @@ struct InspectorHistogramProvider<Content: View>: View {
     let lease: FolderLease
     let preferPairedJPEG: Bool
     @ViewBuilder let content: (InspectorHistogramState) -> Content
+    @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @State private var finished: (work: Work, state: InspectorHistogramState)?
 
     var body: some View {
@@ -98,8 +99,8 @@ struct InspectorHistogramProvider<Content: View>: View {
         )
         let state = finished?.work == work ? finished?.state ?? .loading : .loading
         content(state)
-            .task(id: work) {
-                guard finished?.work != work else { return }
+            .task(id: isPaneVisible ? work : nil) {
+                guard isPaneVisible, finished?.work != work else { return }
                 defer { withExtendedLifetime(lease) {} }
                 do {
                     let state = try await load(work.request)

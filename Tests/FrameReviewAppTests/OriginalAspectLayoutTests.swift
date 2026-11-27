@@ -103,6 +103,37 @@ struct OriginalAspectLayoutTests {
         #expect(geometry.verticalDestination(from: 2, step: 1) == nil)
     }
 
+    @Test func leftFilmstripUsesOneWidthAndMeetsTheViewportAlongTheVerticalAxis() {
+        let ratios: [CGFloat] = [1.5, 2.0 / 3.0, .nan, 100, 0.01]
+        let geometry = OriginalAspectGeometry(itemCount: 5, viewportExtent: 144, preferredWidth: 174,
+                                               filmstrip: true, filmstripPosition: .left) { ratios[$0] }
+        let frames = geometry.frames
+        #expect(geometry.contentSize.width == 144)
+        #expect(frames.map(\.width) == Array(repeating: 132, count: 5))
+        #expect(frames.map(\.height) == [88, 198, 88, 44, 264])
+        #expect(frames.allSatisfy { $0.minX == 6 })
+        #expect(geometry.contentSize.height == frames[4].maxY + 6)
+        #expect(geometry.items(in: frames[2].insetBy(dx: 1, dy: 1)) == [2])
+        #expect(geometry.items(in: CGRect(x: 0, y: frames[1].maxY, width: 144, height: 6)).isEmpty)
+    }
+
+    @Test func resizedFilmstripsFindOnlyViewportIntersectionsNearTheEnd() {
+        let ratios: [CGFloat] = [1.5, 0.6, 1, 2, 0.9, 3.5]
+        for position in FilmstripPosition.allCases {
+            for extent: CGFloat in [84, 188] {
+                let geometry = OriginalAspectGeometry(itemCount: 10_000, viewportExtent: extent, preferredWidth: 174,
+                                                       filmstrip: true, filmstripPosition: position) { ratios[$0 % ratios.count] }
+                let anchor = geometry.frames[9_945]
+                let viewport = position == .bottom
+                    ? CGRect(x: anchor.midX, y: 0, width: 540, height: extent)
+                    : CGRect(x: 0, y: anchor.midY, width: extent, height: 460)
+                let expected = geometry.frames.indices.filter { !geometry.frames[$0].intersection(viewport).isEmpty }
+                #expect(!expected.isEmpty)
+                #expect(geometry.items(in: viewport) == expected)
+            }
+        }
+    }
+
     @Test func verticalArrowsChooseTheClosestTileCenterInAnAdjacentRow() throws {
         let ratios: [CGFloat] = [2.2, 0.6, 1.4, 0.7, 1.8, 1.5, 0.6, 1.5, 1.2]
         let geometry = OriginalAspectGeometry(itemCount: ratios.count, viewportExtent: 430, preferredWidth: 174, filmstrip: false) { ratios[$0] }

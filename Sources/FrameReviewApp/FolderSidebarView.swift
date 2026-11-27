@@ -6,6 +6,7 @@ struct FolderSidebarView: View {
     var window: ReviewWindow = .contactSheet
     var onFocusChange: (Bool) -> Void = { _ in }
 
+    @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @State private var selection: RowID?
     @FocusState private var listFocused: Bool
     @State private var drag = PaneDragController<OrderItem>(canMove: { $0.group == $1.group })
@@ -19,13 +20,14 @@ struct FolderSidebarView: View {
 
     var body: some View {
         let rows = sidebarRows
-        let observedOpenTabs = workspace.isQuitting ? [] : rows.open.map(\.tab).filter { workspace.listsSidebarChildren(in: $0) }
+        let observesListings = isPaneVisible && !workspace.isQuitting
+        let observedOpenTabs = observesListings ? rows.open.map(\.tab).filter { workspace.listsSidebarChildren(in: $0) } : []
         let visibleIDs = rows.visibleIDs
         VStack(spacing: 0) {
             folderList(rows, visibleIDs: visibleIDs)
                 .background {
                     ZStack {
-                        ForEach(rows.browse.filter { $0.isExpanded }) { node in
+                        ForEach(observesListings ? rows.browse.filter { $0.isExpanded } : []) { node in
                             let revision = workspace.browseFolderRevision
                             Color.clear.task(id: revision) {
                                 await monitorListing(.browse(node.id), version: .browse(revision),
@@ -55,6 +57,12 @@ struct FolderSidebarView: View {
         }
         .disabled(workspace.hasReviewModal || workspace.isQuitting)
         .onChange(of: listFocused) { _, focused in onFocusChange(focused) }
+        .onChange(of: isPaneVisible) { _, visible in
+            if !visible {
+                listFocused = false
+                drag.cancel()
+            }
+        }
         .onChange(of: workspace.activeID, initial: true) { _, _ in synchronizeSelection(visibleIDs: visibleIDs) }
         .onChange(of: visibleIDs) { previous, ids in
             if let selection, !ids.contains(selection) {
