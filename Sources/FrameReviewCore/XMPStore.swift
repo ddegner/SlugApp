@@ -187,6 +187,12 @@ private extension PhotoMechanicTemplateVariables.Variable {
     }
 }
 
+public enum SupplementalCategorySlot: Int, CaseIterable, Codable, Hashable, Sendable, Identifiable {
+    case first = 1, second, third
+
+    public var id: Int { rawValue }
+}
+
 public struct XMPPatch: Codable, Equatable, Sendable {
     public var rating: XMPChange<Int>
     public var label: XMPChange<String>
@@ -204,6 +210,7 @@ public struct XMPPatch: Codable, Equatable, Sendable {
     public var templateVariableStyle: XMPTemplateVariableStyle?
     private var storedIPTC: [IPTCField: XMPChange<IPTCValue>]?
     private var storedIPTCAppends: [IPTCField: IPTCValue]?
+    private var storedSupplementalCategoryEdits: [SupplementalCategorySlot: XMPChange<String>]?
 
     public var iptc: [IPTCField: XMPChange<IPTCValue>] {
         get { storedIPTC ?? [:] }
@@ -219,6 +226,15 @@ public struct XMPPatch: Codable, Equatable, Sendable {
         set { storedIPTCAppends = newValue.isEmpty ? nil : newValue }
     }
 
+    /// Change individual positions without replacing the complete Supplemental Categories list.
+    public var supplementalCategoryEdits: [SupplementalCategorySlot: XMPChange<String>] {
+        get { storedSupplementalCategoryEdits ?? [:] }
+        set {
+            let changes = newValue.filter { $0.value != .unchanged }
+            storedSupplementalCategoryEdits = changes.isEmpty ? nil : changes
+        }
+    }
+
     public init(
         rating: XMPChange<Int> = .unchanged,
         label: XMPChange<String> = .unchanged,
@@ -231,6 +247,7 @@ public struct XMPPatch: Codable, Equatable, Sendable {
         copyright: XMPChange<String> = .unchanged,
         iptc: [IPTCField: XMPChange<IPTCValue>] = [:],
         iptcAppends: [IPTCField: IPTCValue] = [:],
+        supplementalCategoryEdits: [SupplementalCategorySlot: XMPChange<String>] = [:],
         dateCreatedSource: XMPDateCreatedSource? = nil, templateVariableStyle: XMPTemplateVariableStyle? = nil
     ) {
         self.rating = rating
@@ -246,6 +263,7 @@ public struct XMPPatch: Codable, Equatable, Sendable {
         self.templateVariableStyle = templateVariableStyle
         self.iptc = iptc
         self.iptcAppends = iptcAppends
+        self.supplementalCategoryEdits = supplementalCategoryEdits
     }
 
     /// Freeze the local calendar day for an operation while leaving the saved template dynamic.
