@@ -353,6 +353,20 @@ struct CaptionTemplateInterchangeTests {
         }
     }
 
+    @Test func creatorIdentityAppendSurvivesSavingWorkspaceAndIngestPreset() throws {
+        let identities = ["https://example.test/creators/b", "https://example.test/creators/a"]
+        let wire = XMPPatch(iptcAppends: [.creatorIdentity: .list(identities)])
+        let imported = try CaptionTemplate(importing: PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(wire)))
+        var workspace = SavedWorkspace(template: imported)
+        workspace.ingestPresets = [IngestPreset(name: "Creators", options: IngestOptions(metadata: .job, jobTemplate: imported))]
+        let saved = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
+        #expect(saved.template.appliedFields == [.iptc(.creatorIdentity)])
+        #expect(saved.template.iptcAction(for: .creatorIdentity) == .append)
+        #expect(saved.template.iptcValue(for: .creatorIdentity) == .list(identities))
+        #expect(saved.template.interchangePatch == wire)
+        #expect(saved.ingestPresets?.first?.options.jobTemplate.xmpPatch == wire)
+    }
+
     @Test func licensorAppendImportsAndPersistsOrderedRecords() throws {
         let records = [
             IPTCRecord(fields: [.licensorID: .text("ZYX-20"), .licensorWebsite: .text("https://example.org/license")]),

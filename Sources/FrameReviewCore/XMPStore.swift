@@ -1210,7 +1210,7 @@ public actor XMPStore {
             variableCaptureDayFallback: { variableCaptureDayFallback }, variableCaptureShortDate: variableCaptureShortDate,
             metadataReaderVersion: metadataReaderVersion
         )
-        return try replacementPacket(output, packet: packet, before: before)?.data
+        return try replacementPacket(output, packet: packet, before: before, metadataReaderVersion: metadataReaderVersion)?.data
             ?? current.data ?? (includingUnchangedEmptyPacket ? packet.document.xmlData(options: [.nodePreserveAll]) : nil)
     }
 
@@ -1273,7 +1273,7 @@ public actor XMPStore {
             let key = XMPProperty(field.descriptor.property)
             guard replacements[field] == nil else { throw key.unsupported }
             let previous = try before.iptc[field] ?? packet.editorialValue(field)
-            let next = try XMPPacket.mergedEditorialAppend(value, field: field, after: previous)
+            let next = try XMPPacket.mergedEditorialAppend(value, field: field, after: previous, metadataReaderVersion: metadataReaderVersion)
             output.iptcAppends[field] = next == previous ? nil : value
         }
         let addsCaption: Bool = if case .set(let text) = patch.caption { patch.captionPlacement != nil && !text.isEmpty }
@@ -1358,7 +1358,9 @@ public actor XMPStore {
         if let embedded, !inheritedIPTC.isEmpty {
             for (field, addition) in output.iptcAppends where inheritedIPTC.contains(field) {
                 guard let inherited = embedded.iptc[field] else { continue }
-                let joined = try XMPPacket.mergedEditorialAppend(addition, field: field, after: inherited)
+                let joined = try XMPPacket.mergedEditorialAppend(
+                    addition, field: field, after: inherited, metadataReaderVersion: metadataReaderVersion
+                )
                 if joined != inherited { output.iptcAppends[field] = joined }
                 else { output.iptcAppends[field] = nil }
             }
@@ -1954,7 +1956,8 @@ public actor XMPStore {
 
     private static func replacementPacket(
         _ patch: XMPPatch, packet: XMPPacket, before: XMPSnapshot, forTIFF: Bool = false,
-        fractionalRating: String? = nil, creatorSequence: [String]? = nil, localized: [SavedLanguageProperty] = []
+        fractionalRating: String? = nil, creatorSequence: [String]? = nil, localized: [SavedLanguageProperty] = [],
+        metadataReaderVersion: ImageMetadataReaderVersion = .current
     ) throws -> XMPPacketReplacement? {
         var edits = patch
         if creatorSequence != nil { edits.creator = .unchanged }
@@ -1965,7 +1968,8 @@ public actor XMPStore {
             case .editorial(let field): edits.iptc.removeValue(forKey: field)
             }
         }
-        var after = try packet.apply(edits, to: before.metadata, fractionalRating: fractionalRating)
+        var after = try packet.apply(edits, to: before.metadata, fractionalRating: fractionalRating,
+                                     metadataReaderVersion: metadataReaderVersion)
         let changedByline: Bool
         if let creatorSequence {
             changedByline = try packet.replaceCreatorSequence(creatorSequence)
@@ -2535,7 +2539,10 @@ struct XMPPacket {
         return Data("\(Self.packetStart)\n\(content)\n\(Self.packetEnd)".utf8)
     }
 
-    func apply(_ patch: XMPPatch, to before: XMPMetadata, fractionalRating: String?) throws -> XMPMetadata {
+    func apply(
+        _ patch: XMPPatch, to before: XMPMetadata, fractionalRating: String?,
+        metadataReaderVersion: ImageMetadataReaderVersion = .current
+    ) throws -> XMPMetadata {
         var after = before
         if let fractionalRating {
             after.rating = nil
@@ -2598,7 +2605,7 @@ struct XMPPacket {
             var editorial = before.iptc
             for field in IPTCField.allCases {
                 if let addition = iptcAppends[field] {
-                    editorial[field] = try appendEditorialValue(addition, field: field)
+                    editorial[field] = try appendEditorialValue(addition, field: field, metadataReaderVersion: metadataReaderVersion)
                 } else if let change = iptcChanges[field] {
                     editorial[field] = try setEditorialValue(change, field: field)
                 }
@@ -2756,7 +2763,9 @@ struct XMPPacket {
         return try value(node, key: key)
     }
 
-    fileprivate static func mergedEditorialAppend(_ addition: IPTCValue, field: IPTCField, after existing: IPTCValue?) throws -> IPTCValue? {
+    fileprivate static func mergedEditorialAppend(
+        _ addition: IPTCValue, field: IPTCField, after existing: IPTCValue?, metadataReaderVersion: ImageMetadataReaderVersion
+    ) throws -> IPTCValue? {
         let key = XMPProperty(field.descriptor.property)
         switch (field.kind, addition) {
         case (.text, .text(let text)) where field == .captionWriter:
@@ -2775,6 +2784,10 @@ struct XMPPacket {
                 existingValues = []
             }
             let populated = entries.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if field == .creatorIdentity, metadataReaderVersion.deduplicatesCreatorIdentityAppend, !populated.isEmpty {
+                var seen = Set<String>()
+                return .list((existingValues + populated).filter { seen.insert($0).inserted })
+            }
             var seen = Set(existingValues)
             let added = field.kind == .unorderedList ? populated.filter { seen.insert($0).inserted } : populated
             return added.isEmpty ? existing : .list(existingValues + added)
@@ -2791,16 +2804,20 @@ struct XMPPacket {
         }
     }
 
-    private func appendEditorialValue(_ addition: IPTCValue, field: IPTCField) throws -> IPTCValue? {
+    private func appendEditorialValue(
+        _ addition: IPTCValue, field: IPTCField, metadataReaderVersion: ImageMetadataReaderVersion
+    ) throws -> IPTCValue? {
         let current = try editorialValue(field)
-        guard let merged = try Self.mergedEditorialAppend(addition, field: field, after: current), merged != current else {
+        guard let merged = try Self.mergedEditorialAppend(
+            addition, field: field, after: current, metadataReaderVersion: metadataReaderVersion
+        ), merged != current else {
             return current
         }
         let descriptor = field.descriptor
         let key = XMPProperty(descriptor.property)
         // Append to a real array in place to preserve qualifiers and attributes on every original item.
         if descriptor.parent == nil, case .list(let values) = merged, case .list(let original)? = current,
-           let node = try property(key), let list = try propertyArray(node, key: key, kind: field.kind == .orderedList ? "Seq" : "Bag") {
+           values.starts(with: original), let node = try property(key), let list = try propertyArray(node, key: key, kind: field.kind == .orderedList ? "Seq" : "Bag") {
             for entry in values.dropFirst(original.count) {
                 try validateEditorialText(entry)
                 list.addChild(item(entry))

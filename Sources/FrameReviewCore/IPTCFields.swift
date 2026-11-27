@@ -103,7 +103,7 @@ public enum IPTCField: String, CaseIterable, Codable, CodingKeyRepresentable, Se
     public var controlledValues: [IPTCControlledValue] { Self.controlledValuesByField[self] ?? [] }
     public var supportsTemplateAppend: Bool {
         switch self {
-        case .captionWriter, .personsShown, .hierarchicalKeywords, .licensors: true
+        case .captionWriter, .creatorIdentity, .personsShown, .hierarchicalKeywords, .licensors: true
         default: false
         }
     }

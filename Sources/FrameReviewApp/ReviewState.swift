@@ -1147,7 +1147,7 @@ struct CaptionTemplate: Codable, Equatable {
         switch (field, value) {
         case (.captionWriter, .text(let names)) where hasIPTCText(names):
             return value
-        case (.personsShown, .list), (.hierarchicalKeywords, .list), (.licensors, .records):
+        case (.creatorIdentity, .list), (.personsShown, .list), (.hierarchicalKeywords, .list), (.licensors, .records):
             let populated = value.removingBlankTemplateEntries()
             return populated != field.kind.emptyValue ? populated : nil
         default:

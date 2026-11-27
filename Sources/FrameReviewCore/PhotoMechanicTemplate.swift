@@ -290,6 +290,7 @@ public enum PhotoMechanicTemplate {
         .init(0x8019, .iptc(.imageCreators)),
         .init(0x801a, .iptc(.copyrightOwners)),
         .init(0x801b, .iptc(.licensors)),
+        .init(0x802f, .iptc(.creatorIdentity)),
         .init(0x8031, .iptc(.altText)),
         .init(0x8032, .iptc(.extendedDescription))
     ]
