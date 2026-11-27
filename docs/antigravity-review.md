@@ -336,3 +336,7 @@ The native comparison tested Neon's top-level menu proposal. AppKit reached the 
 ## Capture One color portability
 
 Antigravity completed read-only turn 27 on `2887b8b..3e7925a` with Orchestrator Gemini 4 Neon Extra High. The persisted response is step 1716. The review traced how older color data can become eligible again if Capture One removes the explicit blank from a sidecar. It also identified different NEF read paths for the grid and Frame Details and the same accessibility value for a blank label and the literal `None`. The receiving-app experiment established that Full Sync removed the blank. It did not exercise a conflicting older color after that rewrite. [Ranked findings](../Build/Benchmarks/capture-one-color-clear-2026-11-26/neon-turn-27-review.md) · [Provider evidence](../Build/Benchmarks/capture-one-color-clear-2026-11-26/neon-turn-27-evidence.json)
+
+## Unified Log
+
+Orchestrator Gemini 4 Neon Extra High accepted read-only turn 28 on `3e7925a..7c33e2c`. The request is step 1717 in the same conversation. The review covers durable job discovery, action scope, transfer reconnect, export receipts and the retired windows. The signed native workflows and configured test results are recorded separately. [Review request](../Build/Benchmarks/unified-job-log-2026-11-26/neon-turn-28-request.json) · [Native verification](verification.md#unified-job-details)
