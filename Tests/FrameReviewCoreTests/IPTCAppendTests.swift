@@ -95,6 +95,85 @@ final class IPTCAppendTests: XCTestCase {
         }
     }
 
+    func testInheritedAppendRejectsOpaqueJPEGFieldsBeforeWritingASidecar() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEG(to: jpeg, legacyWriters: ["First legacy record"])
+            let packet = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:ps="http://ns.adobe.com/photoshop/1.0/"
+                xmlns:ext="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+                xmlns:lr="http://ns.adobe.com/lightroom/1.0/" xmlns:plus="http://ns.useplus.org/ldf/xmp/1.0/"
+                xmlns:other="https://example.test/opaque/">
+                <ps:CaptionWriter other:source="original">First Desk</ps:CaptionWriter>
+                <ext:PersonInImage><rdf:Bag><rdf:li other:ID="existing">Camera Person</rdf:li></rdf:Bag></ext:PersonInImage>
+                <lr:hierarchicalSubject><rdf:Bag><rdf:li other:ID="existing">Place|A</rdf:li></rdf:Bag></lr:hierarchicalSubject>
+                <plus:Licensor><rdf:Seq><rdf:li plus:LicensorID="SOURCE" other:tracking="keep"/></rdf:Seq></plus:Licensor>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+            let original = try JPEGTestFixture.inserting([
+                JPEGTestFixture.xmpSegment(packet), legacyWritersSegment(["Second legacy record"])
+            ], in: Data(contentsOf: jpeg))
+            try original.write(to: jpeg)
+            let image = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+            let store = XMPStore()
+            let before = try await store.read(sidecar)
+            let cases: [(IPTCField, IPTCValue, String)] = [
+                (.captionWriter, .text("New Desk"), "photoshop:CaptionWriter"),
+                (.personsShown, .list(["New Person"]), "Iptc4xmpExt:PersonInImage"),
+                (.hierarchicalKeywords, .list(["Place|B"]), "lr:hierarchicalSubject"),
+                (.licensors, .records([IPTCRecord(fields: [.licensorID: .text("APPENDED")])]), "plus:Licensor")
+            ]
+            for (field, addition, property) in cases {
+                let patch = XMPPatch(iptcAppends: [field: addition])
+                let legacy = try XCTUnwrap(XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: jpeg,
+                                                                      metadataReaderVersion: .supplementalCategoryPositions))
+                XCTAssertNotNil(try XMPPacket(legacy).metadata().iptc[field])
+                XCTAssertThrowsError(try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: jpeg)) {
+                    XCTAssertEqual($0 as? XMPStoreError, .unsupportedProperty(property))
+                }
+                do {
+                    _ = try await store.planSidecarWrite(patch, to: sidecar, sourceFiles: [image],
+                                                         inheritingKeywordsFrom: image, includePreview: true)
+                    XCTFail("Planning a write must protect \(property)")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .unsupportedProperty(property))
+                }
+            }
+
+            let noOp = XMPPatch(headline: .set("New headline"), iptcAppends: [
+                .personsShown: .list(["Camera Person"]), .hierarchicalKeywords: .list(["Place|A"])
+            ])
+            let saved = try await store.apply(noOp, to: sidecar, expected: before.version, inheritingKeywordsFrom: image)
+            XCTAssertEqual(saved.metadata.headline, "New headline")
+            XCTAssertNil(saved.metadata.iptc[.personsShown])
+            XCTAssertNil(saved.metadata.iptc[.hierarchicalKeywords])
+            XCTAssertEqual(try Data(contentsOf: jpeg), original)
+        }
+    }
+
+    func testInheritedAppendRejectsExtendedJPEGXMPForNewPlans() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEG(to: jpeg, legacyWriters: [])
+            let payload = Data("http://ns.adobe.com/xmp/extension/\0".utf8) + Data(repeating: 0, count: 40)
+            let extensionSegment = try JPEGTestFixture.segment(0xe1, payload: payload)
+            let original = try JPEGTestFixture.inserting([extensionSegment], in: Data(contentsOf: jpeg))
+            try original.write(to: jpeg)
+            let append = XMPPatch(iptcAppends: [.personsShown: .list(["Person"])])
+
+            XCTAssertThrowsError(try XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: jpeg)) {
+                XCTAssertEqual($0 as? XMPStoreError, .unsupportedJPEG)
+            }
+            let previous = try XCTUnwrap(XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: jpeg,
+                                                                   metadataReaderVersion: .supplementalCategoryPositions))
+            XCTAssertEqual(try XMPPacket(previous).metadata().iptc[.personsShown], .list(["Person"]))
+            XCTAssertEqual(try Data(contentsOf: jpeg), original)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+        }
+    }
+
     func testConflictingOrUnsupportedAppendsFailWithoutPublishingAndCodableStillReadsOldPatches() async throws {
         let old = XMPPatch(iptc: [.personsShown: .set(.list(["Before"]))])
         let legacyData = try JSONEncoder().encode(old)
@@ -132,14 +211,18 @@ final class IPTCAppendTests: XCTestCase {
         let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(destination, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
-        let iim = legacyWriters.reduce(into: Data()) { $0.append(legacyWriterDataset($1)) }
+        let iptc = try legacyWritersSegment(legacyWriters)
+        let jpeg = try Data(contentsOf: url)
+        try JPEGTestFixture.inserting([iptc], in: jpeg).write(to: url)
+    }
+
+    private func legacyWritersSegment(_ writers: [String]) throws -> Data {
+        let iim = writers.reduce(into: Data()) { $0.append(legacyWriterDataset($1)) }
         var resource = Data("Photoshop 3.0\0".utf8) + Data("8BIM".utf8) + Data([4, 4, 0, 0])
         withUnsafeBytes(of: UInt32(iim.count).bigEndian) { resource.append(contentsOf: $0) }
         resource.append(iim)
         if !iim.count.isMultiple(of: 2) { resource.append(0) }
-        let iptc = try JPEGTestFixture.segment(0xed, payload: resource)
-        let jpeg = try Data(contentsOf: url)
-        try JPEGTestFixture.inserting([iptc], in: jpeg).write(to: url)
+        return try JPEGTestFixture.segment(0xed, payload: resource)
     }
 
     private func legacyWriterDataset(_ name: String) -> Data {

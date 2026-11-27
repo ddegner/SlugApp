@@ -956,6 +956,9 @@ public actor XMPStore {
         let editorial: Set<IPTCField>
         let creatorIdentityAppend: IPTCValue?
         let supplementalCategoryPositions: Bool
+        let protectedAppends: [IPTCField: IPTCValue]
+
+        var requiresReadablePacket: Bool { supplementalCategoryPositions || !protectedAppends.isEmpty }
     }
 
     private static func readEmbeddedValues(
@@ -966,10 +969,12 @@ public actor XMPStore {
         try Task.checkCancellation()
         let creatorIdentityAppend = inheriting?.creatorIdentityAppend
         let inheritsSupplemental = inheriting?.supplementalCategoryPositions == true
+        let protectedAppends = inheriting?.protectedAppends ?? [:]
+        let requiresReadablePacket = inheriting?.requiresReadablePacket == true
         if metadataReaderVersion.usesStoredContainerEditorial, let container = BMFFCaptureMetadata(image: image) {
             let stored = try storedContainerEditorial(
                 container, image: image, includesAttribution: true,
-                metadataReaderVersion: metadataReaderVersion, requiresReadablePacket: inheritsSupplemental
+                metadataReaderVersion: metadataReaderVersion, requiresReadablePacket: requiresReadablePacket
             )
             var result = XMPPacket.containerMetadata(stored.packet, attribution: stored.attribution)
             if let packet = stored.packet {
@@ -979,13 +984,14 @@ public actor XMPStore {
                 if inheritsSupplemental {
                     result.iptc[.supplementalCategories] = try packet.editorialValue(.supplementalCategories, forEmbedding: true)
                 }
+                result.iptc.merge(try packet.inheritedEditorialAppends(protectedAppends, version: metadataReaderVersion)) { _, stored in stored }
             }
             return result
         }
         // ImageIO can omit fields or normalize their positions and qualifiers.
         let inheritancePacket: XMPPacket?
-        if inheritsSupplemental {
-            inheritancePacket = try TIFFCaptureMetadata.readEditorialPacketForPositionalInheritance(from: image).map {
+        if requiresReadablePacket {
+            inheritancePacket = try TIFFCaptureMetadata.readEditorialPacketForInheritance(from: image).map {
                 try XMPPacket($0, metadataReaderVersion: metadataReaderVersion)
             }
         } else if creatorIdentityAppend != nil,
@@ -997,6 +1003,7 @@ public actor XMPStore {
         let tiffCreatorIdentity = try creatorIdentityAppend.flatMap { try inheritancePacket?.creatorIdentity(beforeAppending: $0) }
         let tiffSupplemental = inheritsSupplemental
             ? try inheritancePacket?.editorialValue(.supplementalCategories, forEmbedding: true) : nil
+        let tiffAppends = try inheritancePacket?.inheritedEditorialAppends(protectedAppends, version: metadataReaderVersion) ?? [:]
         // A readable Nikon XMP packet survives missing or damaged image data.
         let storedNikonMetadata = try? storedNikonPacket?.metadata(normalizesEmptyLabel: false)
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
@@ -1013,9 +1020,10 @@ public actor XMPStore {
         let usesAuthoritativeJPEGFields = metadataReaderVersion.usesAuthoritativeJPEGFields
         let jpegHeader = try? JPEGXMPLayout.readHeaderMetadata(
             image, version: metadataReaderVersion.jpegHeaders, includesAllLegacyFields: readsAllLegacyJPEGFields,
-            usesAuthoritativeLegacyFields: usesAuthoritativeJPEGFields, preservesSupplementalCategoryPositions: inheritsSupplemental
+            usesAuthoritativeLegacyFields: usesAuthoritativeJPEGFields, preservesSupplementalCategoryPositions: inheritsSupplemental,
+            requiresUnambiguousMetadata: !protectedAppends.isEmpty
         )
-        if inheritsSupplemental, JPEGXMPLayout.hasJPEGExtension(image), jpegHeader == nil {
+        if requiresReadablePacket, JPEGXMPLayout.hasJPEGExtension(image), jpegHeader == nil {
             throw XMPStoreError.unsupportedJPEG
         }
         if usesAuthoritativeJPEGFields, let jpegHeader {
@@ -1032,9 +1040,10 @@ public actor XMPStore {
             result = values
             hasStoredKeywords = try rawPacket.hasExplicitKeywords()
         } else if let metadata = CGImageSourceCopyMetadataAtIndex(source, index, options) {
-            if let xmp = CGImageMetadataCreateXMPData(metadata, nil),
-               let packet = try? XMPPacket(xmp as Data, metadataReaderVersion: metadataReaderVersion),
-               let values = try? packet.metadata(normalizesEmptyLabel: false) {
+            let packet = CGImageMetadataCreateXMPData(metadata, nil).flatMap {
+                try? XMPPacket($0 as Data, metadataReaderVersion: metadataReaderVersion)
+            }
+            if let packet, let values = try? packet.metadata(normalizesEmptyLabel: false) {
                 result = values
                 if let creatorIdentityAppend, tiffCreatorIdentity == nil {
                     result.iptc[.creatorIdentity] = try packet.creatorIdentity(beforeAppending: creatorIdentityAppend)
@@ -1047,9 +1056,13 @@ public actor XMPStore {
             } else {
                 result.label = Self.embeddedMarks(in: metadata, needsRating: false, needsLabel: true).label
             }
+            if inheritancePacket == nil, let packet {
+                result.iptc.merge(try packet.inheritedEditorialAppends(protectedAppends, version: metadataReaderVersion)) { _, stored in stored }
+            }
         }
         if let tiffCreatorIdentity { result.iptc[.creatorIdentity] = tiffCreatorIdentity }
         if let tiffSupplemental { result.iptc[.supplementalCategories] = tiffSupplemental }
+        result.iptc.merge(tiffAppends) { _, stored in stored }
         if result.label == nil { result.label = try? rawPacket?.labelText() }
         let storedJPEG = readsAllLegacyJPEGFields && jpegHeader != nil
             ? rawPacket?.readableJPEGFields(from: rawMetadata) : nil
@@ -1174,12 +1187,23 @@ public actor XMPStore {
     ) throws -> XMPMetadata {
         let packet = try? standardJPEGPacket(header.packet, metadataReaderVersion: metadataReaderVersion)
         let inheritsSupplemental = inheriting?.supplementalCategoryPositions == true
-        if inheritsSupplemental, header.packet != nil, packet == nil { throw XMPStoreError.unsupportedJPEG }
+        let protectedAppends = inheriting?.protectedAppends ?? [:]
+        if inheriting?.requiresReadablePacket == true, header.packet != nil, packet == nil {
+            throw XMPStoreError.unsupportedJPEG
+        }
+        if header.hasUnreadableLegacyMetadata, protectedAppends.keys.contains(where: {
+            $0.descriptor.legacyDataset != nil && packet?.ownsEditorialField($0) != true
+        }) {
+            throw XMPStoreError.unsupportedJPEG
+        }
         if let packet, let inheriting {
             try packet.validateJPEGInheritance(caption: inheriting.caption, keywords: inheriting.keywords,
                                                editorial: inheriting.editorial)
         }
         var stored = packet?.readableAuthoritativeFields() ?? XMPMetadata()
+        if let packet {
+            stored.iptc.merge(try packet.inheritedEditorialAppends(protectedAppends, version: metadataReaderVersion)) { _, value in value }
+        }
         if let addition = inheriting?.creatorIdentityAppend, let packet {
             stored.iptc[.creatorIdentity] = try packet.creatorIdentity(beforeAppending: addition)
         }
@@ -1188,9 +1212,10 @@ public actor XMPStore {
         }
         var fallback = XMPMetadata()
         if packet == nil, let native = CGImageSourceCopyMetadataAtIndex(source, index, options) {
-            if let data = CGImageMetadataCreateXMPData(native, nil),
-               let xmp = try? XMPPacket(data as Data, metadataReaderVersion: metadataReaderVersion),
-               let parsed = try? xmp.metadata(normalizesEmptyLabel: false) {
+            let xmp = CGImageMetadataCreateXMPData(native, nil).flatMap {
+                try? XMPPacket($0 as Data, metadataReaderVersion: metadataReaderVersion)
+            }
+            if let xmp, let parsed = try? xmp.metadata(normalizesEmptyLabel: false) {
                 fallback = parsed
                 if let addition = inheriting?.creatorIdentityAppend {
                     fallback.iptc[.creatorIdentity] = try xmp.creatorIdentity(beforeAppending: addition)
@@ -1200,6 +1225,9 @@ public actor XMPStore {
                 }
             } else {
                 fallback.label = embeddedMarks(in: native, needsRating: false, needsLabel: true).label
+            }
+            if let xmp {
+                fallback.iptc.merge(try xmp.inheritedEditorialAppends(protectedAppends, version: metadataReaderVersion)) { _, stored in stored }
             }
         }
         try Task.checkCancellation()
@@ -1403,9 +1431,12 @@ public actor XMPStore {
         if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || appendedKeywords != nil || !inheritedIPTC.isEmpty {
             let creatorIdentityAppend = metadataReaderVersion.deduplicatesCreatorIdentityAppend && inheritedIPTC.contains(.creatorIdentity)
                 ? output.iptcAppends[.creatorIdentity] : nil
+            let protectedAppends = metadataReaderVersion.protectsInheritedEditorialAppends
+                ? output.iptcAppends.filter { $0.key != .creatorIdentity && inheritedIPTC.contains($0.key) } : [:]
             let inheritance = EmbeddedTemplateInheritance(
                 caption: inheritsCaption, keywords: appendedKeywords != nil, editorial: inheritedIPTC,
-                creatorIdentityAppend: creatorIdentityAppend, supplementalCategoryPositions: inheritsSupplemental
+                creatorIdentityAppend: creatorIdentityAppend, supplementalCategoryPositions: inheritsSupplemental,
+                protectedAppends: protectedAppends
             )
             embedded = try readEmbeddedValues(sourceImage, metadataReaderVersion: metadataReaderVersion, inheriting: inheritance)
         } else if let sourceImage, needsEmbeddedVariableIPTC {
@@ -2970,6 +3001,21 @@ struct XMPPacket {
             try validateReplaceableArray(node, key: key, kind: field.kind, listUsesResources: false)
         }
         return existing
+    }
+
+    fileprivate func inheritedEditorialAppends(
+        _ additions: [IPTCField: IPTCValue], version: ImageMetadataReaderVersion
+    ) throws -> [IPTCField: IPTCValue] {
+        var inherited: [IPTCField: IPTCValue] = [:]
+        for (field, addition) in additions.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            guard let existing = try editorialValue(field) else { continue }
+            // A no-op can leave the original packet authoritative. Writing a new property must preserve its contents.
+            if try Self.mergedEditorialAppend(addition, field: field, after: existing, metadataReaderVersion: version) != existing {
+                _ = try editorialValue(field, forEmbedding: true)
+            }
+            inherited[field] = existing
+        }
+        return inherited
     }
 
     fileprivate static func mergedEditorialAppend(

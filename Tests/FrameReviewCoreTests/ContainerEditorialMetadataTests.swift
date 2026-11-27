@@ -168,6 +168,35 @@ struct ContainerEditorialMetadataTests {
         try PhotoMechanicCreatorIdentityTemplateTests.checkEmbeddedIdentityProtection(image, sidecar: sidecar)
     }
 
+    @Test func cr3LicensorAppendUsesTheStoredRecordAndRejectsUnknownMembers() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Licensor.CR3")
+        let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+        let incoming = IPTCRecord(fields: [.licensorID: .text("NEW")])
+        let append = XMPPatch(iptcAppends: [.licensors: .records([incoming])])
+        let clean = """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:plus="http://ns.useplus.org/ldf/xmp/1.0/" xmlns:local="urn:test:metadata">
+            <plus:Licensor><rdf:Seq><rdf:li plus:LicensorID="OLD"/></rdf:Seq></plus:Licensor>
+          </rdf:Description>
+        </rdf:RDF>
+        """
+        try canonRAW(xmp: Data(clean.utf8)).write(to: image)
+        let safe = try #require(try XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: image))
+        let old = IPTCRecord(fields: [.licensorID: .text("OLD")])
+        #expect(try XMPPacket(safe).metadata().iptc[.licensors] == .records([old, incoming]))
+
+        let qualified = clean.replacingOccurrences(of: #"plus:LicensorID="OLD""#, with: #"plus:LicensorID="OLD" local:key="preserve""#)
+        let original = canonRAW(xmp: Data(qualified.utf8))
+        try original.write(to: image)
+        #expect(throws: XMPStoreError.unsupportedProperty("plus:Licensor")) {
+            try XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: image)
+        }
+        #expect(try Data(contentsOf: image) == original)
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+    }
+
     @Test func positionalCategoriesDistinguishMissingFromCompetingOrUnreadableCanonPackets() async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -113,6 +113,33 @@ struct HEIFCaptureMetadataTests {
         }
     }
 
+    @Test func qualifiedPrimaryHEIFPeopleShownCannotBeShadowedByAnAppend() throws {
+        try withTemporaryDirectory { directory in
+            let native = try nativeHEIC(in: directory)
+            let tiff = try #require(exifTIFF(in: native))
+            let image = directory.appendingPathComponent("QualifiedPeople.heif")
+            let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+            let xmp = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:ext="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+                xmlns:desk="urn:test:metadata">
+                <ext:PersonInImage><rdf:Bag><rdf:li desk:key="keep">Old Person</rdf:li></rdf:Bag></ext:PersonInImage>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+            let original = fixture(.valid, exif: tiff, xmp: xmp)
+            try original.write(to: image)
+            let append = XMPPatch(iptcAppends: [.personsShown: .list(["New Person"])])
+            #expect(throws: XMPStoreError.unsupportedProperty("Iptc4xmpExt:PersonInImage")) {
+                try XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: image)
+            }
+            let duplicate = XMPPatch(iptcAppends: [.personsShown: .list(["Old Person"])])
+            #expect(try XMPStore.renderCopySidecar(duplicate, sourceSidecar: sidecar, sourceImage: image) == nil)
+            #expect(try Data(contentsOf: image) == original)
+            #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        }
+    }
+
     @Test(arguments: ["heif", "avif"])
     func positionalCategoriesDistinguishMissingFromCompetingOrUnreadablePrimaryXMP(_ suffix: String) throws {
         try withTemporaryDirectory { directory in

@@ -53,6 +53,7 @@ struct JPEGXMPLayout {
         let legacy: XMPMetadata
         let legacyCreators: [String]
         let hasPhotoshopXMP: Bool
+        let hasUnreadableLegacyMetadata: Bool
         let legacyOwnedDatasets: Set<UInt8>
         let legacyUnreadableDatasets: Set<UInt8>
         let legacyImageIORecordCounts: [UInt8: Int]
@@ -63,9 +64,11 @@ struct JPEGXMPLayout {
     /// Reads the metadata before the first scan, where JPEG stores its standard XMP and IIM resources.
     static func readHeaderMetadata(
         _ url: URL, version: HeaderVersion = .bounded, includesAllLegacyFields: Bool = false,
-        usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false
+        usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false,
+        requiresUnambiguousMetadata: Bool = false
     ) throws -> HeaderMetadata? {
-        guard let header = try readHeader(url, purpose: .xmpAndIPTC, version: version) else { return nil }
+        guard let header = try readHeader(url, purpose: .xmpAndIPTC, version: version,
+                                          rejectsExtendedXMP: requiresUnambiguousMetadata) else { return nil }
         let legacy = header.ambiguousIPTC ? nil
             : try? JPEGIPTC.metadata(in: header.photoshop, includesAllMappedFields: includesAllLegacyFields,
                                      usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields,
@@ -73,8 +76,14 @@ struct JPEGXMPLayout {
         if preservesSupplementalCategoryPositions, legacy == nil || legacy?.hasPhotoshopXMP == true {
             throw XMPStoreError.unsupportedJPEG
         }
+        if requiresUnambiguousMetadata {
+            guard !header.ambiguousIPTC else { throw XMPStoreError.unsupportedJPEG }
+            let hasAlternateXMP = try legacy?.hasPhotoshopXMP ?? JPEGIPTC.containsPhotoshopXMP(in: header.photoshop)
+            if hasAlternateXMP { throw XMPStoreError.unsupportedJPEG }
+        }
         return HeaderMetadata(packet: header.packet, legacy: legacy?.fields ?? XMPMetadata(),
                               legacyCreators: legacy?.creators ?? [], hasPhotoshopXMP: legacy?.hasPhotoshopXMP ?? false,
+                              hasUnreadableLegacyMetadata: legacy == nil,
                               legacyOwnedDatasets: legacy?.ownedDatasets ?? [],
                               legacyUnreadableDatasets: legacy?.unreadableDatasets ?? [],
                               legacyImageIORecordCounts: legacy?.imageIORecordCounts ?? [:])
@@ -88,16 +97,18 @@ struct JPEGXMPLayout {
         var ambiguousIPTC = false
     }
 
-    private static func readHeader(_ url: URL, purpose: HeaderPurpose, version: HeaderVersion) throws -> HeaderPackets? {
+    private static func readHeader(
+        _ url: URL, purpose: HeaderPurpose, version: HeaderVersion, rejectsExtendedXMP: Bool = false
+    ) throws -> HeaderPackets? {
         guard hasJPEGExtension(url) else { return nil }
         return try CaptureMetadataFile.withFile(url) { file in
             var reader = HeaderReader(file: file, limit: min(Int(file.length), version == .original ? headerLimit : fileLimit))
-            return try scanHeader(&reader, purpose: purpose, version: version)
+            return try scanHeader(&reader, purpose: purpose, version: version, rejectsExtendedXMP: rejectsExtendedXMP)
         }
     }
 
     private static func scanHeader(
-        _ reader: inout HeaderReader, purpose: HeaderPurpose, version: HeaderVersion
+        _ reader: inout HeaderReader, purpose: HeaderPurpose, version: HeaderVersion, rejectsExtendedXMP: Bool
     ) throws -> HeaderPackets? {
         guard let soi = try reader.read(at: 0, count: 2) else { return nil }
         guard soi[0] == 0xff, soi[1] == 0xd8 else { throw XMPStoreError.unsupportedJPEG }
@@ -139,6 +150,9 @@ struct JPEGXMPLayout {
                     let start = payload.lowerBound + app1Identifier.count
                     header.packet = try reader.read(at: start, count: payload.upperBound - start)
                     if purpose != .exif, header.packet?.last == 0 { header.packet?.removeLast() }
+                } else if rejectsExtendedXMP, payload.count >= extendedIdentifier.count,
+                          try reader.read(at: payload.lowerBound, count: extendedIdentifier.count)?.elementsEqual(extendedIdentifier) == true {
+                    throw XMPStoreError.unsupportedJPEG
                 }
             case 0xed where purpose == .xmpAndIPTC && !header.ambiguousIPTC:
                 let signature = JPEGIPTC.photoshopIdentifier

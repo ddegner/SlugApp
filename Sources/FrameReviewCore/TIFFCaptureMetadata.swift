@@ -13,8 +13,9 @@ enum ImageMetadataReaderVersion: Int, Codable, Sendable {
     case authoritativeSidecarFields
     case creatorIdentityTemplateAppend
     case supplementalCategoryPositions
+    case qualifiedEditorialInheritance
 
-    static let current = Self.supplementalCategoryPositions
+    static let current = Self.qualifiedEditorialInheritance
 
     var jpegHeaders: JPEGXMPLayout.HeaderVersion {
         rawValue >= Self.boundedJPEGAndHEIFXMP.rawValue ? .bounded : .original
@@ -30,6 +31,7 @@ enum ImageMetadataReaderVersion: Int, Codable, Sendable {
     var usesAuthoritativeSidecarFields: Bool { rawValue >= Self.authoritativeSidecarFields.rawValue }
     var deduplicatesCreatorIdentityAppend: Bool { rawValue >= Self.creatorIdentityTemplateAppend.rawValue }
     var preservesSupplementalCategoryPositions: Bool { rawValue >= Self.supplementalCategoryPositions.rawValue }
+    var protectsInheritedEditorialAppends: Bool { rawValue >= Self.qualifiedEditorialInheritance.rawValue }
 }
 
 struct TIFFCaptureMetadata {
@@ -114,7 +116,7 @@ struct TIFFCaptureMetadata {
         }
     }
 
-    static func readEditorialPacketForPositionalInheritance(from image: URL) throws -> Data? {
+    static func readEditorialPacketForInheritance(from image: URL) throws -> Data? {
         let result: Result<Data?, XMPStoreError>? = withEditorialDirectory(image) { header, root, read in
             guard let root else { return .failure(.invalidPacket) }
             if let packet = editorialField(.xmp, root: root, order: header.order, read: read) {

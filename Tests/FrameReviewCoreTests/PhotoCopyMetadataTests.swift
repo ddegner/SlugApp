@@ -111,7 +111,7 @@ struct PhotoCopyMetadataTests {
         #expect(try Data(contentsOf: sidecar) == originalSidecar)
     }
 
-    @Test func positionalCategoriesKeepPNGNeighborsDespiteAnUnrelatedInvalidRating() throws {
+    @Test func inheritedEditorialFieldsSurviveAnUnrelatedInvalidPNGRating() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewSupplementalPNG-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -121,8 +121,10 @@ struct PhotoCopyMetadataTests {
         <x:xmpmeta xmlns:x="adobe:ns:meta/">
         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
           <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
-              xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmp:Rating="9">
+              xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+              xmlns:ext="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmp:Rating="9">
             <photoshop:SupplementalCategories><rdf:Bag><rdf:li>Keep First</rdf:li><rdf:li>Old Second</rdf:li></rdf:Bag></photoshop:SupplementalCategories>
+            <ext:PersonInImage><rdf:Bag><rdf:li>Keep Person</rdf:li><rdf:li>Another Person</rdf:li></rdf:Bag></ext:PersonInImage>
           </rdf:Description>
         </rdf:RDF>
         </x:xmpmeta>
@@ -142,6 +144,11 @@ struct PhotoCopyMetadataTests {
         let patch = XMPPatch(supplementalCategoryEdits: [.second: .set("New Second")])
         let rendered = try #require(try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image))
         #expect(try XMPPacket(rendered).metadata().iptc[.supplementalCategories] == .list(["Keep First", "New Second"]))
+        let duplicate = XMPPatch(iptcAppends: [.personsShown: .list(["Keep Person"])])
+        #expect(try XMPStore.renderCopySidecar(duplicate, sourceSidecar: sidecar, sourceImage: image) == nil)
+        let append = XMPPatch(iptcAppends: [.personsShown: .list(["New Person"])])
+        let appended = try #require(try XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: image))
+        #expect(try XMPPacket(appended).metadata().iptc[.personsShown] == .list(["Keep Person", "Another Person", "New Person"]))
         #expect(try Data(contentsOf: image) == original)
         #expect(!FileManager.default.fileExists(atPath: sidecar.path))
     }

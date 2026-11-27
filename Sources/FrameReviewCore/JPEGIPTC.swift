@@ -33,6 +33,12 @@ enum JPEGIPTC {
         try metadata(in: payloads, includesAllMappedFields: false).fields.iptc
     }
 
+    static func containsPhotoshopXMP(in payloads: [Data]) throws -> Bool {
+        try payloads.enumerated().contains { index, payload in
+            try readResources(payload, segmentIndex: index).contains { $0.id == xmpResource }
+        }
+    }
+
     struct Metadata {
         let fields: XMPMetadata
         var creators: [String] = []
