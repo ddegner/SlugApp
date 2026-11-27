@@ -199,7 +199,7 @@ struct ReviewPreferences: Codable, Equatable {
 
     var autoAdvance = true
     var thumbnailSize: Double = 174
-    var showInspector = true
+    var showInspector = false
     var preferPairedJPEG = true
     var inspectorLayout: InspectorLayout?
 }

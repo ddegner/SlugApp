@@ -50,14 +50,13 @@ struct MetadataInspector: View {
     var surfaceMode: ReviewMode? = nil
     var showsTemplate = true
     var coalescesBackgroundPresentation = false
-    var onReordering: (Bool) -> Void = { _ in }
     @State private var presentation = ContactSheetInspectorPresentation()
     @FocusState private var focusedField: FieldFocus?
     @FocusState private var focusedIPTC: IPTCEditTarget?
     @FocusState private var focusedKeyword: Int?
     @State private var rememberedField: (focus: FieldFocus, responder: ObjectIdentifier?)?
     @State private var focusRestoration: FocusRestoration?
-    @State private var isReordering = false
+    @State private var sectionDrag = PaneDragController<InspectorSection>()
     @State private var configuredSection: InspectorSection?
     @State private var captureInfo: (request: CaptureRead, info: CaptureInfo)?
 
@@ -76,11 +75,10 @@ struct MetadataInspector: View {
         .sheet(item: $configuredSection) { section in
             InspectorFieldChooser(section: section, layout: layoutBinding)
         }
-        .onChange(of: isReordering) { _, active in onReordering(active) }
         .onAppear(perform: synchronizePresentation)
         .onDisappear {
             presentation.resumeLiveUpdates()
-            if isReordering { onReordering(false) }
+            sectionDrag.cancel()
         }
         .onReceive(windowKeyChanges) { _ in synchronizePresentation() }
         .onChange(of: coalescesBackgroundPresentation ? tab.mode : nil) { _, _ in synchronizePresentation() }
@@ -110,12 +108,17 @@ struct MetadataInspector: View {
             track(fieldFocus(.keyword(row), in: capture))
         }
         .onChange(of: snapshot.capture?.id) { _, id in
+            sectionDrag.cancel()
             if let focusRestoration, id != focusRestoration.target.captureID { self.focusRestoration = nil }
+        }
+        .onChange(of: tab.focused?.id) { _, _ in sectionDrag.cancel() }
+        .onChange(of: workspace.hasReviewModal || workspace.isQuitting || configuredSection != nil) { _, blocked in
+            if blocked { sectionDrag.cancel() }
         }
         .onChange(of: tab.id) { _, _ in
             synchronizePresentation()
             focusRestoration = nil
-            isReordering = false
+            sectionDrag.cancel()
             configuredSection = nil
         }
         .task(id: readyFocusRestoration?.token) {
@@ -187,7 +190,7 @@ struct MetadataInspector: View {
     }
 
     private var captureInfoRequest: CaptureRead? {
-        guard !isReordering, let source = displayedCapture?.primary else { return nil }
+        guard let source = displayedCapture?.primary else { return nil }
         var fields = layout.expanded.contains(.photoInfo) ? layout.photoInfoFields : layout.summaryFields
         if layout.expanded.contains(.metadata) { fields += layout.metadataFields }
         let requested = fields.compactMap { field -> CaptureInfoField? in
@@ -212,44 +215,46 @@ struct MetadataInspector: View {
         let writable = tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock == nil
             && writeProblem == nil
         let camera = captureInfo?.request.source == capture.primary ? captureInfo?.info ?? .empty : .empty
+        let order = layout.order
+        let canReorder = permitsSectionMove(for: capture)
 
         return VStack(spacing: 0) {
             header(capture)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if isReordering {
-                        reorderRows
-                    } else {
-                        frameWarnings(capture, transferBlock: transferBlock)
-                        metadataErrors(capture, draft: draft, pending: pending,
-                                       error: snapshot.metadataError, writeProblem: writeProblem)
-                        InspectorHistogramProvider(
-                            capture: capture, media: workspace.media, lease: tab.lease,
-                            preferPairedJPEG: workspace.preferences.preferPairedJPEG
-                        ) { histogram in
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(layout.order) { section in
-                                    InspectorSectionRow(section: section, isExpanded: expanded(section),
-                                                        configure: configureAction(section)) {
-                                        sectionSummary(section, mark: mark, label: label, rating: rating,
-                                                       camera: camera, draft: draft, histogram: histogram)
-                                    } content: {
-                                        switch section {
-                                        case .photoInfo:
-                                            photoInfo(camera, metadata: draft?.value)
-                                        case .marks:
-                                            markingControls(capture, mark: mark, label: label, rating: rating,
-                                                            writable: writable, pending: pending,
-                                                            ratingWritePending: snapshot.ratingWritePending)
-                                        case .metadata:
-                                            metadataFields(capture, camera: camera, draft: draft, readOnly: writeProblem != nil,
-                                                           writable: writable, pending: pending,
-                                                           error: snapshot.metadataError)
-                                        case .histogram:
-                                            InspectorHistogramGraph(state: histogram, compact: false)
-                                                .padding(.horizontal, Self.chromeInset)
-                                        }
+                    frameWarnings(capture, transferBlock: transferBlock)
+                    metadataErrors(capture, draft: draft, pending: pending,
+                                   error: snapshot.metadataError, writeProblem: writeProblem)
+                    InspectorHistogramProvider(
+                        capture: capture, media: workspace.media, lease: tab.lease,
+                        preferPairedJPEG: workspace.preferences.preferPairedJPEG
+                    ) { histogram in
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(order) { section in
+                                InspectorSectionRow(
+                                    section: section, isExpanded: expanded(section),
+                                    configure: configureAction(section),
+                                    allowsDisclosure: !workspace.hasReviewModal && !workspace.isQuitting,
+                                    reorder: sectionReordering(section, for: capture, order: order, enabled: canReorder)
+                                ) {
+                                    sectionSummary(section, mark: mark, label: label, rating: rating,
+                                                   camera: camera, draft: draft, histogram: histogram)
+                                } content: {
+                                    switch section {
+                                    case .photoInfo:
+                                        photoInfo(camera, metadata: draft?.value)
+                                    case .marks:
+                                        markingControls(capture, mark: mark, label: label, rating: rating,
+                                                        writable: writable, pending: pending,
+                                                        ratingWritePending: snapshot.ratingWritePending)
+                                    case .metadata:
+                                        metadataFields(capture, camera: camera, draft: draft, readOnly: writeProblem != nil,
+                                                       writable: writable, pending: pending,
+                                                       error: snapshot.metadataError)
+                                    case .histogram:
+                                        InspectorHistogramGraph(state: histogram, compact: false)
+                                            .padding(.horizontal, Self.chromeInset)
                                     }
                                 }
                             }
@@ -272,7 +277,7 @@ struct MetadataInspector: View {
                 .help(capture.primary.url.path)
                 .accessibilityIdentifier("inspector-filename")
             Spacer(minLength: 2)
-            if showsTemplate && !isReordering {
+            if showsTemplate {
                 Button("Batch Template…", systemImage: "doc.on.doc") {
                     guard permitsEditing(capture) else { return }
                     workspace.showTemplateEditor = true
@@ -281,11 +286,6 @@ struct MetadataInspector: View {
                     .disabled(!tab.canWrite)
                     .help("Open a caption template for selected frames in view")
             }
-            InspectorEditButton(title: isReordering ? "Finish Reordering Sections" : "Reorder Sections", isDone: isReordering) {
-                isReordering.toggle()
-                if isReordering { focusRestoration = nil }
-            }
-            .accessibilityIdentifier("inspector-reorder")
         }
         .controlSize(.small)
         .padding(.horizontal, Self.chromeInset)
@@ -348,45 +348,32 @@ struct MetadataInspector: View {
         return { configuredSection = section }
     }
 
-    private var reorderRows: some View {
-        VStack(spacing: 0) {
-            ForEach(layout.order) { section in
-                VStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "line.3.horizontal")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        Text(section.title).font(.callout.weight(.semibold))
-                        Spacer()
-                        Button("Move \(section.title) Up", systemImage: "chevron.up") {
-                            layoutBinding.wrappedValue.step(section, by: -1)
-                        }
-                        .disabled(layout.order.first == section)
-                        .help("Move \(section.title) up")
-                        Button("Move \(section.title) Down", systemImage: "chevron.down") {
-                            layoutBinding.wrappedValue.step(section, by: 1)
-                        }
-                        .disabled(layout.order.last == section)
-                        .help("Move \(section.title) down")
-                    }
-                    .controlSize(.small)
-                    .labelStyle(.iconOnly)
-                    .padding(.horizontal, Self.chromeInset)
-                    .frame(minHeight: 29)
-                    Divider()
-                }
-                .contentShape(Rectangle())
-            }
-            .reorderable()
+    private func permitsSectionMove(for capture: PhotoCapture) -> Bool {
+        !workspace.hasReviewModal && !workspace.isQuitting && configuredSection == nil
+            && workspace.activeTab === tab && tab.focused?.id == capture.id
+    }
+
+    private func sectionReordering(_ section: InspectorSection, for capture: PhotoCapture,
+                                   order: [InspectorSection], enabled: Bool) -> PaneReordering<InspectorSection> {
+        func step(_ offset: Int) {
+            guard permitsSectionMove(for: capture) else { return }
+            layoutBinding.wrappedValue.step(section, by: offset)
         }
-        .reorderContainer(for: InspectorSection.self) { difference in
-            switch difference.destination.position {
-            case .before(let target):
-                layoutBinding.wrappedValue.move(difference.sources, before: target)
-            case .end:
-                layoutBinding.wrappedValue.move(difference.sources, before: nil)
-            }
+        return PaneReordering(item: section, drag: sectionDrag, isEnabled: enabled,
+                              moveUp: enabled && order.first != section ? { step(-1) } : nil,
+                              moveDown: enabled && order.last != section ? { step(1) } : nil) { source, edge in
+            moveSection(source, relativeTo: section, edge: edge, for: capture)
         }
+    }
+
+    private func moveSection(_ source: InspectorSection, relativeTo target: InspectorSection, edge: VerticalEdge,
+                             for capture: PhotoCapture) {
+        let order = layout.order
+        guard permitsSectionMove(for: capture), source != target,
+              let index = order.firstIndex(of: target) else { return }
+        let insertion = edge == .top ? index : index + 1
+        let before = order.indices.contains(insertion) ? order[insertion] : nil
+        layoutBinding.wrappedValue.move([source], before: before)
     }
 
     @ViewBuilder
@@ -546,13 +533,15 @@ struct MetadataInspector: View {
     }
 
     private func caption(in capture: PhotoCapture) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let caption = edit(capture, .metadata(.caption), \.caption)
+        return VStack(alignment: .leading, spacing: 3) {
             Text("Caption").font(.caption.weight(.semibold))
                 .padding(.horizontal, Self.chromeInset)
-            TextEditor(text: edit(capture, .metadata(.caption), \.caption))
+            TextEditor(text: caption)
                 .font(.body)
                 .scrollContentBackground(.hidden)
                 .frame(maxWidth: .infinity, minHeight: 50, idealHeight: 54)
+                .metadataProofreading(.spellingAndGrammar, text: caption.wrappedValue)
                 .padding(3)
                 .background(.background, in: RoundedRectangle(cornerRadius: 6))
                 .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary) }
@@ -690,7 +679,7 @@ struct MetadataInspector: View {
 
     private var readyFocusRestoration: FocusRestoration? {
         guard deferredSnapshot == nil, let request = focusRestoration, workspace.activeID == request.target.tabID,
-              !isReordering, configuredSection == nil, layout.expanded.contains(.metadata),
+              !sectionDrag.isDragging, configuredSection == nil, layout.expanded.contains(.metadata),
               layout.metadataFields.contains(request.target.field.inspectorField),
               let capture = tab.focused, capture.id == request.target.captureID,
               !workspace.metadataPending.contains(request.source.captureID),

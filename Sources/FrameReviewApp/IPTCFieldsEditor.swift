@@ -406,11 +406,13 @@ struct IPTCListRows: View {
             let input = currentKeywordInput
             ForEach((0..<count).filter { input?.hidesRow($0) != true }, id: \.self) { index in
                 HStack(alignment: .firstTextBaseline) {
-                    TextField("\(entryName) \(index + 1)", text: entry(at: index),
+                    let text = entry(at: index)
+                    TextField("\(entryName) \(index + 1)", text: text,
                               prompt: Text(prompt ?? ""), axis: .vertical)
                         .lineLimit(1...3)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .metadataProofreading(splitsKeywordsOnComma ? .spelling : nil, text: text.wrappedValue)
                         .focused(rowFocus, equals: index)
                         .help(splitsKeywordsOnComma ? "Separate keywords with commas." : prompt ?? entryName)
                     if !showsEmptyEntry || !values.isEmpty {

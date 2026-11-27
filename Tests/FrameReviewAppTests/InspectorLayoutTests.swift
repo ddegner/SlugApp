@@ -4,6 +4,18 @@ import Testing
 @testable import FrameReviewApp
 
 struct InspectorLayoutTests {
+    @MainActor @Test func expandedSectionsAcceptDropsAcrossTheirFullHeight() {
+        let rows: [(InspectorSection, CGRect)] = [
+            (.marks, CGRect(x: 0, y: 415, width: 240, height: 29)),
+            (.metadata, CGRect(x: 0, y: 80, width: 240, height: 335)),
+            (.photoInfo, CGRect(x: 0, y: 51, width: 240, height: 29)),
+        ]
+        let upperBody = PaneDragController.dropTarget(for: .marks, at: 350, in: rows)
+        let lowerBody = PaneDragController.dropTarget(for: .marks, at: 155, in: rows)
+        #expect(upperBody?.item == .metadata && upperBody?.edge == .top)
+        #expect(lowerBody?.item == .metadata && lowerBody?.edge == .bottom)
+    }
+
     @Test func movesSectionsInDisplayOrderAndIgnoresInvalidMoves() {
         var layout = InspectorLayout()
         #expect(layout.order == [.marks, .metadata, .photoInfo, .histogram])

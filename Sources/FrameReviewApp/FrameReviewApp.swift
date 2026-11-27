@@ -48,6 +48,16 @@ struct FrameReviewApp: App {
                 Button("Open Folder…", action: workspace.openFolder)
                     .keyboardShortcut("o")
                     .disabled(workspace.hasReviewModal || workspace.transferReconnectIsKey)
+                Menu("Open Recent") {
+                    let nameCounts = Dictionary(grouping: workspace.recents, by: \.name)
+                    ForEach(workspace.recents) { folder in
+                        let title = (nameCounts[folder.name]?.count ?? 0) > 1 ? folder.path : folder.name
+                        Button(title) { workspace.openRecentFolder(folder) }
+                            .help(folder.path)
+                    }
+                }
+                .disabled(workspace.recents.isEmpty || workspace.hasReviewModal
+                          || workspace.transferReconnectIsKey || workspace.isQuitting)
                 Button("Ingest…", action: workspace.beginIngest)
                     .keyboardShortcut("g")
                     .disabled(workspace.hasReviewModal || workspace.transferReconnectIsKey || workspace.exports.isWorking)
@@ -308,9 +318,9 @@ private struct ReviewWindowRegistration: NSViewRepresentable {
 
 private struct ReviewCommands: Commands {
     let workspace: Workspace
-    @AppStorage("reviewContactSheetShowsSources") private var showsSources = true
     @FocusedValue(\.reviewToolbarWindow) private var focusedReviewWindow
-    @FocusedValue(\.previewPanels) private var previewPanels
+    @FocusedValue(\.reviewSidePanes) private var reviewSidePanes
+    @FocusedValue(\.previewFilmstrip) private var previewFilmstrip
     @FocusedValue(\.previewEyeZoom) private var previewEyeZoom
 
     private var reviewWindow: ReviewWindow { focusedReviewWindow ?? workspace.keyReviewWindow }
@@ -321,6 +331,16 @@ private struct ReviewCommands: Commands {
     }
 
     var body: some Commands {
+        CommandGroup(after: .sidebar) {
+            ForEach(ReviewSidePane.allCases, id: \.self) { pane in
+                let binding = reviewSidePanes?[pane]
+                Button(pane.actionTitle(visible: binding?.wrappedValue == true)) {
+                    binding?.wrappedValue.toggle()
+                }
+                .keyboardShortcut(pane.shortcut)
+                .disabled(binding == nil || !canUseReviewCommands)
+            }
+        }
         CommandMenu("Review") {
             Button("Show Contact Sheet", action: workspace.showGrid)
                 .keyboardShortcut("1", modifiers: [.command, .option])
@@ -448,18 +468,8 @@ private struct ReviewCommands: Commands {
             Button("Zoom to Eye") { previewEyeZoom?.perform() }
                 .keyboardShortcut(PreviewEyeZoomCommand.shortcut)
                 .disabled(reviewWindow != .preview || previewEyeZoom?.isEnabled != true)
-            if reviewWindow == .contactSheet {
-                Button(showsSources ? "Hide Folders" : "Show Folders") { showsSources.toggle() }
-                Button(workspace.preferences.showInspector ? "Hide Frame Details" : "Show Frame Details") {
-                    workspace.preferences.showInspector.toggle()
-                    workspace.savePreferences()
-                }
-                .disabled(workspace.activeTab == nil)
-            } else if let previewPanels {
-                let filmstrip = previewPanels.filmstrip
-                let details = previewPanels.details
+            if reviewWindow == .preview, let filmstrip = previewFilmstrip {
                 Button(filmstrip.wrappedValue ? "Hide Filmstrip" : "Show Filmstrip") { filmstrip.wrappedValue.toggle() }
-                Button(details.wrappedValue ? "Hide Frame Details" : "Show Frame Details") { details.wrappedValue.toggle() }
             }
             Divider()
             Button(workspace.focusedCapture.flatMap { workspace.saved.marks[$0.id]?.picked } == true ? "Untag Frame" : "Tag Frame") {

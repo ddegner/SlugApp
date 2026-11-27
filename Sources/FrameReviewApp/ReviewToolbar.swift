@@ -23,6 +23,84 @@ extension EnvironmentValues {
 
 extension FocusedValues {
     @Entry var reviewToolbarWindow: ReviewWindow?
+    @Entry var reviewSidePanes: ReviewSidePaneBindings?
+}
+
+enum ReviewSidePane: CaseIterable {
+    case folders, details
+
+    var title: String {
+        switch self {
+        case .folders: "Folders"
+        case .details: "Details"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .folders: "sidebar.leading"
+        case .details: "sidebar.trailing"
+        }
+    }
+
+    var width: CGFloat {
+        switch self {
+        case .folders: 220
+        case .details: 294
+        }
+    }
+
+    private var shortcutLetter: String { self == .folders ? "S" : "I" }
+
+    var shortcut: KeyboardShortcut {
+        KeyboardShortcut(self == .folders ? "s" : "i", modifiers: [.control, .command])
+    }
+
+    func actionTitle(visible: Bool) -> String {
+        "\(visible ? "Hide" : "Show") \(title)"
+    }
+
+    func help(visible: Bool) -> String { "\(actionTitle(visible: visible)) (⌃⌘\(shortcutLetter))" }
+}
+
+struct ReviewSidePaneBindings {
+    let folders: Binding<Bool>
+    let details: Binding<Bool>
+
+    subscript(pane: ReviewSidePane) -> Binding<Bool> {
+        pane == .folders ? folders : details
+    }
+}
+
+struct ReviewSidePaneToggle: View {
+    let pane: ReviewSidePane
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            ReviewToolbarLabel(pane.title, systemImage: pane.symbol)
+        }
+        .toggleStyle(.button)
+        .accessibilityLabel(pane.actionTitle(visible: isOn))
+        .help(pane.help(visible: isOn))
+    }
+}
+
+extension View {
+    func reviewSidePane(_ pane: ReviewSidePane) -> some View {
+        frame(width: pane.width)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .background(.regularMaterial)
+    }
+}
+
+struct ReviewDetailsPlaceholder: View {
+    var body: some View {
+        Text("Select a frame to see its metadata.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .padding(8)
+    }
 }
 
 struct ReviewToolbarLabel: View {

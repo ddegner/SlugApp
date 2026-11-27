@@ -7,8 +7,17 @@ struct WorkspaceView: View {
     @FocusState private var filenameField: UUID?
     @AppStorage("reviewContactSheetShowsSources") private var showsSources = true
     @State private var isFolderDropTarget = false
-    @State private var reordersInspector = false
     @State private var editsCustomSorts = false
+
+    private var details: Binding<Bool> {
+        Binding(
+            get: { workspace.preferences.showInspector },
+            set: { visible in
+                workspace.preferences.showInspector = visible
+                workspace.savePreferences()
+            }
+        )
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,19 +29,23 @@ struct WorkspaceView: View {
                 if let tab = workspace.activeTab {
                     if tab.canReviewPhotos {
                         reviewArea(tab).id(tab.id)
-                        if workspace.preferences.showInspector {
-                            Divider()
-                            MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
-                                              coalescesBackgroundPresentation: Self.fastContactInspector,
-                                              onReordering: { reordersInspector = $0 })
-                                .frame(width: 294)
-                                .background(.regularMaterial)
-                        }
                     } else {
                         ReviewFolderUnavailableView(workspace: workspace, tab: tab)
                     }
                 } else {
                     landing
+                }
+                if workspace.preferences.showInspector {
+                    Divider()
+                    Group {
+                        if let tab = workspace.activeTab, tab.canReviewPhotos {
+                            MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
+                                              coalescesBackgroundPresentation: Self.fastContactInspector)
+                        } else {
+                            ReviewDetailsPlaceholder()
+                        }
+                    }
+                    .reviewSidePane(.details)
                 }
             }
             if workspace.activeTab?.canReviewPhotos == true {
@@ -43,9 +56,10 @@ struct WorkspaceView: View {
             }
         }
         .background(.background)
-        .onDrop(of: reordersInspector ? [] : [.fileURL], isTargeted: $isFolderDropTarget, perform: workspace.receiveFolderDrop)
+        .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: $showsSources, details: details))
+        .onDrop(of: [.fileURL], isTargeted: $isFolderDropTarget, perform: workspace.receiveFolderDrop)
         .overlay {
-            if isFolderDropTarget, !workspace.hasReviewModal, !reordersInspector {
+            if isFolderDropTarget, !workspace.hasReviewModal {
                 RoundedRectangle(cornerRadius: 8)
                     .strokeBorder(Color.accentColor, lineWidth: 3)
                     .padding(4)
@@ -67,6 +81,11 @@ struct WorkspaceView: View {
             reviewActions
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             fileActions
+            ToolbarItem(id: "contact-sheet.details", placement: .secondaryAction) {
+                ReviewSidePaneToggle(pane: .details, isOn: details)
+                    .disabled(workspace.hasReviewModal || workspace.isQuitting)
+            }
+            .visibilityPriority(.high)
         }
     }
 
@@ -80,13 +99,10 @@ struct WorkspaceView: View {
     private var sourceActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         ToolbarItem(id: "contact-sheet.folders", placement: .secondaryAction) {
-            Toggle(isOn: $showsSources) {
-                ReviewToolbarLabel("Folders", systemImage: "sidebar.leading")
-            }
-            .toggleStyle(.button)
-            .help(showsSources ? "Hide Folders" : "Show Folders")
-            .disabled(commandsBlocked)
+            ReviewSidePaneToggle(pane: .folders, isOn: $showsSources)
+                .disabled(commandsBlocked)
         }
+        .visibilityPriority(.high)
         ToolbarItem(id: "contact-sheet.open-folder", placement: .secondaryAction) {
             ReviewToolbarButton("Open Folder", systemImage: "folder", help: "Open Folder (⌘O)", action: workspace.openFolder)
                 .disabled(commandsBlocked)
@@ -138,20 +154,6 @@ struct WorkspaceView: View {
             .disabled(commandsBlocked || workspace.focusedCapture == nil)
         }
         .defaultCustomization(.hidden)
-        ToolbarItem(id: "contact-sheet.details", placement: .secondaryAction) {
-            Toggle(isOn: Binding(
-                get: { workspace.preferences.showInspector },
-                set: { visible in
-                    workspace.preferences.showInspector = visible
-                    workspace.savePreferences()
-                }
-            )) {
-                ReviewToolbarLabel("Details", systemImage: "sidebar.trailing")
-            }
-            .toggleStyle(.button)
-            .help(workspace.preferences.showInspector ? "Hide Frame Details" : "Show Frame Details")
-            .disabled(commandsBlocked || workspace.activeTab?.canReviewPhotos != true)
-        }
     }
 
     @ToolbarContentBuilder
@@ -184,6 +186,7 @@ struct WorkspaceView: View {
 
     private var sidebar: some View {
         FolderSidebarView(workspace: workspace)
+            .reviewSidePane(.folders)
     }
 
     private var landing: some View {
@@ -811,7 +814,7 @@ struct SettingsView: View {
             Section("Review") {
                 Toggle("Advance after rating or tagging in Preview", isOn: $workspace.preferences.autoAdvance)
                 Toggle("Use paired JPEG for fit previews and thumbnails", isOn: $workspace.preferences.preferPairedJPEG)
-                Toggle("Show the metadata inspector", isOn: $workspace.preferences.showInspector)
+                Toggle("Show Details in the Contact Sheet", isOn: $workspace.preferences.showInspector)
             }
             externalEditorSetting
             Section("Preview Zoom") {

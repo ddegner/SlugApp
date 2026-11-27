@@ -2,21 +2,72 @@ import AppKit
 import FrameReviewCore
 import SwiftUI
 
-struct InspectorEditButton: View {
+struct PaneIconButton: View {
+    static let size: CGFloat = 24
     let title: String
-    var isDone = false
+    let symbol: String
+    var help: String? = nil
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: isDone ? "checkmark" : "pencil")
+            Image(systemName: symbol)
                 .foregroundStyle(.secondary)
-                .frame(width: 24, height: 24)
+                .frame(width: Self.size, height: Self.size)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
+        .controlSize(.small)
         .accessibilityLabel(title)
-        .help(title)
+        .help(help ?? title)
+    }
+}
+
+struct InspectorEditButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        PaneIconButton(title: title, symbol: "pencil", action: action)
+    }
+}
+
+struct PaneSectionHeader<Item: Hashable, Summary: View, Actions: View>: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    var horizontalInset: CGFloat = 8
+    var allowsDisclosure = true
+    let reorder: PaneReordering<Item>
+    @ViewBuilder let summary: () -> Summary
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        HStack(spacing: 4) {
+            DisclosureGroup(isExpanded: $isExpanded) {
+                EmptyView()
+            } label: {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.callout.weight(.semibold))
+                        .layoutPriority(1)
+                    Spacer(minLength: 2)
+                    if !isExpanded {
+                        summary().font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: PaneIconButton.size, alignment: .leading)
+                .overlay {
+                    reorder.surface(help: "Click to expand or collapse. Drag to reorder.") { isExpanded.toggle() }
+                }
+            }
+            .disclosureGroupStyle(.automatic)
+            .contextMenu { reorder.moveActions }
+            .accessibilityActions { reorder.moveActions }
+            .disabled(!allowsDisclosure)
+            actions()
+        }
+        .padding(.horizontal, horizontalInset)
+        .frame(minHeight: 29)
     }
 }
 
@@ -24,33 +75,19 @@ struct InspectorSectionRow<Summary: View, Content: View>: View {
     let section: InspectorSection
     @Binding var isExpanded: Bool
     var configure: (() -> Void)?
+    var allowsDisclosure = true
+    let reorder: PaneReordering<InspectorSection>
     @ViewBuilder let summary: () -> Summary
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                DisclosureGroup(isExpanded: $isExpanded) {
-                    EmptyView()
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(section.title)
-                            .font(.callout.weight(.semibold))
-                            .layoutPriority(1)
-                        Spacer(minLength: 2)
-                        if !isExpanded {
-                            summary().font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .disclosureGroupStyle(.automatic)
+            PaneSectionHeader(title: section.title, isExpanded: $isExpanded, allowsDisclosure: allowsDisclosure,
+                              reorder: reorder, summary: summary) {
                 if let configure {
                     InspectorEditButton(title: "Choose fields for \(section.title)", action: configure)
                 }
             }
-            .padding(.horizontal, 8)
-            .frame(minHeight: 29)
 
             if isExpanded {
                 content()
@@ -59,9 +96,11 @@ struct InspectorSectionRow<Summary: View, Content: View>: View {
             }
             Divider()
         }
+        .modifier(reorder)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inspector-section-\(section.rawValue)")
     }
+
 }
 
 struct InspectorSwatch: View {
