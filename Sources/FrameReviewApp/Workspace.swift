@@ -97,6 +97,11 @@ final class Workspace {
     // An empty value is an explicit XMP clear. Missing values may use legacy local labels.
     var portableLabels: [String: String] = [:]
     var drafts: [String: MetadataDraft] = [:]
+    var editorialClipboard: EditorialClipboard?
+    var editorialPastes: [String: SingleEditorialPaste] = [:]
+    var captionFocusRequest: (window: ReviewWindow, token: UUID)?
+    var editorialCopyRequest: UUID?
+    @ObservationIgnored var editorialCopyTask: Task<Void, Never>?
     var metadataErrors: [String: String] = [:]
     private(set) var handoffAdmissionCaptureIDs: Set<String> = []
     var sidecarWriteProblems: [String: (revision: String, message: String)] = [:]
@@ -118,6 +123,7 @@ final class Workspace {
     }
     var metadataEmbeddingProgress: MetadataEmbeddingProgress?
     var batchTemplateExecutions: [BatchTemplateExecution] = []
+    let selectionMetadataState = SelectionMetadataState()
     private(set) var noticeWindow: ReviewWindow?
     var notice: String? {
         didSet {
@@ -449,6 +455,10 @@ final class Workspace {
     ) -> Task<Bool, Never> {
         quitPhase = .confirming
         return Task {
+            guard confirmDiscardEditorialEdits() else {
+                resumeAfterCancelledQuit()
+                return false
+            }
             let hasTransfer = transferTask != nil || transferCommitTask != nil
             let confirmed = if exports.isWorking {
                 confirmExport(hasTransfer)
@@ -510,7 +520,11 @@ final class Workspace {
     }
 
     func setMetadataDraft(_ draft: MetadataDraft?, for id: String) {
-        drafts[id] = draft
+        if let draft {
+            drafts[id] = draft
+        } else if drafts[id] != nil {
+            drafts.removeValue(forKey: id)
+        }
         let dirty = draft.flatMap { $0.isDirty ? $0 : nil }
         if dirty == nil { recoveredDraftIDs.remove(id) }
         guard dirtyDrafts[id] != dirty else { return }
@@ -817,6 +831,9 @@ final class Workspace {
 
     func close(_ tab: ReviewTab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        guard confirmDiscardEditorialEdits(in: tab.id) else { return }
+        discardSelectionMetadata(in: tab.id)
+        editorialPastes = editorialPastes.filter { $0.value.tabID != tab.id || metadataPending.contains($0.key) }
         cancelMetadataEmbedding(for: tab)
         rememberReviewSession(tab)
         _ = writeReviewSessions()
@@ -835,6 +852,20 @@ final class Workspace {
             activeID = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
             loadFocusedMetadata()
         }
+    }
+
+    private func confirmDiscardEditorialEdits(in tabID: UUID? = nil) -> Bool {
+        let hasPaste = editorialPastes.contains {
+            (tabID == nil || $0.value.tabID == tabID) && !metadataPending.contains($0.key)
+        }
+        guard hasPaste || hasUncommittedSelectionMetadata(in: tabID) else { return true }
+        guard NSApp != nil else { return false }
+        let alert = NSAlert()
+        alert.messageText = "Discard unsaved metadata edits?"
+        alert.informativeText = "Selections and pasted metadata can be saved from Details."
+        alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Discard").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func toggleFavorite() {

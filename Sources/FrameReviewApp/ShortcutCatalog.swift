@@ -197,7 +197,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case previousFrame, nextFrame, toggleTag, tag, untag
     case rate0, rate1, rate2, rate3, rate4, rate5
     case colorNone, colorRed, colorOrange, colorYellow, colorGreen, colorBlue, colorPink, colorPurple, colorTrash
-    case saveMetadata, saveAndNext, batchTemplate, embedJPEG, embedDNG, embedARW, embedCR3, embedNEF
+    case focusCaption, saveMetadata, saveAndNext, saveAndPrevious, copyMetadata, pasteMetadata
+    case batchTemplate, embedJPEG, embedDNG, embedARW, embedCR3, embedNEF
     case showContactSheet, showPreview, showLog, showShortcutHelp
 
     var id: String { rawValue }
@@ -257,8 +258,15 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .editCustomSorts, .batchTemplate: .contactSheet
         case .singlePhoto, .compareHorizontally, .compareVertically, .toggleFit, .zoomToEye, .fit, .actualSize,
              .linkZoom, .pinReference, .toggleFilmstrip, .filmstripBottom, .filmstripLeft, .togglePanels: .preview
-        case .saveMetadata, .saveAndNext: .metadata
+        case .saveMetadata, .saveAndNext, .saveAndPrevious: .metadata
         default: .review
+        }
+    }
+
+    var usesMetadataEditor: Bool {
+        switch self {
+        case .saveMetadata, .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata: true
+        default: false
         }
     }
 
@@ -270,7 +278,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .previousFrame, .nextFrame, .toggleTag, .tag, .untag,
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
              .colorNone, .colorRed, .colorOrange, .colorYellow, .colorGreen, .colorBlue, .colorPink, .colorPurple, .colorTrash: "Review"
-        case .saveMetadata, .saveAndNext, .batchTemplate, .embedJPEG, .embedDNG, .embedARW, .embedCR3, .embedNEF: "Metadata"
+        case .focusCaption, .saveMetadata, .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
+             .batchTemplate, .embedJPEG, .embedDNG, .embedARW, .embedCR3, .embedNEF: "Metadata"
         case .showContactSheet, .showPreview, .showLog: "Window"
         case .showShortcutHelp: "Help"
         default: "View"
@@ -346,8 +355,12 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .toggleTag: "Toggle Tag"
         case .tag: "Tag Selected in View"
         case .untag: "Untag Selected in View"
+        case .focusCaption: "Edit Caption"
         case .saveMetadata: "Save Metadata"
         case .saveAndNext: "Save & Next"
+        case .saveAndPrevious: "Save & Previous"
+        case .copyMetadata: "Copy Metadata"
+        case .pasteMetadata: "Paste Metadata"
         case .batchTemplate: "Batch Template…"
         case .showContactSheet: "Contact Sheet"
         case .showPreview: "Preview"

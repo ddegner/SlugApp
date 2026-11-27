@@ -10,6 +10,121 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct CaptionAdvanceTests {
+    @Test func cleanCaptionNavigatesInBothDirectionsWithoutWriting() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let first = captures[0]
+            let last = captures[2]
+            workspace.setSelectionMetadataMode(.thisPhoto)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.inspectorDraft(for: first)?.isDirty == false)
+
+            var destination: String?
+            workspace.saveMetadata(first, advance: true, surfaceMode: .grid) { destination = $0 }
+            #expect(destination == last.id)
+            #expect(workspace.selectionMetadataMode == .thisPhoto)
+            await workspace.focusedMetadataTask?.value
+            workspace.saveMetadata(last, advance: true, surfaceMode: .grid, direction: -1) { destination = $0 }
+            #expect(destination == first.id)
+            #expect(tab.focused == first)
+            #expect(captures.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+        }
+    }
+
+    @Test func clipboardFreezesUnsavedCaptionAndPasteWritesOnlyAfterSave() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let first = captures[0]
+            let target = captures[2]
+            workspace.setSelectionMetadataMode(.thisPhoto)
+            defer { workspace.discardEditorialPaste(for: target) }
+            try await editCaption("Copied before saving", for: first, in: workspace)
+            try await #require(workspace.copyEditorialMetadata()).value
+            try #require(workspace.editorialClipboard?.snapshot.values.caption == "Copied before saving")
+            workspace.updateMetadata(first) { $0.caption = "Later edit on the source" }
+            tab.focus = target.id
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.canPasteEditorialMetadata)
+            let sourceBytes = try Data(contentsOf: target.primary.url)
+
+            workspace.pasteEditorialMetadata()
+            #expect(workspace.editorialPastes[target.id]?.clipboard.sourceName == first.filename)
+            #expect(workspace.editorialPastes[target.id]?.clipboard.snapshot.values.caption == "Copied before saving")
+            #expect(!FileManager.default.fileExists(atPath: target.sidecar.path))
+
+            workspace.saveMetadata(target)
+            try await waitUntil { workspace.metadataPending.isEmpty }
+            #expect(workspace.metadataErrors[target.id] == nil)
+            #expect(workspace.editorialPastes[target.id] == nil)
+            #expect(try await workspace.metadata.read(target.sidecar).metadata.caption == "Copied before saving")
+            #expect(workspace.drafts[first.id]?.value.caption == "Later edit on the source")
+            #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+            #expect(try Data(contentsOf: target.primary.url) == sourceBytes)
+        }
+    }
+
+    @Test func clipboardPasteCannotOverwriteSidecarCreatedAfterStaging() async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, captures in
+            let first = captures[0]
+            let target = captures[2]
+            workspace.setSelectionMetadataMode(.thisPhoto)
+            defer { workspace.discardEditorialPaste(for: target) }
+            try await editCaption("Source", for: first, in: workspace)
+            try await #require(workspace.copyEditorialMetadata()).value
+            tab.focus = target.id
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.canPasteEditorialMetadata)
+            workspace.pasteEditorialMetadata()
+            try #require(workspace.editorialPastes[target.id] != nil)
+            let writer = XMPStore()
+            let version = try await writer.read(target.sidecar).version
+            let external = try await writer.apply(
+                XMPPatch(caption: .set("External caption")), to: target.sidecar, expected: version
+            )
+
+            workspace.saveMetadata(target, advance: true, surfaceMode: .preview)
+            try await waitUntil { workspace.metadataPending.isEmpty }
+            #expect(try await writer.read(target.sidecar) == external)
+            #expect(workspace.editorialPastes[target.id] != nil)
+            #expect(workspace.metadataErrors[target.id] != nil)
+            #expect(tab.focused == target)
+        }
+    }
+
+    @Test func largeSelectionLoadsOnceAndFocusMovementDoesNotRestartIt() async throws {
+        try await withShortlist(mode: .preview) { workspace, tab, _ in
+            let image = try testJPEG()
+            let folder = tab.lease.url
+            try await Task.detached(priority: .utility) {
+                for index in 0..<2995 {
+                    try image.write(to: folder.appending(path: "Scale-\(index).jpg"))
+                }
+            }.value
+            tab.scope = .all
+            workspace.refresh()
+            try await #require(tab.scanTask).value
+            try #require(tab.visible.count == 3000)
+            workspace.selectAll()
+            try #require(workspace.selectionMetadataScope?.count == 3000)
+            #expect(workspace.selectionMetadataLoadTask == nil)
+            #expect(workspace.selectionMetadataSession == nil)
+
+            workspace.refreshSelectionMetadata()
+            let session = try #require(workspace.selectionMetadataSession)
+            try await #require(workspace.selectionMetadataLoadTask).value
+            #expect(session.value(for: .metadata(.caption)) == .empty)
+            #expect(session.message == nil)
+
+            workspace.setSelectionMetadataMode(.thisPhoto)
+            for _ in 0..<15 { workspace.moveFocus(by: 1, surfaceMode: .preview) }
+            #expect(workspace.selectionMetadataMode == .thisPhoto)
+            #expect(workspace.selectionMetadataSession === session)
+            #expect(workspace.selectionMetadataLoadTask == nil)
+            #expect(workspace.metadataPending.isEmpty)
+        }
+    }
+
     @Test(arguments: [ReviewMode.grid, .preview])
     func savesAndAdvancesWithinTheVisibleShortlist(_ mode: ReviewMode) async throws {
         try await withShortlist(mode: mode) { workspace, tab, captures in

@@ -37,7 +37,8 @@ struct PreviewWindowView: View {
         }
         .background {
             ReviewShortcutRegistration(workspace: workspace, window: .preview, kind: .canvas,
-                                       actions: shortcutActions(content, folders: folders, details: details, filmstrip: filmstrip))
+                                       actions: shortcutActions(content, folders: folders, details: details, filmstrip: filmstrip),
+                                       revealDetails: { details.wrappedValue = true })
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }

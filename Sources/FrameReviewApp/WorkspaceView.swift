@@ -46,7 +46,7 @@ struct WorkspaceView: View {
                 .editCustomSorts: ReviewCommandAction(isEnabled: workspace.activeTab?.canReviewPhotos == true) {
                     editsCustomSorts = true
                 }
-            ])
+            ], revealDetails: { details.wrappedValue = true })
             .accessibilityHidden(true)
             .allowsHitTesting(false)
         }

@@ -11,6 +11,82 @@ struct NEFCaptionInheritanceTests {
     private static let physicalCaption = "Physical XMP caption"
     private static let pairedCaption = "Paired JPEG caption"
 
+    @Test func editorialSnapshotRoundTripsBetweenARawPairAndJPEG() async throws {
+        let packet = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"
+                     xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:iptc="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/">
+              <rdf:Description rdf:about="">
+                <dc:description><rdf:Alt><rdf:li xml:lang="x-default">\(Self.physicalCaption)</rdf:li></rdf:Alt></dc:description>
+                <dc:creator><rdf:Seq><rdf:li>Raw Author</rdf:li><rdf:li>Raw Coauthor</rdf:li></rdf:Seq></dc:creator>
+                <xmp:Rating>4</xmp:Rating>
+                <iptc:CreatorContactInfo rdf:parseType="Resource"><iptc:CiEmailWork>raw@example.test</iptc:CiEmailWork></iptc:CreatorContactInfo>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+        let folder = try makeFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let rawBytes = metadataOnlyNikon(packet: packet)
+        let pairedJPEG = folder.appending(path: "Frame.JPG")
+        let standaloneJPEG = folder.appending(path: "Standalone.JPG")
+        try writePairedJPEG(to: pairedJPEG)
+        let pair = try await writeUndecodableCapture(rawBytes, in: folder)
+        try #require(pair.isPair)
+        try writePairedJPEG(to: standaloneJPEG)
+        let pairedBytes = try Data(contentsOf: pairedJPEG)
+        let standaloneBytes = try Data(contentsOf: standaloneJPEG)
+        let store = XMPStore()
+
+        func standaloneCapture() async throws -> PhotoCapture {
+            for try await scan in PhotoLibrary.scan(folder) where scan.isComplete {
+                return try #require(scan.captures.first { $0.filename == standaloneJPEG.lastPathComponent })
+            }
+            throw XMPStoreError.invalidLocation
+        }
+
+        let fromRaw = try await store.readEditorialMetadataSnapshot(for: pair)
+        #expect(fromRaw.values.caption == Self.physicalCaption)
+        #expect(fromRaw.creators == ["Raw Author", "Raw Coauthor"])
+        #expect(try await store.readSelectionEditorialMetadata(for: pair).values.iptc[.contactEmail] == .text("raw@example.test"))
+        let jpegPaste = try await store.planEditorialMetadataPaste(fromRaw, to: try await standaloneCapture())
+        _ = try await store.apply(jpegPaste)
+
+        let savedJPEG = try await standaloneCapture()
+        #expect(try await store.readEditorialMetadataSnapshot(for: savedJPEG) == fromRaw)
+        let fromJPEG = try await store.readEditorialMetadataSnapshot(
+            for: savedJPEG, applying: XMPPatch(caption: .set("Revised JPEG caption"), iptc: [.contactEmail: .clear])
+        )
+        let rawPaste = try await store.planEditorialMetadataPaste(fromJPEG, to: pair)
+        let savedRaw = try await store.apply(rawPaste)
+        let complete = try XMPPacket(Data(contentsOf: pair.sidecar))
+        #expect(complete.hasCompleteSelectionEditorialMetadata(savedRaw))
+        let selected = try await store.readSelectionEditorialMetadata(for: pair)
+        #expect(selected.values.caption == "Revised JPEG caption")
+        #expect(selected.values.iptc[.contactEmail] == nil)
+        #expect(selected.values.rating == nil)
+        #expect(try await store.readReviewMetadata(for: pair).values.rating == 4)
+
+        let contact = try #require(complete.document.nodes(forXPath: "//*[local-name()='CiEmailWork']").first)
+        contact.detach()
+        try complete.document.xmlData(options: [.nodePreserveAll]).write(to: pair.sidecar)
+        let partial = try await store.readSelectionEditorialMetadata(for: pair)
+        #expect(partial.version != selected.version)
+        #expect(partial.values.caption == "Revised JPEG caption")
+        #expect(partial.values.iptc[.contactEmail] == .text("raw@example.test"))
+        #expect(try Data(contentsOf: pair.primary.url) == rawBytes)
+        #expect(try Data(contentsOf: pairedJPEG) == pairedBytes)
+        #expect(try Data(contentsOf: standaloneJPEG) == standaloneBytes)
+    }
+
+    @Test func editorialSnapshotRefusesUnreadableEmbeddedRawMetadata() async throws {
+        let folder = try makeFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let raw = metadataOnlyNikon(packet: Data("<broken packet".utf8))
+        let capture = try await writeUndecodableCapture(raw, in: folder)
+        await #expect(throws: XMPStoreError.self) {
+            try await XMPStore().readEditorialMetadataSnapshot(for: capture)
+        }
+    }
+
     @Test(arguments: [XMPCaptionPlacement.append, .prefix])
     func batchCaptionReadsThePhysicalPacketWhenImageIOHasNoImage(_ placement: XMPCaptionPlacement) async throws {
         let packet = Data("""

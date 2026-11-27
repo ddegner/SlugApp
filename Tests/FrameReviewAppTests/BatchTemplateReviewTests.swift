@@ -8,6 +8,237 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct BatchTemplateReviewTests {
+    @Test func incompleteSelectionKeywordsBlockEverySaveEntryPoint() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = Set(frames.prefix(2).map(\.id))
+            let session = try await readySelection(in: workspace)
+            let folderBefore = try folderBytes(tab)
+            workspace.editSelectionKeywords("first keyword", in: session.scope)
+            #expect(session.canSave)
+            workspace.editSelectionKeywords("\"unfinished", in: session.scope)
+            #expect(session.keywordInput == "\"unfinished")
+            #expect(session.hasInvalidKeywords && !session.canSave && !session.canStagePaste)
+            workspace.saveSelectionMetadata(in: session.scope)
+            #expect(session.saveTask == nil)
+            #expect(try folderBytes(tab) == folderBefore)
+            workspace.resetSelectionMetadataField(.metadata(.keywords), in: session.scope)
+            #expect(session.keywordInput == nil && !session.isDirty)
+        }
+    }
+
+    @Test func selectionInspectorEditsOnlyExplicitFieldsOnVisibleFrames() async throws {
+        try await withFrames { workspace, tab, frames in
+            let selected = Array(frames.prefix(2))
+            tab.selection = Set(selected.map(\.id) + ["outside-view"])
+            tab.focus = nil
+            let before = try folderBytes(tab)
+            #expect(workspace.selectionMetadataMode == .selected)
+            let session = try await readySelection(in: workspace)
+            let caption: InspectorField = .metadata(.caption)
+            let headline: InspectorField = .metadata(.headline)
+            #expect(session.scope.count == 2)
+            #expect(session.value(for: caption) == .mixed)
+            #expect(session.value(for: headline) == .empty)
+
+            workspace.editSelectionMetadata(caption, value: .text(""), in: session.scope)
+            #expect(!session.canSave && session.value(for: caption) == .mixed)
+            workspace.editSelectionMetadata(headline, value: .text("Shared headline"), in: session.scope)
+            workspace.saveSelectionMetadata(in: session.scope)
+            try await #require(session.saveTask).value
+            #expect(session.message == nil && !session.isDirty)
+            for frame in selected {
+                let readback = try await workspace.metadata.read(frame.sidecar)
+                #expect(readback.metadata.caption == self.caption(for: frame.primary.url))
+                #expect(readback.metadata.headline == "Shared headline")
+                #expect(try Data(contentsOf: frame.primary.url) == before[frame.filename])
+            }
+            for frame in frames.dropFirst(2) {
+                #expect(try Data(contentsOf: frame.sidecar) == before[frame.sidecar.lastPathComponent])
+            }
+
+            _ = try await readySelection(in: workspace)
+            #expect(session.value(for: headline) == .shared(.text("Shared headline")))
+            workspace.editSelectionMetadata(headline, value: .text("Shared headline"), in: session.scope)
+            #expect(!session.isDirty)
+            workspace.editSelectionMetadata(caption, value: nil, in: session.scope)
+            #expect(session.edits[caption] == .clear)
+            workspace.saveSelectionMetadata(in: session.scope)
+            try await #require(session.saveTask).value
+            #expect(session.message == nil && !session.isDirty)
+            for frame in selected {
+                let readback = try await workspace.metadata.read(frame.sidecar)
+                #expect(readback.metadata.caption == "")
+                #expect(readback.metadata.headline == "Shared headline")
+            }
+        }
+    }
+
+    @Test func selectionInspectorKeepsItsDraftAndOverrideWithTheRightScope() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = [frames[0].id, frames[1].id]
+            let original = try await readySelection(in: workspace)
+            let caption: InspectorField = .metadata(.caption)
+            workspace.editSelectionMetadata(caption, value: .text("Draft for the first pair"), in: original.scope)
+
+            workspace.setSelectionMetadataMode(.thisPhoto)
+            tab.focus = frames[1].id
+            let unchanged = try folderBytes(tab)
+            #expect(workspace.selectionMetadataMode == .thisPhoto)
+            workspace.saveSelectionMetadata(in: original.scope)
+            #expect(original.saveTask == nil)
+
+            tab.selection = [frames[0].id, frames[2].id]
+            #expect(workspace.selectionMetadataMode == .selected)
+            let other = try await readySelection(in: workspace, canEdit: false)
+            #expect(!other.isDirty && other.scope != original.scope)
+            #expect(other.canDiscardPreviousDraft)
+            workspace.editSelectionMetadata(caption, value: .text("Draft for the other pair"), in: other.scope)
+            workspace.editSelectionMetadata(caption, value: .text("Late input"), in: original.scope)
+            workspace.saveSelectionMetadata(in: original.scope)
+            #expect(!other.isDirty && original.saveTask == nil && other.saveTask == nil)
+            #expect(try folderBytes(tab) == unchanged)
+
+            tab.selection = [frames[0].id, frames[1].id]
+            let restored = try await readySelection(in: workspace)
+            #expect(restored === original)
+            #expect(restored.value(for: caption) == .shared(.text("Draft for the first pair")))
+            #expect(workspace.selectionMetadataMode == .selected)
+            #expect(workspace.hasUncommittedSelectionMetadata(in: tab.id))
+
+            tab.selection = [frames[0].id, frames[2].id]
+            let parked = try await readySelection(in: workspace, canEdit: false)
+            workspace.discardPreviousSelectionMetadataEdits(in: parked.scope)
+            #expect(parked.canEdit && !parked.canDiscardPreviousDraft)
+            #expect(!workspace.hasUncommittedSelectionMetadata(in: tab.id))
+        }
+    }
+
+    @Test func usingThisPhotoCancelsTheGroupReadUntilBatchModeReturns() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = [frames[0].id, frames[1].id]
+            workspace.refreshSelectionMetadata()
+            let cancelled = try #require(workspace.selectionMetadataLoadTask)
+            workspace.setSelectionMetadataMode(.thisPhoto)
+            #expect(workspace.selectionMetadataLoadTask == nil)
+            #expect(cancelled.isCancelled)
+            await cancelled.value
+            workspace.setSelectionMetadataMode(.selected)
+            let ready = try await readySelection(in: workspace)
+            #expect(ready.value(for: .metadata(.caption)) == .mixed)
+        }
+    }
+
+    @Test func selectionInspectorRejectsSidecarChangesAfterReadingItsBaseline() async throws {
+        try await withFrames { workspace, tab, frames in
+            let first = frames[0], second = frames[1]
+            tab.selection = [first.id, second.id]
+            let session = try await readySelection(in: workspace)
+            let caption: InspectorField = .metadata(.caption)
+            workspace.editSelectionMetadata(caption, value: .text("Reviewed batch edit"), in: session.scope)
+            let external = XMPStore()
+            let old = try await external.read(second.sidecar)
+            let latest = try await external.apply(XMPPatch(caption: .set("Outside edit")), to: second.sidecar, expected: old.version)
+            let unchanged = try folderBytes(tab)
+
+            workspace.saveSelectionMetadata(in: session.scope)
+            try await #require(session.saveTask).value
+            #expect(session.isDirty)
+            #expect(session.message?.contains(second.filename) == true)
+            #expect(try folderBytes(tab) == unchanged)
+            #expect(try await external.read(second.sidecar) == latest)
+
+            workspace.reloadSelectionMetadata(in: session.scope)
+            await workspace.selectionMetadataLoadTask?.value
+            #expect(session.isDirty && session.message == nil)
+            workspace.saveSelectionMetadata(in: session.scope)
+            try await #require(session.saveTask).value
+            #expect(try await external.read(first.sidecar).metadata.caption == "Reviewed batch edit")
+            #expect(try await external.read(second.sidecar).metadata.caption == "Reviewed batch edit")
+        }
+    }
+
+    @Test func selectionInspectorReadsAndEditsFullTypedStructuredValues() async throws {
+        try await withFrames { workspace, tab, frames in
+            let selected = Array(frames.prefix(2))
+            let sharedRows = [IPTCRecord(fields: [
+                .locationCity: .text("Boston"), .locationCountry: .text("United States")
+            ])]
+            let shared = IPTCValue.records(sharedRows)
+            for frame in selected {
+                let before = try await workspace.metadata.read(frame.sidecar)
+                _ = try await workspace.metadata.apply(
+                    XMPPatch(iptc: [.locationsShown: .set(shared), .contactCity: .set(.text(frame.filename))]),
+                    to: frame.sidecar, expected: before.version
+                )
+            }
+            tab.selection = Set(selected.map(\.id))
+            let session = try await readySelection(in: workspace)
+            let field: InspectorField = .iptc(.locationsShown)
+            #expect(session.value(for: field) == .shared(shared))
+            #expect(session.value(for: .iptc(.contactCity)) == .mixed)
+            var rows = sharedRows
+            rows[0].fields[.locationCity] = .text("Cambridge")
+            workspace.editSelectionMetadata(field, value: .records(rows), in: session.scope)
+            workspace.saveSelectionMetadata(in: session.scope)
+            try await #require(session.saveTask).value
+            for frame in selected {
+                let readback = try await workspace.metadata.read(frame.sidecar)
+                #expect(readback.metadata.iptc[.locationsShown] == .records(rows))
+                #expect(readback.metadata.iptc[.contactCity] == .text(frame.filename))
+            }
+        }
+    }
+
+    @Test func selectionInspectorStagesEditorialPasteWithoutWritingBeforeSave() async throws {
+        try await withFrames { workspace, tab, frames in
+            let source = frames[0], selected = Array(frames[1...2])
+            tab.selection = Set(selected.map(\.id))
+            let session = try await readySelection(in: workspace)
+            let original = try folderBytes(tab)
+            let clipboard = try await workspace.metadata.readEditorialMetadataSnapshot(for: source)
+            #expect(workspace.stageSelectionMetadataPaste(clipboard, sourceName: source.filename, in: session.scope))
+            #expect(!session.canEdit && session.canSave)
+            #expect(session.pasteSourceName == source.filename)
+            #expect(session.value(for: .metadata(.caption)) == .shared(.text(caption(for: source.primary.url))))
+            #expect(try folderBytes(tab) == original)
+
+            workspace.saveSelectionMetadata(in: session.scope)
+            try await #require(session.saveTask).value
+            #expect(session.message == nil && !session.isDirty)
+            for frame in selected {
+                let saved = try await workspace.metadata.readReviewMetadata(for: frame)
+                #expect(saved.values.caption == caption(for: source.primary.url))
+                #expect(try Data(contentsOf: frame.primary.url) == original[frame.filename])
+            }
+            #expect(try Data(contentsOf: source.sidecar) == original[source.sidecar.lastPathComponent])
+        }
+    }
+
+    @Test func selectionAndTemplateWritesRespectAnUncommittedSinglePhotoPaste() async throws {
+        try await withFrames { workspace, tab, frames in
+            let first = frames[0], second = frames[1], source = frames[2]
+            tab.selection = [first.id, second.id]
+            let session = try await readySelection(in: workspace)
+            let sourceSnapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: source)
+            let targetVersion = try await workspace.metadata.read(first.sidecar).version
+            workspace.editorialPastes[first.id] = SingleEditorialPaste(
+                tabID: tab.id, capture: first, expectedSidecarVersion: targetVersion,
+                clipboard: EditorialClipboard(sourceName: source.filename, snapshot: sourceSnapshot)
+            )
+            let original = try folderBytes(tab)
+
+            workspace.editSelectionMetadata(.metadata(.caption), value: .text("Batch caption"), in: session.scope)
+            workspace.saveSelectionMetadata(in: session.scope)
+            try await #require(session.saveTask).value
+            #expect(session.isDirty && session.message?.contains(first.filename) == true)
+            await #expect(throws: BatchTemplateReviewError.self) {
+                try await workspace.startBatchTemplate(CaptionTemplate(caption: "Template caption"))
+            }
+            #expect(workspace.editorialPastes[first.id] != nil)
+            #expect(try folderBytes(tab) == original)
+        }
+    }
+
     @Test func singleApplyWritesOnlySelectedSidecarsAndKeepsCurrentTemplate() async throws {
         try await withFrames { workspace, tab, frames in
             let selected = Array(frames.prefix(5))
@@ -207,6 +438,14 @@ struct BatchTemplateReviewTests {
 
     private func appendTemplate() throws -> CaptionTemplate {
         try CaptionTemplate(importing: XMPPatch(caption: .set(suffix), captionPlacement: .append))
+    }
+
+    private func readySelection(in workspace: Workspace, canEdit: Bool = true) async throws -> SelectionMetadataSession {
+        workspace.refreshSelectionMetadata()
+        let session = try #require(workspace.selectionMetadataSession)
+        await workspace.selectionMetadataLoadTask?.value
+        try #require(!session.isLoading && session.canEdit == canEdit)
+        return session
     }
 
     private func caption(for image: URL) -> String {

@@ -558,12 +558,29 @@ extension Workspace {
 
     func saveMetadata(
         _ capture: PhotoCapture, advance: Bool = false, surfaceMode: ReviewMode? = nil,
+        direction: Int = 1,
         onAdvance: (@MainActor (String) -> Void)? = nil
     ) {
+        let paste = editorialPastes[capture.id]
         guard let tab = activeTab, canWriteMetadata(for: capture, in: tab),
-              let draft = drafts[capture.id], draft.isDirty else { return }
+              let draft = drafts[capture.id] else { return }
         guard draft.source == capture.primary else {
             metadataErrors[capture.id] = XMPStoreError.sourceChanged.localizedDescription
+            return
+        }
+        if let paste, paste.tabID != tab.id || paste.capture != capture {
+            metadataErrors[capture.id] = XMPStoreError.sourceChanged.localizedDescription
+            return
+        }
+        if !draft.isDirty, paste == nil {
+            guard advance, inspectorDraft(for: capture) != nil,
+                  !metadataPending.contains(capture.id), metadataErrors[capture.id] == nil,
+                  tab.focused?.id == capture.id,
+                  let next = advanceMetadata(
+                      in: tab, from: capture.id, surfaceMode: surfaceMode ?? tab.mode, direction: direction
+                  ) else { return }
+            loadFocusedMetadata()
+            onAdvance?(next)
             return
         }
         guard metadataPending.insert(capture.id).inserted else { return }
@@ -571,6 +588,7 @@ extension Workspace {
         let lease = tab.lease
         let sourceMode = surfaceMode ?? tab.mode
         let patch = changedFields(draft)
+        let savedValue = paste?.preview(on: draft.baseline) ?? draft.value
         metadataWriteGeneration[id, default: 0] += 1
         metadataErrors.removeValue(forKey: id)
         focusedMetadataWrites[id] = Task {
@@ -579,18 +597,27 @@ extension Workspace {
                 finishFocusedMetadataWrite(id, in: tab)
             }
             do {
-                let write = try await metadata.applyWithSidecarRevision(
-                    patch, to: capture.sidecar, expected: draft.snapshot.version,
-                    sourceFiles: capture.files.filter { $0.kind.isImage }
-                )
+                let write: (snapshot: XMPSnapshot, sidecarRevision: String?)
+                if let paste {
+                    let plan = try await metadata.planEditorialMetadataPaste(
+                        paste.clipboard.snapshot, to: capture, expectedSidecarVersion: paste.expectedSidecarVersion
+                    )
+                    write = try await metadata.applyWithSidecarRevision(plan)
+                    editorialPastes.removeValue(forKey: id)
+                } else {
+                    write = try await metadata.applyWithSidecarRevision(
+                        patch, to: capture.sidecar, expected: draft.snapshot.version,
+                        sourceFiles: capture.files.filter { $0.kind.isImage }
+                    )
+                }
                 let result = write.snapshot
                 var writtenLabel: WrittenReviewLabel?
                 if patch.label != .unchanged || patch.iptc[.photoMechanicColorClass] != nil {
                     writtenLabel = await writtenReviewLabel(result, applying: patch, to: capture)
                 }
                 withExtendedLifetime(lease) {}
-                let latest = drafts[id]?.value ?? draft.value
-                let updated = MetadataDraft(source: draft.source, snapshot: result, baseline: draft.value, value: latest)
+                let latest = paste == nil ? drafts[id]?.value ?? savedValue : savedValue
+                let updated = MetadataDraft(source: draft.source, snapshot: result, baseline: savedValue, value: latest)
                 recoveredDraftIDs.remove(id)
                 certifyDraftWrite(for: capture, sidecarRevision: write.sidecarRevision)
                 setMetadataDraft(updated, for: id)
@@ -613,15 +640,10 @@ extension Workspace {
                 let local = saved.marks[id]?.label ?? .none
                 let willHideCurrent = (refilterLabel || refilterRating)
                     && (!tab.includesRating(rating) || !tab.includesColor(label, local: local, isKnown: knownLabelIDs.contains(id)))
-                @MainActor func advanceCaption() -> String? {
-                    tab.advanceAfterCaption(from: id, surfaceMode: sourceMode) { candidate in
-                        !metadataPending.contains(candidate.id) && canWriteMetadata(for: candidate, in: tab)
-                    }
-                }
                 // Follow the shortlist before a mark edit removes its starting frame.
                 var next: String?
                 if shouldAdvance, willHideCurrent {
-                    next = advanceCaption()
+                    next = advanceMetadata(in: tab, from: id, surfaceMode: sourceMode, direction: direction)
                 }
                 if refilterRating || refilterLabel || reorderLabel {
                     tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
@@ -629,7 +651,7 @@ extension Workspace {
                 }
                 if tab.id == activeID {
                     if next == nil, shouldAdvance, tab.focus == id {
-                        next = advanceCaption()
+                        next = advanceMetadata(in: tab, from: id, surfaceMode: sourceMode, direction: direction)
                     }
                     if let next {
                         loadFocusedMetadata()
@@ -641,6 +663,12 @@ extension Workspace {
             } catch {
                 metadataErrors[id] = error.localizedDescription
             }
+        }
+    }
+
+    private func advanceMetadata(in tab: ReviewTab, from id: String, surfaceMode: ReviewMode, direction: Int) -> String? {
+        tab.advanceAfterCaption(from: id, surfaceMode: surfaceMode, direction: direction) { candidate in
+            !metadataPending.contains(candidate.id) && canWriteMetadata(for: candidate, in: tab)
         }
     }
 
@@ -824,7 +852,8 @@ extension Workspace {
             return false
         }
         guard !captures.isEmpty, template.hasContent, captures.allSatisfy({
-            !metadataPending.contains($0.id) && drafts[$0.id]?.isDirty != true && !$0.hasAmbiguousCompanions
+            !metadataPending.contains($0.id) && drafts[$0.id]?.isDirty != true
+                && editorialPastes[$0.id] == nil && !$0.hasAmbiguousCompanions
         }) else {
             notice = "Save unfinished captions and select unambiguous frames before applying the template."
             return false
@@ -882,7 +911,7 @@ extension Workspace {
         }
         setMetadataDraft(nil, for: capture.id)
         draftVersions.removeValue(forKey: capture.id)
-        metadataErrors.removeValue(forKey: capture.id)
+        if metadataErrors[capture.id] != nil { metadataErrors.removeValue(forKey: capture.id) }
     }
 
     private func writtenReviewLabel(
@@ -967,7 +996,7 @@ extension Workspace {
         return result
     }
 
-    private func changedFields(_ draft: MetadataDraft) -> XMPPatch {
+    func changedFields(_ draft: MetadataDraft) -> XMPPatch {
         func text(_ new: String?, _ old: String?) -> XMPChange<String> {
             new == old ? .unchanged : .set(new ?? "")
         }

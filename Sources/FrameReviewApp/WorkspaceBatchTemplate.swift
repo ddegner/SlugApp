@@ -2,6 +2,29 @@ import Foundation
 import FrameReviewCore
 import Observation
 
+enum BatchMetadataEdit {
+    case template(CaptionTemplate, XMPPatch)
+    case fields(XMPPatch)
+    case editorialPaste(EditorialMetadataSnapshot)
+
+    var template: CaptionTemplate? {
+        if case let .template(template, _) = self { return template }
+        return nil
+    }
+
+    var patch: XMPPatch {
+        switch self {
+        case .template(_, let patch), .fields(let patch): patch
+        case .editorialPaste: XMPPatch()
+        }
+    }
+
+    var hasChanges: Bool {
+        if case .editorialPaste = self { return true }
+        return patch != XMPPatch()
+    }
+}
+
 struct BatchTemplateReview {
     struct Target {
         let capture: PhotoCapture
@@ -11,12 +34,13 @@ struct BatchTemplateReview {
     let tabID: UUID
     let lease: FolderLease
     let selection: [String]
-    let template: CaptionTemplate
-    let patch: XMPPatch
+    let edit: BatchMetadataEdit
     let timeZone: TimeZone
     let locale: Locale
     let calendar: Calendar
     let targets: [Target]
+
+    var template: CaptionTemplate? { edit.template }
 }
 
 struct BatchTemplateResult {
@@ -109,6 +133,32 @@ extension Workspace {
     func prepareBatchTemplate(
         _ template: CaptionTemplate, retrying prior: BatchTemplateResult? = nil
     ) async throws -> BatchTemplateReview {
+        if prior == nil, let error = template.validationError { throw error }
+        let timeZone = TimeZone.current
+        let edit = BatchMetadataEdit.template(template, template.xmpPatch.resolvingToday(in: timeZone))
+        return try await prepareBatchMetadata(edit, in: timeZone, retrying: prior)
+    }
+
+    func startSelectionMetadataBatch(
+        _ edit: BatchMetadataEdit, scope: SelectionMetadataScope,
+        baseline: [String: SelectionMetadataBaseline.Target], retrying prior: BatchTemplateResult?
+    ) async throws -> BatchTemplateExecution {
+        guard selectionMetadataScope == scope else {
+            throw BatchTemplateReviewError("The visible selection changed. Return to the original selection to save these edits.")
+        }
+        let review = try await prepareBatchMetadata(edit, in: .current, baseline: baseline, retrying: prior)
+        try Task.checkCancellation()
+        guard selectionMetadataScope == scope else {
+            throw BatchTemplateReviewError("The visible selection changed. Return to the original selection to save these edits.")
+        }
+        return try applyBatchTemplate(review, merging: prior)
+    }
+
+    private func prepareBatchMetadata(
+        _ proposedEdit: BatchMetadataEdit, in proposedTimeZone: TimeZone,
+        baseline: [String: SelectionMetadataBaseline.Target]? = nil,
+        retrying prior: BatchTemplateResult?
+    ) async throws -> BatchTemplateReview {
         guard let tab = activeTab else { throw BatchTemplateReviewError("Open the folder with the selected frames.") }
         let lease = tab.lease
         let selected = currentSelection
@@ -117,7 +167,7 @@ extension Workspace {
         let timeZone: TimeZone
         let locale: Locale
         let calendar: Calendar
-        let patch: XMPPatch
+        let edit: BatchMetadataEdit
 
         if let prior {
             guard tab.id == prior.review.tabID, lease === prior.review.lease else {
@@ -131,17 +181,16 @@ extension Workspace {
             timeZone = prior.review.timeZone
             locale = prior.review.locale
             calendar = prior.review.calendar
-            patch = prior.review.patch
+            edit = prior.review.edit
         } else {
-            if let error = template.validationError { throw error }
             captures = selected
-            timeZone = .current
+            timeZone = proposedTimeZone
             locale = .current
             calendar = .current
-            patch = template.xmpPatch.resolvingToday(in: timeZone)
+            edit = proposedEdit
         }
 
-        guard !captures.isEmpty, patch != XMPPatch() else {
+        guard !captures.isEmpty, edit.hasChanges else {
             throw BatchTemplateReviewError("Select frames and enable the fields to apply.")
         }
         if let error = batchScopeIssue(tab, lease: lease, selection: selection, captures: captures) { throw error }
@@ -155,13 +204,24 @@ extension Workspace {
         for capture in captures {
             try Task.checkCancellation()
             do {
-                let write = try await planner.planSidecarWrite(
-                    patch, to: capture.sidecar, sourceFiles: capture.files.filter { $0.kind != .xmp },
-                    inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: timeZone,
-                    locale: locale, calendar: calendar,
-                    requiresExistingSidecar: capture.files.contains { $0.kind == .xmp },
-                    validatingCapture: capture
-                )
+                let expected = baseline?[capture.id]
+                if baseline != nil, expected?.capture != capture { throw XMPStoreError.sourceChanged }
+                let write: XMPSidecarWritePlan
+                switch edit {
+                case .editorialPaste(let snapshot):
+                    write = try await planner.planEditorialMetadataPaste(
+                        snapshot, to: capture, expectedSidecarVersion: expected?.version
+                    )
+                case .template, .fields:
+                    write = try await planner.planSidecarWrite(
+                        edit.patch, to: capture.sidecar, sourceFiles: capture.files.filter { $0.kind != .xmp },
+                        inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: timeZone,
+                        locale: locale, calendar: calendar,
+                        requiresExistingSidecar: capture.files.contains { $0.kind == .xmp },
+                        validatingCapture: capture, prepareReplacement: baseline != nil,
+                        expectedSidecarVersion: expected?.version
+                    )
+                }
                 targets.append(.init(capture: capture, write: write))
             } catch is CancellationError {
                 throw CancellationError()
@@ -171,8 +231,8 @@ extension Workspace {
         }
         try Task.checkCancellation()
         if let error = batchScopeIssue(tab, lease: lease, selection: selection, captures: captures) { throw error }
-        return BatchTemplateReview(tabID: tab.id, lease: lease, selection: selection, template: template,
-                                   patch: patch, timeZone: timeZone, locale: locale, calendar: calendar, targets: targets)
+        return BatchTemplateReview(tabID: tab.id, lease: lease, selection: selection, edit: edit,
+                                   timeZone: timeZone, locale: locale, calendar: calendar, targets: targets)
     }
 
     func applyBatchTemplate(
@@ -270,7 +330,7 @@ extension Workspace {
             let outcome: BatchTemplateResult.Outcome
             do {
                 let result = try await metadata.apply(target.write)
-                await recordBatchTemplateMetadata(result, applying: review.patch, to: capture, effects: &effects)
+                await recordBatchTemplateMetadata(result, applying: review.edit.patch, to: capture, effects: &effects)
                 let status: BatchTemplateResult.Outcome.Status = result.version == target.write.expectedVersion ? .unchanged : .saved
                 outcome = .init(capture, status)
                 verified += 1
@@ -323,7 +383,7 @@ extension Workspace {
         _ tab: ReviewTab, lease: FolderLease, selection: [String], captures: [PhotoCapture],
         reserved: Bool = false, accepted: Bool = false
     ) -> BatchTemplateReviewError? {
-        guard activeTab === tab, tab.lease === lease, currentSelection.map(\.id) == selection else {
+        guard activeTab === tab, tab.lease === lease, tab.canReviewPhotos, tab.visibleSelectionIDs == Set(selection) else {
             return BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
         guard (accepted || !isQuitting), transferCommitTask == nil, tab.canWrite, !tab.isLoading else {
@@ -334,7 +394,7 @@ extension Workspace {
                 return BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
             }
             if let block = transferBlock(for: capture) { return BatchTemplateReviewError("\(capture.filename). \(block)") }
-            if capture.hasAmbiguousCompanions || drafts[capture.id]?.isDirty == true
+            if capture.hasAmbiguousCompanions || drafts[capture.id]?.isDirty == true || editorialPastes[capture.id] != nil
                 || (!reserved && metadataPending.contains(capture.id)) {
                 return BatchTemplateReviewError("\(capture.filename) has unsaved edits, an ongoing write, or ambiguous companions.")
             }

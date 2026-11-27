@@ -99,8 +99,13 @@ struct ReviewCommands: Commands {
             }
         }
         CommandMenu("Metadata") {
+            item(.focusCaption)
             item(.saveMetadata)
             item(.saveAndNext)
+            item(.saveAndPrevious)
+            Divider()
+            item(.copyMetadata)
+            item(.pasteMetadata)
             Divider()
             item(.batchTemplate)
             Menu("Embed Saved Metadata") {
@@ -176,15 +181,24 @@ struct ReviewCommands: Commands {
     }
 
     private func available(_ command: ShortcutCommand) -> Bool {
-        (command.scope == .application || canUseReviewCommands)
+        canUse(command)
             && workspace.reviewCommandAction(command, surfaceMode: surfaceMode).isEnabled
     }
 
     private func invoke(_ command: ShortcutCommand) {
-        guard command.scope == .application || canUseReviewCommands else { return }
+        guard canUse(command) else { return }
         if let event = NSApp?.currentEvent, event.type == .keyDown, event.isARepeat, !command.allowsRepeat { return }
         let action = workspace.reviewCommandAction(command, surfaceMode: surfaceMode)
         if action.isEnabled { action.perform() }
+    }
+
+    private func canUse(_ command: ShortcutCommand) -> Bool {
+        if command.scope == .application { return true }
+        guard canUseReviewCommands, let window = focusedReviewWindow else { return false }
+        if command.usesMetadataEditor && NSApp?.keyWindow?.firstResponder is NSTextView {
+            return workspace.reviewShortcutSurfaces.acceptsMetadataTextShortcuts(in: window)
+        }
+        return true
     }
 
     private func nativeShortcut(_ command: ShortcutCommand) -> KeyboardShortcut? {

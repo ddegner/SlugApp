@@ -28,16 +28,26 @@ final class ReviewShortcutSurfaces {
     private struct Registration {
         let owner: UUID
         let actions: [ShortcutCommand: ReviewCommandAction]
+        let acceptsTextEditingShortcuts: Bool
+        let revealDetails: (() -> Void)?
     }
 
     @ObservationIgnored private var registrations: [ReviewWindow: [Kind: Registration]] = [:]
     @ObservationIgnored private var refreshScheduled = false
     private var revision = 0
 
-    func update(window: ReviewWindow, kind: Kind, owner: UUID, actions: [ShortcutCommand: ReviewCommandAction]) {
-        let previous = registrations[window]?[kind]?.actions.mapValues(\.presentation)
-        registrations[window, default: [:]][kind] = Registration(owner: owner, actions: actions)
-        if previous != actions.mapValues(\.presentation) { scheduleRefresh() }
+    func update(window: ReviewWindow, kind: Kind, owner: UUID, actions: [ShortcutCommand: ReviewCommandAction],
+                acceptsTextEditingShortcuts: Bool = false, revealDetails: (() -> Void)? = nil) {
+        let previous = registrations[window]?[kind]
+        registrations[window, default: [:]][kind] = Registration(
+            owner: owner, actions: actions, acceptsTextEditingShortcuts: acceptsTextEditingShortcuts,
+            revealDetails: revealDetails
+        )
+        if previous?.actions.mapValues(\.presentation) != actions.mapValues(\.presentation)
+            || previous?.acceptsTextEditingShortcuts != acceptsTextEditingShortcuts
+            || (previous?.revealDetails == nil) != (revealDetails == nil) {
+            scheduleRefresh()
+        }
     }
 
     func remove(window: ReviewWindow, kind: Kind, owner: UUID) {
@@ -56,6 +66,19 @@ final class ReviewShortcutSurfaces {
         action(command, in: window)?.isChecked == true
     }
 
+    func acceptsMetadataTextShortcuts(in window: ReviewWindow, owner: UUID? = nil) -> Bool {
+        _ = revision
+        guard let registration = registrations[window]?[.metadata],
+              owner == nil || registration.owner == owner
+        else { return false }
+        return registration.acceptsTextEditingShortcuts
+    }
+
+    func revealDetails(in window: ReviewWindow) -> (() -> Void)? {
+        _ = revision
+        return registrations[window]?[.canvas]?.revealDetails
+    }
+
     private func scheduleRefresh() {
         guard !refreshScheduled else { return }
         refreshScheduled = true
@@ -72,6 +95,8 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
     let window: ReviewWindow
     let kind: ReviewShortcutSurfaces.Kind
     let actions: [ShortcutCommand: ReviewCommandAction]
+    var acceptsTextEditingShortcuts = false
+    var revealDetails: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> RegistrationView {
         RegistrationView(workspace: workspace, role: window, kind: kind)
@@ -79,6 +104,8 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
 
     func updateNSView(_ view: RegistrationView, context: Context) {
         view.actions = actions
+        view.acceptsTextEditingShortcuts = acceptsTextEditingShortcuts
+        view.revealDetails = revealDetails
         view.registerIfAttached()
     }
 
@@ -91,7 +118,10 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
         private let role: ReviewWindow
         private let kind: ReviewShortcutSurfaces.Kind
         private let owner = UUID()
+        private var keyMonitor: Any?
         var actions: [ShortcutCommand: ReviewCommandAction] = [:]
+        var acceptsTextEditingShortcuts = false
+        var revealDetails: (() -> Void)?
 
         init(workspace: Workspace, role: ReviewWindow, kind: ReviewShortcutSurfaces.Kind) {
             self.workspace = workspace
@@ -111,11 +141,28 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
 
         func registerIfAttached() {
             guard window != nil else { return }
-            workspace?.reviewShortcutSurfaces.update(window: role, kind: kind, owner: owner, actions: actions)
+            workspace?.reviewShortcutSurfaces.update(
+                window: role, kind: kind, owner: owner, actions: actions,
+                acceptsTextEditingShortcuts: acceptsTextEditingShortcuts, revealDetails: revealDetails
+            )
+            if kind == .metadata, keyMonitor == nil {
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    self?.routeMetadataTextShortcut(event) == true ? nil : event
+                }
+            }
         }
 
         func unregister() {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
             workspace?.reviewShortcutSurfaces.remove(window: role, kind: kind, owner: owner)
+        }
+
+        private func routeMetadataTextShortcut(_ event: NSEvent) -> Bool {
+            guard acceptsTextEditingShortcuts, let window, window === NSApp?.keyWindow,
+                  (event.window ?? window) === window, window.firstResponder is NSTextView,
+                  let workspace else { return false }
+            return workspace.handleMetadataEditorShortcut(event, in: window, role: role, owner: owner)
         }
     }
 }
@@ -134,7 +181,7 @@ extension ShortcutCommand {
         guard !chord.modifiers.intersection([.command, .control]).isEmpty else { return false }
         if scope == .application { return true }
         switch self {
-        case .findByFilename, .saveMetadata, .saveAndNext, .recheckFolder, .rename,
+        case .findByFilename, .recheckFolder, .rename,
              .copyPhotos, .exportPhotos, .openInEditor, .batchTemplate, .toggleFolders,
              .toggleDetails, .togglePanels:
             return true
@@ -161,6 +208,19 @@ extension Workspace {
     func shortcutHelp(_ title: String, for command: ShortcutCommand) -> String {
         guard let chord = shortcutLibrary.binding(for: command) else { return title }
         return "\(title) (\(chord.displayLabel))"
+    }
+
+    func handleMetadataEditorShortcut(_ event: NSEvent, in window: NSWindow, role: ReviewWindow, owner: UUID) -> Bool {
+        let owningWindow = role == .contactSheet ? contactSheetWindow : previewWindow
+        guard window === owningWindow, permitsReviewInteraction(in: window),
+              reviewShortcutSurfaces.acceptsMetadataTextShortcuts(in: role, owner: owner),
+              let chord = ShortcutChord(event: event),
+              let command = shortcutLibrary.metadataEditorCommand(for: chord)
+        else { return false }
+        let mode: ReviewMode = role == .contactSheet ? .grid : activeTab?.mode == .compare ? .compare : .preview
+        let action = reviewCommandAction(command, surfaceMode: mode)
+        if action.isEnabled, !event.isARepeat { action.perform() }
+        return true
     }
 
     func reviewCommandAction(_ command: ShortcutCommand, surfaceMode: ReviewMode) -> ReviewCommandAction {
@@ -264,9 +324,26 @@ extension Workspace {
             return action(canSetReviewTag(tagged, surfaceMode: surfaceMode)) {
                 self.setReviewTag(tagged, surfaceMode: surfaceMode)
             }
+        case .focusCaption:
+            guard canReview, capture != nil || currentSelection.count > 1,
+                  let revealDetails = reviewShortcutSurfaces.revealDetails(in: window)
+            else { return .unavailable }
+            return action {
+                revealDetails()
+                self.captionFocusRequest = (window, UUID())
+            }
+        case .copyMetadata:
+            return action(canCopyEditorialMetadata) { self.copyEditorialMetadata() }
+        case .pasteMetadata:
+            guard let revealDetails = reviewShortcutSurfaces.revealDetails(in: window) else { return .unavailable }
+            return action(canPasteEditorialMetadata) {
+                revealDetails()
+                self.pasteEditorialMetadata()
+            }
         case .saveMetadata:
-            guard let capture, canReview, tab?.canWrite == true,
-                  inspectorDraft(for: capture)?.isDirty == true, !metadataPending.contains(capture.id),
+            guard selectionMetadataMode != .selected, let capture, canReview, tab?.canWrite == true,
+                  inspectorDraft(for: capture)?.isDirty == true || editorialPastes[capture.id] != nil,
+                  !metadataPending.contains(capture.id),
                   transferBlock(for: capture) == nil, sidecarWriteProblem(for: capture) == nil else { return .unavailable }
             return action { self.saveMetadata(capture, surfaceMode: surfaceMode) }
         case .batchTemplate:

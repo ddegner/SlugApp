@@ -1,0 +1,120 @@
+import Foundation
+import FrameReviewCore
+
+struct EditorialClipboard {
+    let sourceName: String
+    let snapshot: EditorialMetadataSnapshot
+}
+
+struct SingleEditorialPaste {
+    let tabID: UUID
+    let capture: PhotoCapture
+    let expectedSidecarVersion: XMPVersion
+    let clipboard: EditorialClipboard
+
+    func preview(on destination: XMPMetadata) -> XMPMetadata {
+        let source = clipboard.snapshot.values
+        var values = destination
+        values.caption = source.caption
+        values.headline = source.headline
+        values.keywords = source.keywords
+        values.creator = source.creator
+        values.credit = source.credit
+        values.copyright = source.copyright
+        for field in IPTCField.allCases where field.group != .review {
+            values.iptc[field] = source.iptc[field]
+        }
+        return values
+    }
+}
+
+extension Workspace {
+    var canCopyEditorialMetadata: Bool {
+        guard !isQuitting, !hasReviewModal, let capture = focusedCapture,
+              activeTab?.canReviewPhotos == true, !capture.hasAmbiguousCompanions,
+              !metadataPending.contains(capture.id), editorialPastes[capture.id] == nil else { return false }
+        guard let draft = drafts[capture.id], draft.isDirty else { return true }
+        return draft.source == capture.primary && metadataErrors[capture.id] == nil
+            && sidecarWriteProblem(for: capture) == nil && !recoveredDraftIDs.contains(capture.id)
+    }
+
+    var canPasteEditorialMetadata: Bool {
+        guard editorialClipboard != nil else { return false }
+        let scope = selectionMetadataScope
+        return canPasteEditorialMetadata(editingSelection: selectionMetadataMode(for: scope) == .selected,
+                                         session: selectionMetadataSession(for: scope))
+    }
+
+    func canPasteEditorialMetadata(editingSelection: Bool, session: SelectionMetadataSession?) -> Bool {
+        guard !isQuitting, !hasReviewModal, editorialCopyRequest == nil,
+              editorialClipboard != nil, let tab = activeTab else { return false }
+        if editingSelection {
+            guard tab.canWrite else { return false }
+            guard let session else { return true }
+            return session.isLoading || session.canStagePaste
+        }
+        guard let capture = tab.focused, canWriteMetadata(for: capture, in: tab),
+              !metadataPending.contains(capture.id), editorialPastes[capture.id] == nil,
+              let draft = inspectorDraft(for: capture) else { return false }
+        return !draft.isDirty
+    }
+
+    @discardableResult
+    func copyEditorialMetadata() -> Task<Void, Never>? {
+        guard canCopyEditorialMetadata, let capture = focusedCapture, let lease = activeTab?.lease else { return nil }
+        let draft = drafts[capture.id].flatMap { $0.isDirty ? $0 : nil }
+        let patch = draft.map(changedFields)
+        editorialCopyTask?.cancel()
+        let request = UUID()
+        editorialCopyRequest = request
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                withExtendedLifetime(lease) {}
+                if editorialCopyRequest == request {
+                    editorialCopyRequest = nil
+                    editorialCopyTask = nil
+                }
+            }
+            do {
+                let snapshot = try await metadata.readEditorialMetadataSnapshot(
+                    for: capture, applying: patch, expectedSidecarVersion: draft?.snapshot.version
+                )
+                guard !Task.isCancelled, editorialCopyRequest == request else { return }
+                editorialClipboard = EditorialClipboard(sourceName: capture.filename, snapshot: snapshot)
+            } catch {
+                if !Task.isCancelled { notice = "Couldn’t copy metadata from \(capture.filename). \(error.localizedDescription)" }
+            }
+        }
+        editorialCopyTask = task
+        return task
+    }
+
+    func pasteEditorialMetadata() {
+        guard canPasteEditorialMetadata, let clipboard = editorialClipboard, let tab = activeTab else { return }
+        if selectionMetadataMode == .selected, let scope = selectionMetadataScope {
+            refreshSelectionMetadata()
+            if let load = selectionMetadataLoadTask {
+                Task { [weak self] in
+                    await load.value
+                    guard let self, !isQuitting, !hasReviewModal else { return }
+                    _ = stageSelectionMetadataPaste(clipboard.snapshot, sourceName: clipboard.sourceName, in: scope)
+                }
+            } else {
+                _ = stageSelectionMetadataPaste(clipboard.snapshot, sourceName: clipboard.sourceName, in: scope)
+            }
+        } else if let capture = tab.focused, let draft = inspectorDraft(for: capture) {
+            editorialPastes[capture.id] = SingleEditorialPaste(
+                tabID: tab.id, capture: capture, expectedSidecarVersion: draft.snapshot.version, clipboard: clipboard
+            )
+        }
+    }
+
+    func discardEditorialPaste(for capture: PhotoCapture) {
+        guard !metadataPending.contains(capture.id) else { return }
+        editorialPastes.removeValue(forKey: capture.id)
+        if metadataErrors[capture.id] != nil {
+            reloadMetadata(capture)
+        }
+    }
+}

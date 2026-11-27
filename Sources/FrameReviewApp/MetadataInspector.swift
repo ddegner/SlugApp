@@ -60,6 +60,9 @@ struct MetadataInspector: View {
     @State private var presentation = ContactSheetInspectorPresentation()
     @FocusState private var focusedField: FieldFocus?
     @FocusState private var focusedIPTC: IPTCEditTarget?
+    @FocusState private var focusedGroupField: InspectorField?
+    @FocusState private var focusedGroupIPTC: IPTCEditTarget?
+    @State private var revealsCaption = false
     @State private var keywordEdit: KeywordEdit?
     @State private var rememberedField: (focus: FieldFocus, responder: ObjectIdentifier?)?
     @State private var focusRestoration: FocusRestoration?
@@ -69,8 +72,28 @@ struct MetadataInspector: View {
 
     var body: some View {
         let snapshot = deferredSnapshot ?? InspectorPresentationSnapshot(workspace: workspace, tab: tab)
-        Group {
-            if let capture = snapshot.capture {
+        let scope = workspace.selectionMetadataScope
+        let editingSelection = workspace.selectionMetadataMode(for: scope) == .selected
+        let session = workspace.selectionMetadataSession(for: scope)
+        let infoRequest = editingSelection ? nil : captureInfoRequest
+        VStack(spacing: 0) {
+            if let scope {
+                scopePicker(count: scope.count, canEditPhoto: snapshot.capture != nil)
+                Divider()
+            }
+            if editingSelection {
+                if let session, session.scope == scope {
+                    SelectionMetadataInspector(workspace: workspace, session: session, fields: layout.metadataFields,
+                                               fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC) {
+                        configuredSection = .metadata
+                    }
+                    .id(session.scope)
+                } else {
+                    ProgressView("Reading metadata").controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(Self.chromeInset)
+                }
+            } else if let capture = snapshot.capture {
                 content(capture, snapshot: snapshot)
             } else {
                 Text("Select a frame to see its metadata.")
@@ -81,7 +104,12 @@ struct MetadataInspector: View {
         }
         .background {
             ReviewShortcutRegistration(workspace: workspace, window: surfaceMode == .grid ? .contactSheet : .preview,
-                                       kind: .metadata, actions: metadataShortcutActions(snapshot))
+                                       kind: .metadata, actions: metadataShortcutActions(
+                                           snapshot, editingSelection: editingSelection, session: session
+                                       ),
+                                       acceptsTextEditingShortcuts: isPaneVisible && (editingSelection
+                                           ? focusedGroupField != nil || focusedGroupIPTC != nil
+                                           : currentEditingField != nil))
                 .accessibilityHidden(true)
                 .allowsHitTesting(false)
         }
@@ -89,11 +117,41 @@ struct MetadataInspector: View {
             InspectorFieldChooser(section: section, layout: layoutBinding)
         }
         .onAppear(perform: synchronizePresentation)
+        .task(id: isPaneVisible && editingSelection ? scope : nil) {
+            if isPaneVisible, editingSelection { workspace.refreshSelectionMetadata() }
+        }
+        .onChange(of: editingSelection) { _, _ in
+            focusedField = nil
+            focusedIPTC = nil
+            focusedGroupField = nil
+            focusedGroupIPTC = nil
+            focusRestoration = nil
+        }
+        .onChange(of: workspace.captionFocusRequest?.token, initial: true) { _, _ in
+            guard workspace.captionFocusRequest?.window == reviewWindow else { return }
+            revealsCaption = true
+        }
+        .task(id: captionFocusReady) {
+            guard let token = captionFocusReady else { return }
+            await Task.yield()
+            guard !Task.isCancelled, captionFocusReady == token, workspace.captionFocusRequest?.token == token,
+                  NSApp.keyWindow === (reviewWindow == .contactSheet ? workspace.contactSheetWindow : workspace.previewWindow)
+            else { return }
+            if workspace.selectionMetadataMode == .selected {
+                focusedGroupField = .metadata(.caption)
+            } else if let capture = displayedCapture {
+                focusedField = fieldFocus(.metadata(.caption), in: capture)
+            }
+            workspace.captionFocusRequest = nil
+        }
         .onChange(of: isPaneVisible) { _, visible in
             if !visible {
                 focusedField = nil
                 focusedIPTC = nil
+                focusedGroupField = nil
+                focusedGroupIPTC = nil
                 focusRestoration = nil
+                revealsCaption = false
                 sectionDrag.cancel()
             }
             synchronizePresentation()
@@ -104,13 +162,13 @@ struct MetadataInspector: View {
         }
         .onReceive(windowKeyChanges) { _ in synchronizePresentation() }
         .onChange(of: coalescesBackgroundPresentation ? tab.mode : nil) { _, _ in synchronizePresentation() }
-        .task(id: captureInfoRequest, priority: .utility) {
-            guard let request = captureInfoRequest, captureInfo?.request.covers(request) != true else { return }
+        .task(id: infoRequest, priority: .utility) {
+            guard let request = infoRequest, captureInfo?.request.covers(request) != true else { return }
             do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
             let lease = tab.lease
             let info = await CaptureInfo.read(for: request.source.url, includeImageFacts: request.includeImageFacts)
             withExtendedLifetime(lease) {}
-            guard !Task.isCancelled, captureInfoRequest == request else { return }
+            guard !Task.isCancelled, workspace.selectionMetadataMode != .selected, captureInfoRequest == request else { return }
             captureInfo = (request, info)
         }
         .onChange(of: focusedField) { _, field in
@@ -136,6 +194,7 @@ struct MetadataInspector: View {
         }
         .onChange(of: tab.id) { _, _ in
             keywordEdit = nil
+            revealsCaption = false
             synchronizePresentation()
             focusRestoration = nil
             sectionDrag.cancel()
@@ -154,6 +213,38 @@ struct MetadataInspector: View {
                 focusedField = request.target
             }
         }
+    }
+
+    private var reviewWindow: ReviewWindow { surfaceMode == .grid ? .contactSheet : .preview }
+
+    private var captionFocusReady: UUID? {
+        guard isPaneVisible, revealsCaption, let request = workspace.captionFocusRequest,
+              request.window == reviewWindow else { return nil }
+        if workspace.selectionMetadataMode == .selected {
+            guard let session = workspace.selectionMetadataSession, !session.isLoading,
+                  session.canEdit, tab.canWrite else { return nil }
+        } else {
+            guard let capture = displayedCapture, permitsEditing(capture),
+                  workspace.inspectorDraft(for: capture) != nil,
+                  workspace.canWriteMetadata(for: capture, in: tab), workspace.editorialPastes[capture.id] == nil else { return nil }
+        }
+        return request.token
+    }
+
+    private func scopePicker(count: Int, canEditPhoto: Bool) -> some View {
+        Picker("Metadata scope", selection: Binding(
+            get: { workspace.selectionMetadataMode },
+            set: { workspace.setSelectionMetadataMode($0) }
+        )) {
+            Text("This Photo").tag(SelectionMetadataMode.thisPhoto).disabled(!canEditPhoto)
+            Text("\(count.formatted()) Selected").tag(SelectionMetadataMode.selected)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .accessibilityIdentifier("metadata-scope")
+        .padding(.horizontal, Self.chromeInset)
+        .padding(.vertical, 5)
     }
 
     private var windowKeyChanges: AnyPublisher<Notification, Never> {
@@ -190,7 +281,11 @@ struct MetadataInspector: View {
 
     private func displayedDraft(for capture: PhotoCapture) -> MetadataDraft? {
         if let snapshot = deferredSnapshot { return snapshot.capture == capture ? snapshot.availableDraft : nil }
-        return workspace.inspectorDraft(for: capture)
+        guard var draft = workspace.inspectorDraft(for: capture) else { return nil }
+        if let paste = workspace.editorialPastes[capture.id] {
+            draft.value = paste.preview(on: draft.value)
+        }
+        return draft
     }
 
     private func permitsEditing(_ capture: PhotoCapture) -> Bool {
@@ -200,11 +295,19 @@ struct MetadataInspector: View {
         return presentation.permitsEditing(capture, current: tab.focused, in: tab.id)
     }
 
-    private var layout: InspectorLayout { workspace.preferences.inspectorLayout ?? InspectorLayout() }
+    private var layout: InspectorLayout {
+        var layout = workspace.preferences.inspectorLayout ?? InspectorLayout()
+        if revealsCaption {
+            layout.setShown(true, field: .metadata(.caption), section: .metadata)
+            layout.setExpanded(true, section: .metadata)
+        }
+        return layout
+    }
 
     private var layoutBinding: Binding<InspectorLayout> {
-        Binding(get: { layout }, set: { value in
-            guard value != layout else { return }
+        Binding(get: { workspace.preferences.inspectorLayout ?? InspectorLayout() }, set: { value in
+            guard value != workspace.preferences.inspectorLayout else { return }
+            revealsCaption = false
             workspace.preferences.inspectorLayout = value
             workspace.savePreferences()
         })
@@ -232,6 +335,7 @@ struct MetadataInspector: View {
         let pending = snapshot.pending
         let draft = snapshot.draft
         let availableDraft = snapshot.availableDraft
+        let paste = workspace.editorialPastes[capture.id]
         let transferBlock = snapshot.transferBlock
         let writeProblem = snapshot.sidecarWriteProblem
         let writable = tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock == nil
@@ -248,6 +352,13 @@ struct MetadataInspector: View {
                     frameWarnings(capture, transferBlock: transferBlock)
                     metadataErrors(capture, draft: draft, pending: pending,
                                    error: snapshot.metadataError, writeProblem: writeProblem)
+                    if let paste {
+                        EditorialPasteBanner(source: paste.clipboard.sourceName) {
+                            workspace.discardEditorialPaste(for: capture)
+                        }
+                        .padding(Self.chromeInset)
+                        .disabled(pending)
+                    }
                     InspectorHistogramProvider(
                         capture: capture, media: workspace.media, lease: tab.lease,
                         preferPairedJPEG: workspace.preferences.preferPairedJPEG
@@ -272,7 +383,7 @@ struct MetadataInspector: View {
                                                         ratingWritePending: snapshot.ratingWritePending)
                                     case .metadata:
                                         metadataFields(capture, camera: camera,
-                                                       editable: writable && !pending && availableDraft != nil,
+                                                       editable: writable && !pending && availableDraft != nil && paste == nil,
                                                        readOnlyValue: writeProblem == nil ? nil : availableDraft?.value)
                                     case .histogram:
                                         InspectorHistogramGraph(state: histogram, compact: false)
@@ -586,16 +697,22 @@ struct MetadataInspector: View {
     ) -> some View {
         let draft = snapshot.availableDraft
         let invalidKeywords = hasInvalidKeywords(capture, draft: draft)
-        let canSave = writable && !snapshot.pending && !invalidKeywords && draft?.isDirty == true
+        let paste = workspace.editorialPastes[capture.id]
+        let canSave = writable && !snapshot.pending && !invalidKeywords && (draft?.isDirty == true || paste != nil)
+        let canAdvance = canSave || (writable && !snapshot.pending && !invalidKeywords
+            && draft != nil && snapshot.metadataError == nil
+            && tab.captionDestination(from: capture.id, surfaceMode: surfaceMode ?? tab.mode, canEdit: { candidate in
+                !workspace.metadataPending.contains(candidate.id) && workspace.canWriteMetadata(for: candidate, in: tab)
+            }) != nil)
         return HStack(spacing: 6) {
             Button("Save") { saveCurrentMetadata(capture) }
                 .help(workspace.shortcutHelp("Save metadata", for: .saveMetadata))
                 .disabled(!canSave)
             Button("Save & Next") { saveAndNext(capture) }
                 .buttonStyle(.borderedProminent)
-                .tint(canSave ? Color.accentColor : .gray)
+                .tint(canAdvance ? Color.accentColor : .gray)
                 .help(workspace.shortcutHelp("Save and continue editing the same field", for: .saveAndNext))
-                .disabled(!canSave)
+                .disabled(!canAdvance)
             Spacer(minLength: 0)
             if snapshot.pending {
                 ProgressView().controlSize(.small).accessibilityLabel("Saving XMP")
@@ -709,18 +826,43 @@ struct MetadataInspector: View {
             && keywordEdit?.isComplete == false && keywordEdit?.values == draft?.value.keywords
     }
 
-    private func metadataShortcutActions(_ snapshot: InspectorPresentationSnapshot) -> [ShortcutCommand: ReviewCommandAction] {
-        guard isPaneVisible, let capture = snapshot.capture else { return [:] }
-        let draft = snapshot.availableDraft
-        let canSave = permitsEditing(capture) && tab.canWrite && !capture.hasAmbiguousCompanions
-            && snapshot.transferBlock == nil && snapshot.sidecarWriteProblem == nil
-            && !snapshot.pending && !hasInvalidKeywords(capture, draft: draft) && draft?.isDirty == true
-        return [
-            .saveMetadata: ReviewCommandAction(isEnabled: canSave) { saveCurrentMetadata(capture) },
-            .saveAndNext: ReviewCommandAction(isEnabled: canSave && currentEditingField?.captureID == capture.id) {
-                saveAndNext(capture)
+    private func metadataShortcutActions(
+        _ snapshot: InspectorPresentationSnapshot, editingSelection: Bool, session: SelectionMetadataSession?
+    ) -> [ShortcutCommand: ReviewCommandAction] {
+        guard isPaneVisible else { return [:] }
+        var actions: [ShortcutCommand: ReviewCommandAction] = [
+            .copyMetadata: .init(isEnabled: workspace.canCopyEditorialMetadata && keywordEdit?.isComplete != false) {
+                workspace.copyEditorialMetadata()
+            },
+            .pasteMetadata: .init(isEnabled: workspace.canPasteEditorialMetadata(
+                editingSelection: editingSelection, session: session
+            ) && keywordEdit?.isComplete != false) {
+                workspace.pasteEditorialMetadata()
             }
         ]
+        if editingSelection {
+            actions[.saveMetadata] = .init(
+                isEnabled: session?.canSave == true
+            ) {
+                guard let scope = session?.scope else { return }
+                workspace.saveSelectionMetadata(in: scope)
+            }
+            return actions
+        }
+        guard let capture = snapshot.capture else { return actions }
+        let draft = snapshot.availableDraft
+        let canEdit = permitsEditing(capture) && tab.canWrite && !capture.hasAmbiguousCompanions
+            && snapshot.transferBlock == nil && snapshot.sidecarWriteProblem == nil
+            && !snapshot.pending && !hasInvalidKeywords(capture, draft: draft)
+        let canSave = canEdit && (draft?.isDirty == true || workspace.editorialPastes[capture.id] != nil)
+        let canNavigate = canEdit && draft != nil && snapshot.metadataError == nil
+        actions[.saveMetadata] = .init(isEnabled: canSave) { saveCurrentMetadata(capture) }
+        for (command, direction) in [(ShortcutCommand.saveAndNext, 1), (.saveAndPrevious, -1)] {
+            actions[command] = .init(isEnabled: canSave || canNavigate) {
+                saveAndNext(capture, direction: direction)
+            }
+        }
+        return actions
     }
 
     private func saveCurrentMetadata(_ capture: PhotoCapture) {
@@ -729,16 +871,16 @@ struct MetadataInspector: View {
         workspace.saveMetadata(capture, surfaceMode: surfaceMode)
     }
 
-    private func saveAndNext(_ capture: PhotoCapture) {
+    private func saveAndNext(_ capture: PhotoCapture, direction: Int = 1) {
         guard permitsEditing(capture),
               !hasInvalidKeywords(capture, draft: workspace.inspectorDraft(for: capture)) else { return }
         let request = restorationRequest(for: capture)
-        workspace.saveMetadata(capture, advance: true, surfaceMode: surfaceMode) { destination in
+        focusRestoration = request
+        workspace.saveMetadata(capture, advance: true, surfaceMode: surfaceMode, direction: direction) { destination in
             guard let request, var restoration = focusRestoration, restoration.token == request.token else { return }
             restoration.target = FieldFocus(tabID: tab.id, captureID: destination, field: request.source.field)
             focusRestoration = restoration
         }
-        if workspace.metadataPending.contains(capture.id) { focusRestoration = request }
     }
 
     private func restorationRequest(for capture: PhotoCapture) -> FocusRestoration? {

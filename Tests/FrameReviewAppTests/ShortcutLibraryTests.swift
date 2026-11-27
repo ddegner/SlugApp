@@ -22,6 +22,11 @@ struct ShortcutLibraryTests {
             #expect(standard[.zoomIn] == chord("+", .command))
             #expect(standard[.zoomOut] == chord("-", .command))
             #expect(standard[.tag] == nil)
+            #expect(standard[.focusCaption] == chord("i"))
+            #expect(standard[.copyMetadata] == chord("c", [.option, .command]))
+            #expect(standard[.pasteMetadata] == chord("v", [.option, .command]))
+            #expect(standard[.saveAndNext] == chord("return", .command))
+            #expect(standard[.saveAndPrevious] == nil)
 
             let photoMechanic = presets[1].bindings
             #expect(photoMechanic[.rename] == chord("m"))
@@ -80,6 +85,113 @@ struct ShortcutLibraryTests {
         #expect(chord("f9", [.command, .control]).displayLabel == "⌃⌘F9")
         #expect(chord("+", .command).keyEquivalent == "+")
         #expect(chord("return", .command).keyEquivalent == "\r")
+    }
+
+    @Test func metadataBindingsDistinguishImageReviewFromTheTextEditor() throws {
+        try withLibrary { library, _ in
+            let caption = chord("i")
+            let save = chord("s", .command)
+            let next = chord("return", .command)
+            let copy = chord("c", [.option, .command])
+            let paste = chord("v", [.option, .command])
+            for scope in [ShortcutScope.contactSheet, .preview] {
+                #expect(library.command(for: caption, scope: scope) == .focusCaption)
+                #expect(library.command(for: copy, scope: scope) == .copyMetadata)
+                #expect(library.command(for: paste, scope: scope) == .pasteMetadata)
+                #expect(library.command(for: save, scope: scope) == .saveMetadata)
+                #expect(library.command(for: next, scope: scope) == .saveAndNext)
+            }
+            #expect(library.metadataEditorCommand(for: caption) == nil)
+            #expect(library.metadataEditorCommand(for: copy) == .copyMetadata)
+            #expect(library.metadataEditorCommand(for: paste) == .pasteMetadata)
+            #expect(library.metadataEditorCommand(for: save) == .saveMetadata)
+            #expect(library.metadataEditorCommand(for: next) == .saveAndNext)
+            #expect(library.metadataEditorCommand(for: chord("c", .command)) == nil)
+            #expect(library.metadataEditorCommand(for: chord("v", .command)) == nil)
+            #expect(library.metadataEditorCommand(for: chord("leftArrow", .command)) == nil)
+            #expect(!ShortcutCommand.copyMetadata.usesNativeShortcut(copy))
+            #expect(!ShortcutCommand.pasteMetadata.usesNativeShortcut(paste))
+            #expect(!ShortcutCommand.saveMetadata.usesNativeShortcut(save))
+            #expect(!ShortcutCommand.saveAndNext.usesNativeShortcut(next))
+
+            let custom = try library.duplicatePreset(library.activePresetID, name: "Metadata")
+            let previous = chord("[", .command)
+            try library.setBinding(previous, for: .saveAndPrevious, in: custom.id)
+            try library.selectPreset(custom.id)
+            #expect(library.metadataEditorCommand(for: previous) == .saveAndPrevious)
+            #expect(library.command(for: previous, scope: .contactSheet) == .saveAndPrevious)
+            #expect(library.command(for: previous, scope: .preview) == .saveAndPrevious)
+        }
+    }
+
+    @Test func legacyPresetAddsOnlyNonconflictingMetadataDefaults() throws {
+        try withLibrary { library, url in
+            let data = try library.exportPreset(ShortcutPreset.defaultID)
+            var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let records = try #require(legacy["commands"] as? [[String: Any]])
+            let additions: Set<String> = ["focusCaption", "copyMetadata", "pasteMetadata", "saveAndPrevious"]
+            let old = records.filter { !additions.contains($0["command"] as? String ?? "") }
+            let reassigned = replacing(.findByFilename, in: old, key: "c", modifiers: ["option", "command"])
+            legacy["name"] = "Prior keyboard set"
+            legacy["commands"] = reassigned.map {
+                $0["command"] as? String == "saveMetadata" ? ["command": "saveMetadata", "binding": NSNull()] : $0
+            }
+
+            let imported = try library.importPreset(JSONSerialization.data(withJSONObject: legacy))
+            #expect(imported.bindings[.findByFilename] == chord("c", [.option, .command]))
+            #expect(imported.bindings[.saveMetadata] == nil)
+            #expect(imported.bindings[.copyMetadata] == nil)
+            #expect(imported.bindings[.pasteMetadata] == chord("v", [.option, .command]))
+            #expect(imported.bindings[.focusCaption] == chord("i"))
+
+            let store: [String: Any] = [
+                "schemaVersion": 1, "activePresetID": imported.id,
+                "customPresets": [["id": imported.id, "set": legacy]],
+            ]
+            try JSONSerialization.data(withJSONObject: store).write(to: url)
+            let reopened = ShortcutLibrary(fileURL: url)
+            #expect(reopened.loadError == nil)
+            #expect(reopened.activePreset == imported)
+        }
+    }
+
+    @Test func metadataEditorRoutingUsesOnlyTheRegisteredWindowAndEditor() throws {
+        try withLibrary { _, url in
+            let workspace = Workspace(supportDirectory: url.deletingLastPathComponent())
+            let grid = NSWindow()
+            let preview = NSWindow()
+            workspace.contactSheetWindow = grid
+            workspace.previewWindow = preview
+            let gridEditor = UUID()
+            let previewEditor = UUID()
+            var gridInvocations = 0
+            var previewInvocations = 0
+            let surfaces = workspace.reviewShortcutSurfaces
+            surfaces.update(window: .contactSheet, kind: .metadata, owner: gridEditor, actions: [
+                .copyMetadata: ReviewCommandAction(isEnabled: true) { gridInvocations += 1 },
+            ], acceptsTextEditingShortcuts: true)
+            surfaces.update(window: .preview, kind: .metadata, owner: previewEditor, actions: [
+                .copyMetadata: ReviewCommandAction(isEnabled: true) { previewInvocations += 1 },
+            ], acceptsTextEditingShortcuts: true)
+
+            let copy = try event("c", flags: [.option, .command], keyCode: 8)
+            let copyText = try event("c", flags: .command, keyCode: 8)
+            #expect(!workspace.handleMetadataEditorShortcut(copy, in: grid, role: .preview, owner: previewEditor))
+            #expect(!workspace.handleMetadataEditorShortcut(copy, in: grid, role: .contactSheet, owner: UUID()))
+            #expect(!workspace.handleMetadataEditorShortcut(copyText, in: grid, role: .contactSheet, owner: gridEditor))
+            #expect(workspace.handleMetadataEditorShortcut(copy, in: grid, role: .contactSheet, owner: gridEditor))
+            #expect(gridInvocations == 1)
+            #expect(previewInvocations == 0)
+            #expect(workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: previewEditor))
+            #expect(previewInvocations == 1)
+
+            workspace.showTemplateEditor = true
+            #expect(!workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: previewEditor))
+            workspace.showTemplateEditor = false
+            surfaces.remove(window: .preview, kind: .metadata, owner: previewEditor)
+            #expect(!workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: previewEditor))
+            #expect(previewInvocations == 1)
+        }
     }
 
     @Test func disjointScopesCanReuseKeysAndExplicitReassignmentClearsAllOverlaps() throws {

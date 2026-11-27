@@ -2029,15 +2029,31 @@ final class ReviewTab: Identifiable {
     }
 
     func advanceAfterCaption(
-        from id: String, surfaceMode: ReviewMode, canEdit: (PhotoCapture) -> Bool
+        from id: String, surfaceMode: ReviewMode, direction: Int = 1, canEdit: (PhotoCapture) -> Bool
     ) -> String? {
-        guard let index = position[id] else { return nil }
-        let useShortlist = selection.count > 1 && selection.contains(id)
-        guard let next = visible.dropFirst(index + 1).first(where: {
-            isCandidate($0, in: surfaceMode) && (!useShortlist || selection.contains($0.id)) && canEdit($0)
-        }) else { return nil }
+        guard let next = captionDestination(from: id, surfaceMode: surfaceMode, direction: direction, canEdit: canEdit)
+        else { return nil }
         focusKeepingMultipleSelection(on: next.id)
         return next.id
+    }
+
+    var visibleSelectionIDs: Set<String> {
+        // Position is an index rebuilt alongside the observed visible layout.
+        _ = layoutGeneration
+        return selection.filter { position[$0] != nil }
+    }
+
+    func captionDestination(
+        from id: String, surfaceMode: ReviewMode, direction: Int = 1, canEdit: (PhotoCapture) -> Bool
+    ) -> PhotoCapture? {
+        guard let index = position[id] else { return nil }
+        let useShortlist = selection.count > 1 && selection.contains(id)
+        func isEligible(_ capture: PhotoCapture) -> Bool {
+            isCandidate(capture, in: surfaceMode) && (!useShortlist || selection.contains(capture.id)) && canEdit(capture)
+        }
+        return direction < 0
+            ? visible.prefix(index).last(where: isEligible)
+            : visible.dropFirst(index + 1).first(where: isEligible)
     }
 
     func focusKeepingMultipleSelection(on id: String) {

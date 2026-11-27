@@ -24,7 +24,8 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
                 .toggleFolders: chord("s", [.control, .command]), .toggleDetails: chord("i", [.control, .command]),
                 .togglePanels: chord("p", [.control, .command]), .previousFrame: chord("leftArrow"),
                 .nextFrame: chord("rightArrow"), .toggleTag: chord("t"),
-                .saveMetadata: chord("s", .command), .saveAndNext: chord("return", .command),
+                .focusCaption: chord("i"), .saveMetadata: chord("s", .command), .saveAndNext: chord("return", .command),
+                .copyMetadata: chord("c", [.option, .command]), .pasteMetadata: chord("v", [.option, .command]),
                 .batchTemplate: chord("i", .command), .showContactSheet: chord("1", [.option, .command]),
                 .showPreview: chord("r", .command), .showLog: chord("j", .command),
             ]
@@ -140,7 +141,14 @@ final class ShortcutLibrary {
     func shortcutLabel(for command: ShortcutCommand) -> String? { binding(for: command)?.displayLabel }
 
     func command(for chord: ShortcutChord, scope: ShortcutScope) -> ShortcutCommand? {
-        commandIndex[chord]?.first { $0.scope.isAvailable(in: scope) }
+        let isReviewWindow = scope == .contactSheet || scope == .preview
+        return commandIndex[chord]?.first {
+            $0.scope.isAvailable(in: scope) || (isReviewWindow && $0.scope == .metadata)
+        }
+    }
+
+    func metadataEditorCommand(for chord: ShortcutChord) -> ShortcutCommand? {
+        commandIndex[chord]?.first(where: \.usesMetadataEditor)
     }
 
     func selectPreset(_ id: String) throws {
@@ -294,7 +302,7 @@ final class ShortcutLibrary {
     fileprivate nonisolated static func validate(_ chord: ShortcutChord, for command: ShortcutCommand) throws {
         guard chord.isValid else { throw ShortcutLibraryError.invalidShortcut(command) }
         guard !chord.isReserved else { throw ShortcutLibraryError.reservedShortcut(chord.displayLabel) }
-        if command.scope == .metadata && chord.modifiers.intersection([.command, .control]).isEmpty {
+        if command.usesMetadataEditor && chord.modifiers.intersection([.command, .control]).isEmpty {
             throw ShortcutLibraryError.requiresCommandOrControl(command)
         }
     }
@@ -344,6 +352,9 @@ private struct StoredShortcutLibrary: Codable {
 
 private struct ShortcutSetDocument: Codable {
     private static let formatIdentifier = "com.degner.framereview.shortcut-set"
+    private static let addedMetadataCommands: [ShortcutCommand] = [
+        .focusCaption, .copyMetadata, .pasteMetadata, .saveAndPrevious,
+    ]
 
     var format: String
     var schemaVersion: Int
@@ -371,7 +382,19 @@ private struct ShortcutSetDocument: Codable {
             guard conflicts.isEmpty else { throw ShortcutLibraryError.conflict(binding.displayLabel, conflicts) }
             bindings[item.command] = binding
         }
-        guard seen.count == ShortcutCommand.allCases.count else { throw ShortcutLibraryError.incompleteSet }
+        let currentCommands = Set(ShortcutCommand.allCases)
+        if seen == currentCommands.subtracting(Self.addedMetadataCommands) {
+            // Preserve the photographer’s bindings, including commands they explicitly cleared.
+            let defaults = ShortcutLibrary.basePreset(id: basePresetID).bindings
+            for command in Self.addedMetadataCommands {
+                guard let binding = defaults[command],
+                      ShortcutLibrary.conflicts(for: binding, command: command, bindings: bindings).isEmpty
+                else { continue }
+                bindings[command] = binding
+            }
+        } else if seen != currentCommands {
+            throw ShortcutLibraryError.incompleteSet
+        }
         return bindings
     }
 

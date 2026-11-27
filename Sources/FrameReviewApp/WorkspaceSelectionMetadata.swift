@@ -1,0 +1,486 @@
+import Foundation
+import FrameReviewCore
+import Observation
+
+enum SelectionMetadataMode: Hashable {
+    case thisPhoto
+    case selected
+}
+
+struct SelectionMetadataScope: Hashable {
+    let tabID: UUID
+    let leaseID: ObjectIdentifier
+    let captureIDs: Set<String>
+
+    var count: Int { captureIDs.count }
+}
+
+typealias SelectionMetadataValue = IPTCValue
+
+enum SelectionMetadataFieldState: Equatable {
+    case loading
+    case empty
+    case shared(SelectionMetadataValue)
+    case mixed
+    case failed
+}
+
+enum SelectionMetadataFieldEdit: Equatable {
+    case set(SelectionMetadataValue)
+    case clear
+}
+
+struct SelectionMetadataBaseline: Sendable {
+    struct Target: Sendable {
+        let capture: PhotoCapture
+        let version: XMPVersion
+    }
+
+    let fields: [InspectorField: SelectionMetadataFieldState]
+    let targets: [String: Target]
+    let writeProblem: String?
+
+    private static let fieldsToLoad = (InspectorMetadataField.allCases.map(InspectorField.metadata)
+        + IPTCField.allCases.map(InspectorField.iptc)).filter(\.isEditorialSnapshotField)
+
+    static func read(_ captures: [PhotoCapture]) async throws -> Self {
+        let reader = XMPStore(qos: .utility)
+        var fields: [InspectorField: SelectionMetadataFieldState] = [:]
+        var targets: [String: Target] = [:]
+        var writeProblem: String?
+        for capture in captures {
+            try Task.checkCancellation()
+            let review: (values: XMPMetadata, version: XMPVersion, sidecarWriteError: XMPStoreError?)
+            do {
+                review = try await reader.readSelectionEditorialMetadata(for: capture)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw BatchTemplateReviewError("\(capture.filename). \(error.localizedDescription)")
+            }
+            targets[capture.id] = Target(capture: capture, version: review.version)
+            if writeProblem == nil {
+                if let problem = review.sidecarWriteError {
+                    writeProblem = "\(capture.filename). \(problem.localizedDescription)"
+                } else if capture.hasAmbiguousCompanions {
+                    writeProblem = "\(capture.filename) has ambiguous companions."
+                }
+            }
+            for field in fieldsToLoad where fields[field] != .mixed {
+                let state = field.selectionValue(in: review.values).map(SelectionMetadataFieldState.shared) ?? .empty
+                if let previous = fields[field] {
+                    if previous != state { fields[field] = .mixed }
+                } else {
+                    fields[field] = state
+                }
+            }
+        }
+        return Self(fields: fields, targets: targets, writeProblem: writeProblem)
+    }
+}
+
+@MainActor @Observable
+final class SelectionMetadataSession {
+    let scope: SelectionMetadataScope
+    fileprivate var baseline: SelectionMetadataBaseline?
+    fileprivate(set) var edits: [InspectorField: SelectionMetadataFieldEdit] = [:]
+    fileprivate(set) var keywordInput: String?
+    fileprivate var paste: (snapshot: EditorialMetadataSnapshot, sourceName: String)?
+    fileprivate(set) var execution: BatchTemplateExecution?
+    fileprivate(set) var isSaving = false
+    fileprivate var canWrite = false
+    fileprivate var readError: String?
+    fileprivate var saveError: String?
+    fileprivate var previousDraft: SelectionMetadataSession?
+    @ObservationIgnored fileprivate(set) var saveTask: Task<Void, Never>?
+
+    init(scope: SelectionMetadataScope) {
+        self.scope = scope
+    }
+
+    var pasteSourceName: String? { paste?.sourceName }
+    var isLoading: Bool { baseline == nil && readError == nil }
+    var hasInvalidKeywords: Bool {
+        if let keywordInput { return FlatKeywordInput.parseEditorText(keywordInput) == nil }
+        return false
+    }
+    var isDirty: Bool { !edits.isEmpty || paste != nil || hasInvalidKeywords }
+    var message: String? {
+        if let previousDraft, previousDraft.isDirty {
+            let previousCount = previousDraft.scope.count.formatted()
+            return "There are unsaved metadata edits for a different selection of \(previousCount) frames."
+        }
+        return saveError ?? readError ?? baseline?.writeProblem
+            ?? (!isLoading && !canWrite ? "Metadata edits need a writable APFS volume." : nil)
+    }
+    var canEdit: Bool { isReady && paste == nil && execution == nil }
+    var canSave: Bool { isReady && isDirty && !hasInvalidKeywords && execution == nil }
+    var canRetry: Bool { isReady && saveError == nil && execution?.result?.retryableIDs.isEmpty == false }
+    var canStagePaste: Bool { canEdit && !isDirty }
+    var canDiscardPreviousDraft: Bool { previousDraft?.isDirty == true && previousDraft?.isSaving == false }
+
+    private var isReady: Bool {
+        baseline != nil && baseline?.writeProblem == nil && canWrite && !isSaving && previousDraft?.isDirty != true
+    }
+
+    func value(for field: InspectorField) -> SelectionMetadataFieldState {
+        if let paste, field.isEditorialSnapshotField {
+            return field.selectionValue(in: paste.snapshot.values).map(SelectionMetadataFieldState.shared) ?? .empty
+        }
+        switch edits[field] {
+        case .set(let value): return .shared(value)
+        case .clear: return .empty
+        case nil: break
+        }
+        if let baseline { return baseline.fields[field] ?? .empty }
+        return readError == nil ? .loading : .failed
+    }
+
+    fileprivate var batchEdit: BatchMetadataEdit {
+        if let paste { return .editorialPaste(paste.snapshot) }
+        var patch = XMPPatch()
+        for (field, edit) in edits { field.applySelectionEdit(edit, to: &patch) }
+        return .fields(patch)
+    }
+}
+
+@MainActor @Observable
+final class SelectionMetadataState {
+    fileprivate var presentedScope: SelectionMetadataScope?
+    fileprivate var thisPhotoOverride: SelectionMetadataScope?
+    fileprivate var sessions: [SelectionMetadataScope: SelectionMetadataSession] = [:]
+    @ObservationIgnored fileprivate var loadTask: Task<Void, Never>?
+    @ObservationIgnored fileprivate var loadGeneration = UUID()
+}
+
+extension Workspace {
+    var selectionMetadataScope: SelectionMetadataScope? {
+        guard let tab = activeTab, tab.canReviewPhotos, tab.selection.count >= 2 else { return nil }
+        let visibleIDs = tab.visibleSelectionIDs
+        guard visibleIDs.count >= 2 else { return nil }
+        return SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visibleIDs)
+    }
+
+    var selectionMetadataMode: SelectionMetadataMode {
+        selectionMetadataMode(for: selectionMetadataScope)
+    }
+
+    func selectionMetadataMode(for scope: SelectionMetadataScope?) -> SelectionMetadataMode {
+        guard let scope, selectionMetadataState.thisPhotoOverride != scope else { return .thisPhoto }
+        return .selected
+    }
+
+    var selectionMetadataSession: SelectionMetadataSession? {
+        selectionMetadataSession(for: selectionMetadataScope)
+    }
+
+    func selectionMetadataSession(for scope: SelectionMetadataScope?) -> SelectionMetadataSession? {
+        scope.flatMap { selectionMetadataState.sessions[$0] }
+    }
+
+    var selectionMetadataLoadTask: Task<Void, Never>? { selectionMetadataState.loadTask }
+
+    var canStageSelectionMetadataPaste: Bool {
+        activeTab?.canWrite == true && selectionMetadataMode == .selected && selectionMetadataSession?.canStagePaste == true
+    }
+
+    func setSelectionMetadataMode(_ mode: SelectionMetadataMode) {
+        synchronizeSelectionMetadataScope()
+        selectionMetadataState.thisPhotoOverride = mode == .thisPhoto ? selectionMetadataScope : nil
+        if mode == .thisPhoto {
+            cancelSelectionMetadataLoad()
+        } else {
+            refreshSelectionMetadata()
+        }
+    }
+
+    func refreshSelectionMetadata() {
+        synchronizeSelectionMetadataScope()
+        guard selectionMetadataMode == .selected, let scope = selectionMetadataScope else { return }
+        let state = selectionMetadataState
+        let session: SelectionMetadataSession
+        if let existing = state.sessions[scope] {
+            session = existing
+        } else {
+            session = SelectionMetadataSession(scope: scope)
+            state.sessions[scope] = session
+        }
+        let previousDraft = state.sessions.values.first {
+            $0.scope != scope && $0.scope.tabID == scope.tabID && $0.isDirty
+        }
+        if session.previousDraft !== previousDraft { session.previousDraft = previousDraft }
+        guard state.loadTask == nil, !session.isSaving, session.readError == nil else { return }
+        let captures = currentSelection
+        if let baseline = session.baseline {
+            guard !session.isDirty, session.execution == nil,
+                  captures.contains(where: { baseline.targets[$0.id]?.capture != $0 }) else { return }
+        }
+        loadSelectionMetadata(session, captures: captures)
+    }
+
+    func reloadSelectionMetadata(in expectedScope: SelectionMetadataScope? = nil) {
+        guard let session = activeSelectionMetadataSession(in: expectedScope), !session.isSaving else { return }
+        loadSelectionMetadata(session, captures: currentSelection)
+    }
+
+    func editSelectionMetadata(
+        _ field: InspectorField, value: SelectionMetadataValue?, in expectedScope: SelectionMetadataScope? = nil
+    ) {
+        guard let session = activeSelectionMetadataSession(in: expectedScope), session.canEdit,
+              activeTab?.canWrite == true, field.isEditorialSnapshotField, field.acceptsSelectionValue(value),
+              let baseline = session.baseline?.fields[field] else { return }
+        if baseline == .mixed, value == .text("") {
+            resetSelectionMetadataField(field, in: session.scope)
+            return
+        }
+        let value = value.flatMap { field.normalizedSelectionValue($0) }
+        let updated = value.map(SelectionMetadataFieldState.shared) ?? .empty
+        session.edits[field] = updated == baseline ? nil : value.map(SelectionMetadataFieldEdit.set) ?? .clear
+        session.saveError = nil
+    }
+
+    func hasUncommittedSelectionMetadata(in tabID: UUID? = nil) -> Bool {
+        selectionMetadataState.sessions.contains { scope, session in
+            (tabID == nil || scope.tabID == tabID) && session.isDirty
+        }
+    }
+
+    func discardSelectionMetadata(in tabID: UUID? = nil) {
+        let state = selectionMetadataState
+        let discarded = state.sessions.keys.filter { tabID == nil || $0.tabID == tabID }
+        if let scope = state.presentedScope, discarded.contains(scope) {
+            cancelSelectionMetadataLoad()
+        }
+        for scope in discarded {
+            guard state.sessions[scope]?.isSaving == false else { continue }
+            state.sessions.removeValue(forKey: scope)
+        }
+    }
+
+    func discardPreviousSelectionMetadataEdits(in expectedScope: SelectionMetadataScope? = nil) {
+        guard let session = activeSelectionMetadataSession(in: expectedScope), session.canDiscardPreviousDraft,
+              let previous = session.previousDraft else { return }
+        selectionMetadataState.sessions.removeValue(forKey: previous.scope)
+        session.previousDraft = nil
+    }
+
+    func resetSelectionMetadataField(_ field: InspectorField, in expectedScope: SelectionMetadataScope? = nil) {
+        guard let session = activeSelectionMetadataSession(in: expectedScope), session.canEdit else { return }
+        session.edits.removeValue(forKey: field)
+        if field == .metadata(.keywords) { session.keywordInput = nil }
+        session.saveError = nil
+    }
+
+    func editSelectionKeywords(_ input: String, in scope: SelectionMetadataScope) {
+        guard let session = activeSelectionMetadataSession(in: scope), session.canEdit,
+              activeTab?.canWrite == true else { return }
+        if input.isEmpty, session.baseline?.fields[.metadata(.keywords)] == .mixed {
+            resetSelectionMetadataField(.metadata(.keywords), in: scope)
+            return
+        }
+        if let values = FlatKeywordInput.parseEditorText(input) {
+            editSelectionMetadata(.metadata(.keywords), value: .list(values), in: scope)
+        }
+        session.keywordInput = input
+    }
+
+    func discardSelectionMetadataEdits(in expectedScope: SelectionMetadataScope? = nil) {
+        guard let session = activeSelectionMetadataSession(in: expectedScope), !session.isSaving else { return }
+        let hasResults = session.execution != nil
+        session.edits.removeAll()
+        session.keywordInput = nil
+        session.paste = nil
+        session.execution = nil
+        session.saveError = nil
+        if hasResults { reloadSelectionMetadata(in: session.scope) }
+    }
+
+    @discardableResult
+    func stageSelectionMetadataPaste(
+        _ snapshot: EditorialMetadataSnapshot, sourceName: String, in expectedScope: SelectionMetadataScope? = nil
+    ) -> Bool {
+        guard canStageSelectionMetadataPaste, let session = activeSelectionMetadataSession(in: expectedScope) else { return false }
+        session.paste = (snapshot, sourceName)
+        session.saveError = nil
+        return true
+    }
+
+    func saveSelectionMetadata(in expectedScope: SelectionMetadataScope? = nil) {
+        guard let session = activeSelectionMetadataSession(in: expectedScope), session.canSave else { return }
+        performSelectionMetadataSave(session, retrying: nil)
+    }
+
+    func retrySelectionMetadata(in expectedScope: SelectionMetadataScope? = nil) {
+        guard let session = activeSelectionMetadataSession(in: expectedScope), session.canRetry,
+              let result = session.execution?.result else { return }
+        performSelectionMetadataSave(session, retrying: result)
+    }
+
+    private func synchronizeSelectionMetadataScope() {
+        let state = selectionMetadataState
+        let scope = selectionMetadataScope
+        guard scope != state.presentedScope else { return }
+        cancelSelectionMetadataLoad()
+        state.thisPhotoOverride = nil
+        if let previous = state.presentedScope, let session = state.sessions[previous],
+           !session.isDirty, !session.isSaving {
+            state.sessions.removeValue(forKey: previous)
+        }
+        state.presentedScope = scope
+    }
+
+    private func cancelSelectionMetadataLoad() {
+        let state = selectionMetadataState
+        state.loadTask?.cancel()
+        state.loadTask = nil
+        state.loadGeneration = UUID()
+    }
+
+    private func activeSelectionMetadataSession(in expectedScope: SelectionMetadataScope?) -> SelectionMetadataSession? {
+        guard selectionMetadataMode == .selected, let scope = selectionMetadataScope,
+              expectedScope == nil || expectedScope == scope else { return nil }
+        return selectionMetadataState.sessions[scope]
+    }
+
+    private func loadSelectionMetadata(_ session: SelectionMetadataSession, captures: [PhotoCapture]) {
+        guard let tab = activeTab else { return }
+        let lease = tab.lease
+        let state = selectionMetadataState
+        state.loadTask?.cancel()
+        let generation = UUID()
+        state.loadGeneration = generation
+        session.canWrite = tab.canWrite
+        session.baseline = nil
+        session.readError = nil
+        session.saveError = nil
+        state.loadTask = Task { [weak self] in
+            let read = Task.detached(priority: .utility) { try await SelectionMetadataBaseline.read(captures) }
+            defer {
+                withExtendedLifetime(lease) {}
+                if state.loadGeneration == generation { state.loadTask = nil }
+            }
+            do {
+                let baseline = try await withTaskCancellationHandler {
+                    try await read.value
+                } onCancel: {
+                    read.cancel()
+                }
+                guard !Task.isCancelled, state.loadGeneration == generation,
+                      self?.selectionMetadataScope == session.scope else { return }
+                session.baseline = baseline
+            } catch is CancellationError {
+                return
+            } catch {
+                guard state.loadGeneration == generation, self?.selectionMetadataScope == session.scope else { return }
+                session.readError = error.localizedDescription
+            }
+        }
+    }
+
+    private func performSelectionMetadataSave(_ session: SelectionMetadataSession, retrying prior: BatchTemplateResult?) {
+        guard activeTab?.canWrite == true, let baseline = session.baseline else { return }
+        let edit = session.batchEdit
+        session.isSaving = true
+        session.saveError = nil
+        session.saveTask = Task { [weak self] in
+            defer {
+                session.isSaving = false
+                session.saveTask = nil
+                if let self, !tabs.contains(where: { $0.id == session.scope.tabID }) {
+                    selectionMetadataState.sessions.removeValue(forKey: session.scope)
+                }
+            }
+            guard let self else { return }
+            do {
+                let execution = try await startSelectionMetadataBatch(
+                    edit, scope: session.scope, baseline: baseline.targets, retrying: prior
+                )
+                session.execution = execution
+                await focusedMetadataWrites[execution.jobID.uuidString]?.value
+                guard execution.result?.isSuccessful == true else { return }
+                session.edits.removeAll()
+                session.keywordInput = nil
+                session.paste = nil
+                session.execution = nil
+                session.baseline = nil
+                if selectionMetadataScope == session.scope, selectionMetadataMode == .selected {
+                    loadSelectionMetadata(session, captures: currentSelection)
+                } else if selectionMetadataScope != session.scope {
+                    selectionMetadataState.sessions.removeValue(forKey: session.scope)
+                }
+            } catch {
+                session.saveError = error.localizedDescription
+            }
+        }
+    }
+}
+
+private extension InspectorField {
+    var isEditorialSnapshotField: Bool {
+        switch self {
+        case .capture, .metadata(.label): false
+        case .metadata: true
+        case .iptc(let field): field.group != .review
+        }
+    }
+
+    func selectionValue(in metadata: XMPMetadata) -> SelectionMetadataValue? {
+        let value: SelectionMetadataValue?
+        switch self {
+        case .capture: value = nil
+        case .metadata(.keywords): value = .list(metadata.keywords)
+        case .metadata(let field): value = field.textPath.flatMap { metadata[keyPath: $0] }.map(IPTCValue.text)
+        case .iptc(let field): value = metadata.iptc[field]
+        }
+        return value.flatMap { normalizedSelectionValue($0) }
+    }
+
+    func normalizedSelectionValue(_ value: SelectionMetadataValue) -> SelectionMetadataValue? {
+        switch value {
+        case .text(let text): text.isEmpty ? nil : value
+        case .list(let entries): entries.isEmpty ? nil : value
+        case .records(let records): records.isEmpty ? nil : value
+        }
+    }
+
+    func acceptsSelectionValue(_ value: SelectionMetadataValue?) -> Bool {
+        switch (self, value) {
+        case (.capture, _): false
+        case (_, nil): true
+        case (.metadata(.keywords), .list): true
+        case (.metadata(.keywords), _): false
+        case (.metadata, .text): true
+        case (.iptc(let field), .records): field.kind == .orderedRecords || field.kind == .unorderedRecords
+        case (.iptc(let field), .list): field.kind == .orderedList || field.kind == .unorderedList
+        case (.iptc(let field), .text):
+            field.kind != .orderedRecords && field.kind != .unorderedRecords && field.kind != .orderedList && field.kind != .unorderedList
+        default: false
+        }
+    }
+
+    func applySelectionEdit(_ edit: SelectionMetadataFieldEdit, to patch: inout XMPPatch) {
+        switch self {
+        case .capture: break
+        case .iptc(let field):
+            patch.iptc[field] = if case let .set(value) = edit { .set(value) } else { .clear }
+        case .metadata(.keywords):
+            patch.keywords = if case let .set(.list(values)) = edit { .replace(values) } else { .replace([]) }
+        case .metadata(let field):
+            let change: XMPChange<String>
+            if case let .set(.text(value)) = edit {
+                change = .set(value)
+            } else {
+                change = field == .label ? .clear : .set("")
+            }
+            switch field {
+            case .caption: patch.caption = change
+            case .headline: patch.headline = change
+            case .creator: patch.creator = change
+            case .credit: patch.credit = change
+            case .copyright: patch.copyright = change
+            case .label: patch.label = change
+            case .keywords: break
+            }
+        }
+    }
+}
