@@ -367,6 +367,83 @@ struct CaptionTemplateInterchangeTests {
         #expect(saved.ingestPresets?.first?.options.jobTemplate.xmpPatch == wire)
     }
 
+    @Test func supplementalCategorySlotsStayPositionalInWorkspaceAndIngestPreset() throws {
+        let field = MetadataTemplateField.iptc(.supplementalCategories)
+        let edits: [SupplementalCategorySlot: XMPChange<String>] = [.first: .clear, .third: .set("Desk")]
+        let wire = XMPPatch(supplementalCategoryEdits: edits)
+        let imported = try CaptionTemplate(importing: wire)
+        var workspace = SavedWorkspace(template: imported)
+        workspace.ingestPresets = [IngestPreset(name: "Positioned", options: IngestOptions(metadata: .job, jobTemplate: imported))]
+        let saved = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
+        #expect(saved.template.appliedFields == [field])
+        #expect(saved.template.iptcAction(for: .supplementalCategories) == .slots)
+        #expect(saved.template.iptcValue(for: .supplementalCategories) == nil)
+        #expect(!saved.template.isExplicitClear(field))
+        #expect(saved.template.supplementalCategoryEdits == edits)
+        #expect(saved.template.interchangePatch == wire)
+        #expect(saved.template.xmpPatch == wire)
+        #expect(saved.ingestPresets?.first?.options.jobTemplate.xmpPatch == wire)
+
+        #expect(throws: (any Error).self) {
+            try CaptionTemplate(importing: XMPPatch(
+                iptc: [.supplementalCategories: .clear], supplementalCategoryEdits: edits
+            ))
+        }
+        #expect(throws: (any Error).self) {
+            try CaptionTemplate(importing: XMPPatch(supplementalCategoryEdits: [.second: .set("  ")]))
+        }
+    }
+
+    @Test func supplementalCategorySlotSelectionKeepsDormantTextAndOtherPositions() throws {
+        let field = MetadataTemplateField.iptc(.supplementalCategories)
+        let edits: [SupplementalCategorySlot: XMPChange<String>] = [.first: .clear, .third: .set("Desk")]
+        let original = try CaptionTemplate(importing: XMPPatch(supplementalCategoryEdits: edits))
+        var template = original
+
+        template.setSupplementalCategorySlotChecked(false, for: .third)
+        #expect(!template.isSupplementalCategorySlotChecked(.third))
+        #expect(template.supplementalCategoryEdits == edits)
+        #expect(template.interchangePatch.supplementalCategoryEdits == [.first: .clear])
+        template.setSupplementalCategorySlotChecked(true, for: .third)
+        #expect(template == original)
+
+        template.setSupplementalCategorySlotChecked(false, for: .third)
+        template.editSupplementalCategorySlot(.third, value: "City Desk")
+        template.setTemplateFieldChecked(false, for: field)
+        #expect(!template.hasContent)
+        #expect(template.hasStoredValues)
+        let bytes = try JSONEncoder().encode(template)
+        var reopened = try JSONDecoder().decode(CaptionTemplate.self, from: bytes)
+        reopened.setTemplateFieldChecked(true, for: field)
+        #expect(reopened.xmpPatch.supplementalCategoryEdits == [.first: .clear])
+        #expect(reopened.supplementalCategoryEdits == [.first: .clear, .third: .set("City Desk")])
+
+        reopened.setSupplementalCategorySlotChecked(true, for: .third)
+        reopened.setSupplementalCategorySlotChecked(true, for: .second)
+        reopened.editSupplementalCategorySlot(.second, value: "Weather")
+        #expect(reopened.xmpPatch.supplementalCategoryEdits == [.first: .clear, .second: .set("Weather"), .third: .set("City Desk")])
+        reopened.editSupplementalCategorySlot(.second, value: "")
+        #expect(reopened.xmpPatch.supplementalCategoryEdits == [.first: .clear, .second: .clear, .third: .set("City Desk")])
+    }
+
+    @Test func supplementalCategorySlotModeDoesNotProjectIntoWholeListEdits() throws {
+        let field = IPTCField.supplementalCategories
+        let edits: [SupplementalCategorySlot: XMPChange<String>] = [.second: .set("City Desk")]
+        var template = try CaptionTemplate(importing: XMPPatch(supplementalCategoryEdits: edits))
+        template.editTemplateIPTC(.list(["Independent", "Whole List"]), for: field)
+        #expect(template.iptcAction(for: field) == .set)
+        #expect(template.supplementalCategoryEdits.isEmpty)
+        #expect(template.xmpPatch == XMPPatch(iptc: [field: .set(.list(["Independent", "Whole List"]))]))
+        #expect(template.interchangePatch.supplementalCategoryEdits.isEmpty)
+
+        template.editSupplementalCategorySlot(.third, value: "Third")
+        #expect(template.iptcAction(for: field) == .slots)
+        #expect(template.xmpPatch == XMPPatch(supplementalCategoryEdits: [.third: .set("Third")]))
+        template.chooseExtendedAction(.clear, for: field)
+        #expect(template.xmpPatch == XMPPatch(iptc: [field: .clear]))
+        #expect(template.supplementalCategoryEdits.isEmpty)
+    }
+
     @Test func licensorAppendImportsAndPersistsOrderedRecords() throws {
         let records = [
             IPTCRecord(fields: [.licensorID: .text("ZYX-20"), .licensorWebsite: .text("https://example.org/license")]),
