@@ -201,7 +201,7 @@ struct ExportWindowView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(workflow.isWorking || !draft.canStart)
+                .disabled(!workflow.canPerformJobAction || !draft.canStart)
             }
         }
     }
@@ -318,7 +318,9 @@ struct JobLogExportDetails: View {
     private func actions(_ record: ExportJobRecord) -> some View {
         HStack {
             Spacer()
-            if let activity = workflow.activity, activity.jobID == jobID {
+            if workflow.checkingResultID == jobID {
+                ProgressView("Checking Result…").controlSize(.small)
+            } else if let activity = workflow.activity, activity.jobID == jobID {
                 if case .sending(_, true) = activity {
                     Text("Stop requested").foregroundStyle(.secondary)
                 } else {
@@ -332,13 +334,13 @@ struct JobLogExportDetails: View {
                     guard isSelected() else { return }
                     workspace.checkExportResult(jobID)
                 }
-                .disabled(workflow.isWorking || record.stoppedBeforeLaunch)
+                .disabled(!workflow.canPerformJobAction || record.stoppedBeforeLaunch)
                 if record.canRetry {
                     Button("Retry Unfinished") {
                         guard isSelected() else { return }
                         workspace.retryExport(jobID)
                     }
-                    .disabled(workflow.isWorking || !workspace.canRetryExport)
+                    .disabled(!workflow.canPerformJobAction || !workspace.canRetryExport)
                 }
             }
         }

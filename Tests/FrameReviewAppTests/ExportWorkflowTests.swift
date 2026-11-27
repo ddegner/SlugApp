@@ -839,7 +839,7 @@ struct ExportWorkflowTests {
         let record = support.appending(path: "Export/Records/\(previousID.uuidString).json")
         try FileManager.default.removeItem(at: record)
 
-        let check = workflow.checkResult(previousID)
+        let check = try #require(workflow.checkResult(previousID))
         workflow.activity = .sending(successorID, stopRequested: false)
         await check.value
 
@@ -1040,5 +1040,109 @@ struct ExportWorkflowTests {
         }
 
         func remove() { try? FileManager.default.removeItem(at: root) }
+    }
+}
+
+extension ExportWorkflowTests {
+    @Test func logRetainsOldActionableExportAfterRotation() async throws {
+        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
+        defer { fixture.remove() }
+        let original = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
+        let capture = fixture.manifest.captures[0]
+        try fixture.writeResult(fixture.result([.init(id: capture.id, status: .accepted)]))
+        let old = try await fixture.store.reconcile(original.id, runnerReturned: true)
+        try #require(old.canRetry)
+        let reopened = ExportJobStore(root: fixture.root)
+        func registerExport(finished: Bool) async throws -> UUID {
+            let id = UUID()
+            let manifest = ExportJobManifest(jobID: id, extensionIdentifier: fixture.manifest.extensionIdentifier,
+                                              destination: "/other", captures: fixture.manifest.captures)
+            let directory = reopened.jobDirectory(id)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            _ = try await reopened.register(manifest, exporterName: "Local Folder")
+            if finished {
+                let result = ExportJobResult(jobID: id, extensionIdentifier: manifest.extensionIdentifier,
+                                             captures: manifest.captures.map { .init(id: $0.id, status: .accepted) })
+                try JSONEncoder().encode(result).write(to: directory.appending(path: "result.json"))
+                let done = try await reopened.reconcile(id, runnerReturned: true)
+                try #require(JobStatus.exportOutcome(done).phase == .done)
+            }
+            return id
+        }
+
+        let oldCompleted = try await registerExport(finished: true)
+        let oldAwaitingReceipt = try await registerExport(finished: false)
+        for _ in 0..<20 { _ = try await registerExport(finished: true) }
+
+        let logURL = fixture.root.appending(path: "rotated-log.ndjson")
+        let limits = JobLog.Limits(entries: 1)
+        let writer = JobLog(fileURL: logURL, limits: limits)
+        writer.record(.init(jobID: old.id, workflow: .export, step: "Start", message: "Test export started."))
+        await writer.flush()
+        try #require(await writer.snapshot().jobs.map(\.id) == [old.id])
+        writer.record(.init(jobID: UUID(), workflow: .application, step: "Later", message: "Rotate the previous export event."))
+        await writer.flush()
+        let reopenedLog = JobLog(fileURL: logURL, limits: limits)
+        let snapshot = await reopenedLog.snapshot()
+        try #require(!snapshot.jobs.contains { $0.id == old.id })
+        try #require(try await reopened.record(old.id).canRetry)
+        let jobs = try await reopened.jobsForLog()
+        let catalog = JobLogCatalog(exports: jobs)
+        let ids = catalog.jobs(in: snapshot, currentTransfer: nil, currentExports: []).map(\.id)
+        #expect(ids.contains(old.id))
+        #expect(ids.contains(oldAwaitingReceipt))
+        #expect(!ids.contains(oldCompleted))
+        #expect(jobs.count == 22)
+    }
+
+    @Test func checkingAnExportResultReservesActionsUntilItSettles() async throws {
+        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
+        defer { fixture.remove() }
+        let jobLog = JobLog(fileURL: fixture.root.appending(path: "log.ndjson"))
+        let workflow = ExportWorkflow(root: fixture.root, jobLog: jobLog)
+        let id = fixture.manifest.jobID
+        _ = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
+        try fixture.writeResult(fixture.result([.init(id: fixture.manifest.captures[0].id, status: .accepted)]))
+        let previous = try await workflow.store.reconcile(id, runnerReturned: true)
+        try #require(previous.canRetry)
+        try await workflow.loadRecord(id)
+
+        let otherID = UUID()
+        let check = try #require(workflow.checkResult(id))
+        #expect(workflow.checkingResultID == id)
+        #expect(!workflow.isWorking)
+        #expect(workflow.checkResult(id) == nil)
+        #expect(workflow.checkResult(otherID) == nil)
+        workflow.retry(id) {}
+        #expect(workflow.activity == nil)
+        await check.value
+        #expect(workflow.checkingResultID == nil)
+        #expect(workflow.canPerformJobAction)
+        #expect(workflow.record(for: id)?.canRetry == true)
+        #expect(workflow.record(for: id)?.revision == previous.revision + 1)
+        #expect(workflow.jobError(for: otherID) == nil)
+        workflow.retry(id) {}
+        #expect(workflow.activity == .checkingRetry(id))
+        #expect(workflow.checkResult(id) == nil)
+        await workflow.stop(jobID: id)
+    }
+
+    @Test func stoppedRetryDoesNotRepublishPriorPhotoFailures() async throws {
+        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
+        defer { fixture.remove() }
+        let jobLog = JobLog(fileURL: fixture.root.appending(path: "log.ndjson"))
+        let workflow = ExportWorkflow(root: fixture.root, jobLog: jobLog)
+        let id = fixture.manifest.jobID
+        _ = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
+        try fixture.writeResult(fixture.result([.init(id: fixture.manifest.captures[0].id, status: .failed, message: "Prior conflict")]))
+        try #require(try await workflow.store.reconcile(id, runnerReturned: true).canRetry)
+        try await workflow.loadRecord(id)
+
+        var outcomeCount = 0
+        workflow.retry(id, onOutcome: { _ in outcomeCount += 1 }, onSettled: {})
+        try #require(workflow.activity == .checkingRetry(id))
+        await workflow.stop(jobID: id)
+        #expect(outcomeCount == 0)
+        #expect(try await workflow.store.record(id).canRetry)
     }
 }

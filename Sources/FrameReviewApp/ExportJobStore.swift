@@ -31,6 +31,16 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
             accepted < manifest.captures.count && retryReceiptValid == true
     }
 
+    var logJob: JobLogSnapshot.Job {
+        .init(id: id, workflow: .export, date: createdAt, destination: exporterName)
+    }
+
+    fileprivate var hasPendingLogAction: Bool {
+        guard !stoppedBeforeLaunch, interruptedOnQuit != true else { return false }
+        if !runnerReturned { return true }
+        return pending > 0 || (retry?.plugin.hasRetryProof == true && accepted < manifest.captures.count)
+    }
+
     func hasUnconfirmedExporterExit(activeJobID: UUID?) -> Bool {
         !runnerReturned && !stoppedBeforeLaunch && activeJobID != id
     }
@@ -84,17 +94,37 @@ actor ExportJobStore {
         }
     }
 
-    func recent() throws -> [ExportJobRecord] {
+    @concurrent nonisolated func recent() async throws -> [ExportJobRecord] {
+        try recordIndex(includingActionable: false) { $0 }
+    }
+
+    @concurrent nonisolated func jobsForLog() async throws -> [JobLogSnapshot.Job] {
+        try recordIndex(includingActionable: true) { $0.logJob }
+    }
+
+    private nonisolated func recordIndex<Entry>(
+        includingActionable: Bool, entryFor: (ExportJobRecord) -> Entry
+    ) throws -> [Entry] {
         guard FileManager.default.fileExists(atPath: records.path) else { return [] }
         let dates: Set<URLResourceKey> = [.creationDateKey]
         let entries = try FileManager.default.contentsOfDirectory(at: records, includingPropertiesForKeys: Array(dates),
                                                                   options: [.skipsHiddenFiles])
-        return entries.compactMap { file -> (UUID, Date)? in
+        let sorted = entries.compactMap { file -> (UUID, Date)? in
             guard file.pathExtension == "json", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else {
                 return nil
             }
             return (id, (try? file.resourceValues(forKeys: dates).creationDate) ?? .distantPast)
-        }.sorted { $0.1 > $1.1 }.prefix(20).compactMap { try? load($0.0) }
+        }.sorted {
+            if $0.1 != $1.1 { return $0.1 > $1.1 }
+            return $0.0.uuidString < $1.0.uuidString
+        }
+        let recentLimit = 20
+        let candidates = includingActionable ? sorted[...] : sorted.prefix(recentLimit)
+        return try candidates.enumerated().compactMap { index, entry in
+            try Task.checkCancellation()
+            guard let record = try? load(entry.0), index < recentLimit || record.hasPendingLogAction else { return nil }
+            return entryFor(record)
+        }
     }
 
     func record(_ id: UUID) throws -> ExportJobRecord { try load(id) }
