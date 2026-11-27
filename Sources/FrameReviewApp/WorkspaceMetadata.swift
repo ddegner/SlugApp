@@ -584,6 +584,10 @@ extension Workspace {
                     sourceFiles: capture.files.filter { $0.kind.isImage }
                 )
                 let result = write.snapshot
+                var writtenLabel: WrittenReviewLabel?
+                if patch.label != .unchanged || patch.iptc[.photoMechanicColorClass] != nil {
+                    writtenLabel = await writtenReviewLabel(result, applying: patch, to: capture)
+                }
                 withExtendedLifetime(lease) {}
                 let latest = drafts[id]?.value ?? draft.value
                 let updated = MetadataDraft(source: draft.source, snapshot: result, baseline: draft.value, value: latest)
@@ -594,11 +598,11 @@ extension Workspace {
                 let rating = draft.value.rating ?? 0
                 ratings[id] = rating
                 var labelChanged = false
-                if patch.label != .unchanged, result.hasExplicitLabel {
-                    let verifiedLabel = result.metadata.label ?? ""
-                    labelChanged = portableLabels[id] != verifiedLabel
-                    if labelChanged { portableLabels[id] = verifiedLabel }
-                    if retireLocalLabel(for: id) { saveWorkspace() }
+                if let writtenLabel {
+                    let becameKnown = knownLabelIDs.insert(id).inserted
+                    labelChanged = portableLabels[id] != writtenLabel.value || becameKnown
+                    if portableLabels[id] != writtenLabel.value { portableLabels[id] = writtenLabel.value }
+                    if writtenLabel.isExplicit, retireLocalLabel(for: id) { saveWorkspace() }
                 }
                 let previousFocus = tab.focus
                 let refilterLabel = labelChanged && tab.hasColorFilter
@@ -847,7 +851,7 @@ extension Workspace {
                         inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: fixedDateTimeZone
                     )
                     if result.version != previous.version { written += 1 }
-                    recordBatchTemplateMetadata(result, for: capture, effects: &effects)
+                    await recordBatchTemplateMetadata(result, applying: patch, to: capture, effects: &effects)
                 } catch {
                     let errorMessage = error.localizedDescription
                     metadataErrors[capture.id] = errorMessage
@@ -870,28 +874,50 @@ extension Workspace {
     }
 
     func recordBatchTemplateMetadata(
-        _ snapshot: XMPSnapshot, for capture: PhotoCapture, effects: inout BatchTemplateMetadataEffects
-    ) {
+        _ snapshot: XMPSnapshot, applying patch: XMPPatch, to capture: PhotoCapture, effects: inout BatchTemplateMetadataEffects
+    ) async {
         if let rating = snapshot.metadata.rating, ratings[capture.id] != rating { effects.ratings[capture.id] = rating }
-        if snapshot.hasExplicitLabel { effects.labels[capture.id] = snapshot.metadata.label ?? "" }
+        if let label = await writtenReviewLabel(snapshot, applying: patch, to: capture) {
+            effects.labels[capture.id] = label
+        }
         setMetadataDraft(nil, for: capture.id)
         draftVersions.removeValue(forKey: capture.id)
         metadataErrors.removeValue(forKey: capture.id)
     }
 
+    private func writtenReviewLabel(
+        _ snapshot: XMPSnapshot, applying patch: XMPPatch, to capture: PhotoCapture
+    ) async -> WrittenReviewLabel? {
+        if snapshot.hasExplicitLabel { return WrittenReviewLabel(value: snapshot.metadata.label ?? "", isExplicit: true) }
+        guard let colorClass = patch.iptc[.photoMechanicColorClass], colorClass != .unchanged,
+              let result = (try? await readReviewMarkBatch([capture]))?.first ?? nil else { return nil }
+        // The reader also checks for an embedded label on either member of a RAW+JPEG pair.
+        return WrittenReviewLabel(value: result.label, isExplicit: false)
+    }
+
     func finishBatchTemplateMetadata(_ effects: BatchTemplateMetadataEffects, in tab: ReviewTab) {
         ratings.merge(effects.ratings) { _, verified in verified }
-        let changedLabels = effects.labels.filter { portableLabels[$0.key] != $0.value }
-        portableLabels.merge(changedLabels) { _, verified in verified }
+        var updatedLabels = portableLabels
+        var changedLabelIDs = Set<String>()
         var retiredLabels = false
-        for id in effects.labels.keys {
-            if retireLocalLabel(for: id) { retiredLabels = true }
+        for (id, label) in effects.labels {
+            let becameKnown = knownLabelIDs.insert(id).inserted
+            if updatedLabels[id] != label.value || becameKnown {
+                updatedLabels[id] = label.value
+                changedLabelIDs.insert(id)
+            }
+            if label.isExplicit, retireLocalLabel(for: id) { retiredLabels = true }
         }
+        if !changedLabelIDs.isEmpty { portableLabels = updatedLabels }
         if retiredLabels { saveWorkspace() }
-        if (!effects.ratings.isEmpty && (tab.hasRatingFilter || tab.sort == .rating))
-            || (!changedLabels.isEmpty && (tab.hasColorFilter || tab.sort == .colorClass)) {
-            tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
-                              afterMark: .removedSelection)
+        for affectedTab in tabs {
+            let refreshRatings = (affectedTab.hasRatingFilter || affectedTab.sort == .rating)
+                && effects.ratings.keys.contains { affectedTab.byID[$0] != nil }
+            let refreshLabels = (affectedTab.hasColorFilter || affectedTab.sort == .colorClass)
+                && changedLabelIDs.contains { affectedTab.byID[$0] != nil }
+            guard refreshRatings || refreshLabels else { continue }
+            affectedTab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
+                                      afterMark: affectedTab === tab ? .removedSelection : nil)
         }
     }
 

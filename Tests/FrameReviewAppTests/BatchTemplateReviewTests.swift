@@ -148,6 +148,61 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test func batchColorClassUpdatesSortAndOtherTabsWithoutOverridingAnXMPLabel() async throws {
+        try await withFrames { workspace, tab, frames in
+            let (first, explicit, third) = (frames[0], frames[1], frames[2])
+            let original = try await workspace.metadata.read(explicit.sidecar)
+            _ = try await workspace.metadata.apply(XMPPatch(label: .set("Blue")), to: explicit.sidecar,
+                                                   expected: original.version)
+            tab.sort = .colorClass
+            workspace.changeFilters()
+            await tab.allRatingsTask?.value
+            try #require(tab.visible.first?.id == explicit.id)
+
+            let mirror = ReviewTab(lease: tab.lease)
+            mirror.enabledColors = [.red]
+            mirror.isLoading = false
+            mirror.replaceCaptures(tab.captures, complete: true, marks: workspace.saved.marks,
+                                   ratings: workspace.ratings, labels: workspace.portableLabels,
+                                   knownLabelIDs: workspace.knownLabelIDs)
+            workspace.tabs.append(mirror)
+            defer { workspace.close(mirror) }
+            #expect(mirror.visible.isEmpty)
+            tab.selection = [first.id, explicit.id, third.id]
+
+            let patch = XMPPatch(iptc: [.photoMechanicColorClass: .set(.text("1"))])
+            let execution = try await workspace.startBatchTemplate(CaptionTemplate(importing: patch))
+            let result = try await waitForResult(execution, in: workspace)
+            #expect(result.outcomes.map(\.status) == [.saved, .saved, .saved])
+            #expect(workspace.portableLabels[first.id] == "Red")
+            #expect(workspace.portableLabels[explicit.id] == "Blue")
+            #expect(workspace.portableLabels[third.id] == "Red")
+            #expect(tab.visible.map(\.id) == [first.id, third.id, explicit.id] + frames.dropFirst(3).map(\.id))
+            #expect(mirror.visible.map(\.id) == [first.id, third.id])
+        }
+    }
+
+    @Test func savingColorClassInDetailsUpdatesTheCurrentFilter() async throws {
+        try await withFrames { workspace, tab, frames in
+            let capture = frames[0]
+            tab.enabledColors = [.none]
+            workspace.changeFilters()
+            await tab.allRatingsTask?.value
+            workspace.select(capture.id)
+            await workspace.focusedMetadataTask?.value
+            try #require(tab.focus == capture.id && tab.visible.count == frames.count)
+
+            workspace.updateMetadata(capture) { $0.iptc[.photoMechanicColorClass] = .text("1") }
+            workspace.saveMetadata(capture)
+            let task = try #require(workspace.focusedMetadataWrites[capture.id])
+            await task.value
+
+            #expect(workspace.portableLabels[capture.id] == "Red")
+            #expect(tab.visible.map(\.id) == frames.dropFirst().map(\.id))
+            #expect(tab.focus == frames[1].id)
+        }
+    }
+
     private let suffix = "\nDesk note."
 
     private func appendTemplate() throws -> CaptionTemplate {

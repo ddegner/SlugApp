@@ -270,7 +270,7 @@ extension Workspace {
             let outcome: BatchTemplateResult.Outcome
             do {
                 let result = try await metadata.apply(target.write)
-                recordBatchTemplateMetadata(result, for: capture, effects: &effects)
+                await recordBatchTemplateMetadata(result, applying: review.patch, to: capture, effects: &effects)
                 let status: BatchTemplateResult.Outcome.Status = result.version == target.write.expectedVersion ? .unchanged : .saved
                 outcome = .init(capture, status)
                 verified += 1
@@ -364,5 +364,10 @@ extension Workspace {
 
 struct BatchTemplateMetadataEffects {
     var ratings: [String: Int] = [:]
-    var labels: [String: String] = [:]
+    var labels: [String: WrittenReviewLabel] = [:]
+}
+
+struct WrittenReviewLabel {
+    let value: String?
+    let isExplicit: Bool
 }
