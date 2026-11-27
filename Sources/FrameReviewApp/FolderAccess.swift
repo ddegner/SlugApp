@@ -22,6 +22,7 @@ struct FolderReference: Codable, Identifiable, Equatable, Sendable {
 
     var id: String { path }
     var name: String { URL(filePath: path).lastPathComponent }
+    var url: URL { URL(filePath: path, directoryHint: .isDirectory) }
 }
 
 struct IngestDirectorySnapshot: Codable, Equatable, Sendable {
@@ -92,6 +93,43 @@ final class FolderLease: @unchecked Sendable {
     }
 }
 
+struct BrowseFolderObservation: Sendable {
+    enum Change: Sendable {
+        case listingChanged
+        case directoryUnavailable
+    }
+
+    let changes: AsyncStream<Change>
+    private let watcher: any DispatchSourceFileSystemObject
+
+    init?(folder: URL) {
+        let descriptor = Darwin.open(folder.path, O_EVTONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        let (stream, continuation) = AsyncStream<Change>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let invalidation: DispatchSource.FileSystemEvent = [.delete, .rename, .revoke]
+        let watcher = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
+            eventMask: invalidation.union(.write), queue: .global(qos: .utility))
+        watcher.setEventHandler { [weak watcher] in
+            guard let watcher else { return }
+            if !watcher.data.intersection(invalidation).isEmpty {
+                continuation.yield(.directoryUnavailable)
+                continuation.finish()
+            } else {
+                continuation.yield(.listingChanged)
+            }
+        }
+        watcher.setCancelHandler {
+            _ = Darwin.close(descriptor)
+            continuation.finish()
+        }
+        self.changes = stream
+        self.watcher = watcher
+        watcher.resume()
+    }
+
+    func cancel() { watcher.cancel() }
+}
+
 @MainActor
 final class FolderAccess {
     private let defaults: UserDefaults
@@ -100,6 +138,7 @@ final class FolderAccess {
 
     var recent: [FolderReference] { load("reviewFolders") }
     var favorites: [FolderReference] { load("favoriteFolders") }
+    var browseFolders: [FolderReference] { load("browseFolders") }
 
     func authorize(_ url: URL, asRecent: Bool = false) -> FolderLease {
         let lease = FolderLease(url)
@@ -114,8 +153,10 @@ final class FolderAccess {
         let previousRecent = renewed == nil ? recent.first { $0.path == path }?.bookmark : nil
         let savedBookmark = renewed ?? load("authorizedFolders").first { $0.path == path }?.bookmark
             ?? previousRecent ?? favorites.first { $0.path == path }?.bookmark
+            ?? browseFolders.first { $0.path == path }?.bookmark
         let reference = FolderReference(path: path, bookmark: savedBookmark)
         upsert(reference, in: "authorizedFolders", limit: 100)
+        if renewed != nil { replaceSavedReference(at: path, with: reference, in: "browseFolders") }
         if asRecent {
             let recentReference = FolderReference(path: path, bookmark: renewed ?? previousRecent ?? savedBookmark)
             upsert(recentReference, in: "reviewFolders", limit: 16)
@@ -128,7 +169,7 @@ final class FolderAccess {
     }
 
     func open(_ reference: FolderReference) async throws -> FolderLease {
-        let url = URL(filePath: reference.path, directoryHint: .isDirectory)
+        let url = reference.url
         let resolved = try await Task.detached(priority: .userInitiated) { () throws -> (FolderLease?, Data?) in
             if let bookmark = reference.bookmark {
                 let (lease, stale) = try Self.resolveBookmark(bookmark)
@@ -151,6 +192,50 @@ final class FolderAccess {
         return FolderLease(url, parent: parent)
     }
 
+    func openBrowseFolder(_ folder: FolderReference, within root: FolderReference) async throws -> FolderLease {
+        let lease = try await open(root)
+        guard folder.path != root.path else { return lease }
+        return try await Self.openDescendant(folder, within: lease)
+    }
+
+    nonisolated static func openDescendant(_ folder: FolderReference, within lease: FolderLease) async throws -> FolderLease {
+        let worker = Task.detached(priority: .userInitiated) {
+            let url = folder.url
+            let requestedRoot = lease.url.pathComponents
+            let resolvedRoot = lease.url.resolvingSymlinksInPath().pathComponents
+            let requested = url.standardizedFileURL.pathComponents
+            guard requested.count > requestedRoot.count, requested.starts(with: requestedRoot),
+                  url.resolvingSymlinksInPath().pathComponents.starts(with: resolvedRoot),
+                  try Self.isBrowsableDirectory(url) else {
+                throw FolderAccessError.reconnect(folder.name)
+            }
+            try Self.requireReadableDirectory(url)
+            return FolderLease(url, parent: lease)
+        }
+        let child = try await worker.value
+        try Task.checkCancellation()
+        return child
+    }
+
+    nonisolated static func browseChildren(of lease: FolderLease) throws -> [FolderReference] {
+        let urls = try FileManager.default.contentsOfDirectory(at: lease.url,
+            includingPropertiesForKeys: Array(browseResourceKeys), options: [.skipsHiddenFiles])
+        return urls.compactMap { url in
+            guard (try? isBrowsableDirectory(url)) == true else { return nil }
+            return FolderReference(path: url.path, bookmark: nil)
+        }.sorted {
+            let comparison = $0.name.localizedStandardCompare($1.name)
+            return comparison == .orderedSame ? $0.path < $1.path : comparison == .orderedAscending
+        }
+    }
+
+    private nonisolated static let browseResourceKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
+
+    private nonisolated static func isBrowsableDirectory(_ url: URL) throws -> Bool {
+        let values = try url.resourceValues(forKeys: browseResourceKeys)
+        return values.isDirectory == true && values.isPackage != true && values.isSymbolicLink != true
+    }
+
     func authorization(for url: URL) throws -> FolderLease {
         if let lease = authorizations(for: [url]).first { return lease }
         throw FolderAccessError.reconnect(url.deletingLastPathComponent().lastPathComponent)
@@ -161,7 +246,10 @@ final class FolderAccess {
         func covers(_ path: String, under root: String) -> Bool {
             path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
         }
-        let candidates = load("authorizedFolders").sorted { $0.path.count > $1.path.count }.map { reference in
+        let authorizations = load("authorizedFolders")
+        let remembered = Set(authorizations.map(\.path))
+        let candidates = (authorizations + browseFolders.filter { !remembered.contains($0.path) })
+            .sorted { $0.path.count > $1.path.count }.map { reference in
             (reference, URL(filePath: reference.path, directoryHint: .isDirectory).resolvingSymlinksInPath().path)
         }
         var leases = existing
@@ -271,12 +359,44 @@ final class FolderAccess {
         }
     }
 
+    func addBrowseFolder(_ lease: FolderLease) {
+        remember(lease, asRecent: false)
+        var roots = browseFolders
+        guard !roots.contains(where: { $0.path == lease.url.path }) else { return }
+        let reference = load("authorizedFolders").first { $0.path == lease.url.path }
+            ?? FolderReference(path: lease.url.path, bookmark: nil)
+        roots.append(reference)
+        save(roots, key: "browseFolders")
+    }
+
+    func removeBrowseFolder(_ reference: FolderReference) {
+        save(browseFolders.filter { $0.path != reference.path }, key: "browseFolders")
+    }
+
+    func moveFavorites(_ paths: [String], before target: String?) {
+        var items = favorites
+        guard items.moveSidebarItems(paths, before: target, by: \.path) else { return }
+        save(items, key: "favoriteFolders")
+    }
+
+    func moveBrowseFolders(_ paths: [String], before target: String?) {
+        var items = browseFolders
+        guard items.moveSidebarItems(paths, before: target, by: \.path) else { return }
+        save(items, key: "browseFolders")
+    }
+
+    func reconnectBrowseFolder(_ reference: FolderReference, lease: FolderLease) {
+        guard browseFolders.contains(where: { $0.path == reference.path }) else { return }
+        remember(lease, asRecent: false, recordedPath: reference.path)
+    }
+
     func refreshSavedBookmark(_ reference: FolderReference, at path: String, bookmark: Data?) {
         guard let bookmark else { return }
         let updated = FolderReference(path: path, bookmark: bookmark)
         upsert(updated, in: "authorizedFolders", limit: 100)
         replaceSavedReference(at: reference.path, with: updated, in: "reviewFolders")
         replaceSavedReference(at: reference.path, with: updated, in: "favoriteFolders")
+        replaceSavedReference(at: reference.path, with: updated, in: "browseFolders")
     }
 
     private func replaceSavedReference(at path: String, with item: FolderReference, in key: String) {

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
@@ -79,6 +80,143 @@ struct FolderSidebarTests {
         #expect(workspace.tabs.count == 2)
         workspace.setFolderFavorite(false, at: favorite)
         #expect(workspace.favorites.isEmpty)
+    }
+
+    @Test func browsingAnIngestRootOpensOnlyTheChosenChild() async throws {
+        let fixture = try FolderFixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let folder = try fixture.makeFolder("Incoming")
+        let first = folder.appending(path: "Ingest 2", directoryHint: .isDirectory)
+        let second = folder.appending(path: "Ingest 10", directoryHint: .isDirectory)
+        let outside = try fixture.makeFolder("Outside")
+        for directory in [second, first, folder.appending(path: ".Hidden", directoryHint: .isDirectory)] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+        try Data([1]).write(to: first.appending(path: "A.JPG"))
+        try Data([1]).write(to: folder.appending(path: "Loose.JPG"))
+        try FileManager.default.createSymbolicLink(at: folder.appending(path: "Link"), withDestinationURL: outside)
+        workspace.access.addBrowseFolder(FolderLease(folder))
+        workspace.syncReferences()
+        let root = try #require(workspace.browseFolders.first)
+
+        let children = try await workspace.browseFolderChildren(root, within: root)
+        #expect(children.map(\.name) == ["Ingest 2", "Ingest 10"])
+        #expect(workspace.tabs.isEmpty)
+        #expect(workspace.recents.isEmpty)
+
+        workspace.openSidebarFolder(try #require(children.first), within: root)
+        await workspace.sidebarFolderTask?.value
+        let tab = try #require(workspace.activeTab)
+        await tab.scanTask?.value
+        #expect(tab.lease.url.path == first.path)
+        #expect(tab.captures.map(\.filename) == ["A.JPG"])
+        #expect(workspace.recents.map(\.path) == [first.path])
+
+        let outsideReference = FolderReference(path: outside.path, bookmark: nil)
+        workspace.openSidebarFolder(outsideReference, within: root)
+        await workspace.sidebarFolderTask?.value
+        #expect(workspace.activeTab === tab)
+        #expect(workspace.tabs.count == 1)
+    }
+
+    @Test func anOpenFolderCanDiscloseAndOpenItsChildAsAnIndependentTab() async throws {
+        let fixture = try FolderFixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let root = try fixture.makeFolder("Shoot")
+        let child = root.appending(path: "Selects", directoryHint: .isDirectory)
+        let outside = try fixture.makeFolder("Outside")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        try Data([1]).write(to: root.appending(path: "Parent.JPG"))
+        try Data([1]).write(to: child.appending(path: "Child.JPG"))
+        workspace.addTab(FolderLease(root))
+        let parent = try #require(workspace.activeTab)
+        await parent.scanTask?.value
+        #expect(workspace.listsSidebarChildren(in: parent))
+        #expect(workspace.browseFolders.isEmpty)
+
+        var listed: [FolderReference] = []
+        for try await children in workspace.openFolderChildrenUpdates(parent.lease) {
+            listed = children
+            break
+        }
+        let reference = try #require(listed.first)
+        #expect(listed.map { $0.url.standardizedFileURL.path } == [child.standardizedFileURL.path])
+        workspace.openSidebarChild(FolderReference(path: outside.path, bookmark: nil), of: parent)
+        #expect(workspace.sidebarFolderTask == nil)
+
+        workspace.openSidebarChild(reference, of: parent)
+        await workspace.sidebarFolderTask?.value
+        let opened = try #require(workspace.activeTab)
+        await opened.scanTask?.value
+        #expect(workspace.tabs.map(\.id) == [parent.id, opened.id])
+        #expect(opened.lease.url.path == child.path)
+        #expect(parent.captures.map(\.filename) == ["Parent.JPG"])
+        #expect(opened.captures.map(\.filename) == ["Child.JPG"])
+
+        workspace.activate(parent)
+        workspace.openSidebarChild(reference, of: parent)
+        #expect(workspace.activeTab === opened)
+        #expect(workspace.tabs.count == 2)
+
+        workspace.setFolderIncludesSubfolders(true, at: root)
+        #expect(!workspace.listsSidebarChildren(in: parent))
+        await parent.scanTask?.value
+    }
+
+    @Test func reorderingFolderRowsPreservesActiveTabAndSavedOrder() throws {
+        let fixture = try FolderFixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let first = try fixture.makeFolder("First")
+        let second = try fixture.makeFolder("Second")
+        for folder in [first, second] {
+            workspace.access.addBrowseFolder(FolderLease(folder))
+            workspace.setFolderFavorite(true, at: folder)
+            workspace.addTab(FolderLease(folder))
+        }
+        let firstTab = try #require(workspace.tabs.first)
+        let active = try #require(workspace.activeTab)
+        let favorites = workspace.favorites.map(\.path)
+        let browseRoots = workspace.browseFolders.map(\.path)
+
+        workspace.moveOpenFolders([active.id], before: firstTab.id)
+        workspace.moveFavorites([try #require(favorites.last)], before: favorites.first)
+        workspace.moveBrowseFolders([try #require(browseRoots.last)], before: browseRoots.first)
+
+        #expect(workspace.activeTab === active)
+        #expect(workspace.tabs.map(\.id) == [active.id, firstTab.id])
+        let restored = FolderAccess(defaults: fixture.defaults)
+        #expect(restored.favorites.map(\.path) == Array(favorites.reversed()))
+        #expect(restored.browseFolders.map(\.path) == Array(browseRoots.reversed()))
+    }
+
+    @Test func sidebarDropsUseRowEdgesAndStayInTheSameGroup() {
+        typealias Item = FolderSidebarView.OrderItem
+        let open = Item.section(.open)
+        let browse = Item.section(.browse)
+        let first = Item.open(UUID())
+        let second = Item.open(UUID())
+        let favorite = Item.favorite("/Favorite")
+        let rows = [(open, CGRect(x: 8, y: 224, width: 180, height: 24)),
+                    (browse, CGRect(x: 8, y: 180, width: 180, height: 24)),
+                    (first, CGRect(x: 8, y: 132, width: 16, height: 24)),
+                    (second, CGRect(x: 8, y: 88, width: 16, height: 24)),
+                    (favorite, CGRect(x: 8, y: 44, width: 16, height: 24))]
+
+        func target(_ source: Item, at y: CGFloat) -> PaneDragController<Item>.Target? {
+            PaneDragController.dropTarget(for: source, at: y, in: rows) { $0.group == $1.group }
+        }
+        let folder = target(second, at: 148)
+        #expect(folder?.item == first)
+        #expect(folder?.edge == .top)
+        let section = target(browse, at: 232)
+        #expect(section?.item == open)
+        #expect(section?.edge == .bottom)
+        #expect(target(second, at: 56) == nil)
+        #expect(target(second, at: 100) == nil)
+        #expect(target(second, at: 168) == nil)
     }
 
     @Test func clearingFiltersKeepsSortSelectionAndPinnedFrame() async throws {

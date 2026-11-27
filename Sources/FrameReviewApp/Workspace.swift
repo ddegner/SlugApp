@@ -85,6 +85,8 @@ final class Workspace {
     }
     var recents: [FolderReference] = []
     var favorites: [FolderReference] = []
+    var browseFolders: [FolderReference] = []
+    var browseFolderRevision = 0
     var folderReconnectProblems: [String: String] = [:]
     var preferences: ReviewPreferences
     var saved: SavedWorkspace
@@ -408,6 +410,7 @@ final class Workspace {
     func syncReferences() {
         recents = access.recent
         favorites = access.favorites
+        browseFolders = access.browseFolders
     }
 
     func savePreferences() {
@@ -659,8 +662,12 @@ final class Workspace {
     }
 
     func openFolder() {
-        guard !transferReconnectIsKey else { return }
-        if keyReviewWindow == .preview { showGrid() }
+        openFolder(fromSidebar: false)
+    }
+
+    func openFolder(fromSidebar: Bool) {
+        guard !hasReviewModal, !isQuitting, !transferReconnectIsKey else { return }
+        if !fromSidebar, keyReviewWindow == .preview { showGrid() }
         let profile = FolderOpenProfile.enabled ? FolderOpenProfile() : nil
         pickFolder("Open a photo folder", prompt: "Open Folder", profile: profile) { [weak self] url in
             guard let self else { return }
@@ -841,6 +848,7 @@ final class Workspace {
     }
 
     func reviewVolumeDidUnmount(at volume: URL) {
+        invalidateBrowseFolders(on: volume)
         for tab in reviewTabs(on: volume) {
             tab.markDriveDisconnected()
             resetArrangement(in: tab)
@@ -861,6 +869,7 @@ final class Workspace {
     }
 
     func reviewVolumeDidMount(at volume: URL) {
+        invalidateBrowseFolders(on: volume)
         for tab in reviewTabs(on: volume) where tab.isDriveDisconnected && tab.canScanCurrentLease() {
             watchFolder(in: tab)
             scan(tab)
@@ -872,6 +881,17 @@ final class Workspace {
         let path = volume.standardizedFileURL.pathComponents
         let resolved = volume.resolvingSymlinksInPath().pathComponents
         return tabs.filter { $0.lease.url.pathComponents.starts(with: path) || $0.resolvedFolderPath.starts(with: resolved) }
+    }
+
+    private func invalidateBrowseFolders(on volume: URL) {
+        guard volume.isFileURL else { return }
+        let path = volume.standardizedFileURL.pathComponents
+        let resolved = volume.resolvingSymlinksInPath().pathComponents
+        if browseFolders.contains(where: { root in
+            root.url.pathComponents.starts(with: path) || root.url.resolvingSymlinksInPath().pathComponents.starts(with: resolved)
+        }) {
+            browseFolderRevision += 1
+        }
     }
 
     func startReviewMonitoring() {

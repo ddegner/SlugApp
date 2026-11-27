@@ -2,11 +2,6 @@ import AppKit
 import FrameReviewCore
 import SwiftUI
 
-struct PreviewPanelBindings {
-    let filmstrip: Binding<Bool>
-    let details: Binding<Bool>
-}
-
 struct PreviewEyeZoomCommand {
     static let shortcut = KeyboardShortcut("e", modifiers: [.command, .shift])
     let isEnabled: Bool
@@ -14,45 +9,84 @@ struct PreviewEyeZoomCommand {
 }
 
 extension FocusedValues {
-    @Entry var previewPanels: PreviewPanelBindings?
+    @Entry var previewFilmstrip: Binding<Bool>?
     @Entry var previewEyeZoom: PreviewEyeZoomCommand?
 }
 
 struct PreviewWindowView: View {
     let workspace: Workspace
-    @State private var showsDetails = true
+    @AppStorage("reviewPreviewShowsFolders") private var showsFolders = false
+    @AppStorage("reviewPreviewShowsDetails") private var showsDetails = true
     @State private var showsFilmstrip = true
+    @State private var foldersHaveFocus = false
 
     var body: some View {
         let tab = workspace.activeTab
         let mode: ReviewMode = tab?.mode == .compare ? .compare : .preview
+        let hasReview = tab?.canReviewPhotos == true
+        let footerSpace = hasReview ? PreviewView.footerHeight : 0
+        let footerOutsets = EdgeInsets(
+            top: 0,
+            leading: showsFolders ? -(ReviewSidePane.folders.width + 1) : 0,
+            bottom: 0,
+            trailing: showsDetails ? -(ReviewSidePane.details.width + 1) : 0
+        )
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         let focusCommandsBlocked = commandsBlocked || tab?.focused == nil
 
-        VStack(spacing: 0) {
+        HStack(spacing: 0) {
+            if showsFolders {
+                FolderSidebarView(workspace: workspace, window: .preview, onFocusChange: { foldersHaveFocus = $0 })
+                    .reviewSidePane(.folders)
+                    .padding(.bottom, footerSpace)
+                Divider().frame(width: 1).padding(.bottom, footerSpace)
+            }
+
             if let tab, tab.canReviewPhotos {
-                PreviewView(
-                    workspace: workspace, tab: tab, mode: mode,
-                    showsFilmstrip: showsFilmstrip, showsDetails: showsDetails
-                )
-                .id(tab.id)
+                PreviewView(workspace: workspace, tab: tab, mode: mode, showsFilmstrip: showsFilmstrip,
+                            footerOutsets: footerOutsets)
+                    .id(tab.id)
+                    .zIndex(1)
             } else {
-                if let tab {
-                    ReviewFolderUnavailableView(workspace: workspace, tab: tab)
-                } else {
-                    ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 0) {
+                    if let tab {
+                        ReviewFolderUnavailableView(workspace: workspace, tab: tab)
+                    } else {
+                        ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    WorkspaceOperationStatus(workspace: workspace, standalone: true)
                 }
-                WorkspaceOperationStatus(workspace: workspace, standalone: true)
+            }
+
+            if showsDetails {
+                Divider().frame(width: 1).padding(.bottom, footerSpace)
+                Group {
+                    if let tab, tab.canReviewPhotos {
+                        MetadataInspector(workspace: workspace, tab: tab, surfaceMode: mode, showsTemplate: false)
+                            .id(tab.id)
+                    } else {
+                        ReviewDetailsPlaceholder()
+                    }
+                }
+                .reviewSidePane(.details)
+                .padding(.bottom, footerSpace)
             }
         }
         .background {
-            PreviewKeyRouter(workspace: workspace, tabID: tab?.id)
+            PreviewKeyRouter(workspace: workspace, tabID: tab?.id,
+                             foldersHaveFocus: showsFolders && foldersHaveFocus)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .focusedSceneValue(\.previewPanels, PreviewPanelBindings(filmstrip: $showsFilmstrip, details: $showsDetails))
+        .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: $showsFolders, details: $showsDetails))
+        .focusedSceneValue(\.previewFilmstrip, $showsFilmstrip)
         .toolbar(id: "frame-review.preview.v1") {
+            ToolbarItem(id: "preview.folders", placement: .secondaryAction) {
+                ReviewSidePaneToggle(pane: .folders, isOn: $showsFolders)
+                    .disabled(commandsBlocked)
+            }
+            .visibilityPriority(.high)
             ToolbarItem(id: "preview.contact-sheet", placement: .secondaryAction) {
                 ReviewToolbarButton("Contact Sheet", systemImage: "square.grid.2x2", help: "Show the Contact Sheet (⌥⌘1)", action: workspace.showGrid)
                     .disabled(commandsBlocked)
@@ -63,14 +97,6 @@ struct PreviewWindowView: View {
                 }
                 .toggleStyle(.button)
                 .help(showsFilmstrip ? "Hide Filmstrip" : "Show Filmstrip")
-                .disabled(commandsBlocked || tab?.canReviewPhotos != true)
-            }
-            ToolbarItem(id: "preview.details", placement: .secondaryAction) {
-                Toggle(isOn: $showsDetails) {
-                    ReviewToolbarLabel("Details", systemImage: "sidebar.right")
-                }
-                .toggleStyle(.button)
-                .help(showsDetails ? "Hide Details" : "Show Details")
                 .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
@@ -111,6 +137,11 @@ struct PreviewWindowView: View {
                     .disabled(commandsBlocked || !workspace.canOpenInEditor)
             }
             .defaultCustomization(.hidden)
+            ToolbarItem(id: "preview.details", placement: .secondaryAction) {
+                ReviewSidePaneToggle(pane: .details, isOn: $showsDetails)
+                    .disabled(commandsBlocked)
+            }
+            .visibilityPriority(.high)
         }
     }
 
@@ -133,11 +164,13 @@ private enum EyeZoomResult {
 }
 
 private struct PreviewView: View {
+    static let footerHeight: CGFloat = 35
+
     let workspace: Workspace
     let tab: ReviewTab
     let mode: ReviewMode
     let showsFilmstrip: Bool
-    let showsDetails: Bool
+    let footerOutsets: EdgeInsets
     @State private var linked = true
     @State private var magnification: PreviewMagnification = .fit
     @State private var referenceMagnification: PreviewMagnification = .fit
@@ -150,8 +183,13 @@ private struct PreviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             reviewArea
-            Divider()
-            informationBar
+            // Keep the controls with their Preview state and span the space reserved under both panes.
+            VStack(spacing: 0) {
+                Divider().frame(height: 1)
+                informationBar
+            }
+            .frame(height: Self.footerHeight)
+            .padding(footerOutsets)
         }
         .focusedSceneValue(\.previewEyeZoom, PreviewEyeZoomCommand(isEnabled: canZoomToEye, perform: zoomToEye))
         .onChange(of: tab.focused) { _, _ in resetInspectionGestures() }
@@ -162,42 +200,35 @@ private struct PreviewView: View {
     }
 
     private var reviewArea: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                HStack(spacing: 1) {
-                    if mode == .compare {
-                        PreviewPane(
-                            workspace: workspace, capture: tab.pinned, lease: tab.lease,
-                            title: "Reference", magnification: linked ? $magnification : $referenceMagnification,
-                            acceptsKeys: false, panLink: panLink,
-                            onInspectionChange: { referenceInspection = $0 }
-                        )
-                    }
+        VStack(spacing: 0) {
+            HStack(spacing: 1) {
+                if mode == .compare {
                     PreviewPane(
-                        workspace: workspace, capture: tab.focused, lease: tab.lease,
-                        title: mode == .compare ? "Candidate" : nil, magnification: $magnification,
-                        acceptsKeys: true, panLink: panLink,
-                        onInspectionChange: { candidateInspection = $0 }, emptyMessage: emptyMessage,
-                        eyeZoom: eyeZoomRequest, onEyeZoomComplete: completeEyeZoom
+                        workspace: workspace, capture: tab.pinned, lease: tab.lease,
+                        title: "Reference", magnification: linked ? $magnification : $referenceMagnification,
+                        acceptsKeys: false, panLink: panLink,
+                        onInspectionChange: { referenceInspection = $0 }
                     )
                 }
-                if showsFilmstrip && !tab.visible.isEmpty {
-                    Divider()
-                    ReviewGrid(
-                        workspace: workspace, tab: tab, lease: tab.lease, filmstrip: true, surfaceMode: mode, layout: tab.layoutGeneration,
-                        selected: tab.selection, focus: tab.focus, revealRequest: nil, marks: workspace.saved.marks,
-                        ratings: workspace.ratings, labels: workspace.portableLabels,
-                        thumbnailSize: 106, preferPairedJPEG: workspace.preferences.preferPairedJPEG
-                    )
-                    .frame(height: 112)
-                    .accessibilityLabel("Filmstrip")
-                }
+                PreviewPane(
+                    workspace: workspace, capture: tab.focused, lease: tab.lease,
+                    title: mode == .compare ? "Candidate" : nil, magnification: $magnification,
+                    acceptsKeys: true, panLink: panLink,
+                    onInspectionChange: { candidateInspection = $0 }, emptyMessage: emptyMessage,
+                    eyeZoom: eyeZoomRequest, onEyeZoomComplete: completeEyeZoom,
+                    comparisonTab: mode == .compare ? tab : nil
+                )
             }
-
-            if showsDetails {
+            if showsFilmstrip && !tab.visible.isEmpty {
                 Divider()
-                MetadataInspector(workspace: workspace, tab: tab, surfaceMode: mode, showsTemplate: false)
-                    .frame(width: 294)
+                ReviewGrid(
+                    workspace: workspace, tab: tab, lease: tab.lease, filmstrip: true, surfaceMode: mode, layout: tab.layoutGeneration,
+                    selected: tab.selection, focus: tab.focus, revealRequest: nil, marks: workspace.saved.marks,
+                    ratings: workspace.ratings, labels: workspace.portableLabels,
+                    thumbnailSize: 106, preferPairedJPEG: workspace.preferences.preferPairedJPEG
+                )
+                .frame(height: 112)
+                .accessibilityLabel("Filmstrip")
             }
         }
     }
@@ -389,17 +420,20 @@ private struct PreviewView: View {
 private struct PreviewKeyRouter: NSViewRepresentable {
     let workspace: Workspace
     let tabID: UUID?
+    let foldersHaveFocus: Bool
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView(frame: .zero)
         view.workspace = workspace
         view.tabID = tabID
+        view.foldersHaveFocus = foldersHaveFocus
         return view
     }
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.workspace = workspace
         view.tabID = tabID
+        view.foldersHaveFocus = foldersHaveFocus
     }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
@@ -410,6 +444,7 @@ private struct PreviewKeyRouter: NSViewRepresentable {
     final class MonitorView: NSView {
         weak var workspace: Workspace?
         var tabID: UUID?
+        var foldersHaveFocus = false
         private var monitor: Any?
 
         override func viewDidMoveToWindow() {
@@ -430,7 +465,7 @@ private struct PreviewKeyRouter: NSViewRepresentable {
         }
 
         private func route(_ event: NSEvent) -> Bool {
-            guard let window, (event.window ?? NSApp.keyWindow) === window,
+            guard !foldersHaveFocus, let window, (event.window ?? NSApp.keyWindow) === window,
                   let workspace, workspace.activeTab?.id == tabID
             else { return false }
             return workspace.handleKey(event, surfaceMode: workspace.activeTab?.mode == .compare ? .compare : .preview)
@@ -474,6 +509,7 @@ private struct PreviewPane: View {
     var emptyMessage: String? = nil
     var eyeZoom: EyeZoomRequest? = nil
     var onEyeZoomComplete: ((EyeZoomRequest, EyeZoomResult) -> Void)? = nil
+    var comparisonTab: ReviewTab? = nil
     @Environment(\.displayScale) private var backingScale
     @State private var rendered: RenderedFrame?
     @State private var failure: (request: ReviewImageRequest, message: String)?
@@ -565,6 +601,11 @@ private struct PreviewPane: View {
                 : nil
             let display = exact ?? fullFallback ?? retained?.image ?? fitFallback ?? draft
             let fullRendition = (!inspecting || prepared != nil) && (exact != nil || fullFallback != nil)
+            let comparisonPrefetch = ScopedWork(
+                request: comparisonTab != nil && fullRendition && !inspecting && !workspace.runningTransfer
+                    ? adjacentComparisonFitRequests(pixels: fitBucket, pairedJPEG: pairedJPEG) : nil,
+                lease: ObjectIdentifier(lease)
+            )
             let pixelStatus: PixelInspectionStatus = if !inspecting {
                 .ready
             } else if prepared != nil, let exact {
@@ -682,7 +723,7 @@ private struct PreviewPane: View {
                     rendered = RenderedFrame(captureID: capture.id, request: request, image: image)
                     workspace.signposter.endInterval("PreviewDecodeTask", signpost)
                     finishedDecode = true
-                    if acceptsKeys, !inspecting, !workspace.runningTransfer {
+                    if acceptsKeys, comparisonTab == nil, !inspecting, !workspace.runningTransfer {
                         await prefetchNeighbors(of: capture, pixels: request.maximumPixelSize)
                     }
                 } catch is CancellationError {
@@ -690,6 +731,11 @@ private struct PreviewPane: View {
                 } catch {
                     if !Task.isCancelled { failure = (request, error.localizedDescription) }
                 }
+            }
+            .task(id: comparisonPrefetch, priority: .utility) {
+                guard let requests = comparisonPrefetch.request, !Task.isCancelled else { return }
+                defer { withExtendedLifetime(lease) {} }
+                await prefetch(requests)
             }
             .task(id: ScopedWork(request: fallback, lease: ObjectIdentifier(lease))) {
                 guard let capture, let fallback, !Task.isCancelled else { return }
@@ -732,6 +778,17 @@ private struct PreviewPane: View {
         return magnification == .pixels && isOriginal ? description + ", 100 percent" : description
     }
 
+    private func adjacentComparisonFitRequests(pixels: Int, pairedJPEG: Bool) -> [ReviewImageRequest] {
+        guard let capture, let tab = comparisonTab, workspace.activeTab === tab,
+              tab.lease === lease, tab.focus == capture.id else { return [] }
+        return [1, -1].compactMap { delta in
+            guard let neighbor = tab.navigationTarget(by: delta, surfaceMode: .compare), neighbor.id != capture.id else {
+                return nil
+            }
+            return reviewRequest(neighbor, representation: .fit, pixels: pixels, pairedJPEG: pairedJPEG)
+        }
+    }
+
     private func prefetchNeighbors(of capture: PhotoCapture, pixels: Int) async {
         guard let tab = workspace.activeTab, let center = tab.position[capture.id] else { return }
         let indexes = [center + 1, center - 1].filter(tab.visible.indices.contains)
@@ -739,9 +796,15 @@ private struct PreviewPane: View {
             reviewRequest(tab.visible[index], representation: .fit, pixels: pixels,
                           pairedJPEG: workspace.preferences.preferPairedJPEG)
         }
+        await prefetch(requests)
+    }
+
+    private func prefetch(_ requests: [ReviewImageRequest]) async {
         let pipeline = workspace.media
+        let uncached = requests.filter { pipeline.peekCachedImage(for: $0) == nil }
+        guard !uncached.isEmpty else { return }
         await withTaskGroup(of: Void.self) { group in
-            for request in requests {
+            for request in uncached {
                 group.addTask(priority: .utility) {
                     _ = try? await pipeline.image(for: request, priority: .prefetch)
                 }

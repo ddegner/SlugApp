@@ -141,17 +141,7 @@ struct InspectorLayout: Codable, Equatable {
     }
 
     mutating func move(_ sections: [InspectorSection], before target: InspectorSection?) {
-        let moving = Set(sections)
-        let items = order.filter { moving.contains($0) }
-        guard !items.isEmpty, target.map({ !moving.contains($0) }) ?? true else { return }
-        var remaining = order.filter { !moving.contains($0) }
-        if let target {
-            guard let index = remaining.firstIndex(of: target) else { return }
-            remaining.insert(contentsOf: items, at: index)
-        } else {
-            remaining.append(contentsOf: items)
-        }
-        order = remaining
+        _ = order.moveSidebarItems(sections, before: target, by: \.self)
     }
 
     mutating func step(_ section: InspectorSection, by offset: Int) {

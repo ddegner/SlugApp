@@ -174,14 +174,15 @@ struct MediaPipelineTests {
         #expect(replaced.pixelHeight == fit.pixelWidth)
     }
 
-    @Test
-    func warmDiskCacheWorksAcrossPipelineInstances() async throws {
+    @Test(arguments: [ReviewImageRepresentation.thumbnail, .fit])
+    func warmDiskCacheWorksAcrossPipelineInstances(representation: ReviewImageRepresentation) async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let cache = folder.appendingPathComponent("cache", isDirectory: true)
         let url = folder.appendingPathComponent("portrait.jpg")
         try writeJPEG(at: url, orientation: .right)
-        let imageRequest = request(url)
+        let imageRequest = ReviewImageRequest(url: url, revision: "fixture", isRAW: false,
+                                              representation: representation, maximumPixelSize: 60)
         let first = try await MediaPipeline(cacheDirectory: cache).image(
             for: imageRequest, priority: .visible
         )
@@ -208,6 +209,21 @@ struct MediaPipelineTests {
         #expect(cached.source == first.source)
         #expect(cached.pixelWidth == first.pixelWidth)
         #expect(cached.pixelHeight == first.pixelHeight)
+        if representation == .fit {
+            let file = try #require(files.first)
+            let png = try #require(CGImageSourceCreateWithURL(file as CFURL, nil))
+            let encoded = try #require(CGImageSourceCreateImageAtIndex(png, 0, nil))
+            let format = try #require(encoded.utType)
+            #expect(CFEqual(format, UTType.png.identifier as CFString))
+            #expect(cached.image.utType == nil)
+            let decodedColor = try #require(cached.image.colorSpace)
+            let encodedColor = try #require(encoded.colorSpace)
+            #expect(CFEqual(decodedColor, encodedColor))
+            #expect(cached.image.bitmapInfo == encoded.bitmapInfo)
+            let decodedPixels = try #require(cached.image.dataProvider?.data)
+            let encodedPixels = try #require(encoded.dataProvider?.data)
+            #expect(CFEqual(decodedPixels, encodedPixels))
+        }
     }
 
     @Test
