@@ -518,13 +518,17 @@ struct ReviewWindowTests {
             workspace.openPreviewFromContactSheet()
             let batch: Set<String> = [captures[3].id, captures[4].id]
             let blue = try #require(ReviewFilterCommand.label(.blue).functionKey)
+            let red = try #require(ReviewFilterCommand.label(.red).functionKey)
             let four = try #require(ReviewFilterCommand.rating(4).functionKey)
             let blueKey = try keyEvent(96, characters: String(blue), modifiers: [.command, .control])
+            let redKey = try keyEvent(122, characters: String(red), modifiers: [.command, .control])
             let fourKey = try keyEvent(118, characters: String(four), modifiers: [.command, .shift])
 
             try await withPinchGrid(workspace, tab) { contact, _, grid, _ in
                 try await withPinchGrid(workspace, tab, filmstrip: true) { preview, _, filmstrip, _ in
-                    @MainActor func verify(_ indices: [Int], focus: Int, visibleBatch: [Int]) throws {
+                    @MainActor func verify(
+                        _ indices: [Int], focus: Int, visibleBatch: [Int], sort: ReviewSort = .rating
+                    ) throws {
                         let ids = indices.map { captures[$0].id }
                         for (controller, view) in [(contact, grid), (preview, filmstrip)] {
                             controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
@@ -534,7 +538,7 @@ struct ReviewWindowTests {
                         #expect(tab.focus == captures[focus].id)
                         #expect(tab.selection == batch)
                         #expect(workspace.currentSelection.map(\.id) == visibleBatch.map { captures[$0].id })
-                        #expect(tab.sort == .rating)
+                        #expect(tab.sort == sort)
                         #expect(tab.reverse)
                     }
 
@@ -547,6 +551,27 @@ struct ReviewWindowTests {
                     try verify([0, 1, 2, 5], focus: 0, visibleBatch: [])
                     #expect(workspace.handleReviewShortcut(fourKey, surfaceMode: .grid))
                     try verify([0, 1, 2, 4, 3, 5], focus: 0, visibleBatch: [4, 3])
+
+                    workspace.saved.marks[captures[0].id] = LocalMark(picked: true)
+                    workspace.saved.marks[captures[4].id] = LocalMark(picked: true)
+                    workspace.selectCustomSort(ReviewCustomSortPreset.defaults[2], in: tab)
+                    let pending = try #require(tab.customSortTask)
+                    #expect(tab.customSortPending)
+                    // Keep the main actor through both key events so the worker cannot publish yet.
+                    try verify([5, 4, 3, 2, 1, 0], focus: 0, visibleBatch: [4, 3], sort: .custom)
+                    #expect(workspace.handleReviewShortcut(redKey, surfaceMode: .grid))
+                    try verify([5, 3, 1], focus: 3, visibleBatch: [3], sort: .custom)
+                    #expect(workspace.handleReviewShortcut(fourKey, surfaceMode: .preview))
+                    try verify([5, 1], focus: 5, visibleBatch: [], sort: .custom)
+                    #expect(tab.customSortPending)
+
+                    await pending.value
+                    #expect(!tab.customSortPending)
+                    try verify([1, 5], focus: 5, visibleBatch: [], sort: .custom)
+                    #expect(workspace.handleReviewShortcut(redKey, surfaceMode: .preview))
+                    try verify([0, 2, 1, 5], focus: 5, visibleBatch: [], sort: .custom)
+                    #expect(workspace.handleReviewShortcut(fourKey, surfaceMode: .grid))
+                    try verify([4, 0, 2, 1, 5, 3], focus: 5, visibleBatch: [4, 3], sort: .custom)
                 }
             }
             #expect(workspace.focusedMetadataWrites.isEmpty)
