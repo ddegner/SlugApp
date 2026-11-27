@@ -58,6 +58,59 @@ struct PhotoCopyMetadataTests {
         #expect(copied.metadata.label == "Green")
     }
 
+    @Test(arguments: Transfer.allCases)
+    func supplementalSlotsReplayWithTheReviewedSidecarBytes(_ transfer: Transfer) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewSupplemental-\(UUID())")
+        let source = root.appending(path: "Source", directoryHint: .isDirectory)
+        let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
+        for folder in [source, destination] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let image = source.appending(path: "Frame.jpg")
+        let sidecar = source.appending(path: "Frame.xmp")
+        try writeJPEG(image, date: nil)
+        let originalImage = try Data(contentsOf: image)
+        let store = XMPStore()
+        let initial = try await store.read(sidecar)
+        _ = try await store.apply(
+            XMPPatch(copyright: .set("Keep rights"), iptc: [
+                .supplementalCategories: .set(.list(["First", "Second", "Third", "Extra"]))
+            ]), to: sidecar, expected: initial.version
+        )
+        let originalSidecar = try Data(contentsOf: sidecar)
+        let packet = try PhotoMechanicTemplate.encode(XMPPatch(supplementalCategoryEdits: [
+            .first: .set("New First"), .third: .clear
+        ]))
+        let template = try PhotoMechanicTemplate.decode(packet)
+        let journal = root.appending(path: "jobs.sqlite")
+        let interrupted = try FileOperations(journalURL: journal) { item, checkpoint in
+            if item.destination.pathExtension == "xmp", checkpoint == .afterPublish {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        let review = try await previewTemplatedTransfer(
+            transfer, images: [image], from: source, to: destination, using: interrupted, patch: template
+        )
+        let job = try await review.confirm()
+        let partial = try await interrupted.run(jobID: job.id)
+        #expect(partial.completedCount == 1)
+        #expect(partial.failedCount == 1)
+        let writtenSidecar = destination.appending(path: "Frame.xmp")
+        let published = try Data(contentsOf: writtenSidecar)
+
+        let resumed = try await FileOperations(journalURL: journal).run(jobID: job.id)
+        #expect(resumed.isComplete)
+        #expect(try Data(contentsOf: writtenSidecar) == published)
+        let result = try await store.read(writtenSidecar)
+        #expect(result.metadata.iptc[.supplementalCategories] == .list(["New First", "Second", " ", "Extra"]))
+        #expect(result.metadata.copyright == "Keep rights")
+        #expect(try Data(contentsOf: destination.appending(path: "Frame.jpg")) == originalImage)
+        #expect(try Data(contentsOf: image) == originalImage)
+        #expect(try Data(contentsOf: sidecar) == originalSidecar)
+    }
+
     @Test func aSidecarAppearingAfterReviewLeavesTheNewDestinationUncreated() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReviewLateCopyXMP-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
