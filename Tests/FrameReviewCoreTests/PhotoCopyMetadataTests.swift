@@ -111,6 +111,41 @@ struct PhotoCopyMetadataTests {
         #expect(try Data(contentsOf: sidecar) == originalSidecar)
     }
 
+    @Test func positionalCategoriesKeepPNGNeighborsDespiteAnUnrelatedInvalidRating() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewSupplementalPNG-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appending(path: "Fixture.png")
+        let sidecar = root.appending(path: "Fixture.xmp")
+        let xmp = Data("""
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+              xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmp:Rating="9">
+            <photoshop:SupplementalCategories><rdf:Bag><rdf:li>Keep First</rdf:li><rdf:li>Old Second</rdf:li></rdf:Bag></photoshop:SupplementalCategories>
+          </rdf:Description>
+        </rdf:RDF>
+        </x:xmpmeta>
+        """.utf8)
+        let tags = try #require(CGImageMetadataCreateFromXMPData(xmp as CFData))
+        try writeImage(image, format: .png, date: nil, offset: nil, subsecond: nil, xmp: tags)
+        let imageSource = try #require(CGImageSourceCreateWithURL(image as CFURL, nil))
+        let readTags = try #require(CGImageSourceCopyMetadataAtIndex(imageSource, 0, nil))
+        let readBytes = try #require(CGImageMetadataCreateXMPData(readTags, nil))
+        let parsed = try XMPPacket(readBytes as Data)
+        #expect(throws: XMPStoreError.self) { _ = try parsed.imageRating() }
+        let embeddedXML = try XMLDocument(data: readBytes as Data)
+        let categories = try embeddedXML.nodes(forXPath: "//*[local-name()='SupplementalCategories']//*[local-name()='li']")
+        #expect(categories.compactMap(\.stringValue) == ["Keep First", "Old Second"])
+
+        let original = try Data(contentsOf: image)
+        let patch = XMPPatch(supplementalCategoryEdits: [.second: .set("New Second")])
+        let rendered = try #require(try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image))
+        #expect(try XMPPacket(rendered).metadata().iptc[.supplementalCategories] == .list(["Keep First", "New Second"]))
+        #expect(try Data(contentsOf: image) == original)
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+    }
+
     @Test func aSidecarAppearingAfterReviewLeavesTheNewDestinationUncreated() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReviewLateCopyXMP-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -760,7 +795,9 @@ struct PhotoCopyMetadataTests {
         try writeImage(url, format: .jpeg, date: date, offset: offset, subsecond: subsecond)
     }
 
-    private func writeImage(_ url: URL, format: UTType, date: String?, offset: String?, subsecond: String?) throws {
+    private func writeImage(
+        _ url: URL, format: UTType, date: String?, offset: String?, subsecond: String?, xmp: CGImageMetadata? = nil
+    ) throws {
         let dimension = format == .heic ? 32 : 8
         let context = try #require(CGContext(data: nil, width: dimension, height: dimension, bitsPerComponent: 8, bytesPerRow: 0,
                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
@@ -770,7 +807,12 @@ struct PhotoCopyMetadataTests {
         exif[kCGImagePropertyExifDateTimeOriginal as String] = date
         exif[kCGImagePropertyExifOffsetTimeOriginal as String] = offset
         exif[kCGImagePropertyExifSubsecTimeOriginal as String] = subsecond
-        CGImageDestinationAddImage(destination, image, [kCGImagePropertyExifDictionary as String: exif] as CFDictionary)
+        let properties = [kCGImagePropertyExifDictionary as String: exif] as CFDictionary
+        if let xmp {
+            CGImageDestinationAddImageAndMetadata(destination, image, xmp, properties)
+        } else {
+            CGImageDestinationAddImage(destination, image, properties)
+        }
         try #require(CGImageDestinationFinalize(destination))
     }
 
