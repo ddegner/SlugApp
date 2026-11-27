@@ -1,5 +1,7 @@
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import FrameReviewCore
 
 struct PhotoMechanicCreatorIdentityTemplateTests {
@@ -135,6 +137,107 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
         #expect(output.iptc[.creatorIdentity] == .list([Operation.a, Operation.b, Operation.c]))
         #expect(try Data(contentsOf: image) == original)
         #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+    }
+
+    @Test func qualifiedEmbeddedJPEGAvoidsLossWithoutBlockingNoOpOrSidecarPrecedence() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Qualified.JPG")
+        let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+        try writeJPEG(Self.qualifiedIdentityPacket, to: image)
+        try Self.checkEmbeddedIdentityProtection(image, sidecar: sidecar)
+
+        let older = try #require(try XMPStore.renderCopySidecar(
+            Operation.append.patch, sourceSidecar: sidecar, sourceImage: image,
+            metadataReaderVersion: .authoritativeSidecarFields
+        ))
+        #expect(try XMPPacket(older).metadata().iptc[.creatorIdentity] == .list([
+            Operation.a, Operation.b, Operation.b, Operation.c
+        ]))
+
+        // A physically present empty array wins over the JPEG and only the appended IDs are saved.
+        let empty = Self.identityPacket(entries: "")
+        try empty.write(to: sidecar)
+        let output = try #require(try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image))
+        #expect(try XMPPacket(output).metadata().iptc[.creatorIdentity] == .list([Operation.b, Operation.c]))
+        #expect(try Data(contentsOf: sidecar) == empty)
+    }
+
+    @Test func qualifiedEmbeddedDNGCannotBeShadowedByAnAppend() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Qualified.DNG")
+        let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+        let original = DNGFixture(order: .big).file(packet: Self.qualifiedIdentityPacket)
+        try original.write(to: image)
+        #expect(throws: XMPStoreError.unsupportedProperty("photomechanic:CreatorIdentity")) {
+            try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image)
+        }
+        #expect(try Data(contentsOf: image) == original)
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"] != nil))
+    func qualifiedCameraDNGPreservesNoOpAndRejectsShadowing() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Qualified.DNG")
+        let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+        let original = try Data(contentsOf: URL(filePath: path))
+        let disposable = try DNGXMPLayout(original).replacingPacket(Self.qualifiedIdentityPacket, in: original)
+        try disposable.write(to: image)
+        let source = try #require(CGImageSourceCreateWithURL(image as CFURL, nil))
+        try #require(CGImageSourceGetCount(source) > 0)
+        try Self.checkEmbeddedIdentityProtection(image, sidecar: sidecar)
+        #expect(try Data(contentsOf: URL(filePath: path)) == original)
+    }
+
+    static func checkEmbeddedIdentityProtection(_ image: URL, sidecar: URL) throws {
+        let original = try Data(contentsOf: image)
+        #expect(throws: XMPStoreError.unsupportedProperty("photomechanic:CreatorIdentity")) {
+            try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image)
+        }
+        var repeatOnly = XMPPatch(iptcAppends: [.creatorIdentity: .list([Operation.b, Operation.a])])
+        #expect(try XMPStore.renderCopySidecar(repeatOnly, sourceSidecar: sidecar, sourceImage: image) == nil)
+        repeatOnly.headline = .set("Independent update")
+        let output = try #require(try XMPStore.renderCopySidecar(repeatOnly, sourceSidecar: sidecar, sourceImage: image))
+        let metadata = try XMPPacket(output).metadata()
+        #expect(metadata.headline == "Independent update")
+        #expect(metadata.iptc[.creatorIdentity] == nil)
+        #expect(try Data(contentsOf: image) == original)
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+    }
+
+    static let qualifiedIdentityPacket = identityPacket(entries: """
+        <rdf:li local:marker="first">\(Operation.a)</rdf:li><rdf:li>\(Operation.b)</rdf:li>
+        """)
+
+    private static func identityPacket(entries: String) -> Data {
+        Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                 xmlns:pm="http://ns.camerabits.com/photomechanic/1.0/"
+                 xmlns:local="https://example.test/metadata/">
+          <rdf:Description rdf:about="">
+            <pm:CreatorIdentity><rdf:Seq>\(entries)</rdf:Seq></pm:CreatorIdentity>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+    }
+
+    private func writeJPEG(_ packet: Data, to url: URL) throws {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try #require(context.makeImage())
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        try #require(CGImageDestinationFinalize(destination))
+        let original = try Data(contentsOf: url)
+        try JPEGTestFixture.inserting([try JPEGTestFixture.xmpSegment(packet)], in: original).write(to: url)
     }
 
     private static func template(_ operation: Operation) -> Data {

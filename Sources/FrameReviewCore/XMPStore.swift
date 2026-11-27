@@ -916,21 +916,36 @@ public actor XMPStore {
         }
     }
 
-    private struct JPEGInheritedFields {
+    private struct EmbeddedTemplateInheritance {
         let caption: Bool
         let keywords: Bool
         let editorial: Set<IPTCField>
+        let creatorIdentityAppend: IPTCValue?
     }
 
     private static func readEmbeddedValues(
         _ image: URL, metadataReaderVersion: ImageMetadataReaderVersion,
         requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil,
-        requiresReadableMetadata: Bool = false, inheritingJPEG: JPEGInheritedFields? = nil
+        requiresReadableMetadata: Bool = false, inheriting: EmbeddedTemplateInheritance? = nil
     ) throws -> XMPMetadata {
         try Task.checkCancellation()
+        let creatorIdentityAppend = inheriting?.creatorIdentityAppend
         if metadataReaderVersion.usesStoredContainerEditorial, let container = BMFFCaptureMetadata(image: image) {
             let stored = try storedContainerEditorial(container, image: image, includesAttribution: true)
-            return XMPPacket.containerMetadata(stored.packet, attribution: stored.attribution)
+            var result = XMPPacket.containerMetadata(stored.packet, attribution: stored.attribution)
+            if let creatorIdentityAppend, let packet = stored.packet {
+                result.iptc[.creatorIdentity] = try packet.creatorIdentity(beforeAppending: creatorIdentityAppend)
+            }
+            return result
+        }
+        // ImageIO can omit the proprietary field or normalize its qualifiers.
+        let tiffCreatorIdentity: IPTCValue?
+        if let creatorIdentityAppend, TIFFCaptureMetadata.mayContainClassicTIFF(image),
+           let data = TIFFCaptureMetadata.readEditorialPacket(from: image, trimmingUTF8Padding: true),
+           let packet = try? XMPPacket(data) {
+            tiffCreatorIdentity = try packet.creatorIdentity(beforeAppending: creatorIdentityAppend)
+        } else {
+            tiffCreatorIdentity = nil
         }
         // A readable Nikon XMP packet survives missing or damaged image data.
         let storedNikonMetadata = try? storedNikonPacket?.metadata(normalizesEmptyLabel: false)
@@ -952,7 +967,7 @@ public actor XMPStore {
         )
         if usesAuthoritativeJPEGFields, let jpegHeader {
             return try readAuthoritativeJPEGValues(jpegHeader, source: source, index: index, options: options,
-                                                   inheriting: inheritingJPEG)
+                                                   inheriting: inheriting)
         }
         // Prefer stored Nikon XMP because ImageIO can substitute the camera's EXIF Artist.
         let rawPacket = storedNikonPacket ?? (try? Self.standardJPEGPacket(jpegHeader?.packet))
@@ -966,12 +981,16 @@ public actor XMPStore {
                let packet = try? XMPPacket(xmp as Data),
                let values = try? packet.metadata(normalizesEmptyLabel: false) {
                 result = values
+                if let creatorIdentityAppend, tiffCreatorIdentity == nil {
+                    result.iptc[.creatorIdentity] = try packet.creatorIdentity(beforeAppending: creatorIdentityAppend)
+                }
                 hasStoredKeywords = try packet.hasExplicitKeywords()
                 hasDecodedMetadata = true
             } else {
                 result.label = Self.embeddedMarks(in: metadata, needsRating: false, needsLabel: true).label
             }
         }
+        if let tiffCreatorIdentity { result.iptc[.creatorIdentity] = tiffCreatorIdentity }
         if result.label == nil { result.label = try? rawPacket?.labelText() }
         let storedJPEG = readsAllLegacyJPEGFields && jpegHeader != nil
             ? rawPacket?.readableJPEGFields(from: rawMetadata) : nil
@@ -1092,19 +1111,25 @@ public actor XMPStore {
 
     private static func readAuthoritativeJPEGValues(
         _ header: JPEGXMPLayout.HeaderMetadata, source: CGImageSource, index: Int, options: CFDictionary,
-        inheriting: JPEGInheritedFields?
+        inheriting: EmbeddedTemplateInheritance?
     ) throws -> XMPMetadata {
         let packet = try? standardJPEGPacket(header.packet)
         if let packet, let inheriting {
             try packet.validateJPEGInheritance(caption: inheriting.caption, keywords: inheriting.keywords,
                                                editorial: inheriting.editorial)
         }
-        let stored = packet?.readableAuthoritativeFields() ?? XMPMetadata()
+        var stored = packet?.readableAuthoritativeFields() ?? XMPMetadata()
+        if let addition = inheriting?.creatorIdentityAppend, let packet {
+            stored.iptc[.creatorIdentity] = try packet.creatorIdentity(beforeAppending: addition)
+        }
         var fallback = XMPMetadata()
         if packet == nil, let native = CGImageSourceCopyMetadataAtIndex(source, index, options) {
             if let data = CGImageMetadataCreateXMPData(native, nil), let xmp = try? XMPPacket(data as Data),
                let parsed = try? xmp.metadata(normalizesEmptyLabel: false) {
                 fallback = parsed
+                if let addition = inheriting?.creatorIdentityAppend {
+                    fallback.iptc[.creatorIdentity] = try xmp.creatorIdentity(beforeAppending: addition)
+                }
             } else {
                 fallback.label = embeddedMarks(in: native, needsRating: false, needsLabel: true).label
             }
@@ -1295,8 +1320,11 @@ public actor XMPStore {
             replacements[$0] == nil && before.iptc[$0] == nil && canInheritEditorial($0)
         }
         if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || appendedKeywords != nil || !inheritedIPTC.isEmpty {
-            let fields = JPEGInheritedFields(caption: inheritsCaption, keywords: appendedKeywords != nil, editorial: inheritedIPTC)
-            embedded = try readEmbeddedValues(sourceImage, metadataReaderVersion: metadataReaderVersion, inheritingJPEG: fields)
+            let creatorIdentityAppend = metadataReaderVersion.deduplicatesCreatorIdentityAppend && inheritedIPTC.contains(.creatorIdentity)
+                ? output.iptcAppends[.creatorIdentity] : nil
+            let inheritance = EmbeddedTemplateInheritance(caption: inheritsCaption, keywords: appendedKeywords != nil,
+                                                          editorial: inheritedIPTC, creatorIdentityAppend: creatorIdentityAppend)
+            embedded = try readEmbeddedValues(sourceImage, metadataReaderVersion: metadataReaderVersion, inheriting: inheritance)
         } else if let sourceImage, needsEmbeddedVariableIPTC {
             embedded = try readEmbeddedIfAvailable(sourceImage, metadataReaderVersion: metadataReaderVersion)
         } else {
@@ -2761,6 +2789,19 @@ struct XMPPacket {
             return uri.stringValue ?? ""
         }
         return try value(node, key: key)
+    }
+
+    fileprivate func creatorIdentity(beforeAppending addition: IPTCValue) throws -> IPTCValue? {
+        let field = IPTCField.creatorIdentity
+        let key = XMPProperty(field.descriptor.property)
+        guard let node = try property(key) else { return nil }
+        let existing = try scalarValue(node, key: key, kind: field.kind)
+        // A duplicate-only append can leave the original qualified property where it is.
+        if try Self.mergedEditorialAppend(addition, field: field, after: existing,
+                                         metadataReaderVersion: .creatorIdentityTemplateAppend) != existing {
+            try validateReplaceableArray(node, key: key, kind: field.kind, listUsesResources: false)
+        }
+        return existing
     }
 
     fileprivate static func mergedEditorialAppend(

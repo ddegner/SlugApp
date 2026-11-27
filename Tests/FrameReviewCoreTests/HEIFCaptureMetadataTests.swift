@@ -102,6 +102,17 @@ struct HEIFCaptureMetadataTests {
         #expect(PhotoLibrary.captureDateCreatedText(for: image) == "2024-02-29T23:02:57.0070+05:45")
     }
 
+    @Test func qualifiedPrimaryHEIFIdentityCannotBeShadowedByAnAppend() throws {
+        try withTemporaryDirectory { directory in
+            let native = try nativeHEIC(in: directory)
+            let tiff = try #require(exifTIFF(in: native))
+            let image = directory.appendingPathComponent("Qualified.heif")
+            let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+            try fixture(.valid, exif: tiff, xmp: PhotoMechanicCreatorIdentityTemplateTests.qualifiedIdentityPacket).write(to: image)
+            try PhotoMechanicCreatorIdentityTemplateTests.checkEmbeddedIdentityProtection(image, sidecar: sidecar)
+        }
+    }
+
     @Test func stripsOneTrailingNULFromUTF8EditorialXMP() throws {
         try withTemporaryDirectory { directory in
             let native = try nativeHEIC(in: directory)

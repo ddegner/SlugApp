@@ -159,6 +159,15 @@ struct ContainerEditorialMetadataTests {
         #expect(try Data(contentsOf: sidecar) == source)
     }
 
+    @Test func qualifiedEmbeddedCR3CannotBeShadowedByAnAppend() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Qualified.CR3")
+        let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+        try canonRAW(xmp: PhotoMechanicCreatorIdentityTemplateTests.qualifiedIdentityPacket).write(to: image)
+        try PhotoMechanicCreatorIdentityTemplateTests.checkEmbeddedIdentityProtection(image, sidecar: sidecar)
+    }
+
     private func assertNoImageIOMetadata(_ image: URL) {
         let source = CGImageSourceCreateWithURL(image as CFURL, nil)
         let index = source.map(CGImageSourceGetPrimaryImageIndex) ?? 0
