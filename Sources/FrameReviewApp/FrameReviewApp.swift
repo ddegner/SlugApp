@@ -251,12 +251,12 @@ private struct ReviewScene: ViewModifier {
                 workspace.dismissExportWindow = { [dismissWindow] in dismissWindow(id: "export") }
                 workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
                 workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
+                workspace.claimPendingNotice(in: role)
                 workspace.startReviewMonitoring()
             }
             .onDisappear {
                 if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
-                if role == .preview { workspace.previewDidClose() }
-                else { workspace.contactSheetWindow = nil }
+                workspace.reviewWindowDidClose(role)
             }
             .alert("Frame Review", isPresented: Binding(
                 get: { workspace.noticeWindow == role && workspace.notice != nil },
