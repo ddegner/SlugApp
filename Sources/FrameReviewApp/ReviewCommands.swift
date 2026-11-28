@@ -239,7 +239,7 @@ struct FrameReviewHelpView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Frame Review Help").font(.title2.bold())
                 Text("Choose File → Open Folder to browse a shoot, or File → Ingest to copy a card to a work drive.")
-                Text("Select photos in Contact Sheet and open Preview from Window. Use View → Preview Layout to compare two frames.")
+                Text("Use Compare in the Contact Sheet or Preview toolbar to view two frames side by side or stacked.")
                 Text("Choose View → Filter Photos to narrow the results. Use Review to tag, rate, or label photos.")
                 Text("Edit captions in Details. Choose Metadata → Save Metadata to write an XMP sidecar.")
                 Text("Choose File → Copy Photos or Export Photos to hand off the selection. Window → Log shows the job history.")

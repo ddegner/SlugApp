@@ -299,7 +299,7 @@ struct ReviewWindowTests {
             #expect(tab.mode == .compare)
             #expect(dismissals == 0)
 
-            workspace.openComparison()
+            workspace.setPreviewLayout(.horizontal, from: .contactSheet)
             workspace.closePreview()
 
             #expect(requestedWindows == [.contactSheet, .preview, .contactSheet])
@@ -311,15 +311,21 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func openingCompareWithThePinnedFrameFocusedSelectsAnotherCandidate() async throws {
+    @Test(arguments: [ReviewPreviewLayout.horizontal, .vertical])
+    func openingCompareFromContactSheetShowsTheChosenLayoutWithADistinctCandidate(_ layout: ReviewPreviewLayout) async throws {
         try await withReview { workspace, tab, captures in
             let reference = captures[1]
             let candidate = captures[2]
+            tab.mode = .grid
             tab.reference = reference.id
             workspace.select(reference.id, surfaceMode: .grid)
+            var requestedWindows: [ReviewWindow] = []
+            workspace.presentReviewWindow = { requestedWindows.append($0) }
 
-            workspace.openComparison()
+            workspace.setPreviewLayout(layout, from: .contactSheet)
 
+            #expect(requestedWindows == [.preview])
+            #expect(tab.previewLayout == layout)
             #expect(tab.pinned == reference)
             #expect(tab.focused == candidate)
             #expect(tab.selection == [candidate.id])
@@ -443,7 +449,7 @@ struct ReviewWindowTests {
             #expect(tab.mode == .preview)
             #expect(tab.focused == reference)
             #expect(tab.selection == batch)
-            workspace.toggleComparison()
+            workspace.setPreviewLayout(.horizontal)
             #expect(tab.mode == .compare)
             #expect(tab.focused == first)
             #expect(tab.selection == batch)
@@ -472,6 +478,10 @@ struct ReviewWindowTests {
             tab.choose(captures[0].id, extending: false, toggling: false)
             let key = try keyEvent(9, characters: "v")
             #expect(!workspace.handleReviewShortcut(key, surfaceMode: .preview))
+            var requestedWindows: [ReviewWindow] = []
+            workspace.presentReviewWindow = { requestedWindows.append($0) }
+            workspace.setPreviewLayout(.vertical, from: .contactSheet)
+            #expect(requestedWindows.isEmpty)
             #expect(tab.mode == .preview)
             #expect(tab.reference == nil)
             #expect(tab.focused == captures[0])
@@ -566,6 +576,22 @@ struct ReviewWindowTests {
             #expect(tab.focused == reference)
             #expect(tab.selection == [reference.id])
             #expect(tab.contactSheetReveal?.captureID == reference.id)
+        }
+    }
+
+    @Test func returningToOnePhotoWorksWhenAFilterHidesTheCandidate() async throws {
+        try await withReview { workspace, tab, captures in
+            let reference = captures[0]
+            tab.reference = reference.id
+            tab.choose(captures[1].id, extending: false, toggling: false)
+            tab.scope = .picks
+            tab.updateVisible(marks: [reference.id: LocalMark(picked: true)], ratings: [:])
+            #expect(tab.focused == nil)
+
+            let single = try keyEvent(31, characters: "o")
+            #expect(workspace.handleReviewShortcut(single, surfaceMode: .compare))
+            #expect(tab.previewLayout == .single)
+            #expect(tab.pinned == reference)
         }
     }
 

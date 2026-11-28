@@ -176,10 +176,8 @@ struct WorkspaceView: View {
                 .disabled(commandsBlocked || workspace.focusedCapture == nil)
         }
         ToolbarItem(id: "contact-sheet.compare", placement: .secondaryAction) {
-            ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1", help: "Open Preview in Compare", action: workspace.openComparison)
-                .disabled(commandsBlocked || !workspace.canOpenComparison)
+            ReviewComparisonMenu(workspace: workspace, window: .contactSheet)
         }
-        .defaultCustomization(.hidden)
         ToolbarItem(id: "contact-sheet.tag", placement: .secondaryAction) {
             let action = workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid)
             let tags = workspace.canSetReviewTag(true, surfaceMode: .grid)

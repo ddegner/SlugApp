@@ -31,18 +31,20 @@ Apple's macOS guidance treats separate windows as a way to preserve context and 
 | Key | Where | Behavior |
 | --- | --- | --- |
 | **Return or keypad Enter** | Contact Sheet | Open the selected photo in 1-Up Preview. |
-| **V or H** | Preview | Toggle Compare. Either key enters the existing side-by-side layout from 1-Up, and either key returns to 1-Up from Compare. |
+| **H** | Preview | Compare the reference and candidate side by side. |
+| **V** | Preview | Compare the reference above the candidate. |
+| **O** | Preview | Return to one photo and keep the candidate on screen. |
 | **Esc** | Preview | Close Preview from either mode. Bring the Contact Sheet forward and reveal the last photo viewed. |
 | **⌘1** | Contact Sheet | Reserve for filtering. The specific filter action is still to be defined. |
 
-Photo Mechanic uses **V** and **H** to choose different 2-Up layouts. Frame Review uses both keys for the same toggle. In Compare, keep the reference pinned while the arrows advance the candidate. Returning to 1-Up keeps the candidate on screen. [Camera Bits' macOS shortcuts](https://docs.camerabits.com/support/solutions/articles/48000317772-keyboard-shortcuts-macos) · [Camera Bits' 2-Up guide](https://docs.camerabits.com/support/solutions/articles/48000340032-viewing-2-up-previews)
+In Compare, keep the reference pinned while the arrows advance the candidate. Switching layouts keeps the same reference and candidate in view.
 
 **Implementation**
 
 - Keep the active `ReviewTab` as the shared source for folder, filters, sort order, current photo, and selection. Route Preview navigation and Compare entry through the same selection-aware operation. With one photo selected, selection follows the current photo. With an explicit multi-selection, keep the batch intact and visibly distinguish the current photo, even when it falls outside the batch. [Review state](../Sources/FrameReviewApp/ReviewState.swift#L1534) · [Apple's focus guidance](https://developer.apple.com/design/human-interface-guidelines/focus-and-selection)
 - If the filter is changed in the Contact Sheet or Preview the filter also changes in the other so the same photos are visible in both at all times.
 - On Esc, request a one-time reveal by photo ID after the Contact Sheet grid is ready. Request it even if the photo ID stayed the same, since the grid may have been scrolled elsewhere. If the photo disappeared, use the existing visible-frame fallback and retain the current filter and sort. [Grid reveal](../Sources/FrameReviewApp/ReviewGrid.swift#L422)
-- Use one Compare toggle for both keys and the Preview toolbar. Reuse a valid pinned reference and require a distinct candidate. With only one usable photo, stay in 1-Up. Scope the bare keys to the active review surface, suppress toggle key repeat, and let search fields, caption editors, dialogs, and modified shortcuts handle their own keystrokes. Reserve **⌘1** in Contact Sheet for a future filter. Window switching already uses **⌥⌘1** for Contact Sheet. Replace the current Contact Sheet **⌘1** color mark binding with this reservation and keep Preview’s color mark binding. Update menus, tooltips, and the README together when applying the change. [Keyboard routing](../Sources/FrameReviewApp/Workspace.swift#L1255) · [Review menu](../Sources/FrameReviewApp/FrameReviewApp.swift#L389)
+- Offer both layouts in the Compare toolbar menu in Contact Sheet and Preview. Reuse a valid pinned reference and require a distinct candidate. With only one usable photo, stay in 1-Up. Scope the bare layout keys to Preview and let text fields, dialogs, and modified shortcuts handle their own keystrokes. Reserve **⌘1** in Contact Sheet for a future filter. Window switching already uses **⌥⌘1** for Contact Sheet. Replace the current Contact Sheet **⌘1** color mark binding with this reservation and keep Preview’s color mark binding. [Keyboard routing](../Sources/FrameReviewApp/ReviewCommandActions.swift) · [Review menu](../Sources/FrameReviewApp/ReviewCommands.swift)
 
 ### 2. Starting a job
 
@@ -71,7 +73,7 @@ Use the Log for job details and recovery. Populate its Job menu from the transfe
 ### Verify the whole workflow
 
 1. Open frame 12 with Enter, advance to frame 19, and press Esc. Frame 19 is revealed and selected in the grid. Repeat with the grid scrolled away. Repeat with an explicit batch selected and verify that Frame 19 is revealed as the current photo and that the batch selection stays intact.
-2. Press V to enter Compare and H to return to 1-Up. Repeat in the other order. The window and current candidate stay in place when leaving Compare. Typing those letters into a caption works normally. Verify the **⌘1** reservation in Contact Sheet and the color mark shortcut in Preview.
+2. Open each layout from the Contact Sheet Compare menu. In Preview, use H and V to switch layouts in place and O to return to 1-Up. Check that the candidate stays in view, and type those letters into a caption to verify normal text entry. Verify the **⌘1** reservation in Contact Sheet and the color mark shortcut in Preview.
 3. Start an ingest with a backup. The destination tab opens once with progress before the first photo arrives. Switch back to the previous take. When a backup disconnects, verified primary photos remain available and the footer leads to the error in the Log.
 4. Start Copy Photos and Export from a known batch, then change the review selection. Confirm the original batch remains the job's input. Verify that an exporter returning without a valid receipt never shows **Done**, and that reopening the Log after relaunch still gives you the relevant entries and recovery actions.
 5. With both windows open on the same folder, change a filter in Contact Sheet and check that Preview shows the same filter and ordered visible photo IDs. Change a filter in Preview and check the same result in Contact Sheet. In both directions, keep the active sort and batch selection, resolve a filtered-out current photo through the existing visible-frame fallback, and verify both views use the same current photo.

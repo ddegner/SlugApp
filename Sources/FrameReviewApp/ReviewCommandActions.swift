@@ -286,11 +286,11 @@ extension Workspace {
             return action(canReview && tab?.selection.isEmpty == false) { self.clearSelection(surfaceMode: surfaceMode) }
         case .findByFilename: return action(canReview) { self.findFilename() }
         case .singlePhoto:
-            return action(canReview && capture != nil) { self.setPreviewLayout(.single) }
+            return action(canReview && (surfaceMode == .compare || capture != nil)) { self.setPreviewLayout(.single) }
         case .compareHorizontally:
-            return action(surfaceMode == .compare || canOpenComparison) { self.setPreviewLayout(.horizontal) }
+            return action(canReview && (surfaceMode == .compare || canOpenComparison)) { self.setPreviewLayout(.horizontal) }
         case .compareVertically:
-            return action(surfaceMode == .compare || canOpenComparison) { self.setPreviewLayout(.vertical) }
+            return action(canReview && (surfaceMode == .compare || canOpenComparison)) { self.setPreviewLayout(.vertical) }
         case .pinReference:
             return action(surfaceMode == .compare && canPinComparisonReference) { self.pinReference() }
         case .zoomIn, .zoomOut:

@@ -79,16 +79,10 @@ struct PreviewWindowView: View {
                 ReviewToolbarButton("1-Up", systemImage: "photo", help: workspace.shortcutHelp("Show one frame", for: .singlePhoto)) {
                     workspace.setPreviewLayout(.single)
                 }
-                    .disabled(focusCommandsBlocked || mode == .preview)
+                .disabled(commandsBlocked || mode != .compare || tab?.canReviewPhotos != true)
             }
             ToolbarItem(id: "preview.compare", placement: .secondaryAction) {
-                let alternate: ShortcutCommand = tab?.comparisonIsVertical == true ? .compareVertically : .compareHorizontally
-                ReviewToolbarButton("Compare", systemImage: "rectangle.split.2x1",
-                                    help: workspace.shortcutHelp(mode == .compare ? "Return to 1-Up" : "Compare Frames",
-                                                                 for: mode == .compare ? .singlePhoto : alternate),
-                                    action: workspace.toggleComparison)
-                    .accessibilityValue(mode == .compare ? "On" : "Off")
-                    .disabled(commandsBlocked || (mode != .compare && !workspace.canOpenComparison))
+                ReviewComparisonMenu(workspace: workspace, window: .preview)
             }
             ToolbarItem(id: "preview.pin-reference", placement: .secondaryAction) {
                 ReviewToolbarButton("Pin Reference", systemImage: "pin",

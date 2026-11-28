@@ -145,6 +145,37 @@ struct ReviewToolbarButton: View {
     }
 }
 
+struct ReviewComparisonMenu: View {
+    let workspace: Workspace
+    let window: ReviewWindow
+
+    var body: some View {
+        let tab = workspace.activeTab
+        let layout = window == .preview ? tab?.previewLayout ?? .single : .single
+        let horizontalHelp = workspace.shortcutHelp("Compare side by side", for: .compareHorizontally)
+        let verticalHelp = workspace.shortcutHelp("stacked", for: .compareVertically)
+        Menu {
+            choice(.horizontal, command: .compareHorizontally, symbol: "rectangle.split.2x1", selected: layout)
+            choice(.vertical, command: .compareVertically, symbol: "rectangle.split.1x2", selected: layout)
+        } label: {
+            ReviewToolbarLabel("Compare", systemImage: layout == .vertical ? "rectangle.split.1x2" : "rectangle.split.2x1")
+        }
+        .accessibilityLabel("Compare")
+        .help(window == .preview ? "\(horizontalHelp) or \(verticalHelp)" : "Open Preview with two photos side by side or stacked")
+        .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
+                  || (layout == .single && !workspace.canOpenComparison))
+    }
+
+    private func choice(_ layout: ReviewPreviewLayout, command: ShortcutCommand, symbol: String,
+                        selected: ReviewPreviewLayout) -> some View {
+        Toggle(isOn: Binding(get: { selected == layout }, set: { _ in
+            workspace.setPreviewLayout(layout, from: window)
+        })) {
+            Label(command.title, systemImage: symbol)
+        }
+    }
+}
+
 struct ReviewToolbarCommands: Commands {
     @FocusedValue(\.reviewToolbarWindow) private var reviewWindow
     @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetLayout = ReviewToolbarLayout.standard

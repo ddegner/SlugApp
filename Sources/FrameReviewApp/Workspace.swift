@@ -1455,26 +1455,15 @@ final class Workspace {
     var canOpenComparison: Bool { activeTab?.comparisonFrames() != nil }
     var canPinComparisonReference: Bool { activeTab?.comparisonFrames(usingCurrentAsReference: true) != nil }
 
-    func setPreviewLayout(_ layout: ReviewPreviewLayout) {
+    func setPreviewLayout(_ layout: ReviewPreviewLayout, from window: ReviewWindow = .preview) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         if layout == .single {
             tab.mode = .preview
-            return
-        }
-        if tab.mode != .compare { showComparison(presentWindow: false) }
-        if tab.mode == .compare { tab.comparisonIsVertical = layout == .vertical }
-    }
-
-    func toggleComparison() {
-        if let tab = activeTab, tab.mode == .compare {
-            tab.mode = .preview
+        } else if window == .preview && tab.mode == .compare {
+            tab.comparisonIsVertical = layout == .vertical
         } else {
-            showComparison(presentWindow: false)
+            showComparison(layout: layout, presentWindow: window == .contactSheet)
         }
-    }
-
-    func openComparison() {
-        showComparison()
     }
 
     func pinReference() {
@@ -1485,12 +1474,14 @@ final class Workspace {
         showComparison(usingCurrentAsReference: true)
     }
 
-    private func showComparison(usingCurrentAsReference: Bool = false, presentWindow: Bool = true) {
+    private func showComparison(layout: ReviewPreviewLayout? = nil, usingCurrentAsReference: Bool = false,
+                                presentWindow: Bool = true) {
         guard let tab = activeTab, let frames = tab.comparisonFrames(usingCurrentAsReference: usingCurrentAsReference) else { return }
         let focusChanged = tab.focus != frames.candidate.id
         tab.cancelPendingReviewPosition()
         tab.reference = frames.reference.id
         tab.focusKeepingMultipleSelection(on: frames.candidate.id)
+        if let layout { tab.comparisonIsVertical = layout == .vertical }
         tab.mode = .compare
         if focusChanged { loadFocusedMetadata() }
         if presentWindow { presentReviewWindow?(.preview) }
