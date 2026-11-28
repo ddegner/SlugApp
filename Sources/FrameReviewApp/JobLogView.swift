@@ -70,6 +70,7 @@ struct JobLogView: View {
     }
 
     let workspace: Workspace
+    @Environment(\.colorScheme) private var colorScheme
     @State private var query = JobLogQuery()
     @State private var snapshot: JobLogSnapshot?
     @State private var displayedRequest: ReadRequest?
@@ -89,6 +90,7 @@ struct JobLogView: View {
             let entriesInScope = displayedRequest?.sharesScope(with: request) == true ? snapshot?.entries ?? [] : []
             let selectedJob = activeJob(in: jobs, entries: entriesInScope)
             filters(jobs)
+                .modifier(ReviewWindowSurface(color: ReviewTheme.sidebar))
             Divider()
             if let snapshot, displayedRequest?.sharesScope(with: request) == true {
                 if snapshot.entries.isEmpty {
@@ -101,6 +103,7 @@ struct JobLogView: View {
                 if let entry = snapshot.entries.first(where: { $0.id == selection }) {
                     Divider()
                     details(entry)
+                        .modifier(ReviewWindowSurface(color: ReviewTheme.sidebar))
                 }
             } else {
                 ProgressView()
@@ -222,16 +225,18 @@ struct JobLogView: View {
             TableColumn("Level") { event in
                 severity(event.severity)
             }
-            .width(min: 62, ideal: 75)
+            .width(min: 54, ideal: 64)
             TableColumn("Step") { event in
                 Text(verbatim: event.step).lineLimit(1)
             }
-            .width(min: 75, ideal: 145)
+            .width(min: 75, ideal: 110)
             TableColumn("Message") { event in
                 Text(verbatim: event.message).lineLimit(1)
             }
-            .width(min: 145)
+            .width(min: 235, ideal: 340)
         }
+        .alternatingRowBackgrounds(.disabled)
+        .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
         .accessibilityLabel("Job Log")
     }
 

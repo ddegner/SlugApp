@@ -111,6 +111,7 @@ struct CopyPhotoOptionsView: View {
                         TextField("Sequence Start", value: $options.sequenceStart, format: .number.grouping(.never))
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
+                            .reviewInputOutline()
                             .frame(maxWidth: .infinity)
                         Stepper("Digits \(options.sequenceDigits)", value: $options.sequenceDigits, in: 1...12)
                             .accessibilityLabel("Sequence digits")
@@ -131,6 +132,7 @@ struct CopyPhotoOptionsView: View {
             TextField("Job Name", text: $options.jobName, prompt: Text(""))
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
                 .frame(maxWidth: .infinity)
         }
     }
@@ -143,6 +145,7 @@ struct CopyPhotoOptionsView: View {
                 TextField(title, text: text, prompt: Text(""))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
+                    .reviewInputOutline()
                     .frame(maxWidth: .infinity)
                 Menu {
                     ForEach(variables, id: \.self) { name in

@@ -162,6 +162,7 @@ struct AutoIngestSettings: View {
         }
         .padding(24)
         .frame(width: 440)
+        .modifier(ReviewWindowSurface())
     }
 
     private func approvedDetails(for rule: AutoIngestRule) -> some View {

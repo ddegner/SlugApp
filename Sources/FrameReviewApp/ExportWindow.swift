@@ -123,15 +123,13 @@ struct ExportWindowView: View {
         if descriptor.effectiveDestinationKind == .folder {
             VStack(alignment: .leading, spacing: 4) {
                 Text(descriptor.destinationLabel).font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Button("Choose Folder…") {
-                        folderPickerDraftID = draft.id
-                        folderPickerPluginID = draft.pluginID
-                        choosesFolder = true
-                    }
-                    if let path = draft.destinationFolder?.url.path {
-                        Text(verbatim: path).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(path)
-                    }
+                Button("Choose Folder…") {
+                    folderPickerDraftID = draft.id
+                    folderPickerPluginID = draft.pluginID
+                    choosesFolder = true
+                }
+                if let path = draft.destinationFolder?.url.path {
+                    TransferDestinationPath(path)
                 }
             }
         } else {

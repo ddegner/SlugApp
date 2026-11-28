@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ShortcutSettingsView: View {
     let library: ShortcutLibrary
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedPresetID: String?
     @State private var search = ""
     @FocusState private var searchHasFocus: Bool
@@ -39,6 +40,7 @@ struct ShortcutSettingsView: View {
                     }
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
+                .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
                 .accessibilityLabel("Shortcut commands")
             }
 
@@ -66,6 +68,7 @@ struct ShortcutSettingsView: View {
                     try library.renamePreset(request.presetID, name: name)
                 }
             }
+            .modifier(ReviewWindowSurface())
         }
         .alert(prompt?.title ?? "", isPresented: presentsPrompt, presenting: prompt) { request in
             Button("Cancel", role: .cancel) {}
@@ -402,6 +405,7 @@ struct ShortcutSettingsView: View {
 
 struct ShortcutHelpView: View {
     let library: ShortcutLibrary
+    @Environment(\.colorScheme) private var colorScheme
     @State private var search = ""
 
     var body: some View {
@@ -436,6 +440,7 @@ struct ShortcutHelpView: View {
                     }
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
+                .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
                 .accessibilityLabel("Active keyboard shortcuts")
             }
         }

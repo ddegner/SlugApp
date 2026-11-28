@@ -1,0 +1,13 @@
+Natural Earth 5.1.1, 1:10,000,000 Admin 0 Countries, Admin 1 States and Provinces,
+Admin 0 Disputed Areas, and Populated Places (Simple). Public domain.
+
+Sources and terms
+https://www.naturalearthdata.com/downloads/10m-cultural-vectors/
+https://www.naturalearthdata.com/about/terms-of-use/
+
+The Frame Review database uses the source polygon boundaries rounded to one
+millionth of a degree. Natural Earth is generalized cartographic data, so the
+lookup is a coarse country and region match. Known disputed polygons are
+excluded from automatic matching. A separate table contains source settlement
+name and point coordinates for nearby-city estimates. See
+tools/build_offline_places.py for the checksummed sources and reproducible build.

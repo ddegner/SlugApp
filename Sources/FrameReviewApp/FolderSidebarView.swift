@@ -6,6 +6,7 @@ struct FolderSidebarView: View {
     var window: ReviewWindow = .contactSheet
     var onFocusChange: (Bool) -> Void = { _ in }
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @State private var selection: RowID?
     @FocusState private var listFocused: Bool
@@ -273,6 +274,7 @@ struct FolderSidebarView: View {
         .listStyle(.sidebar)
         .contentMargins(.horizontal, 0, for: .scrollContent)
         .scrollContentBackground(.hidden)
+        .foregroundStyle(ReviewTheme.text(in: colorScheme))
         .controlSize(.small)
         .environment(\.defaultMinListRowHeight, 24)
         .focused($listFocused)
@@ -316,11 +318,12 @@ struct FolderSidebarView: View {
 
     private func selectableRow<Content: View>(_ row: RowID, @ViewBuilder content: () -> Content) -> some View {
         content()
+            .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: selection == row))
             .tag(row)
             .listRowBackground(
                 RoundedRectangle(cornerRadius: 7)
                     .fill(Color.primary.opacity(selection == row ? (listFocused ? 0.17 : 0.10) : 0))
-                    .padding(.horizontal, FolderSidebarLayout.horizontalInset)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 1)
             )
     }
@@ -328,7 +331,7 @@ struct FolderSidebarView: View {
     private func sectionHeader(_ section: FolderSection, configuresSelection: Bool) -> some View {
         let reorder = reordering(.section(section))
         return PaneSectionHeader(title: section.title, isExpanded: expansion(for: section),
-                                 horizontalInset: FolderSidebarLayout.horizontalInset, reorder: reorder) {
+                                 horizontalInset: 0, reorder: reorder) {
             EmptyView()
         } actions: {
             PaneIconButton(title: section.addTitle, symbol: "plus",
@@ -530,23 +533,25 @@ struct FolderSidebarView: View {
         let problem = unavailable ? (workspace.folderReconnectProblems[url.path] ?? reviewProblem(for: tab) ?? "Folder unavailable") : nil
         let isFavorite = favoritePaths.contains(url.path)
         let active = workspace.activeID == tab.id
+        let favorite = favoriteAction(url, isFavorite: isFavorite)
+        let close = FolderSidebarAction(id: .close, title: "Close \(name)", symbol: "xmark") { workspace.close(tab) }
         let disclosure = folder.children.isEmpty ? nil : FolderRowDisclosure(isExpanded: folder.isExpanded) {
             setOpenFolderExpanded(!folder.isExpanded, tab: tab)
         }
         return FolderSidebarRow(name: name, path: url.path,
                                 problem: problem, active: active, showsChildren: !folder.visibleChildren.isEmpty,
-                                disclosure: disclosure, reorder: reordering(.open(tab.id)), activate: {
+                                disclosure: disclosure, reorder: reordering(.open(tab.id)),
+                                openActions: [favorite, close],
+                                revealsActionsForKeyboard: listFocused && selection == .open(tab.id), activate: {
             clickRow(.open(tab.id)) { workspace.activate(tab) }
         }) {
             if unavailable { reconnect(url.path, name: name).labelStyle(.iconOnly) }
-            if active { favorite(url, isFavorite: isFavorite).labelStyle(.iconOnly) }
-            PaneIconButton(title: "Close \(name)", symbol: "xmark") { workspace.close(tab) }
         }
         .contextMenu {
             if unavailable { reconnect(url.path, name: name) }
-            favorite(url, isFavorite: isFavorite)
+            favorite.menuItem
             includeSubfolders(url)
-            Button("Close Folder", systemImage: "xmark") { workspace.close(tab) }
+            Button("Close Folder", systemImage: close.symbol, action: close.perform)
             reordering(.open(tab.id)).moveActions
         }
     }
@@ -587,7 +592,7 @@ struct FolderSidebarView: View {
         } else {
             Button("Open Folder", systemImage: "folder") { workspace.openSidebarFolder(reference) }
         }
-        favorite(url, isFavorite: true)
+        favoriteAction(url, isFavorite: true).menuItem
         includeSubfolders(url)
         reordering(.favorite(reference.path)).moveActions
     }
@@ -737,14 +742,13 @@ struct FolderSidebarView: View {
 
     private func sectionPlaceholder(_ section: FolderSection) -> some View {
         placeholder(section.emptyTitle)
-            .padding(.horizontal, FolderSidebarLayout.horizontalInset)
             .listRowInsets(EdgeInsets())
     }
 
     private func placeholder(_ message: String) -> some View {
         Text(message)
             .font(SidebarTypography.item)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
             .selectionDisabled()
     }
 
@@ -771,12 +775,11 @@ struct FolderSidebarView: View {
             .help("Reconnect \(path)")
     }
 
-    private func favorite(_ url: URL, isFavorite: Bool) -> some View {
+    private func favoriteAction(_ url: URL, isFavorite: Bool) -> FolderSidebarAction {
         let title = isFavorite ? "Remove from Favorites" : "Add to Favorites"
-        return Button(title, systemImage: isFavorite ? "star.fill" : "star") {
+        return FolderSidebarAction(id: .favorite, title: title, symbol: isFavorite ? "star.fill" : "star") {
             workspace.setFolderFavorite(!isFavorite, at: url)
         }
-        .help(title)
     }
 
     private func includeSubfolders(_ url: URL) -> some View {
@@ -792,8 +795,20 @@ private struct FolderRowDisclosure {
     let toggle: () -> Void
 }
 
+private struct FolderSidebarAction: Identifiable {
+    enum ID: Hashable { case favorite, close }
+
+    let id: ID
+    let title: String
+    let symbol: String
+    let perform: () -> Void
+
+    var menuItem: some View {
+        Button(title, systemImage: symbol, action: perform).help(title)
+    }
+}
+
 private enum FolderSidebarLayout {
-    static let horizontalInset: CGFloat = 4
     static let disclosureWidth: CGFloat = 14
 }
 
@@ -807,8 +822,13 @@ private struct FolderSidebarRow<Actions: View>: View {
     var disclosure: FolderRowDisclosure?
     var reservesDisclosureSpace = false
     var reorder: PaneReordering<FolderSidebarView.OrderItem>?
+    var openActions: [FolderSidebarAction] = []
+    var revealsActionsForKeyboard = false
     var activate: (() -> Void)? = nil
     @ViewBuilder let actions: () -> Actions
+
+    @State private var isHovered = false
+    @FocusState private var focusedAction: FolderSidebarAction.ID?
 
     var body: some View {
         Group {
@@ -819,8 +839,7 @@ private struct FolderSidebarRow<Actions: View>: View {
             }
         }
         .padding(.leading, indent)
-        .listRowInsets(EdgeInsets(top: 1, leading: FolderSidebarLayout.horizontalInset,
-                                  bottom: 1, trailing: FolderSidebarLayout.horizontalInset))
+        .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
     }
 
     private var row: some View {
@@ -849,6 +868,19 @@ private struct FolderSidebarRow<Actions: View>: View {
                 .buttonStyle(.borderless)
                 .controlSize(.small)
                 .foregroundStyle(.secondary)
+            if isHovered || revealsActionsForKeyboard || focusedAction != nil {
+                ForEach(openActions) { action in
+                    PaneIconButton(title: action.title, symbol: action.symbol, action: action.perform)
+                        .focused($focusedAction, equals: action.id)
+                }
+            }
+        }
+        .overlay {
+            if !openActions.isEmpty {
+                FolderRowHoverTracking { isHovered = $0 }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -858,7 +890,12 @@ private struct FolderSidebarRow<Actions: View>: View {
                 reorder.surface(help: "\(folderHelp)\nDrag to reorder", onClick: activate)
             }
             .accessibilityAction { activate() }
-            .accessibilityActions { reorder.moveActions }
+            .accessibilityActions {
+                reorder.moveActions
+                ForEach(openActions) { action in
+                    Button(action.title, action: action.perform)
+                }
+            }
         } else if let activate {
             folderLabel
                 .contentShape(Rectangle())
@@ -886,6 +923,34 @@ private struct FolderSidebarRow<Actions: View>: View {
     }
 
     private var folderHelp: String { problem.map { "\(path)\n\($0)" } ?? path }
+}
+
+private struct FolderRowHoverTracking: NSViewRepresentable {
+    let onHover: (Bool) -> Void
+
+    func makeNSView(context: Context) -> HoverView { HoverView() }
+
+    func updateNSView(_ view: HoverView, context: Context) { view.onHover = onHover }
+
+    final class HoverView: NSView {
+        var onHover: ((Bool) -> Void)?
+        private var tracksHover = false
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            guard !tracksHover else { return }
+            tracksHover = true
+            addTrackingArea(NSTrackingArea(rect: .zero,
+                                           options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                           owner: self, userInfo: nil))
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func mouseEntered(with event: NSEvent) { onHover?(true) }
+
+        override func mouseExited(with event: NSEvent) { onHover?(false) }
+    }
 }
 
 private struct FolderSidebarSelectionStyle: NSViewRepresentable {

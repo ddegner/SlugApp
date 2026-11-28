@@ -270,6 +270,8 @@ struct CaptionTemplatePreset: Codable, Equatable, Identifiable {
     let id: UUID
     var name: String
     var template: CaptionTemplate
+    var ingestLayout: MetadataTemplateLayout? = nil
+    var ingestReverseGeocodesGPS: Bool? = nil
 }
 
 enum CaptionTemplateLibraryError: LocalizedError, Equatable {
@@ -574,6 +576,14 @@ struct MetadataTemplateLayout: Codable, Equatable {
         if let section { self[keyPath: Self.fieldsKeyPath(for: section)].append(field) }
     }
 
+    mutating func move(_ field: MetadataTemplateField, by offset: Int) {
+        guard offset == -1 || offset == 1, let section = section(for: field) else { return }
+        let keyPath = Self.fieldsKeyPath(for: section)
+        guard let index = self[keyPath: keyPath].firstIndex(of: field),
+              self[keyPath: keyPath].indices.contains(index + offset) else { return }
+        self[keyPath: keyPath].swapAt(index, index + offset)
+    }
+
     private static func fieldsKeyPath(for section: MetadataTemplateSection) -> WritableKeyPath<Self, [MetadataTemplateField]> {
         section == .assignment ? \.assignment : \.savedDefaults
     }
@@ -625,6 +635,7 @@ struct CaptionTemplate: Codable, Equatable {
         didSet { clearsEmptyFixedDay = nil }
     }
     private var templateVariableStyle: XMPTemplateVariableStyle?
+    var geocodesPhotoMechanicLocations: Bool?
     private var storedFieldApplication: [MetadataTemplateField: FieldApplication]?
 
     var iptc: [IPTCField: XMPChange<IPTCValue>] {

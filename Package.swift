@@ -10,7 +10,7 @@ let package = Package(
         .executable(name: "FrameReviewBenchmark", targets: ["FrameReviewBenchmark"]),
     ],
     targets: [
-        .target(name: "FrameReviewCore", linkerSettings: [.linkedLibrary("sqlite3")]),
+        .target(name: "FrameReviewCore", resources: [.copy("Resources")], linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(name: "FrameReviewApp", dependencies: ["FrameReviewCore"]),
         .executableTarget(name: "FrameReviewBenchmark", dependencies: ["FrameReviewCore"]),
         .testTarget(name: "FrameReviewCoreTests", dependencies: ["FrameReviewCore"]),

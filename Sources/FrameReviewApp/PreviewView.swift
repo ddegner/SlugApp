@@ -153,8 +153,8 @@ struct PreviewWindowView: View {
                 presentation: splitPresentation,
                 folders: AnyView(FolderSidebarView(workspace: workspace, window: .preview,
                                                    onFocusChange: { foldersHaveFocus = $0 }).background(sidebarBackground)),
-                canvas: AnyView(previewCanvas(content, tab: tab)),
-                details: AnyView(previewDetails(content)),
+                canvas: AnyView(previewCanvas(content, tab: tab).foregroundStyle(ReviewTheme.text(in: colorScheme))),
+                details: AnyView(previewDetails(content).foregroundStyle(ReviewTheme.text(in: colorScheme))),
                 filmstrip: AnyView(Group {
                     if let content {
                         PreviewFilmstrip(workspace: workspace, tab: content.tab, mode: content.mode,
@@ -172,6 +172,7 @@ struct PreviewWindowView: View {
                 }
             }
         }
+        .foregroundStyle(ReviewTheme.text(in: colorScheme))
         .background(ReviewTheme.background(ReviewTheme.canvas, in: colorScheme, light: Color.clear))
     }
 
@@ -710,6 +711,7 @@ private struct PreviewPane: View {
                     Text(title).fontWeight(.semibold)
                     if let capture {
                         Text(capture.filename)
+                            .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: acceptsKeys))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }

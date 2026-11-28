@@ -47,15 +47,31 @@ struct TransferOutputExample: View {
     }
 }
 
+struct TransferDestinationPath: View {
+    let path: String
+
+    init(_ path: String) { self.path = path }
+
+    var body: some View {
+        Text(verbatim: path)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .help(path)
+    }
+}
+
 struct TransferSheet: View {
     let workspace: Workspace
     @Bindable var draft: TransferDraft
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             if draft.purpose == .rename { Text(draft.purpose.rawValue).font(.title2.bold()) }
-            if let preview = draft.ingestPreview {
-                ingestSummary(preview)
+            if draft.purpose == .ingest {
+                options.disabled(draft.committing)
             } else if let preview = draft.copyPreview {
                 copySummary(preview)
             } else if let plan = draft.plan {
@@ -66,6 +82,9 @@ struct TransferSheet: View {
             if let error = draft.error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
+            } else if let notice = draft.ingestNotice {
+                Label(notice, systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
             }
             Divider()
             HStack {
@@ -73,7 +92,9 @@ struct TransferSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(draft.committing)
                 Spacer()
-                if draft.plan != nil || draft.copyPreview != nil || draft.ingestPreview != nil {
+                if draft.purpose == .ingest {
+                    ingestActions
+                } else if draft.plan != nil || draft.copyPreview != nil {
                     if draft.waitingForCopyMetadata {
                         ProgressView("Saving metadata…").controlSize(.small)
                     } else if draft.committing { ProgressView().controlSize(.small) }
@@ -82,8 +103,7 @@ struct TransferSheet: View {
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(draft.committing || draft.copyPreview?.items.isEmpty == true
-                            || draft.copyPreview?.nameConflicts.isEmpty == false
-                            || draft.ingestPreview?.items.isEmpty == true)
+                            || draft.copyPreview?.nameConflicts.isEmpty == false)
                 } else if draft.preparing {
                     ProgressView(draft.waitingForCopyMetadata ? "Saving metadata…" : "Checking files and destinations…")
                         .controlSize(.small)
@@ -101,10 +121,41 @@ struct TransferSheet: View {
         .interactiveDismissDisabled(draft.committing)
     }
 
+    @ViewBuilder private var ingestActions: some View {
+        if draft.committing {
+            ProgressView("Starting ingest…").controlSize(.small)
+        } else if draft.preparing {
+            ProgressView("Checking files and destinations…").controlSize(.small)
+            Button("Stop Checking", action: draft.cancelPreview)
+        } else {
+            let sourceCount = draft.ingestSources.count
+            let destinationCount = [draft.primary, draft.backup].compactMap { $0 }.count
+            Text("\(sourceCount) \(sourceCount == 1 ? "source" : "sources") · \(destinationCount) \(destinationCount == 1 ? "destination" : "destinations")")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Toggle("Incremental Ingest", isOn: ingestOptions.incremental)
+                .toggleStyle(.checkbox)
+                .fixedSize()
+                .help("Skip captures already verified at the chosen destinations.")
+            Button("Start") { workspace.startIngest(draft) }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!draft.qualifies || workspace.hasTransferPicker(for: draft))
+        }
+    }
+
+    private var ingestOptions: Binding<IngestOptions> {
+        Binding(get: { draft.ingestOptions }, set: { options in
+            guard options != draft.ingestOptions else { return }
+            workspace.setIngestOptions(options, in: draft)
+        })
+    }
+
     private var commitTitle: String {
         let keepsMetadata = draft.previewCaptionTemplateName != nil && !draft.previewCaptionTemplateHasChanges
         switch draft.purpose {
-        case .ingest: return keepsMetadata ? "Keep Metadata and Ingest" : "Start Ingest"
+        case .ingest: return "Start"
         case .rename: return "Rename Files"
         case .copyPhotos:
             if let preview = draft.copyPreview, !preview.items.isEmpty, preview.nameConflicts.isEmpty,
@@ -119,8 +170,16 @@ struct TransferSheet: View {
         return VStack(alignment: .leading, spacing: 12) {
             if draft.purpose == .ingest {
                 IngestOptionsView(
-                    options: Binding(get: { draft.ingestOptions }, set: { workspace.setIngestOptions($0, in: draft) }),
+                    options: ingestOptions,
                     sources: draft.ingestSources.map(\.row),
+                    gpsAvailability: draft.ingestGPSAvailability,
+                    reverseGeocodesGPS: Binding(get: { draft.reverseGeocodesGPS }, set: {
+                        workspace.setIngestReverseGeocoding($0, in: draft)
+                    }),
+                    locationOverrides: Binding(get: { draft.ingestLocationOverrides }, set: {
+                        workspace.setIngestLocationOverrides($0, in: draft)
+                    }),
+                    locationExamples: workspace.ingestLocationExamples(for: draft),
                     folders: draft.ingestFolderChoices.map(\.url),
                     mounted: draft.ingestMountedVolumes,
                     primaryPath: draft.primary?.url.path,
@@ -131,17 +190,16 @@ struct TransferSheet: View {
                     clearDefaultPrimary: workspace.clearDefaultIngestDestination,
                     currentTemplate: workspace.saved.template,
                     captionTemplates: workspace.saved.namedCaptionTemplates,
-                    presets: workspace.saved.ingestPresets ?? [],
+                    saveCaptionPreset: {
+                        try workspace.saveNamedCaptionTemplate($0, named: $2, ingestLayout: $1)
+                    },
                     addFolder: { workspace.chooseIngestFolders(draft) },
                     addMounted: { workspace.chooseIngestFolders(draft, startingAt: $0) },
                     selectFolder: { workspace.selectIngestFolder($0, in: draft) },
                     rescan: { workspace.rescanIngestSource($0, in: draft) },
                     removeSource: { workspace.removeIngestSource($0, in: draft) },
                     chooseDestination: { workspace.chooseDestination(draft, backup: $0) },
-                    removeDestination: { workspace.removeIngestDestination(backup: $0, from: draft) },
-                    loadPreset: { workspace.loadIngestPreset($0, in: draft) },
-                    savePreset: { workspace.saveIngestPreset($0, from: draft) },
-                    deletePreset: { workspace.deleteIngestPreset($0) }
+                    removeDestination: { workspace.removeIngestDestination(backup: $0, from: draft) }
                 )
             }
             if draft.purpose == .rename {
@@ -173,6 +231,7 @@ struct TransferSheet: View {
                         Stepper("Digits: \(draft.padding)", value: $draft.padding, in: 1...12)
                     }
                 }
+                .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
                 ForEach(draft.renameExamples) { example in
                     let names = example.source.lastPathComponent + " → " + example.destination
                     Text(verbatim: names)
@@ -229,54 +288,6 @@ struct TransferSheet: View {
     private func outputExample(folder: URL, image: URL, stem: String?) -> String {
         guard let stem else { return folder.appending(component: image.lastPathComponent).path }
         return folder.appending(component: stem).appendingPathExtension(image.pathExtension).path
-    }
-
-    private func ingestSummary(_ preview: IngestPreview) -> some View {
-        let sizes = Dictionary(grouping: preview.items, by: \.role).mapValues { items in
-            (files: items.count, bytes: items.reduce(Int64(0)) { $0 + $1.bytes },
-             estimated: items.contains(where: \.embedsMetadata))
-        }
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("\(preview.captureCount) \(preview.captureCount == 1 ? "capture" : "captures") to ingest")
-                .font(.headline)
-            ingestDestination("Primary", url: preview.primary, counts: sizes[.primary])
-            if let backup = preview.backup { ingestDestination("Backup", url: backup, counts: sizes[.backup]) }
-            captionTemplateSummary
-            let primaryItems = preview.items.filter { $0.role == .primary }
-            projectionSummary(embedded: primaryItems.count(where: \.embedsMetadata), issues: primaryItems.compactMap(\.metadataIssue))
-            if preview.skippedCaptureCount > 0 {
-                Text("\(preview.skippedCaptureCount) previously verified \(preview.skippedCaptureCount == 1 ? "capture" : "captures") skipped")
-                    .foregroundStyle(.secondary)
-            }
-            if !preview.items.isEmpty {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(preview.captureRanges, id: \.lowerBound) { range in
-                            DisclosureGroup {
-                                ForEach(preview.items[range]) { item in
-                                    plannedFile(item.source, to: item.destination, role: item.role)
-                                    if let issue = item.metadataIssue { projectionIssue(issue) }
-                                }
-                            } label: {
-                                captureHeading(preview.items[range.lowerBound].source, actions: range.count)
-                            }
-                            Divider()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func ingestDestination(_ title: String, url: URL, counts: (files: Int, bytes: Int64, estimated: Bool)?) -> some View {
-        let bytes = ByteCountFormatter.string(fromByteCount: counts?.bytes ?? 0, countStyle: .file)
-        let size = counts?.estimated == true ? "about \(bytes)" : bytes
-        return VStack(alignment: .leading, spacing: 2) {
-            Text("\(title) · \(counts?.files ?? 0) files · \(size)")
-                .font(.callout.weight(.medium))
-            Text(url.path).foregroundStyle(.secondary).font(.caption)
-                .lineLimit(1).truncationMode(.middle).help(url.path)
-        }
     }
 
     private func copySummary(_ preview: PhotoCopyPreview) -> some View {
@@ -426,29 +437,6 @@ struct TransferSheet: View {
 
     private func reviewCopyConflicts(using policy: CopyPhotoCollision) {
         workspace.previewTransfer(draft, copyCollisionOverride: policy)
-    }
-
-    private func captureHeading(_ source: URL, actions: Int) -> some View {
-        LabeledContent(source.deletingPathExtension().lastPathComponent) {
-            Text("\(actions) \(actions == 1 ? "file action" : "file actions")")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private func plannedFile(_ source: URL, to destination: URL, role: FileJobRole? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(source.lastPathComponent + " → " + destination.lastPathComponent).font(.callout)
-                if let role {
-                    Spacer()
-                    Text(role.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Text(destination.deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle).help(destination.path)
-        }
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func planSummary(_ plan: FileJob) -> some View {

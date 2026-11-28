@@ -236,7 +236,9 @@ struct IngestWorkflowTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
 
-    private func writeDatedJPEG(to url: URL, capturedAt: String = "2024:02:29 23:55:00") throws {
+    private func writeDatedJPEG(
+        to url: URL, capturedAt: String = "2024:02:29 23:55:00", gps: GPSCoordinate? = nil
+    ) throws {
         let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let image = try #require(context.makeImage())
@@ -245,7 +247,16 @@ struct IngestWorkflowTests {
             kCGImagePropertyExifDateTimeOriginal: capturedAt,
             kCGImagePropertyExifOffsetTimeOriginal: "+05:45",
         ]
-        CGImageDestinationAddImage(destination, image, [kCGImagePropertyExifDictionary: exif] as CFDictionary)
+        var properties: [CFString: Any] = [kCGImagePropertyExifDictionary: exif]
+        if let gps {
+            properties[kCGImagePropertyGPSDictionary] = [
+                kCGImagePropertyGPSLatitude: abs(gps.latitude),
+                kCGImagePropertyGPSLatitudeRef: gps.latitude < 0 ? "S" : "N",
+                kCGImagePropertyGPSLongitude: abs(gps.longitude),
+                kCGImagePropertyGPSLongitudeRef: gps.longitude < 0 ? "W" : "E"
+            ] as [CFString: Any]
+        }
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         try #require(CGImageDestinationFinalize(destination))
     }
 
@@ -287,7 +298,7 @@ struct IngestWorkflowTests {
         let (reopened, _) = try await fixture.open()
         reopened.beginIngest()
         #expect(reopened.dialog?.primary?.url.path == defaultLease.url.path)
-        #expect(reopened.manualIngestDefaults.completion == .closed)
+        #expect(reopened.manualIngestDefaults.completion == .firstVerified)
         reopened.clearDefaultIngestDestination()
         #expect(reopened.manualIngestDefaults.primaryPath == alternateLease.url.path)
         if let flush = reopened.flushPendingSaves() { #expect(await flush.value) }
@@ -948,6 +959,570 @@ struct IngestWorkflowTests {
         #expect(workspace.saved.ingestOptions?.jobSequence == 8)
         #expect(workspace.saved.ingestOptions?.primaryPath == draft.primary?.url.path)
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
+    @Test func directStartIngestsRawJPEGAndSidecarOnceWithALegacyPreset() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let raw = try fixture.write("DCIM/Frame.NEF", under: card, contents: "raw")
+        let jpeg = raw.deletingPathExtension().appendingPathExtension("JPG")
+        try writeDatedJPEG(to: jpeg)
+        let sidecar = try fixture.write("DCIM/Frame.xmp", under: card, contents: Self.sourceXMP)
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        let destination = workspace.access.authorize(fixture.destination)
+        let legacy = IngestOptions(
+            primaryPath: destination.url.path, layout: .preserveHierarchy, separateSources: true,
+            jobFolderPattern: "Delivery", filenamePattern: "Delivery_{original}",
+            fileFilter: .rawOnly, lockFilter: .locked, incremental: true,
+            completion: .closed, openInBackground: true, ejectWhenComplete: true
+        )
+        let preset = IngestPreset(name: "Legacy", options: legacy)
+        workspace.saved.ingestOptions = legacy
+        workspace.saved.ingestPresets = [preset]
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        #expect(draft.ingestOptions.fileFilter == .all)
+        #expect(draft.ingestOptions.lockFilter == .all)
+        workspace.loadIngestPreset(preset, in: draft)
+        #expect(draft.ingestOptions.fileFilter == .all)
+        #expect(draft.ingestOptions.lockFilter == .all)
+        #expect(draft.ingestOptions.layout == .flatten)
+        #expect(!draft.ingestOptions.separateSources)
+        #expect(!draft.ingestOptions.openInBackground)
+        #expect(!draft.ingestOptions.ejectWhenComplete)
+        #expect(draft.ingestOptions.incremental)
+        #expect(workspace.startIngest(draft) == nil)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+
+        let start = try #require(workspace.startIngest(draft))
+        #expect(workspace.startIngest(draft) == nil)
+        await start.value
+        await workspace.transferTask?.value
+        let job = try #require(workspace.currentJob, Comment(rawValue: draft.error ?? "Ingest job unavailable"))
+        #expect(job.isComplete)
+        #expect(workspace.dialog == nil)
+        let output = destination.url.appending(path: "Delivery")
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: output.path))
+                == ["Delivery_Frame.NEF", "Delivery_Frame.JPG", "Delivery_Frame.xmp"])
+        for file in [raw, jpeg, sidecar] {
+            let copied = output.appending(path: "Delivery_" + file.lastPathComponent)
+            #expect(try Data(contentsOf: copied) == Data(contentsOf: file))
+        }
+        #expect(workspace.saved.ingestPresets == [preset])
+
+        workspace.beginIngest()
+        let next = try #require(workspace.dialog)
+        workspace.addIngestFolders([FolderLease(card)], to: next)
+        for scan in next.ingestScans.values { await scan.value }
+        await (try #require(workspace.startIngest(next))).value
+
+        #expect(workspace.dialog === next)
+        #expect(next.ingestNotice == "All selected captures are already verified at the destination.")
+        #expect(next.ingestPreview == nil)
+        #expect(next.error == nil)
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().map(\.id) == [job.id])
+
+        var revisedOptions = next.ingestOptions
+        revisedOptions.incremental = false
+        workspace.setIngestOptions(revisedOptions, in: next)
+        workspace.saveIngestPreset(preset.name, from: next)
+        var expectedLegacy = preset
+        expectedLegacy.options.incremental = false
+        let savedPreset = try #require(workspace.saved.ingestPresets?.first)
+        #expect(savedPreset == expectedLegacy)
+        workspace.loadIngestPreset(savedPreset, in: next)
+        #expect(!next.ingestOptions.incremental)
+        #expect(next.ingestOptions.fileFilter == .all)
+        #expect(next.ingestOptions.lockFilter == .all)
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
+    @Test func cancellingDirectStartBeforePlanningDoesNotWriteOutputOrJournal() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        _ = try fixture.write("Frame.JPG", under: card, contents: "photo")
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(jobFolderPattern: "Cancelled")
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+
+        let start = try #require(workspace.startIngest(draft))
+        workspace.cancelTransferDraft(draft)
+        #expect(start.isCancelled)
+        await start.value
+
+        #expect(workspace.dialog == nil)
+        #expect(!draft.preparing)
+        #expect(draft.ingestPreview == nil)
+        #expect(workspace.transferTask == nil)
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func oneClickIngestReadsEmbeddedGPSAndWritesLocationOnlyWhenEnabled(optIn: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let photo = card.appending(path: "GPS.JPG")
+        let coordinate = try #require(GPSCoordinate(latitude: 42.375, longitude: -71.125))
+        try writeDatedJPEG(to: photo, gps: coordinate)
+        let photoBytes = try Data(contentsOf: photo)
+
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let destination = workspace.access.authorize(fixture.destination)
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = destination
+        draft.ingestOptions = IngestOptions(jobFolderPattern: "Delivery", incremental: true)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+
+        let status = try #require(draft.ingestSources.first?.gpsReports.values.first)
+        #expect(status.availability == .embedded)
+        #expect(status.coordinate == coordinate)
+        #expect(draft.ingestGPSAvailability == .available)
+        #expect(draft.reverseGeocodesGPS)
+        if optIn {
+            await draft.ingestGPSLookup?.value
+            let estimate = try #require(draft.ingestGPSResult?.places[coordinate])
+            #expect(estimate.nearbyCity != nil)
+            #expect(estimate.city == nil)
+        } else {
+            workspace.setIngestReverseGeocoding(false, in: draft)
+        }
+
+        await (try #require(workspace.startIngest(draft))).value
+        await workspace.transferTask?.value
+        let job = try #require(workspace.currentJob, Comment(rawValue: draft.error ?? "Ingest job unavailable"))
+        #expect(job.isComplete)
+        let output = destination.url.appending(path: "Delivery")
+        let sidecar = output.appending(path: "GPS.xmp")
+        #expect(try Data(contentsOf: output.appending(path: "GPS.JPG")) == photoBytes)
+        #expect(try Data(contentsOf: photo) == photoBytes)
+        #expect(!FileManager.default.fileExists(atPath: card.appending(path: "GPS.xmp").path))
+        #expect(FileManager.default.fileExists(atPath: sidecar.path) == optIn)
+        let placeBytes: Data?
+        if optIn {
+            let place = try await workspace.metadata.read(sidecar)
+            #expect(place.metadata.iptc[.locationCreated] == .records([IPTCRecord(fields: [
+                .locationCountry: .text("United States of America"), .locationCountryCode: .text("US"),
+                .locationStateOrProvince: .text("Massachusetts")
+            ])]))
+            #expect(place.metadata.iptc[.locationsShown] == nil)
+            placeBytes = try Data(contentsOf: sidecar)
+        } else {
+            placeBytes = nil
+        }
+
+        workspace.beginIngest()
+        let rerun = try #require(workspace.dialog)
+        #expect(!rerun.reverseGeocodesGPS)
+        #expect(rerun.ingestOptions.incremental)
+        workspace.addIngestFolders([FolderLease(card)], to: rerun)
+        for scan in rerun.ingestScans.values { await scan.value }
+        if !optIn { workspace.setIngestReverseGeocoding(false, in: rerun) }
+        await (try #require(workspace.startIngest(rerun))).value
+        #expect(rerun.ingestNotice == "All selected captures are already verified at the destination.")
+        #expect(rerun.error == nil)
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().map(\.id) == [job.id])
+        if let placeBytes { #expect(try Data(contentsOf: sidecar) == placeBytes) }
+    }
+
+    @Test func onlineCityFallbackSharesTrustedLookupsAndWritesAttributedCities() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let anchor = try #require(GPSCoordinate(latitude: 42.3736, longitude: -71.1097))
+        let nearby = try #require(GPSCoordinate(latitude: 42.37719, longitude: -71.1097))
+        let outsideRadius = try #require(GPSCoordinate(latitude: 42.37725, longitude: -71.1097))
+        let named = try #require(GPSCoordinate(latitude: 42.3900, longitude: -71.1097))
+        try writeDatedJPEG(to: card.appending(path: "Anchor.JPG"), gps: anchor)
+        try writeDatedJPEG(to: card.appending(path: "Nearby.JPG"), gps: nearby)
+        try writeDatedJPEG(to: card.appending(path: "OutsideRadius.JPG"), gps: outsideRadius)
+        try writeDatedJPEG(to: card.appending(path: "Named.JPG"), gps: named)
+        try writeDatedJPEG(to: card.appending(path: "NoGPS.JPG"))
+
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let namedSidecar = card.appending(path: "Named.xmp")
+        let original = try await workspace.metadata.read(namedSidecar)
+        _ = try await workspace.metadata.apply(XMPPatch(iptc: [.city: .set(.text("Editorial city"))]),
+                                               to: namedSidecar, expected: original.version)
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        draft.reverseGeocodesGPS = true
+        workspace.refreshIngestGPSLocations(draft, configuredOnlineKey: { nil })
+        await (try #require(draft.ingestGPSLookup)).value
+        #expect(draft.ingestGPSResult?.onlineSuggestions.isEmpty == true)
+
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        let lookup = GeoapifyCityLookup(apiKey: "test-only") { _ in
+            requests.withLock { $0 += 1 }
+            let response = #"{"results":[{"city":"Cambridge","state":"Massachusetts","country_code":"us","distance":15,"rank":{"confidence_city_level":0.95}}]}"#
+            return (Data(response.utf8), 200)
+        }
+        workspace.geoapifySession = ("test-only", lookup)
+        workspace.refreshIngestGPSLocations(draft, configuredOnlineKey: { "test-only" })
+        await (try #require(draft.ingestGPSLookup)).value
+        #expect(requests.withLock { $0 } == 2)
+        let result = try #require(draft.ingestGPSResult)
+        let source = try #require(draft.ingestSources.first)
+        let suggestions = Dictionary(uniqueKeysWithValues: source.captures.compactMap { capture in
+            source.gpsReports[capture.id]?.coordinate.flatMap { result.onlineSuggestions[$0] }.map { (capture.filename, $0) }
+        })
+        #expect(suggestions["Anchor.JPG"]?.city == "Cambridge")
+        #expect(suggestions["Anchor.JPG"]?.anchorDistanceMeters == 0)
+        #expect(suggestions["Nearby.JPG"]?.city == "Cambridge")
+        #expect((398...401).contains(try #require(suggestions["Nearby.JPG"]?.anchorDistanceMeters)))
+        #expect(suggestions["OutsideRadius.JPG"]?.anchorDistanceMeters == 0)
+        #expect(suggestions["Named.JPG"] == nil)
+
+        await (try #require(workspace.startIngest(draft))).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        #expect(requests.withLock { $0 } == 2)
+        let written = try await workspace.metadata.read(fixture.destination.appending(path: "Anchor.xmp"))
+        #expect(written.metadata.iptc[.locationCreated] == .records([IPTCRecord(fields: [
+            .locationCity: .text("Cambridge"),
+            .locationCountry: .text("United States of America"), .locationCountryCode: .text("US"),
+            .locationStateOrProvince: .text("Massachusetts")
+        ])]))
+        #expect(written.metadata.iptc[.locationAttribution] == .text(try #require(suggestions["Anchor.JPG"]?.attribution)))
+        let reused = try await workspace.metadata.read(fixture.destination.appending(path: "Nearby.xmp"))
+        #expect(reused.metadata.iptc[.locationCreated] == written.metadata.iptc[.locationCreated])
+        #expect(reused.metadata.iptc[.locationAttribution] == written.metadata.iptc[.locationAttribution])
+        let preserved = try await workspace.metadata.read(fixture.destination.appending(path: "Named.xmp"))
+        #expect(preserved.metadata.iptc[.city] == .text("Editorial city"))
+        #expect(preserved.metadata.iptc[.locationAttribution] == nil)
+    }
+
+    @Test func typedCityWinsWhileBlankLocationFieldsFollowEachGPSResult() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Two Cities")
+        let cambridge = try #require(GPSCoordinate(latitude: 42.3736, longitude: -71.1097))
+        let providence = try #require(GPSCoordinate(latitude: 41.824, longitude: -71.4128))
+        try writeDatedJPEG(to: card.appending(path: "Cambridge.JPG"), gps: cambridge)
+        try writeDatedJPEG(to: card.appending(path: "Providence.JPG"), gps: providence)
+
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        draft.cancelIngestGPSLookup()
+        #expect(draft.reverseGeocodesGPS)
+        #expect(!draft.ingestOptions.appliesMetadata)
+
+        let cities = ["Cambridge": "Massachusetts", "Providence": "Rhode Island"]
+        let lookup = GeoapifyCityLookup(apiKey: "test-only") { request in
+            let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
+            let latitude = query?.first { $0.name == "lat" }?.value.flatMap(Double.init)
+            guard let latitude else { return (Data(), 400) }
+            let city = latitude > 42 ? "Cambridge" : "Providence"
+            let region = cities[city] ?? ""
+            let response = #"{"results":[{"city":"\#(city)","state":"\#(region)","country_code":"us","distance":15,"rank":{"confidence_city_level":0.95}}]}"#
+            return (Data(response.utf8), 200)
+        }
+        workspace.geoapifySession = ("test-only", lookup)
+        workspace.refreshIngestGPSLocations(draft, configuredOnlineKey: { "test-only" })
+        await (try #require(draft.ingestGPSLookup)).value
+        #expect(Set(draft.ingestLocationExamples.city) == Set(cities.keys))
+        #expect(Set(draft.ingestLocationExamples.stateOrProvince) == Set(cities.values))
+        #expect(draft.ingestLocationExamples.country == ["United States of America"])
+        draft.ingestLocationOverrides = IngestLocationOverrides(city: "  Assignment City  ", stateOrProvince: " ", country: "")
+
+        await (try #require(workspace.startIngest(draft))).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        for (city, region) in cities {
+            let metadata = try await workspace.metadata.read(fixture.destination.appending(path: "\(city).xmp")).metadata
+            #expect(metadata.iptc[.locationCreated] == .records([IPTCRecord(fields: [
+                .locationCity: .text("Assignment City"), .locationStateOrProvince: .text(region),
+                .locationCountry: .text("United States of America"), .locationCountryCode: .text("US")
+            ])]))
+            #expect(metadata.iptc[.city] == .text("Assignment City"))
+            #expect(metadata.iptc[.locationAttribution] == .text(""))
+        }
+    }
+
+    @Test func typedLocationWorksWithoutGPSOrAMetadataTemplateAndStartsFreshNextTime() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Untagged Card")
+        try writeDatedJPEG(to: card.appending(path: "Frame.JPG"))
+
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let sourceSidecar = card.appending(path: "Frame.xmp")
+        let original = try await workspace.metadata.read(sourceSidecar)
+        _ = try await workspace.metadata.apply(XMPPatch(iptc: [
+            .locationCreated: .set(.records([IPTCRecord(fields: [
+                .locationName: .text("Existing site"), .locationCity: .text("Boston"),
+                .locationCountry: .text("United States of America"), .locationCountryCode: .text("US")
+            ])])),
+            .city: .set(.text("Boston")), .country: .set(.text("United States of America")),
+            .countryCode: .set(.text("US")), .locationAttribution: .set(.text("Prior GPS source"))
+        ]), to: sourceSidecar, expected: original.version)
+        let originalBytes = try Data(contentsOf: sourceSidecar)
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        #expect(!draft.reverseGeocodesGPS)
+        #expect(!draft.ingestOptions.appliesMetadata)
+        draft.ingestLocationOverrides = IngestLocationOverrides(city: "Montréal", stateOrProvince: "Quebec", country: "Canada")
+
+        await (try #require(workspace.startIngest(draft))).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        let metadata = try await workspace.metadata.read(fixture.destination.appending(path: "Frame.xmp")).metadata
+        #expect(metadata.iptc[.city] == .text("Montréal"))
+        #expect(metadata.iptc[.stateOrProvince] == .text("Quebec"))
+        #expect(metadata.iptc[.country] == .text("Canada"))
+        #expect(metadata.iptc[.countryCode] == .text("CA"))
+        #expect(metadata.iptc[.locationAttribution] == .text(""))
+        guard case let .records(records)? = metadata.iptc[.locationCreated] else {
+            Issue.record("Expected a structured capture location")
+            return
+        }
+        let record = try #require(records.first)
+        #expect(record.fields[.locationName] == .text("Existing site"))
+        #expect(record.fields[.locationCity] == .text("Montréal"))
+        #expect(record.fields[.locationStateOrProvince] == .text("Quebec"))
+        #expect(record.fields[.locationCountry] == .text("Canada"))
+        #expect(record.fields[.locationCountryCode] == .text("CA"))
+        #expect(try Data(contentsOf: sourceSidecar) == originalBytes)
+
+        workspace.beginIngest()
+        let next = try #require(workspace.dialog)
+        #expect(next.ingestLocationOverrides.city.isEmpty)
+        #expect(next.ingestLocationOverrides.stateOrProvince.isEmpty)
+        #expect(next.ingestLocationOverrides.country.isEmpty)
+    }
+
+    @Test func startFromProvisionalSampleWaitsForPhotoCoordinates() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let coordinate = try #require(GPSCoordinate(latitude: 42.375, longitude: -71.125))
+        try writeDatedJPEG(to: card.appending(path: "GPS.JPG"), gps: coordinate)
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+
+        let completed = try await Workspace.scanIngestSource(FolderLease(card), includesGPS: true)
+        var provisional = completed
+        provisional.scanning = true
+        provisional.gpsReports = [:]
+        draft.ingestSources = [provisional]
+        #expect(draft.ingestGPSAvailability == .checking)
+        #expect(!draft.reverseGeocodesGPS)
+        var finishScan: CheckedContinuation<Void, Never>?
+        defer { finishScan?.resume() }
+        draft.ingestScans[completed.id] = Task {
+            await withCheckedContinuation { finishScan = $0 }
+            draft.ingestSources = [completed]
+            draft.ingestScans.removeValue(forKey: completed.id)
+        }
+        try await waitForIngest("pending GPS scan") { finishScan != nil }
+        #expect(draft.qualifies)
+        let start = try #require(workspace.startIngest(draft))
+        await Task.yield()
+        #expect(draft.preparing)
+        #expect(workspace.currentJob == nil)
+        finishScan?.resume()
+        finishScan = nil
+
+        await start.value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        let written = try await workspace.metadata.read(fixture.destination.appending(path: "GPS.xmp"))
+        #expect(written.metadata.iptc[.locationCreated] == .records([IPTCRecord(fields: [
+            .locationCountry: .text("United States of America"), .locationCountryCode: .text("US"),
+            .locationStateOrProvince: .text("Massachusetts")
+        ])]))
+    }
+
+    @Test func sourceChoiceRefreshesGlobeDefaultsAndSamples() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let geotagged = try fixture.folder("Geotagged Card")
+        let untagged = try fixture.folder("Untagged Card")
+        let coordinate = try #require(GPSCoordinate(latitude: 42.375, longitude: -71.125))
+        try writeDatedJPEG(to: geotagged.appending(path: "GPS.JPG"), gps: coordinate)
+        try writeDatedJPEG(to: untagged.appending(path: "NoGPS.JPG"))
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        #expect(draft.ingestGPSAvailability == .noSources)
+
+        workspace.addIngestFolders([FolderLease(geotagged)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        let first = try #require(draft.ingestSources.first)
+        #expect(first.gpsSample?.coordinatesFound == 1)
+        #expect(draft.ingestGPSAvailability == .available)
+        #expect(draft.reverseGeocodesGPS)
+        workspace.setIngestReverseGeocoding(false, in: draft)
+        #expect(!draft.reverseGeocodesGPS)
+
+        workspace.removeIngestSource(first.id, in: draft)
+        workspace.addIngestFolders([FolderLease(untagged)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        let second = try #require(draft.ingestSources.first)
+        #expect(second.gpsSample?.coordinatesFound == 0)
+        #expect(draft.ingestGPSAvailability == .unavailable)
+        #expect(!draft.reverseGeocodesGPS)
+
+        workspace.removeIngestSource(second.id, in: draft)
+        workspace.selectIngestFolder(first.lease.url, in: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        let chosenAgain = try #require(draft.ingestSources.first)
+        #expect(chosenAgain.id != first.id)
+        #expect(chosenAgain.gpsSample?.coordinatesFound == 1)
+        #expect(draft.reverseGeocodesGPS)
+    }
+
+    @Test(arguments: [false, true])
+    func photoMechanicPresetGeocodesBeforeResolvingCaptionVariablesAndKeepsFallbacks(overridesCity: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let coordinate = try #require(GPSCoordinate(latitude: 42.375, longitude: -71.125))
+        try writeDatedJPEG(to: card.appending(path: "GPS.JPG"), gps: coordinate)
+        try writeDatedJPEG(to: card.appending(path: "NoGPS.JPG"))
+
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        var template = try CaptionTemplate(importing: XMPPatch(
+            caption: .set("{city}, {state}, {country}"),
+            iptc: [.city: .set(.text("Fallback city")), .stateOrProvince: .set(.text("Fallback state"))],
+            templateVariableStyle: .photoMechanic
+        ))
+        template.geocodesPhotoMechanicLocations = true
+        let old = try workspace.saveNamedCaptionTemplate(template, named: "Legacy Frame Review")
+        let imported = try workspace.saveNamedCaptionTemplate(template, named: "Imported",
+                                                            ingestReverseGeocodesGPS: true)
+        let noLookup = try workspace.saveNamedCaptionTemplate(template, named: "Without GPS",
+                                                            ingestReverseGeocodesGPS: false)
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        var options = IngestOptions(metadata: .saved, captionTemplateID: imported.id)
+        workspace.setIngestOptions(options, in: draft)
+        #expect(!draft.reverseGeocodesGPS)
+        options.captionTemplateID = old.id
+        workspace.setIngestOptions(options, in: draft)
+        #expect(!draft.reverseGeocodesGPS)
+        options.captionTemplateID = noLookup.id
+        workspace.setIngestOptions(options, in: draft)
+        #expect(!draft.reverseGeocodesGPS)
+        options.captionTemplateID = imported.id
+        workspace.setIngestOptions(options, in: draft)
+        #expect(!draft.reverseGeocodesGPS)
+        draft.primary = FolderLease(fixture.destination)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        #expect(draft.reverseGeocodesGPS)
+        let captionCity = overridesCity ? "Assignment City" : "Fallback city"
+        if overridesCity {
+            draft.ingestLocationOverrides = IngestLocationOverrides(city: captionCity, stateOrProvince: "", country: "")
+        }
+
+        await (try #require(workspace.startIngest(draft))).value
+        await workspace.transferTask?.value
+        let job = try #require(workspace.currentJob, Comment(rawValue: draft.error ?? "Ingest job unavailable"))
+        #expect(job.isComplete)
+        let geocoded = try await workspace.metadata.read(fixture.destination.appending(path: "GPS.xmp"))
+        let fallback = try await workspace.metadata.read(fixture.destination.appending(path: "NoGPS.xmp"))
+        #expect(geocoded.metadata.caption == "\(captionCity), Massachusetts, United States of America")
+        #expect(geocoded.metadata.iptc[.countryCode] == .text("US"))
+        #expect(geocoded.metadata.iptc[.stateOrProvince] == .text("Massachusetts"))
+        #expect(fallback.metadata.caption == "\(captionCity), Fallback state, ")
+        #expect(fallback.metadata.iptc[.countryCode] == nil)
+        #expect(fallback.metadata.iptc[.stateOrProvince] == .text("Fallback state"))
+    }
+
+    @Test(arguments: [false, true])
+    func offlineIngestRetainsManualLocationFromSidecarOrTemplate(useTemplate: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let photo = card.appending(path: "Location.JPG")
+        let coordinate = try #require(GPSCoordinate(latitude: 42.375, longitude: -71.125))
+        try writeDatedJPEG(to: photo, gps: coordinate)
+        let manualPlace = IPTCValue.records([IPTCRecord(fields: [
+            .locationCity: .text("Editorial Location"), .locationCountryCode: .text("CA")
+        ])])
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let sourceSidecar = card.appending(path: "Location.xmp")
+        var options = IngestOptions()
+        let sourceBytes: Data?
+        if useTemplate {
+            options.metadata = .job
+            options.jobTemplate = CaptionTemplate(iptc: [.locationCreated: .set(manualPlace)])
+            sourceBytes = nil
+        } else {
+            let snapshot = try await workspace.metadata.read(sourceSidecar)
+            let patch = XMPPatch(iptc: [.locationCreated: .set(manualPlace)])
+            _ = try await workspace.metadata.apply(patch, to: sourceSidecar, expected: snapshot.version)
+            sourceBytes = try Data(contentsOf: sourceSidecar)
+        }
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = options
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        #expect(draft.ingestSources.first?.gpsReports.values.first?.hasExistingLocation == !useTemplate)
+        workspace.setIngestReverseGeocoding(true, in: draft)
+
+        await (try #require(workspace.startIngest(draft))).value
+        await workspace.transferTask?.value
+        let job = try #require(workspace.currentJob, Comment(rawValue: draft.error ?? "Ingest job unavailable"))
+        #expect(job.isComplete)
+        let sidecar = fixture.destination.appending(path: "Location.xmp")
+        let place = try await workspace.metadata.read(sidecar)
+        #expect(place.metadata.iptc[.locationCreated] == manualPlace)
+        if let sourceBytes {
+            #expect(try Data(contentsOf: sourceSidecar) == sourceBytes)
+            #expect(try Data(contentsOf: sidecar) == sourceBytes)
+        } else {
+            #expect(!FileManager.default.fileExists(atPath: sourceSidecar.path))
+        }
     }
 
     @Test func fileAndLockFiltersKeepCompanionsAndCancelLeavesNoOutput() async throws {

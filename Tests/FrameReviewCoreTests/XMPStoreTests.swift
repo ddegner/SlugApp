@@ -337,6 +337,46 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
+    func testPhotoMechanicCreditVariableUsesTemplateAndAuthoritativePhotoMetadata() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEG(jpeg)
+            let packet = Data("""
+                <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+                        photoshop:Credit="Embedded desk"/>
+                  </rdf:RDF>
+                </x:xmpmeta>
+                """.utf8)
+            let imageData = try Data(contentsOf: jpeg)
+            try JPEGTestFixture.inserting([try JPEGTestFixture.xmpSegment(packet)], in: imageData).write(to: jpeg)
+            let image = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))
+            let store = XMPStore()
+            let template = XMPPatch(caption: .set("Credit: [{credit}]"), templateVariableStyle: .photoMechanic)
+            let before = try await store.read(sidecar)
+            let inherited = try await store.apply(template, to: sidecar, expected: before.version, inheritingKeywordsFrom: image)
+            XCTAssertEqual(inherited.metadata.caption, "Credit: [Embedded desk]")
+
+            var withCredit = template
+            withCredit.credit = .set("Template desk")
+            let authored = try await store.apply(withCredit, to: sidecar, expected: inherited.version, inheritingKeywordsFrom: image)
+            XCTAssertEqual(authored.metadata.caption, "Credit: [Template desk]")
+
+            let existing = try await store.apply(template, to: sidecar, expected: authored.version, inheritingKeywordsFrom: image)
+            XCTAssertEqual(existing.metadata.caption, "Credit: [Template desk]")
+
+            var clearCredit = template
+            clearCredit.credit = .clear
+            let cleared = try await store.apply(clearCredit, to: sidecar, expected: existing.version, inheritingKeywordsFrom: image)
+            XCTAssertEqual(cleared.metadata.caption, "Credit: []")
+
+            let empty = try await store.apply(XMPPatch(credit: .set("")), to: sidecar, expected: cleared.version)
+            let ownsEmpty = try await store.apply(template, to: sidecar, expected: empty.version, inheritingKeywordsFrom: image)
+            XCTAssertEqual(ownsEmpty.metadata.caption, "Credit: []")
+        }
+    }
+
     func testPhotoMechanicVariablesUseCreationDayOnReadableRawWithoutEmbeddedMetadata() async throws {
         try await withFixture { sidecar in
             let raw = sidecar.deletingLastPathComponent().appending(path: "Unsupported.ARW")

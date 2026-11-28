@@ -2,6 +2,7 @@ import Foundation
 
 public enum PhotoMechanicTemplateError: LocalizedError, Equatable, Sendable {
     case missingFile
+    case invalidSnapshot
     case missingApplyMask
     case invalidValue(String)
     case coupledKeywordReplacement
@@ -10,6 +11,7 @@ public enum PhotoMechanicTemplateError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .missingFile: "The XMP template could not be found."
+        case .invalidSnapshot: "This file is not a Photo Mechanic metadata template snapshot."
         case .missingApplyMask: "This XMP file has no Photo Mechanic template apply mask. Choose a file saved from Metadata (IPTC) Template."
         case .invalidValue(let field): "The Photo Mechanic template has an invalid or missing value for \(field)."
         case .coupledKeywordReplacement:
@@ -27,7 +29,23 @@ public enum PhotoMechanicTemplate {
     }
 
     public static func decode(_ data: Data) throws -> XMPPatch {
-        let packet = try XMPPacket(data)
+        try decode(XMPPacket(data), isSnapshot: false).patch
+    }
+
+    /// Snapshots embed a compact XMP packet, with no property for a checked, blank field.
+    public static func decodeSnapshot(_ data: Data) throws -> (patch: XMPPatch, reverseGeocodesGPS: Bool) {
+        let document = try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever])
+        let records = document.rootElement()?.elements(forName: "XMPRecord") ?? []
+        guard document.rootElement()?.name == "IPTCSettings", records.count == 1,
+              let record = records.first?.stringValue else {
+            throw PhotoMechanicTemplateError.invalidSnapshot
+        }
+        return try decode(XMPPacket(Data(record.utf8)), isSnapshot: true)
+    }
+
+    private static func decode(_ packet: XMPPacket, isSnapshot: Bool) throws -> (
+        patch: XMPPatch, reverseGeocodesGPS: Bool
+    ) {
         guard let included = try mask("FieldsToApply", in: packet) else {
             throw PhotoMechanicTemplateError.missingApplyMask
         }
@@ -49,10 +67,14 @@ public enum PhotoMechanicTemplate {
         if try scalar(vendor("ApplyAPCustom"), in: packet).map({ $0 != "0" && $0.lowercased() != "false" }) == true {
             unavailable.append("AP custom fields")
         }
-        if entries.contains(where: { $0.field.isGeocodable }),
-           let geocoding = try packet.templateValues(vendor("ApplyReverseGeocoding"), array: "Bag"),
-           !geocoding.isEmpty {
-            unavailable.append("Reverse Geocoding")
+        var reverseGeocodesGPS = false
+        if entries.contains(where: { $0.field.isGeocodable }) {
+            let geocoding = try packet.templateValues(vendor("ApplyReverseGeocoding"), array: "Bag") ?? []
+            if !geocoding.isEmpty {
+                reverseGeocodesGPS = isSnapshot && Set(geocoding) == ["0x0", "0x1", "0x2", "0x3"]
+                    && geocodableSnapshotFieldIDs.isSubset(of: included)
+                if !reverseGeocodesGPS { unavailable.append("Reverse Geocoding") }
+            }
         }
         guard unavailable.isEmpty else { throw PhotoMechanicTemplateError.unsupported(unavailable) }
 
@@ -69,7 +91,8 @@ public enum PhotoMechanicTemplate {
         }
         var patch = XMPPatch(dateCreatedSource: dateSource)
         if let last = supplementalEntries.last {
-            let categories = try packet.templateValues(supplementalCategories, array: "Bag", requiresArray: true) ?? []
+            let stored = try packet.templateValues(supplementalCategories, array: "Bag", requiresArray: true)
+            let categories = stored ?? (isSnapshot ? Array(repeating: "", count: last.slot.rawValue) : [])
             guard categories.count >= last.slot.rawValue else {
                 throw PhotoMechanicTemplateError.invalidValue("Supplemental Category \(last.slot.rawValue)")
             }
@@ -89,7 +112,7 @@ public enum PhotoMechanicTemplate {
         for entry in entries {
             let field = entry.field
             if case .iptc(let iptc) = field {
-                let (value, usesVariables) = try readIPTC(iptc, in: packet)
+                let (value, usesVariables) = try readIPTC(iptc, in: packet, permitsOmittedValue: isSnapshot)
                 if usesVariables { patch.templateVariableStyle = .photoMechanic }
                 if merged.contains(entry.id) {
                     if !isEmpty(value) { patch.iptcAppends[iptc] = value }
@@ -98,7 +121,7 @@ public enum PhotoMechanicTemplate {
                 }
                 continue
             }
-            let values = try readValues(field, in: packet)
+            let values = try readValues(field, in: packet, permitsOmittedValue: isSnapshot)
             if try validate(values, for: field, allowingVariables: true) {
                 patch.templateVariableStyle = .photoMechanic
             }
@@ -118,7 +141,7 @@ public enum PhotoMechanicTemplate {
                 field.set(value.isEmpty ? .clear : .set(value), in: &patch)
             }
         }
-        return patch
+        return (patch, reverseGeocodesGPS)
     }
 
     public static func encode(_ patch: XMPPatch) throws -> Data {
@@ -277,6 +300,7 @@ public enum PhotoMechanicTemplate {
     }
 
     private static let dateCreatedFieldID: UInt16 = 0x237
+    private static let geocodableSnapshotFieldIDs: Set<UInt16> = [0x25a, 0x25f, 0x264, 0x265]
     private enum DateMode: String {
         case fixedDay = "0"
         case today = "1"
@@ -338,6 +362,7 @@ public enum PhotoMechanicTemplate {
         .init(0x801a, .iptc(.copyrightOwners)),
         .init(0x801b, .iptc(.licensors)),
         .init(0x8024, .iptc(.artworkOrObjects)),
+        .init(0x802c, .iptc(.callForImage)),
         .init(0x802f, .iptc(.creatorIdentity)),
         .init(0x8031, .iptc(.altText)),
         .init(0x8032, .iptc(.extendedDescription)),
@@ -444,23 +469,28 @@ public enum PhotoMechanicTemplate {
         }
     }
 
-    private static func readValues(_ field: Field, in packet: XMPPacket) throws -> [String] {
+    private static func readValues(_ field: Field, in packet: XMPPacket, permitsOmittedValue: Bool) throws -> [String] {
         guard let values = try packet.templateValues(field.property, array: field.array) else {
+            if permitsOmittedValue { return [] }
             throw PhotoMechanicTemplateError.invalidValue(field.title)
         }
         return values
     }
 
-    private static func readIPTC(_ field: IPTCField, in packet: XMPPacket) throws -> (IPTCValue, usesVariables: Bool) {
+    private static func readIPTC(_ field: IPTCField, in packet: XMPPacket, permitsOmittedValue: Bool) throws -> (
+        IPTCValue, usesVariables: Bool
+    ) {
         let value: IPTCValue
         switch field.kind {
         case .orderedRecords, .unorderedRecords:
             guard let records = try packet.templateRecords(field) else {
+                if permitsOmittedValue { return (emptyValue(for: field), false) }
                 throw PhotoMechanicTemplateError.invalidValue(field.title)
             }
             value = IPTCValue.records(records).removingBlankTemplateEntries()
         default:
             guard let values = try packet.templateFieldValues(field, array: Field.iptc(field).array) else {
+                if permitsOmittedValue { return (emptyValue(for: field), false) }
                 throw PhotoMechanicTemplateError.invalidValue(field.title)
             }
             switch field.kind {

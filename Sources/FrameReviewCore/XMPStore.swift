@@ -205,7 +205,7 @@ private extension PhotoMechanicTemplateVariables.Variable {
         case .event: .event
         case .sublocation: .sublocation
         case .state: .stateOrProvince
-        case .captureDay, .captureMonth, .captureYear, .captureShortDate, .editorialDate, .filenameBase: nil
+        case .credit, .captureDay, .captureMonth, .captureYear, .captureShortDate, .editorialDate, .filenameBase: nil
         }
     }
 
@@ -1792,6 +1792,8 @@ public actor XMPStore {
         let needsEmbeddedVariableIPTC = variables.compactMap(\.iptcField).contains {
             replacements[$0] == nil && before.iptc[$0] == nil && canInheritEditorial($0)
         }
+        let inheritsCredit = variables.contains(.credit) && patch.credit == .unchanged && before.credit == nil
+            && (!usesSidecarOwnership || !packet.owns(.credit))
         if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || appendedKeywords != nil || !inheritedIPTC.isEmpty {
             let protectsCreatorIdentity = metadataReaderVersion.protectsInheritedCreatorIdentityAppend
             // Accepted plans using readers 11–13 keep their original Creator Identity lookup.
@@ -1806,7 +1808,7 @@ public actor XMPStore {
                 protectedAppends: protectedAppends
             )
             embedded = try readEmbeddedValues(sourceImage, metadataReaderVersion: metadataReaderVersion, inheriting: inheritance)
-        } else if let sourceImage, needsEmbeddedVariableIPTC {
+        } else if let sourceImage, needsEmbeddedVariableIPTC || inheritsCredit {
             embedded = try readEmbeddedIfAvailable(sourceImage, metadataReaderVersion: metadataReaderVersion)
         } else {
             embedded = nil
@@ -1847,7 +1849,8 @@ public actor XMPStore {
             let values = templateVariableValues(
                 variables, replacements: replacements, sidecar: before, embedded: embedded,
                 canInheritEditorial: canInheritEditorial, captureDay: day, shortCaptureDate: shortDate, editorialDate: editorialDate,
-                filenameBase: sourceImage?.deletingPathExtension().lastPathComponent
+                filenameBase: sourceImage?.deletingPathExtension().lastPathComponent,
+                credit: patch.credit.apply(to: before.credit ?? (inheritsCredit ? embedded?.credit : nil))
             )
             try output.expandTemplateVariables(values, version: metadataReaderVersion)
         }
@@ -1921,7 +1924,7 @@ public actor XMPStore {
         _ variables: Set<PhotoMechanicTemplateVariables.Variable>, replacements: [IPTCField: XMPChange<IPTCValue>],
         sidecar: XMPMetadata, embedded: XMPMetadata?, canInheritEditorial: (IPTCField) -> Bool,
         captureDay: String?, shortCaptureDate: String?,
-        editorialDate: String?, filenameBase: String?
+        editorialDate: String?, filenameBase: String?, credit: String?
     ) -> [PhotoMechanicTemplateVariables.Variable: String] {
         let dayParts: [Substring] = if let day = captureDay, XMPDateCreatedSource.isValidFixedDay(day) {
             day.split(separator: "-")
@@ -1936,6 +1939,7 @@ public actor XMPStore {
                 return
             }
             switch variable {
+            case .credit: values[variable] = credit
             case .captureYear where dayParts.count == 3: values[variable] = String(dayParts[0])
             case .captureMonth where dayParts.count == 3: values[variable] = String(dayParts[1])
             case .captureDay where dayParts.count == 3: values[variable] = String(dayParts[2])

@@ -77,6 +77,8 @@ final class Workspace {
     @ObservationIgnored let store: WorkspaceStore
     @ObservationIgnored let arrangementStore: ReviewArrangementStore
     @ObservationIgnored let jobLog: JobLog
+    @ObservationIgnored let locationPackLibrary: LocationPackLibrary
+    @ObservationIgnored var geoapifySession: (key: String, lookup: GeoapifyCityLookup)?
     @ObservationIgnored let captureOneReceiptStore: CaptureOneCatalogReceiptStore
     @ObservationIgnored let captureOneReceiptReadError: String?
     let shortcutLibrary: ShortcutLibrary
@@ -103,6 +105,7 @@ final class Workspace {
     var browseFolderRevision = 0
     var folderReconnectProblems: [String: String] = [:]
     var preferences: ReviewPreferences
+    var settingsPane: WorkspaceSettingsPane = .review
     var saved: SavedWorkspace
     var ratings: [String: Int] = [:]
     // An empty value is an explicit XMP clear. Missing values may use legacy local labels.
@@ -482,6 +485,7 @@ final class Workspace {
         shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"))
         arrangementStore = ReviewArrangementStore(support: support)
         jobLog = JobLog(fileURL: support.appending(path: "Jobs.log"))
+        locationPackLibrary = LocationPackLibrary(directory: support.appending(path: "Location Data", directoryHint: .isDirectory))
         let receiptStore = CaptureOneCatalogReceiptStore(url: support.appending(path: "CaptureOneCatalogs.json"))
         captureOneReceiptStore = receiptStore
         let captureOneSources: Set<URL>?

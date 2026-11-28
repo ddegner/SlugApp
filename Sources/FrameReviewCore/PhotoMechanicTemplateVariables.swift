@@ -6,7 +6,7 @@ enum PhotoMechanicTemplateVariables {
     }
 
     enum Variable: Hashable, Sendable {
-        case city, country, event, state, sublocation, captureDay, captureMonth, captureYear
+        case city, country, credit, event, state, sublocation, captureDay, captureMonth, captureYear
         case captureShortDate, filenameBase
         case editorialDate(EditorialDatePart)
 
@@ -14,6 +14,7 @@ enum PhotoMechanicTemplateVariables {
             switch spelling {
             case "city": self = .city
             case "country", "cnty": self = .country
+            case "credit": self = .credit
             case "event", "evnt": self = .event
             case "state", "stat", "province", "prov": self = .state
             case "location", "loc": self = .sublocation

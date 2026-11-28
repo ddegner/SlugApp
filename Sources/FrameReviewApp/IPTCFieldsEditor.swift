@@ -129,6 +129,7 @@ private struct IPTCControlledValueEditor: View {
                 Text(title).font(.headline)
                 TextField("Custom URI", text: $customURI, prompt: Text("Absolute URI"))
                     .textFieldStyle(.roundedBorder)
+                    .reviewInputOutline()
                     .focused($customFieldFocused)
                     .onSubmit { applyCustomURI() }
                 HStack {
@@ -176,11 +177,11 @@ struct IPTCFieldsEditor: View {
     var templateOperation: IPTCTemplateAction? = nil
     var focus: FocusState<IPTCEditTarget?>.Binding? = nil
     var captureID: String? = nil
-    var labelInset: CGFloat = 0
     let visibleField: IPTCField
     var showsFieldTitle = true
     var reservesInputSpace = false
     var labelFont = Font.caption.weight(.semibold)
+    @Environment(\.colorScheme) private var colorScheme
     @State private var recordRows = IPTCEditableRows<IPTCRecord>()
 
     var body: some View {
@@ -192,7 +193,6 @@ struct IPTCFieldsEditor: View {
         VStack(alignment: .leading, spacing: 4) {
             if showsFieldTitle {
                 Text(title).font(labelFont)
-                    .padding(.horizontal, labelInset)
             }
             if templateOperation == .captureTime {
                 Text("Frames without a capture time keep their Date Created.")
@@ -236,6 +236,7 @@ struct IPTCFieldsEditor: View {
         return VStack(alignment: .leading, spacing: 4) {
             TextField("Fixed Date", text: day, prompt: Text("YYYY-MM-DD"))
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
             if XMPDateCreatedSource.isValidFixedDay(day.wrappedValue) {
                 Text("Keeps each frame’s time of day.")
                     .foregroundStyle(.secondary)
@@ -262,7 +263,6 @@ struct IPTCFieldsEditor: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(member.title)
                                 .font(labelFont)
-                                .padding(.horizontal, labelInset)
                             input(member.title, kind: member.kind, target: IPTCEditTarget(field: field, row: index, member: member), get: {
                                 recordRows.entry(at: index, in: records(field))?.fields[member]
                             }, set: { replacement in
@@ -282,14 +282,12 @@ struct IPTCFieldsEditor: View {
                         }
                     }
                     .buttonStyle(.borderless)
-                    .padding(.horizontal, labelInset)
                 }
             }
             Button("Add Entry", systemImage: "plus") {
                 recordRows.addPlaceholder(IPTCRecord())
             }
             .buttonStyle(.borderless)
-            .padding(.horizontal, labelInset)
             .disabled(recordRows.placeholder != nil || count >= (field.maximumRecordCount ?? Int.max))
             .accessibilityLabel("Add entry to \(field.title)")
         }
@@ -351,10 +349,16 @@ struct IPTCFieldsEditor: View {
                 }
             }
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(title)
-            if let focus { editor.focused(focus, equals: target) }
-            else { editor }
+            if let focus {
+                editor
+                    .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: focus.wrappedValue == target))
+                    .focused(focus, equals: target)
+            } else {
+                editor
+            }
         }
     }
 
@@ -377,6 +381,7 @@ struct IPTCListRows: View {
                               prompt: Text(prompt ?? ""), axis: .vertical)
                         .lineLimit(1...3)
                         .textFieldStyle(.roundedBorder)
+                        .reviewInputOutline()
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .focused($focusedRow, equals: index)
                         .help(prompt ?? entryName)

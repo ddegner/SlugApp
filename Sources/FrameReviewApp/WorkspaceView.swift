@@ -33,12 +33,15 @@ struct WorkspaceView: View {
                 configuration: .init(folders: showsSources ? paneSizes[.folders] : nil,
                                      details: details.wrappedValue ? paneSizes[.details] : nil),
                 presentation: splitPresentation,
-                folders: AnyView(sidebar), canvas: AnyView(centerPane), details: AnyView(detailsPane),
+                folders: AnyView(sidebar),
+                canvas: AnyView(centerPane.foregroundStyle(ReviewTheme.text(in: colorScheme))),
+                details: AnyView(detailsPane.foregroundStyle(ReviewTheme.text(in: colorScheme))),
                 sizeChanged: { pane, extent in paneSizes[pane] = extent }
             )
             .overlay(alignment: .top) { ReviewToolbarShadow() }
             WorkspaceStatusBar(workspace: workspace)
         }
+        .foregroundStyle(ReviewTheme.text(in: colorScheme))
         .background(ReviewTheme.background(ReviewTheme.canvas, in: colorScheme, light: .background))
         .background {
             ReviewShortcutRegistration(workspace: workspace, window: .contactSheet, kind: .canvas, actions: [
@@ -75,6 +78,7 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $editsCustomSorts) {
             CustomReviewSortEditor(workspace: workspace)
+                .modifier(ReviewWindowSurface())
         }
         .background {
             ReviewToolbarRegistration(role: .contactSheet, title: workspace.activeTab?.title ?? "Contact Sheet")
@@ -424,7 +428,7 @@ struct WorkspaceStatusBar: View {
                 }
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
         }
     }
 
@@ -438,7 +442,7 @@ struct WorkspaceStatusBar: View {
         if let status {
             Text(verbatim: status)
                 .font(.callout.weight(.semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(ReviewTheme.text(in: colorScheme))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
@@ -531,13 +535,14 @@ struct ReviewFooterInfo<Content: View>: View {
 
 struct ReviewFolderPath: View {
     let url: URL
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let path = url.path
         let breadcrumb = url.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: " › ")
         Text(verbatim: breadcrumb.isEmpty ? path : breadcrumb)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
             .lineLimit(1)
             .truncationMode(.head)
             .accessibilityLabel("Folder Path")
@@ -553,12 +558,13 @@ struct ReviewFooterCount: View {
     let total: Int
     let label: LocalizedStringKey
     let explanation: String
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Text("\(number) / \(total)")
             .font(.caption)
             .monospacedDigit()
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel(label)
             .accessibilityValue(explanation)
@@ -568,6 +574,7 @@ struct ReviewFooterCount: View {
 
 struct ReviewFooterSelection: View {
     let tab: ReviewTab
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if !tab.selection.isEmpty {
@@ -584,7 +591,7 @@ struct ReviewFooterSelection: View {
             }
             .labelStyle(.titleAndIcon)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("Selection")
             .accessibilityValue(summary)
@@ -596,6 +603,7 @@ struct ReviewFooterSelection: View {
 struct ReviewToolbarFilters: View {
     let workspace: Workspace
     let tab: ReviewTab?
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewToolbarSize) private var size
 
     var body: some View {
@@ -610,6 +618,7 @@ struct ReviewToolbarFilters: View {
                 Button(action: workspace.findFilename) {
                     Label(tab.filenameQuery, systemImage: "magnifyingglass")
                         .labelStyle(.titleAndIcon)
+                        .foregroundStyle(ReviewTheme.text(in: colorScheme))
                         .lineLimit(1)
                         .frame(maxWidth: 82)
                 }
@@ -712,27 +721,21 @@ struct ReviewToolbarFilters: View {
 
     private func colorButton(_ option: LocalLabel, color: NSColor, enabled: Set<LocalLabel>) -> some View {
         let included = enabled.contains(option)
-        let allEnabled = enabled == ReviewTab.allColors
         let title = ReviewFilterCommand.label(option).title
         let photos = "\(title.lowercased())-labeled photos"
         let commandClick = included && enabled.count == 1 ? "⌘-click for all colors" : "⌘-click for only this color"
-        let diameter = size.symbolSize - 3
+        let diameter = size.symbolSize - 2
+        let swatch = Color(nsColor: color)
+        let unfilledRing = option == .trash && colorScheme == .dark ? Color(nsColor: ReviewTheme.zoom) : swatch
         return Button {
             apply(.label(option))
         } label: {
-            ZStack {
-                Circle()
-                    .strokeBorder(.primary, lineWidth: 1)
-                    .frame(width: diameter + 4, height: diameter + 4)
-                    .opacity(included && !allEnabled ? 1 : 0)
-                Circle()
-                    .fill(Color(nsColor: color))
-                    .overlay { Circle().strokeBorder(.primary.opacity(0.22)) }
-                    .frame(width: diameter, height: diameter)
-                    .opacity(included ? 1 : 0.43)
-            }
-            .frame(width: size.symbolSize + 1, height: controlHeight)
-            .contentShape(Rectangle())
+            Circle()
+                .fill(included ? swatch : .clear)
+                .overlay { Circle().strokeBorder(included ? .white : unfilledRing, lineWidth: 1) }
+                .frame(width: diameter, height: diameter)
+                .frame(width: size.symbolSize + 1, height: controlHeight)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
         .accessibilityValue(included ? "On" : "Off")
@@ -914,26 +917,33 @@ private struct JobStatusDetails: View {
     }
 }
 
-struct SettingsView: View {
-    private enum Pane {
-        case review, autoIngest, shortcuts
+enum WorkspaceSettingsPane {
+    case review, autoIngest, locationData, shortcuts
 
-        var height: CGFloat {
-            switch self {
-            case .review: 530
-            case .autoIngest: 350
-            case .shortcuts: 520
-            }
+    var height: CGFloat {
+        switch self {
+        case .review: 530
+        case .autoIngest, .locationData: 350
+        case .shortcuts: 520
         }
     }
+}
 
+struct SettingsView: View {
     @Bindable var workspace: Workspace
-    @State private var pane: Pane = .review
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        TabView(selection: $pane) {
-            Tab("Review", systemImage: "photo.on.rectangle", value: .review) {
+        TabView(selection: $workspace.settingsPane) {
+            Tab("Review", systemImage: "photo.on.rectangle", value: WorkspaceSettingsPane.review) {
                 reviewSettings
+            }
+            Tab("Location Data", systemImage: "map", value: .locationData) {
+                LocationDataSettings(library: workspace.locationPackLibrary) {
+                    if let draft = workspace.dialog, draft.purpose == .ingest {
+                        workspace.refreshIngestGPSLocations(draft)
+                    }
+                }
             }
             Tab("Auto Ingest", systemImage: "externaldrive.badge.plus", value: .autoIngest) {
                 Form {
@@ -949,12 +959,13 @@ struct SettingsView: View {
                     }
                 }
                 .formStyle(.grouped)
+                .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
             }
             Tab("Keyboard Shortcuts", systemImage: "keyboard", value: .shortcuts) {
                 ShortcutSettingsView(library: workspace.shortcutLibrary)
             }
         }
-        .frame(width: pane == .shortcuts ? 720 : 535, height: pane.height)
+        .frame(width: workspace.settingsPane == .shortcuts ? 720 : 535, height: workspace.settingsPane.height)
     }
 
     private var reviewSettings: some View {
@@ -981,6 +992,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
         .onChange(of: workspace.preferences) { _, _ in workspace.savePreferences() }
     }
 

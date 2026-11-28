@@ -919,15 +919,21 @@ extension Workspace {
     }
 
     @discardableResult
-    func saveNamedCaptionTemplate(_ template: CaptionTemplate, named name: String) throws -> CaptionTemplatePreset {
+    func saveNamedCaptionTemplate(
+        _ template: CaptionTemplate, named name: String, ingestLayout: MetadataTemplateLayout? = nil,
+        ingestReverseGeocodesGPS: Bool? = nil
+    ) throws -> CaptionTemplatePreset {
         let name = try checkedCaptionTemplateName(name)
         if let invalid = template.validationError { throw invalid }
-        guard template.hasStoredValues else { throw CaptionTemplateLibraryError.emptyTemplate }
+        guard template.hasStoredValues || ingestLayout != nil else { throw CaptionTemplateLibraryError.emptyTemplate }
 
         var templates = saved.namedCaptionTemplates
         let existing = templates.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame }
         let id = existing.map { templates[$0].id } ?? UUID()
-        let preset = CaptionTemplatePreset(id: id, name: name, template: template)
+        let layout = ingestLayout ?? existing.flatMap { templates[$0].ingestLayout }
+        let reverseGeocodesGPS = ingestReverseGeocodesGPS ?? existing.flatMap { templates[$0].ingestReverseGeocodesGPS }
+        let preset = CaptionTemplatePreset(id: id, name: name, template: template, ingestLayout: layout,
+                                          ingestReverseGeocodesGPS: reverseGeocodesGPS)
         if let existing { templates[existing] = preset }
         else { templates.append(preset) }
         storeNamedCaptionTemplates(templates)

@@ -82,7 +82,7 @@ public enum IPTCField: String, CaseIterable, Codable, CodingKeyRepresentable, Se
     case jobIdentifier, instructions, editStatus, category, supplementalCategories, urgency
     case sceneCodes, subjectCodes, intellectualGenre
     case event, dateCreated, city, sublocation, stateOrProvince, country, countryCode
-    case locationCreated, locationsShown
+    case locationCreated, locationsShown, locationAttribution
     case contactAddress, contactCity, contactStateOrProvince, contactPostalCode, contactCountry
     case contactPhone, contactEmail, contactWebsite
     case altText, extendedDescription
@@ -253,6 +253,8 @@ public enum IPTCField: String, CaseIterable, Codable, CodingKeyRepresentable, Se
                   fields: .location, limit: 1)
         case .locationsShown:
             .init("Locations Shown", .location, .unorderedRecords, .extensionSchema, "LocationShown", fields: .location)
+        case .locationAttribution:
+            .init("Location Data Attribution", .location, .text, .frameReview, "LocationAttribution")
         case .contactAddress: .contact("Address", .multilineText, "CiAdrExtadr", kCGImagePropertyIPTCContactInfoAddress)
         case .contactCity: .contact("City", .text, "CiAdrCity", kCGImagePropertyIPTCContactInfoCity)
         case .contactStateOrProvince:
@@ -431,7 +433,7 @@ private extension Array where Element == IPTCRecordField {
 }
 
 enum IPTCXMPNamespace {
-    case dc, photoshop, core, extensionSchema, plus, xmpRights, photoMechanic, getty, lightroom
+    case dc, photoshop, core, extensionSchema, plus, xmpRights, photoMechanic, getty, lightroom, frameReview
 
     var declaration: (prefix: String, uri: String) {
         switch self {
@@ -444,6 +446,7 @@ enum IPTCXMPNamespace {
         case .photoMechanic: ("photomechanic", "http://ns.camerabits.com/photomechanic/1.0/")
         case .getty: ("GettyImagesGIFT", "http://xmp.gettyimages.com/gift/1.0/")
         case .lightroom: ("lr", "http://ns.adobe.com/lightroom/1.0/")
+        case .frameReview: ("fr", "https://daviddegner.com/ns/framereview/1.0/")
         }
     }
 }

@@ -53,6 +53,7 @@ struct FrameReviewApp: App {
         Window(TransferPurpose.ingest.rawValue, id: TransferWindow.ingest.rawValue) {
             TransferWindowScene(workspace: workspace, role: .ingest)
                 .frame(minWidth: 540, minHeight: 400)
+                .modifier(ReviewUtilityWindowTheme())
         }
         .defaultSize(width: 680, height: 640)
         .defaultLaunchBehavior(.suppressed)
@@ -62,6 +63,7 @@ struct FrameReviewApp: App {
 
         Window(TransferPurpose.copyPhotos.rawValue, id: TransferWindow.copyPhotos.rawValue) {
             TransferWindowScene(workspace: workspace, role: .copyPhotos)
+                .modifier(ReviewUtilityWindowTheme())
         }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
@@ -70,6 +72,7 @@ struct FrameReviewApp: App {
 
         Window("Export", id: "export") {
             ExportWindowView(workspace: workspace)
+                .modifier(ReviewUtilityWindowTheme())
         }
         .defaultSize(width: 590, height: 355)
         .defaultLaunchBehavior(.suppressed)
@@ -80,6 +83,7 @@ struct FrameReviewApp: App {
         Window("Log", id: JobLogView.windowID) {
             JobLogView(workspace: workspace)
                 .frame(minWidth: 660, minHeight: 350)
+                .modifier(ReviewUtilityWindowTheme())
         }
         .defaultSize(width: 900, height: 540)
         .defaultLaunchBehavior(.suppressed)
@@ -90,6 +94,7 @@ struct FrameReviewApp: App {
         Window("Keyboard Shortcuts", id: "shortcut-help") {
             ShortcutHelpView(library: workspace.shortcutLibrary)
                 .frame(minWidth: 560, minHeight: 420)
+                .modifier(ReviewUtilityWindowTheme())
         }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
@@ -98,6 +103,7 @@ struct FrameReviewApp: App {
         Window("Frame Review Help", id: "frame-review-help") {
             FrameReviewHelpView()
                 .frame(minWidth: 480, minHeight: 340)
+                .modifier(ReviewUtilityWindowTheme())
         }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
@@ -106,8 +112,65 @@ struct FrameReviewApp: App {
         Settings {
             SettingsView(workspace: workspace)
                 .padding(20)
+                .modifier(ReviewUtilityWindowTheme())
         }
     }
+}
+
+struct ReviewWindowSurface: ViewModifier {
+    let color: NSColor
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(color: NSColor = ReviewTheme.canvas) { self.color = color }
+
+    func body(content: Content) -> some View {
+        content.background(ReviewTheme.background(color, in: colorScheme, light: Color.clear))
+    }
+}
+
+private struct ReviewUtilityWindowTheme: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .modifier(ReviewWindowSurface())
+            .overlay(alignment: .top) { ReviewToolbarShadow() }
+            .modifier(ReviewToolbarTheme(hideTitle: false))
+            .background {
+                ReviewUtilityWindowRegistration()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+}
+
+private struct ReviewUtilityWindowRegistration: NSViewRepresentable {
+    func makeNSView(context: Context) -> RegistrationView { RegistrationView() }
+    func updateNSView(_ view: RegistrationView, context: Context) {}
+
+    final class RegistrationView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyTheme()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyTheme()
+        }
+
+        private func applyTheme() {
+            guard let window else { return }
+            let dark = ReviewTheme.isDark(effectiveAppearance)
+            let background = dark ? ReviewTheme.toolbar : NSColor.windowBackgroundColor
+            if window.backgroundColor != background { window.backgroundColor = background }
+            updateReviewTitlebarSeparator(for: window, dark: dark)
+        }
+    }
+}
+
+@MainActor
+private func updateReviewTitlebarSeparator(for window: NSWindow, dark: Bool) {
+    let style: NSTitlebarSeparatorStyle = dark ? .none : .automatic
+    if window.titlebarSeparatorStyle != style { window.titlebarSeparatorStyle = style }
 }
 
 @MainActor
@@ -191,9 +254,11 @@ private struct ContactSheetScene: View {
         WorkspaceView(workspace: workspace)
             .sheet(item: renameDraft) { draft in
                 TransferSheet(workspace: workspace, draft: draft)
+                    .modifier(ReviewWindowSurface())
             }
             .sheet(isPresented: $workspace.showTemplateEditor) {
                 TemplateEditor(workspace: workspace)
+                    .modifier(ReviewWindowSurface())
             }
     }
 
@@ -308,6 +373,7 @@ private struct ReviewScene: ViewModifier {
                 set: { if $0 == nil, workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil } }
             )) { request in
                 PairedJPEGImportView(workspace: workspace, request: request)
+                    .modifier(ReviewWindowSurface())
             }
             .alert("Frame Review", isPresented: Binding(
                 get: { workspace.noticeWindow == role && workspace.notice != nil },
@@ -415,8 +481,7 @@ private struct ReviewWindowRegistration: NSViewRepresentable {
 
         private func updateTitlebarSeparator() {
             guard let window else { return }
-            let style: NSTitlebarSeparatorStyle = ReviewTheme.isDark(effectiveAppearance) ? .none : .automatic
-            if window.titlebarSeparatorStyle != style { window.titlebarSeparatorStyle = style }
+            updateReviewTitlebarSeparator(for: window, dark: ReviewTheme.isDark(effectiveAppearance))
         }
     }
 }

@@ -1529,6 +1529,31 @@ final class PhotoTile: NSCollectionViewItem {
     }
 }
 
+enum PhotoTileFilename {
+    static func label(_ filename: String, fits: (String) -> Bool) -> (text: String, lineBreakMode: NSLineBreakMode) {
+        if fits(filename) { return (filename, .byTruncatingMiddle) }
+
+        let stem = (filename as NSString).deletingPathExtension
+        if fits(stem) { return (stem, .byTruncatingMiddle) }
+
+        let numbers = stem.matches(of: /\d+/)
+        // Prefer a frame-sized number over a short edit or copy suffix.
+        guard let number = numbers.last(where: { $0.output.count >= 3 }) ?? numbers.last else {
+            return (stem, .byTruncatingMiddle)
+        }
+
+        if fits(stem[..<number.range.upperBound] + "…") {
+            return (stem, .byTruncatingTail)
+        }
+        let numberAndSuffix = stem[number.range.lowerBound...]
+        let digits = String(number.output)
+        for abbreviation in ["…" + numberAndSuffix, String(numberAndSuffix), "…" + digits + "…", digits] {
+            if fits(abbreviation) { return (abbreviation, .byTruncatingMiddle) }
+        }
+        return (digits, .byTruncatingHead)
+    }
+}
+
 private final class PhotoTileOverlay: NSView {
     struct Metadata {
         let filename: String
@@ -1539,17 +1564,25 @@ private final class PhotoTileOverlay: NSView {
         let selected: Bool
     }
 
-    private static let background = NSColor.black.withAlphaComponent(0.58)
+    private struct BadgeStyle {
+        let filename: [NSAttributedString.Key: Any]
+        let rating: [NSAttributedString.Key: Any]
+        let background: NSColor
+
+        init(text: NSColor, opacity: CGFloat = 0.58) {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingMiddle
+            filename = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: text, .paragraphStyle: paragraph]
+            rating = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: text]
+            background = NSColor.black.withAlphaComponent(opacity)
+        }
+    }
+
+    private static let lightBadge = BadgeStyle(text: .white)
+    private static let activeBadge = BadgeStyle(text: ReviewTheme.activeText)
+    // Keep subdued labels legible over bright photo pixels.
+    private static let inactiveBadge = BadgeStyle(text: ReviewTheme.inactiveText, opacity: 0.68)
     private static let badgeHeight: CGFloat = 15
-    private static let filenameAttributes: [NSAttributedString.Key: Any] = {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingMiddle
-        return [.font: NSFont.systemFont(ofSize: 10),
-                .foregroundColor: NSColor.white, .paragraphStyle: paragraph]
-    }()
-    private static let ratingAttributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: NSColor.white
-    ]
     private static let tagImage = NSImage(systemSymbolName: "tag", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 10, weight: .regular, scale: .small))?
         .withSymbolConfiguration(.init(paletteColors: [.white]))
@@ -1589,17 +1622,25 @@ private final class PhotoTileOverlay: NSView {
         guard available > 0 else { return }
         let right = bounds.maxX - inset
         let bottom = bounds.minY + inset
-        let marksWidth = drawMarks(metadata, right: right, bottom: bottom, available: available, narrow: narrow)
-        let nameWidth = available - (marksWidth > 0 ? marksWidth + 4 : 0)
+        let style: BadgeStyle = switch (usesDarkTheme, metadata.selected || metadata.focused) {
+        case (false, _): Self.lightBadge
+        case (true, true): Self.activeBadge
+        case (true, false): Self.inactiveBadge
+        }
         let showCurrent = metadata.focused && !metadata.selected
+        let nameInsets: CGFloat = showCurrent ? 14 : 8
+        let titleWidth = ceil((metadata.filename as NSString).size(withAttributes: style.filename).width)
+        let marksWidth = drawMarks(metadata, right: right, bottom: bottom, available: available,
+                                   filenameWidth: titleWidth + nameInsets, narrow: narrow, style: style)
+        let nameWidth = available - (marksWidth > 0 ? marksWidth + 4 : 0)
 
-        if nameWidth >= 35 {
+        if nameWidth >= (showCurrent ? 40 : 35) {
             drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: bottom),
-                         width: nameWidth, showCurrent: showCurrent)
+                         width: nameWidth, showCurrent: showCurrent, style: style)
         } else if available >= 29, bounds.height >= 39 {
             let top = bounds.maxY - inset - Self.badgeHeight
             drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: top),
-                         width: available, showCurrent: showCurrent)
+                         width: available, showCurrent: showCurrent, style: style)
         }
     }
 
@@ -1634,13 +1675,17 @@ private final class PhotoTileOverlay: NSView {
         context.restoreGState()
     }
 
-    private func drawFilename(_ filename: String, at origin: CGPoint, width: CGFloat, showCurrent: Bool) {
-        let title = filename as NSString
-        let textWidth = ceil(title.size(withAttributes: Self.filenameAttributes).width)
+    private func drawFilename(_ filename: String, at origin: CGPoint, width: CGFloat, showCurrent: Bool, style: BadgeStyle) {
         let leading: CGFloat = showCurrent ? 10 : 4
+        let contentWidth = width - leading - 4
+        let label = PhotoTileFilename.label(filename) {
+            ceil(($0 as NSString).size(withAttributes: style.filename).width) <= contentWidth
+        }
+        let title = label.text as NSString
+        let textWidth = ceil(title.size(withAttributes: style.filename).width)
         let rect = NSRect(origin: origin,
                           size: CGSize(width: min(textWidth + leading + 4, width), height: Self.badgeHeight))
-        drawBackground(rect)
+        drawBackground(rect, color: style.background)
         if showCurrent {
             let marker = NSRect(x: rect.minX + 4, y: rect.midY - 3.5, width: 2, height: 7)
             NSColor.controlAccentColor.setFill()
@@ -1648,28 +1693,46 @@ private final class PhotoTileOverlay: NSView {
         }
         let textRect = NSRect(x: rect.minX + leading, y: rect.minY + 1,
                               width: rect.width - leading - 4, height: rect.height - 2)
-        title.draw(in: textRect, withAttributes: Self.filenameAttributes)
+        var attributes = style.filename
+        if label.lineBreakMode != .byTruncatingMiddle {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = label.lineBreakMode
+            attributes[.paragraphStyle] = paragraph
+        }
+        title.draw(in: textRect, withAttributes: attributes)
     }
 
-    private func drawMarks(_ metadata: Metadata, right: CGFloat, bottom: CGFloat, available: CGFloat, narrow: Bool) -> CGFloat {
-        let rating = switch metadata.rating {
-        case ..<0: bounds.width < 148 ? "×" : "Rejected"
-        case 0: ""
-        case let number: bounds.width < 148 ? "\(number)★" : String(repeating: "★", count: min(5, number))
+    private func drawMarks(_ metadata: Metadata, right: CGFloat, bottom: CGFloat, available: CGFloat,
+                           filenameWidth: CGFloat, narrow: Bool, style: BadgeStyle) -> CGFloat {
+        let (standardRating, compactRating): (String, String) = switch metadata.rating {
+        case ..<0: ("Rejected", "×")
+        case 0: ("", "")
+        case let number: (String(repeating: "★", count: min(5, number)), "\(number)★")
         }
-        let text = rating as NSString
         let tagSide: CGFloat = narrow ? 8 : 10
         let swatchSide: CGFloat = narrow ? 7 : 8
-        let widths: [CGFloat] = [metadata.tagged ? tagSide : 0, metadata.label == nil ? 0 : swatchSide,
-                                 ceil(text.size(withAttributes: Self.ratingAttributes).width)].filter { $0 > 0 }
-        guard !widths.isEmpty else { return 0 }
         let tight = usesDarkTheme && available < 38
         let padding: CGFloat = tight ? 1 : (narrow ? 2 : 4)
         let spacing: CGFloat = tight ? 0 : (narrow ? 1 : 4)
-        let naturalWidth = 2 * padding + widths.reduce(0, +) + CGFloat(widths.count - 1) * spacing
+        let symbolWidths = [metadata.tagged ? tagSide : 0, metadata.label == nil ? 0 : swatchSide].filter { $0 > 0 }
+        func badgeWidth(_ rating: String) -> CGFloat {
+            let ratingWidth = ceil((rating as NSString).size(withAttributes: style.rating).width)
+            let widths = rating.isEmpty ? symbolWidths : symbolWidths + [ratingWidth]
+            guard !widths.isEmpty else { return 0 }
+            return 2 * padding + widths.reduce(0, +) + CGFloat(widths.count - 1) * spacing
+        }
+
+        let standardWidth = badgeWidth(standardRating)
+        let needsCompact = bounds.width < 148 || standardWidth + 4 + filenameWidth > available
+        let compactWidth = needsCompact ? badgeWidth(compactRating) : standardWidth
+        let compact = bounds.width < 148 || compactWidth < standardWidth
+        let naturalWidth = compact ? compactWidth : standardWidth
+        guard naturalWidth > 0 else { return 0 }
+        let rating = compact ? compactRating : standardRating
+        let ratingAttributes = (compact ? metadata.rating > 0 : metadata.rating < 0) ? style.rating : Self.lightBadge.rating
         let rect = NSRect(x: right - min(available, naturalWidth), y: bottom,
                           width: min(available, naturalWidth), height: Self.badgeHeight)
-        drawBackground(rect)
+        drawBackground(rect, color: style.background)
         var x = rect.minX + padding
         if metadata.tagged {
             Self.tagImage?.draw(in: NSRect(x: x, y: rect.midY - tagSide / 2, width: tagSide, height: tagSide))
@@ -1688,13 +1751,13 @@ private final class PhotoTileOverlay: NSView {
             x += swatchSide + spacing
         }
         if !rating.isEmpty {
-            text.draw(at: CGPoint(x: x, y: rect.minY + 1), withAttributes: Self.ratingAttributes)
+            (rating as NSString).draw(at: CGPoint(x: x, y: rect.minY + 1), withAttributes: ratingAttributes)
         }
         return rect.width
     }
 
-    private func drawBackground(_ rect: NSRect) {
-        Self.background.setFill()
+    private func drawBackground(_ rect: NSRect, color: NSColor) {
+        color.setFill()
         NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
     }
 }

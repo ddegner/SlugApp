@@ -107,4 +107,38 @@ struct CaptionTemplateLibraryTests {
         saved.setApplied(true, for: field)
         #expect(saved.xmpPatch.iptc[.contactAddress] == .set(.text("123 Sample Street")))
     }
+
+    @Test func ingestLayoutsRoundTripPerPresetAndDoNotChangeAppliedFields() async throws {
+        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let workspace = Workspace(supportDirectory: support)
+        let editorialLayout = MetadataTemplateLayout(assignment: [.common(.caption)], savedDefaults: [])
+        let commercialLayout = MetadataTemplateLayout(assignment: [.iptc(.jobIdentifier)], savedDefaults: [])
+        let old = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Previous"), named: "Previous")
+        let editorial = try workspace.saveNamedCaptionTemplate(CaptionTemplate(credit: "Editorial Desk"),
+                                                               named: "Editorial", ingestLayout: editorialLayout,
+                                                               ingestReverseGeocodesGPS: true)
+        let commercial = try workspace.saveNamedCaptionTemplate(CaptionTemplate(), named: "Commercial",
+                                                                 ingestLayout: commercialLayout,
+                                                                 ingestReverseGeocodesGPS: false)
+
+        let replacement = CaptionTemplate(credit: "Updated editorial credit")
+        let editedInGeneralLibrary = try workspace.saveNamedCaptionTemplate(replacement, named: "Editorial")
+        #expect(editedInGeneralLibrary.id == editorial.id)
+        #expect(editedInGeneralLibrary.ingestLayout == editorialLayout)
+        #expect(editedInGeneralLibrary.ingestReverseGeocodesGPS == true)
+        let save = try #require(workspace.flushPendingSaves())
+        #expect(await save.value)
+
+        let reopened = Workspace(supportDirectory: support)
+        let presets = Dictionary(uniqueKeysWithValues: reopened.saved.namedCaptionTemplates.map { ($0.id, $0) })
+        #expect(presets[old.id]?.ingestLayout == nil)
+        #expect(presets[old.id]?.ingestReverseGeocodesGPS == nil)
+        #expect(presets[editorial.id]?.ingestLayout == editorialLayout)
+        #expect(presets[editorial.id]?.ingestReverseGeocodesGPS == true)
+        #expect(presets[commercial.id]?.ingestLayout == commercialLayout)
+        #expect(presets[commercial.id]?.ingestReverseGeocodesGPS == false)
+        #expect(try reopened.saved.resolveCaptionTemplate(id: editorial.id).xmpPatch.credit == .set("Updated editorial credit"))
+        #expect(try reopened.saved.resolveCaptionTemplate(id: commercial.id).xmpPatch == XMPPatch())
+    }
 }

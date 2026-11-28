@@ -18,6 +18,32 @@ final class PhotoMechanicTemplateTests: XCTestCase {
         XCTAssertEqual(patch, XMPPatch(credit: .clear, iptc: [.altText: .clear]))
     }
 
+    func testSnapshotKeepsCheckedBlanksAndReportsReverseGeocoding() throws {
+        let packet = makePacket(
+            included: ["0x25a", "0x25f", "0x264", "0x265", "0x219", "0x269", "0x802c"],
+            attributes: #"photoshop:Country="Canada""#,
+            body: """
+            <p:ApplyReverseGeocoding><r:Bag>
+              <r:li>0x0</r:li><r:li>0x1</r:li><r:li>0x2</r:li><r:li>0x3</r:li>
+            </r:Bag></p:ApplyReverseGeocoding>
+            """
+        )
+        let record = String(decoding: packet, as: UTF8.self)
+        let snapshot = Data("<IPTCSettings><XMPRecord><![CDATA[\(record)]]></XMPRecord></IPTCSettings>".utf8)
+        let result = try PhotoMechanicTemplate.decodeSnapshot(snapshot)
+        XCTAssertTrue(result.reverseGeocodesGPS)
+        XCTAssertEqual(result.patch, XMPPatch(headline: .clear, keywords: .clear, iptc: [
+            .city: .clear, .stateOrProvince: .clear, .countryCode: .clear, .country: .set(.text("Canada")),
+            .hierarchicalKeywords: .clear, .callForImage: .clear,
+        ]))
+        XCTAssertThrowsError(try PhotoMechanicTemplate.decode(packet)) {
+            XCTAssertEqual($0 as? PhotoMechanicTemplateError, .unsupported(["Reverse Geocoding"]))
+        }
+        XCTAssertEqual(try PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(
+            XMPPatch(iptc: [.callForImage: .clear])
+        )), XMPPatch(iptc: [.callForImage: .clear]))
+    }
+
     func testEnabledLiteralsIgnoreStaleUncheckedValuesAndPreservePunctuation() throws {
         let xml = makePacket(
             included: ["0x00", "0x219", "0x26E", "0x278"], merged: ["0x219", "0x27a"], style: "2",

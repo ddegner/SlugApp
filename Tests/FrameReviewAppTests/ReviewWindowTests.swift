@@ -170,6 +170,19 @@ struct ReviewWindowTests {
         #expect(layer.backgroundColor != nil)
     }
 
+    @Test func narrowPhotoTileLabelsRetainFrameNumbers() {
+        let filename = "FRQA_0103_SQUARE_GREEN.jpg"
+        let fitsWide: (String) -> Bool = { $0.count <= 35 }
+        let fitsNarrow: (String) -> Bool = { $0.count <= 8 }
+        #expect(PhotoTileFilename.label(filename, fits: fitsWide).text == filename)
+        #expect(PhotoTileFilename.label(filename, fits: fitsNarrow).text == "…0103…")
+        #expect(PhotoTileFilename.label("FRQA_0104_WIDE_PURPLE.jpg", fits: fitsNarrow).text == "…0104…")
+        #expect(PhotoTileFilename.label("20261128_007_Edited-v2.jpeg", fits: fitsNarrow).text == "…007…")
+        #expect(PhotoTileFilename.label("Portrait_Élodie-final.jpg", fits: fitsNarrow).text == "Portrait_Élodie-final")
+        #expect(PhotoTileFilename.label("DSC_0123.NEF", fits: fitsNarrow).text == "DSC_0123")
+        #expect(PhotoTileFilename.label("IMG_123456789.tif", fits: { $0.count <= 5 }).lineBreakMode == .byTruncatingHead)
+    }
+
     @Test func reconnectFocusChangesInvalidateTheCommandScope() async throws {
         try await withReview { workspace, _, _ in
             let log = NSWindow()

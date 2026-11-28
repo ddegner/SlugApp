@@ -226,6 +226,20 @@ private final class ToolbarTitleField: NSTextField {
         let size = super.intrinsicContentSize
         return NSSize(width: min(size.width, 220), height: size.height)
     }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateTextColor()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateTextColor()
+    }
+
+    private func updateTextColor() {
+        textColor = ReviewTheme.isDark(effectiveAppearance) ? ReviewTheme.inactiveText : .labelColor
+    }
 }
 
 struct ReviewToolbarRegistration: NSViewRepresentable {
@@ -341,6 +355,7 @@ struct ReviewDetailsPlaceholder: View {
 
 struct ReviewToolbarLabel: View {
     @Environment(\.reviewToolbarSize) private var size
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let systemImage: String
 
@@ -352,6 +367,7 @@ struct ReviewToolbarLabel: View {
     var body: some View {
         Label {
             Text(title)
+                .foregroundStyle(ReviewTheme.text(in: colorScheme))
         } icon: {
             Image(systemName: systemImage)
                 .resizable()

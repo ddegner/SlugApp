@@ -58,8 +58,9 @@ struct FilenameFindField: NSViewRepresentable {
         init(_ input: FilenameFindField) { self.input = input }
 
         func controlTextDidBeginEditing(_ notification: Notification) {
-            guard let field = notification.object as? NSSearchField,
-                  let undoManager = field.currentEditor()?.undoManager else { return }
+            guard let field = notification.object as? FilenameFindTextField else { return }
+            field.updateTextColor(isEditing: true)
+            guard let undoManager = field.currentEditor()?.undoManager else { return }
             stopObservingUndo()
             // An undo can change the editor without sending a native search action.
             let changes: [Notification.Name] = [.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange]
@@ -79,6 +80,7 @@ struct FilenameFindField: NSViewRepresentable {
         }
 
         func controlTextDidEndEditing(_ notification: Notification) {
+            (notification.object as? FilenameFindTextField)?.updateTextColor(isEditing: false)
             stopObservingUndo()
         }
 
@@ -113,7 +115,23 @@ final class FilenameFindTextField: NSSearchField {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateTextColor(isEditing: currentEditor() != nil)
         focusIfRequested()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateTextColor(isEditing: currentEditor() != nil)
+    }
+
+    func updateTextColor(isEditing: Bool) {
+        let color = ReviewTheme.isDark(effectiveAppearance)
+            ? (isEditing ? ReviewTheme.activeText : ReviewTheme.inactiveText)
+            : NSColor.controlTextColor
+        textColor = color
+        if isEditing, let editor = currentEditor() as? NSTextView, !editor.hasMarkedText() {
+            editor.textColor = color
+        }
     }
 
     func requestFocus(_ request: UUID?) {

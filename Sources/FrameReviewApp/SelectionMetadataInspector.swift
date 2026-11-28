@@ -8,6 +8,7 @@ struct SelectionMetadataInspector: View {
     let fieldFocus: FocusState<InspectorField?>.Binding
     let iptcFocus: FocusState<IPTCEditTarget?>.Binding
     let configure: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var replacing: Set<InspectorField> = []
 
     var body: some View {
@@ -141,6 +142,7 @@ struct SelectionMetadataInspector: View {
 
     @ViewBuilder
     private func editor(_ field: InspectorField, value: SelectionMetadataFieldState, mixed: Bool) -> some View {
+        let textColor = ReviewTheme.text(in: colorScheme, selected: fieldFocus.wrappedValue == field)
         switch field {
         case .metadata(.caption):
             ZStack(alignment: .topLeading) {
@@ -150,6 +152,7 @@ struct SelectionMetadataInspector: View {
                         .accessibilityHidden(true)
                 }
                 TextEditor(text: textBinding(field))
+                    .foregroundStyle(textColor)
                     .scrollContentBackground(.hidden)
                     .frame(height: 54)
                     .metadataProofreading(.spellingAndGrammar, text: text(value))
@@ -160,7 +163,7 @@ struct SelectionMetadataInspector: View {
                     .focused(fieldFocus, equals: field)
             }
             .background(.background, in: RoundedRectangle(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary).allowsHitTesting(false) }
+            .reviewInputOutline(light: .quaternary)
         case .metadata(.keywords):
             let binding = Binding(get: {
                 if let keywordInput = session.keywordInput { return keywordInput }
@@ -170,12 +173,16 @@ struct SelectionMetadataInspector: View {
                 workspace.editSelectionKeywords(input, in: session.scope)
             })
             TextField(field.title, text: binding, prompt: Text("Separate keywords with commas"))
+                .foregroundStyle(textColor)
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
                 .focused(fieldFocus, equals: field)
         case .metadata:
             TextField(field.title, text: textBinding(field),
                       prompt: mixed ? Text("Multiple values") : nil)
+                .foregroundStyle(textColor)
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
                 .focused(fieldFocus, equals: field)
         case .iptc(let iptc):
             if mixed { Text("Multiple values").font(.caption).foregroundStyle(.secondary) }

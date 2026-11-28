@@ -133,9 +133,13 @@ struct PhotoCopyMetadataTests {
         )
         let originals = try [raw, jpeg, sidecar].map { try Data(contentsOf: $0) }
 
+        let attribution = IPTCValue.text("Powered by Geoapify (https://www.geoapify.com/) · © OpenStreetMap contributors")
+        let patch = XMPPatch(caption: .set("Assigned"), keywords: .append(["Desk"]),
+                             iptc: [.locationAttribution: .set(attribution)])
+        let restoredPatch = try JSONDecoder().decode(XMPPatch.self, from: JSONEncoder().encode(patch))
+        #expect(restoredPatch == patch)
         let metadata = PhotoCopyMetadata(
-            image: raw, sidecar: sidecar, patch: XMPPatch(caption: .set("Assigned"), keywords: .append(["Desk"])),
-            writePolicy: policy
+            image: raw, sidecar: sidecar, patch: restoredPatch, writePolicy: policy
         )
         let files = [raw, jpeg, sidecar]
         let expectsRAW = [.sidecarAndRAW, .sidecarRAWAndJPEG].contains(policy)
@@ -171,15 +175,18 @@ struct PhotoCopyMetadataTests {
         let rawXMP = try await store.readDNG(#require(PhotoFile(url: outputRaw, kind: .raw))).metadata
         let jpegXMP = try await store.readJPEG(#require(PhotoFile(url: outputJPEG, kind: .raster))).metadata
         #expect(outputSidecar.caption == "Assigned" && outputSidecar.keywords == ["Sidecar", "Desk"])
+        #expect(outputSidecar.iptc[.locationAttribution] == attribution)
         if !expectsRAW {
             #expect(try Data(contentsOf: outputRaw) == originals[0])
         } else {
             #expect(rawXMP.caption == "Assigned" && rawXMP.keywords == ["Sidecar", "Desk"])
             #expect(rawXMP.label == nil)
+            #expect(rawXMP.iptc[.locationAttribution] == attribution)
         }
         if expectsJPEG {
             #expect(jpegXMP.caption == "Assigned" && jpegXMP.keywords == ["Sidecar", "Desk"])
             #expect(jpegXMP.headline == "JPEG headline" && jpegXMP.label == nil)
+            #expect(jpegXMP.iptc[.locationAttribution] == attribution)
         } else {
             #expect(try Data(contentsOf: outputJPEG) == originals[1])
         }

@@ -142,6 +142,17 @@ final class TransferDraft: Identifiable {
     var ingestFolderChoices: [FolderLease] = []
     var ingestMountedVolumes: [IngestMountedVolume] = []
     var ingestPreview: IngestPreview?
+    var ingestNotice: String?
+    var ingestGPSOverride: Bool?
+    var ingestLocationOverrides = IngestLocationOverrides()
+    var ingestLocationExamples = IngestLocationExamples()
+    var reverseGeocodesGPS: Bool {
+        get { ingestGPSOverride ?? (ingestGPSAvailability == .available) }
+        set { ingestGPSOverride = newValue }
+    }
+    @ObservationIgnored var ingestGPSResult: IngestPlaceResults?
+    var ingestLocationSummary = IngestLocationSummary()
+    @ObservationIgnored var ingestGPSLookup: Task<Void, Never>?
     @ObservationIgnored var ingestScans: [UUID: Task<Void, Never>] = [:]
     private var previewRequest: UUID?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
@@ -187,7 +198,7 @@ final class TransferDraft: Identifiable {
             return primary != nil
                 && (ingestOptions.backupPath == nil || backup != nil)
                 && (ingestOptions.metadata != .job || ingestOptions.jobTemplate.validationError == nil)
-                && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
+                && ingestSources.allSatisfy { (!$0.scanning || $0.gpsSample != nil) && $0.problem == nil }
                 && ingestSources.contains { !$0.captures.isEmpty }
         }
         return !groups.isEmpty && primary != nil
@@ -251,6 +262,8 @@ final class TransferDraft: Identifiable {
         reviewedCopyCaptures = nil
         reviewedCopyWritePolicy = nil
         ingestPreview = nil
+        ingestNotice = nil
+        ingestLocationSummary = IngestLocationSummary()
         previewCaptionTemplateName = nil
         previewCaptionTemplateHasChanges = false
         error = nil
@@ -259,6 +272,12 @@ final class TransferDraft: Identifiable {
     func cancelIngestScans() {
         for task in ingestScans.values { task.cancel() }
         ingestScans.removeAll()
+        cancelIngestGPSLookup()
+    }
+
+    func cancelIngestGPSLookup() {
+        ingestGPSLookup?.cancel()
+        ingestGPSLookup = nil
     }
 }
 

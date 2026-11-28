@@ -30,6 +30,7 @@ struct MetadataTemplateHeader: View {
         }
         .sheet(isPresented: $showingFields) {
             MetadataTemplateFieldChooser(layout: $layout)
+                .modifier(ReviewWindowSurface())
         }
     }
 }
@@ -54,6 +55,7 @@ struct MetadataTemplateSelector<Commands: View>: View {
 struct MetadataTemplateForm: View {
     @Binding var template: CaptionTemplate
     let layout: MetadataTemplateLayout
+    var twoColumns = false
     @State private var assignmentExpanded = true
     @State private var defaultsExpanded = false
 
@@ -80,9 +82,7 @@ struct MetadataTemplateForm: View {
                     Text("Use Customize Fields to add fields.")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(fields) { field in
-                    MetadataTemplateFieldRow(template: $template, field: field)
-                }
+                MetadataTemplateRows(template: $template, fields: fields, twoColumns: twoColumns)
             }
             .padding(.vertical, 4)
         } label: {
@@ -91,7 +91,47 @@ struct MetadataTemplateForm: View {
     }
 }
 
-private struct MetadataTemplateFieldRow: View {
+struct MetadataTemplateRows: View {
+    @Binding var template: CaptionTemplate
+    let fields: [MetadataTemplateField]
+    var twoColumns = false
+
+    var body: some View {
+        if twoColumns {
+            MetadataFieldsGrid {
+                rows
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                rows
+            }
+        }
+    }
+
+    private var rows: some View {
+        ForEach(fields) { field in
+            MetadataTemplateFieldRow(template: $template, field: field)
+        }
+    }
+}
+
+struct MetadataFieldsGrid<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var fitsTwoColumns = false
+
+    var body: some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading),
+                           count: fitsTwoColumns ? 2 : 1),
+            alignment: .leading, spacing: 5, content: content
+        )
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.size.width >= 500
+        } action: { fitsTwoColumns = $0 }
+    }
+}
+
+struct MetadataTemplateFieldRow: View {
     @Binding var template: CaptionTemplate
     let field: MetadataTemplateField
     @State private var textInput: String?
@@ -167,6 +207,7 @@ private struct MetadataTemplateFieldRow: View {
             ), prompt: Text("Separate keywords with commas"), axis: .vertical)
                 .lineLimit(1...3)
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
         case .common(let common):
             TextField(field.title, text: Binding(
                 get: { textInput ?? (template.isExplicitClear(field) ? "" : template[keyPath: common.text]) },
@@ -177,6 +218,7 @@ private struct MetadataTemplateFieldRow: View {
             ), prompt: Text(""), axis: common == .caption ? .vertical : .horizontal)
                 .lineLimit(common == .caption ? 2...4 : 1...1)
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
         case .iptc(.hierarchicalKeywords):
             IPTCListRows(entryName: "Keyword Path", prompt: "Parent|Child", values: Binding(get: {
                 if case .list(let paths) = template.iptcValue(for: .hierarchicalKeywords) { return paths }
@@ -209,6 +251,7 @@ private struct MetadataTemplateFieldRow: View {
                 template.editTemplateXMPLabel($0)
             }), prompt: Text(""))
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
         }
     }
 
@@ -235,6 +278,7 @@ private struct MetadataTemplateFieldRow: View {
                         set: { template.editSupplementalCategorySlot(slot, value: $0) }
                     ), prompt: Text(""))
                     .textFieldStyle(.roundedBorder)
+                    .reviewInputOutline()
                 }
             }
         }
@@ -319,6 +363,7 @@ struct MetadataTemplateApplySummary: View {
             }
             .padding(14)
             .frame(width: 300)
+            .modifier(ReviewWindowSurface(color: ReviewTheme.sidebar))
         }
     }
 
@@ -338,44 +383,44 @@ struct MetadataTemplateApplySummary: View {
     }
 }
 
-private struct MetadataTemplateFieldChooser: View {
+struct MetadataTemplateFieldChooser: View {
     @Binding var layout: MetadataTemplateLayout
+    var allowsReordering = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
 
     var body: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let fields = MetadataTemplateField.allCases.filter { field in
-            search.isEmpty || field.searchText.localizedStandardContains(search)
+            field != .iptc(.locationAttribution) && (search.isEmpty || field.searchText.localizedStandardContains(search))
         }
+        let catalogFields = allowsReordering ? fields.filter { layout.section(for: $0) == nil } : fields
         VStack(alignment: .leading, spacing: 10) {
             Text("Customize Fields").font(.headline)
             TextField("Find fields", text: $query, prompt: Text("Search fields"))
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
             if fields.isEmpty {
                 ContentUnavailableView("No matching fields", systemImage: "magnifyingglass")
             } else {
                 List {
+                    if allowsReordering {
+                        orderedSections(matching: Set(fields), canReorder: search.isEmpty)
+                    }
                     ForEach(IPTCFieldGroup.allCases, id: \.self) { group in
-                        let grouped = fields.filter { $0.catalogGroup == group }
+                        let grouped = catalogFields.filter { $0.catalogGroup == group }
                         if !grouped.isEmpty {
                             Section(group.title) {
                                 ForEach(grouped) { field in
-                                    Picker(field.title, selection: Binding(
-                                        get: { layout.section(for: field) },
-                                        set: { layout.setSection($0, for: field) }
-                                    )) {
-                                        Text("Assignment").tag(MetadataTemplateSection.assignment as MetadataTemplateSection?)
-                                        Text("Saved Defaults").tag(MetadataTemplateSection.savedDefaults as MetadataTemplateSection?)
-                                        Text("Hidden").tag(nil as MetadataTemplateSection?)
-                                    }
-                                    .pickerStyle(.menu)
+                                    visibilityPicker(field)
                                 }
                             }
                         }
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
             }
             HStack {
                 Button("Restore Defaults") { layout = .standard }
@@ -385,7 +430,51 @@ private struct MetadataTemplateFieldChooser: View {
             }
         }
         .padding(14)
-        .frame(width: 460, height: 420)
+        .frame(width: allowsReordering ? 500 : 460, height: 420)
+    }
+
+    private func orderedSections(matching fields: Set<MetadataTemplateField>, canReorder: Bool) -> some View {
+        ForEach(MetadataTemplateSection.allCases) { section in
+            let order = layout.fields(in: section)
+            let visible = order.filter { fields.contains($0) }
+            if !visible.isEmpty {
+                Section(section.title) {
+                    ForEach(visible) { field in
+                        HStack(spacing: 8) {
+                            visibilityPicker(field)
+                            if canReorder {
+                                moveButton(field, offset: -1, enabled: order.first != field)
+                                moveButton(field, offset: 1, enabled: order.last != field)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func visibilityPicker(_ field: MetadataTemplateField) -> some View {
+        Picker(field.title, selection: Binding(
+            get: { layout.section(for: field) },
+            set: { layout.setSection($0, for: field) }
+        )) {
+            ForEach(MetadataTemplateSection.allCases) { section in
+                Text(section.title).tag(section as MetadataTemplateSection?)
+            }
+            Text("Hidden").tag(nil as MetadataTemplateSection?)
+        }
+        .pickerStyle(.menu)
+    }
+
+    private func moveButton(_ field: MetadataTemplateField, offset: Int, enabled: Bool) -> some View {
+        let name = "Move \(field.title) \(offset < 0 ? "up" : "down")"
+        return Button(name, systemImage: offset < 0 ? "arrow.up" : "arrow.down") {
+            layout.move(field, by: offset)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .help(name)
+        .disabled(!enabled)
     }
 }
 

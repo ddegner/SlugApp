@@ -55,6 +55,7 @@ struct MetadataInspector: View {
     var surfaceMode: ReviewMode? = nil
     var showsTemplate = true
     var coalescesBackgroundPresentation = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @State private var presentation = ContactSheetInspectorPresentation()
     @FocusState private var focusedField: FieldFocus?
@@ -114,6 +115,7 @@ struct MetadataInspector: View {
         }
         .sheet(item: $configuredSection) { section in
             InspectorFieldChooser(section: section, layout: layoutBinding)
+                .modifier(ReviewWindowSurface())
         }
         .onAppear(perform: synchronizePresentation)
         .task(id: isPaneVisible && editingSelection ? scope : nil) {
@@ -425,6 +427,7 @@ struct MetadataInspector: View {
         HStack(spacing: 6) {
             Text(capture.filename)
                 .font(SidebarTypography.item)
+                .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: tab.selection.contains(capture.id)))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(capture.isPair ? "\(capture.primary.url.path)\nRAW + JPEG share one XMP sidecar."
@@ -666,9 +669,10 @@ struct MetadataInspector: View {
             IPTCFieldsEditor(value: { displayedDraft(for: capture)?.value.iptc[$0] }, edit: { field, value in
                 guard deferredSnapshot == nil else { return }
                 workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: surfaceMode) { $0.iptc[field] = value }
-            }, focus: $focusedIPTC, captureID: capture.id, labelInset: Self.chromeInset, visibleField: iptc,
+            }, focus: $focusedIPTC, captureID: capture.id, visibleField: iptc,
                              reservesInputSpace: true, labelFont: SidebarTypography.item)
-            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: Self.chromeInset))
+            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0))
+            .padding(.horizontal, Self.chromeInset)
         case .capture:
             EmptyView()
         }
@@ -676,20 +680,22 @@ struct MetadataInspector: View {
 
     private func caption(in capture: PhotoCapture) -> some View {
         let caption = edit(capture, .metadata(.caption), \.caption)
+        let focus = fieldFocus(.metadata(.caption), in: capture)
         return VStack(alignment: .leading, spacing: 3) {
             Text("Caption")
-                .padding(.horizontal, Self.chromeInset)
             TextEditor(text: caption)
+                .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: focusedField == focus))
                 .scrollContentBackground(.hidden)
                 .frame(maxWidth: .infinity)
                 .frame(height: 54)
                 .metadataProofreading(.spellingAndGrammar, text: caption.wrappedValue)
                 .padding(3)
                 .background(.background, in: RoundedRectangle(cornerRadius: 6))
-                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary) }
+                .reviewInputOutline(light: .quaternary)
                 .accessibilityLabel("Caption")
-                .focused($focusedField, equals: fieldFocus(.metadata(.caption), in: capture))
+                .focused($focusedField, equals: focus)
         }
+        .padding(.horizontal, Self.chromeInset)
     }
 
     private func metadataFooter(
@@ -772,18 +778,21 @@ struct MetadataInspector: View {
         _ field: InspectorMetadataField, in capture: PhotoCapture, binding: Binding<String>, prompt: Text = Text("")
     ) -> some View {
         let wraps = field == .headline || field == .copyright || field == .keywords
+        let focus = fieldFocus(.metadata(field), in: capture)
         return VStack(alignment: .leading, spacing: 3) {
             Text(field.title)
-                .padding(.horizontal, Self.chromeInset)
             TextField(field.title, text: binding, prompt: prompt, axis: wraps ? .vertical : .horizontal)
+                .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: focusedField == focus))
                 .lineLimit(wraps ? 2 : 1, reservesSpace: true)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
+                .reviewInputOutline()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .metadataProofreading(field == .keywords ? .spelling : nil, text: binding.wrappedValue)
                 .accessibilityLabel(field.title)
-                .focused($focusedField, equals: fieldFocus(.metadata(field), in: capture))
+                .focused($focusedField, equals: focus)
         }
+        .padding(.horizontal, Self.chromeInset)
     }
 
     private func fieldFocus(_ field: Field, in capture: PhotoCapture) -> FieldFocus {

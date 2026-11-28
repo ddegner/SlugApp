@@ -69,10 +69,28 @@ struct IngestOptions: Codable, Equatable {
     var metadata: IngestMetadataChoice = .none
     var captionTemplateID: UUID?
     var jobTemplate = CaptionTemplate()
+    var metadataLayout: MetadataTemplateLayout?
     var usesPausedJobTemplate: Bool?
     var completion: IngestCompletion = .firstVerified
     var openInBackground = false
     var ejectWhenComplete = false
+
+    var forManualIngest: Self {
+        keepingLegacyTransferSettings(from: Self())
+    }
+
+    // Existing presets can still supply these settings when enrolling an Auto Ingest rule.
+    func keepingLegacyTransferSettings(from settings: Self) -> Self {
+        var options = self
+        options.layout = settings.layout
+        options.separateSources = settings.separateSources
+        options.fileFilter = settings.fileFilter
+        options.lockFilter = settings.lockFilter
+        options.completion = settings.completion
+        options.openInBackground = settings.openInBackground
+        options.ejectWhenComplete = settings.ejectWhenComplete
+        return options
+    }
 
     var appliesMetadata: Bool {
         get { metadata != .none }
