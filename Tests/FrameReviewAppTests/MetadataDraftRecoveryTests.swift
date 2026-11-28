@@ -383,6 +383,140 @@ struct MetadataDraftRecoveryTests {
         #expect(reopened.metadataErrors[restoredCapture.id] == nil)
     }
 
+    @Test func pausedInspectorTypingSavesTheLatestCaption() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = "Caption" }
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = "Caption final" }
+
+        #expect(workspace.hasScheduledMetadataAutosave(for: capture))
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        try await waitUntil { !workspace.hasScheduledMetadataAutosave(for: capture) }
+        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Caption final")
+        #expect(workspace.drafts[capture.id]?.isDirty == false)
+
+        let published = try #require(tab.focused)
+        #expect(published != capture)
+        #expect(published.primary == capture.primary)
+        #expect(workspace.editableInspectorCapture(capture, in: tab) == published)
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = "Final with credit line" }
+        try await workspace.flushMetadataAutosaves(for: [capture])
+        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Final with credit line")
+    }
+
+    @Test func saveAndNextDuringAutosaveKeepsNewTypingOnTheOriginalFrame() async throws {
+        let fixture = try Fixture(includeNextFrame: true)
+        defer { fixture.remove() }
+        let started = OSAllocatedUnfairLock(initialState: false)
+        let release = DispatchSemaphore(value: 0)
+        let writer = XMPStore {
+            let first = started.withLock { seen in
+                defer { seen = true }
+                return !seen
+            }
+            if first, release.wait(timeout: .now() + .seconds(10)) != .success { throw CancellationError() }
+        }
+        let (workspace, capture) = try await fixture.open(metadataWriter: writer)
+        let tab = try #require(workspace.activeTab)
+        let next = try #require(tab.visible.last)
+        defer {
+            release.signal()
+            workspace.close(tab)
+        }
+        workspace.preferences.metadataWriteMode = .sidecar
+
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .preview) { $0.caption = "First revision" }
+        workspace.finishMetadataAutosave(for: capture.id, in: tab.id)
+        try await waitUntil { started.withLock { $0 } }
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .preview) { $0.caption = "Latest revision" }
+        var destination: String?
+        workspace.saveMetadata(capture, advance: true, surfaceMode: .preview) { destination = $0 }
+
+        #expect(destination == next.id)
+        #expect(workspace.focusedCapture?.id == next.id)
+        release.signal()
+        try await workspace.flushMetadataAutosaves(for: [capture])
+        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Latest revision")
+        #expect(!FileManager.default.fileExists(atPath: next.sidecar.path))
+        #expect(workspace.focusedCapture?.id == next.id)
+    }
+
+    @Test func navigatingAfterAnOutsideMetadataEditPreservesTheDraftForRetry() async throws {
+        let fixture = try Fixture(includeNextFrame: true)
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        let next = try #require(tab.visible.last)
+        defer { workspace.close(tab) }
+        let writer = XMPStore()
+        workspace.preferences.metadataWriteMode = .sidecar
+
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = "Draft correction" }
+        let outside = try await writer.apply(
+            XMPPatch(credit: .set("Outside credit")), to: capture.sidecar,
+            expected: try await writer.read(capture.sidecar).version
+        )
+        workspace.select(next.id)
+        #expect(workspace.focusedCapture?.id == next.id)
+        await #expect(throws: HandoffAdmissionError.self) {
+            try await workspace.flushMetadataAutosaves(for: [capture])
+        }
+        #expect(!workspace.hasScheduledMetadataAutosave(for: capture))
+        #expect(workspace.drafts[capture.id]?.value.caption == "Draft correction")
+        #expect(workspace.metadataErrors[capture.id] == XMPStoreError.conflict.localizedDescription)
+        #expect(try await writer.read(capture.sidecar) == outside)
+        #expect(workspace.jobOutcomes.contains { $0.destination == capture.sidecar.path && $0.phase == .needsAttention })
+
+        workspace.select(capture.id)
+        let current = try #require(workspace.focusedCapture)
+        await workspace.recheckMetadataVersion(current)?.value
+        workspace.saveMetadata(current)
+        try await flush(workspace)
+        let saved = try await writer.read(capture.sidecar)
+        #expect(saved.metadata.caption == "Draft correction")
+        #expect(saved.metadata.credit == "Outside credit")
+    }
+
+    @Test func closingATabFinishesItsQueuedCaption() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        workspace.preferences.metadataWriteMode = .sidecar
+
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = "Caption before close" }
+        workspace.close(tab)
+        try await workspace.flushMetadataAutosaves(for: [capture])
+
+        #expect(workspace.tabs.isEmpty)
+        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Caption before close")
+    }
+
+    @Test func quitSavesAValidCaptionAndKeepsUnfinishedKeywordsInTheDraft() async throws {
+        let fixture = try Fixture(includeNextFrame: true)
+        defer { fixture.remove() }
+        let (workspace, first) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        let second = try #require(tab.visible.last)
+        workspace.preferences.metadataWriteMode = .sidecar
+
+        workspace.updateInspectorKeywords("\"Cambridge, MA", in: first, tab: tab, surfaceMode: .grid)
+        workspace.select(second.id)
+        await workspace.focusedMetadataTask?.value
+        workspace.updateInspectorMetadata(second, in: tab, surfaceMode: .grid) { $0.caption = "Caption before quit" }
+        try #require(await workspace.prepareToQuit(confirmStop: { true }).value)
+
+        #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+        #expect(try await workspace.metadata.read(second.sidecar).metadata.caption == "Caption before quit")
+        let reopened = Workspace(supportDirectory: fixture.support)
+        #expect(reopened.drafts[first.id]?.invalidKeywordInput == "\"Cambridge, MA")
+    }
+
     @Test func restoredDraftConflictsWithAnOutsideSidecarEditUntilRebased() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

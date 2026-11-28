@@ -276,7 +276,7 @@ struct ReviewWindowTests {
             #expect(saved.metadata.rating == 4)
             #expect(workspace.ratings[focus.id] == 4)
             let expectedFocus = finishesInCompare ? next : focus
-            #expect(tab.focused == expectedFocus)
+            #expect(tab.focused?.id == expectedFocus.id)
             #expect(tab.selection == [expectedFocus.id])
             #expect(tab.pinned == reference)
         }

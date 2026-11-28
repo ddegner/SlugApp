@@ -24,7 +24,10 @@ struct MetadataBackgroundWritesTests {
             #expect(batch.verified == 0)
             let saved = try await workspace.metadata.read(frames[15].sidecar)
             #expect(saved.metadata.caption == "Batch caption")
-            try await waitUntil { workspace.inspectorDraft(for: frames[15])?.value.caption == "Batch caption" }
+            try await waitUntil {
+                let current = tab.byID[frames[15].id]
+                return current.flatMap { workspace.inspectorDraft(for: $0) }?.value.caption == "Batch caption"
+            }
 
             tab.choose(interactive.id, extending: false, toggling: false)
             workspace.rate(4, surfaceMode: .grid)

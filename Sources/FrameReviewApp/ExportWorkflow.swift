@@ -72,7 +72,8 @@ final class ExportDraft: Identifiable {
 
     let id = UUID()
     let source: FolderLease
-    let captures: [PhotoCapture]
+    private(set) var captures: [PhotoCapture]
+    private let capturePositions: [String: Int]
     var plugins: [InstalledExportPlugin] = []
     var pluginIssues: [String] = []
     var pluginID: String?
@@ -87,6 +88,8 @@ final class ExportDraft: Identifiable {
     init(source: FolderLease, captures: [PhotoCapture], embedSavedXMP: Bool = false) {
         self.source = source
         self.captures = captures
+        capturePositions = Dictionary(captures.enumerated().map { ($0.element.id, $0.offset) },
+                                      uniquingKeysWith: { first, _ in first })
         self.embedSavedXMP = embedSavedXMP
     }
 
@@ -121,6 +124,18 @@ final class ExportDraft: Identifiable {
             let value = definition.defaultValue ?? (definition.isRequired && definition.kind == .boolean ? .flag(false) : nil)
             return value.map { (definition.key, $0) }
         })
+        updateScope()
+    }
+
+    func advanceMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        guard let index = capturePositions[id] else { return }
+        let capture = captures[index]
+        let updated = update(capture)
+        if updated != capture { captures[index] = updated }
+    }
+
+    func updateScope() {
+        guard let descriptor = plugin?.descriptor else { return }
         let kinds = Set(descriptor.acceptedFileKinds)
         var included = 0
         var omitted = 0
@@ -174,6 +189,7 @@ final class ExportWorkflow {
     private let jobLog: JobLog
     var draft: ExportDraft?
     var activity: Activity?
+    var waitingForMetadata = false
     private(set) var checkingResultID: UUID?
     var records: [ExportJobRecord] = []
     private var loadingPluginDraftID: UUID?
@@ -245,6 +261,7 @@ final class ExportWorkflow {
 
     func start(
         _ draft: ExportDraft, runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
+        prepareMetadata: @escaping @MainActor () async throws -> Void = {},
         admitRegistration: @escaping @MainActor () throws -> (@MainActor () -> Void) = { {} },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
@@ -256,7 +273,6 @@ final class ExportWorkflow {
         let options = draft.options
         let embedSavedJPEG = draft.offersSavedXMP && draft.embedSavedXMP
         var source: FolderLease? = draft.source
-        let captures = draft.captures
         let destinationFolder = draft.destinationFolder
         let destinationSnapshot = draft.destinationSnapshot
         if let destinationSnapshot {
@@ -266,7 +282,7 @@ final class ExportWorkflow {
                 return
             }
         }
-        activity = .preparing(jobID, completed: 0, total: captures.count)
+        activity = .preparing(jobID, completed: 0, total: draft.captures.count)
         draft.error = nil
         resetIssues(for: jobID)
         task = Task { [weak self] in
@@ -284,6 +300,10 @@ final class ExportWorkflow {
                 if let destinationFolder {
                     try await Self.validateDestination(destinationFolder, snapshot: destinationSnapshot)
                 }
+                try await prepareMetadata()
+                try Task.checkCancellation()
+                let captures = draft.captures
+                draft.updateScope()
                 let staged: StagedExportJob
                 do {
                     defer { source = nil }
@@ -300,6 +320,9 @@ final class ExportWorkflow {
                         ExportRetryRegistration(staged: staged, plugin: plugin, folder: destinationFolder, snapshot: destinationSnapshot)
                     }.value
                     try Task.checkCancellation()
+                    guard draft.captures == captures else {
+                        throw HandoffAdmissionError(reason: "Metadata changed while preparing this export. Start the export again.")
+                    }
                     let releaseAdmission = try admitRegistration()
                     defer { releaseAdmission() }
                     record = try await store.register(staged.manifest, exporterName: plugin.descriptor.displayName,
@@ -508,7 +531,7 @@ final class ExportWorkflow {
 extension Workspace {
     var canBeginExport: Bool {
         !isQuitting && !hasReviewModal && captureOneCatalogStatus == nil
-            && (exports.draft != nil || exports.isWorking || canHandoff)
+            && (exports.draft != nil || exports.isWorking || canBeginDelivery)
     }
 
     func beginExport() {
@@ -533,20 +556,26 @@ extension Workspace {
         }
         let deliversJPEGWithoutXMP = draft.offersSavedXMP
         let embedsSavedXMP = draft.embedSavedXMP
-        let captures = draft.captures
-        if let block = captures.lazy.compactMap({ self.handoffBlock(for: $0)
-            ?? (deliversJPEGWithoutXMP ? self.jpegDeliveryBlock(for: $0, embedsSavedXMP: embedsSavedXMP) : nil)
-        }).first {
-            draft.error = block
-            return
-        }
-        exports.start(draft, runPlugin: runPlugin, admitRegistration: { [weak self] in
+        let validate = { @MainActor [weak self] in
             guard let self else { throw CancellationError() }
-            if deliversJPEGWithoutXMP,
-               let block = captures.lazy.compactMap({ self.jpegDeliveryBlock(for: $0, embedsSavedXMP: embedsSavedXMP) }).first {
+            if let block = draft.captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0)
+                ?? (deliversJPEGWithoutXMP ? self.jpegDeliveryBlock(for: $0, embedsSavedXMP: embedsSavedXMP) : nil)
+            }).first {
                 throw HandoffAdmissionError(reason: block)
             }
-            try admitHandoff(captures)
+        }
+        exports.start(draft, runPlugin: runPlugin, prepareMetadata: { [weak self] in
+            guard let self else { throw CancellationError() }
+            if needsDeliveryMetadataWait(for: draft.captures) {
+                exports.waitingForMetadata = true
+                defer { exports.waitingForMetadata = false }
+                try await awaitMetadataForDelivery(draft.captures)
+            }
+            try validate()
+        }, admitRegistration: { [weak self] in
+            guard let self else { throw CancellationError() }
+            try validate()
+            try admitHandoff(draft.captures)
             return { [weak self] in self?.releaseHandoffAdmission() }
         }, onAccepted: { [weak self] record in
             guard let self else { return }

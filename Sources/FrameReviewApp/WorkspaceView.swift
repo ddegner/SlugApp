@@ -781,17 +781,23 @@ struct WorkspaceOperationStatus: View {
     private func control(_ statuses: [JobStatus], fallback: String?) -> some View {
         if let status = statuses.first {
             let additional = statuses.dropFirst()
+            let showsOnlyProgress = status.workflow == .saveMetadata && status.phase.active
             Button { showsDetails.toggle() } label: {
                 HStack(spacing: 6) {
                     if status.phase.active {
                         if let count = status.progress, count.total > 0 {
                             ProgressView(value: Double(count.completed), total: Double(count.total)).frame(width: 58)
+                        } else if showsOnlyProgress {
+                            ProgressView()
+                                .progressViewStyle(.linear)
+                                .frame(width: 58)
+                                .accessibilityLabel(status.headline)
                         } else {
                             ProgressView().controlSize(.small)
                         }
                     }
-                    Text(status.headline).lineLimit(1)
-                    if status.phase.active, let label = status.progressLabel {
+                    if !showsOnlyProgress { Text(status.headline).lineLimit(1) }
+                    if !showsOnlyProgress, status.phase.active, let label = status.progressLabel {
                         Text(label).monospacedDigit().lineLimit(1)
                     } else if status.phase == .needsAttention,
                               let reason = status.message?.split(whereSeparator: \.isNewline).first {

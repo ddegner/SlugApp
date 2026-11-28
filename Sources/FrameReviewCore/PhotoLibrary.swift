@@ -154,6 +154,17 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
         return PhotoCapture(id: id, files: revised, directory: directory, storageStem: storageStem,
                             hasAmbiguousCompanions: hasAmbiguousCompanions)
     }
+
+    public func publishingSidecar(_ updated: PhotoFile, replacing original: PhotoFile?) -> PhotoCapture {
+        guard reviewSidecar == updated.url, updated.kind == .xmp,
+              files.first(where: { $0.kind == .xmp }) == original else { return self }
+        if let original { return replacingFile(original, with: updated) }
+        let images = files.filter { $0.kind.isImage }
+        let companions = (files.filter { !$0.kind.isImage } + [updated])
+            .sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+        return PhotoCapture(id: id, files: images + companions, directory: directory, storageStem: storageStem,
+                            hasAmbiguousCompanions: hasAmbiguousCompanions)
+    }
 }
 
 public struct FolderScanRootIdentity: Equatable, Sendable {

@@ -32,6 +32,7 @@ private struct PendingReviewMark {
 
 extension Workspace {
     func loadFocusedMetadata(force: Bool = false) {
+        finishMetadataAutosavesLeavingFocus()
         guard let capture = focusedCapture, let lease = activeTab?.lease,
               permitsFocusedMetadataRead(for: capture.id) else {
             cancelFocusedMetadata()
@@ -92,7 +93,8 @@ extension Workspace {
                         metadataErrors[id] = writeProblem
                     } else if draft.snapshot.version != snapshot.version {
                         let recovered = MetadataDraft(source: draft.source, snapshot: snapshot, baseline: values,
-                                                      value: overlayEdits(from: draft, onto: values))
+                                                      value: overlayEdits(from: draft, onto: values),
+                                                      invalidKeywordInput: draft.invalidKeywordInput)
                         if recovered.isDirty {
                             metadataErrors[id] = XMPStoreError.conflict.localizedDescription
                         } else {
@@ -491,19 +493,25 @@ extension Workspace {
 
     private func finishFocusedMetadataWrite(_ id: String, in tab: ReviewTab) {
         metadataPending.remove(id)
+        resumeMetadataAutosave(afterWriteTo: id)
         guard activeTab === tab, let capture = tab.focused, capture.id == id,
               metadataErrors[id] == nil, inspectorDraft(for: capture) == nil else { return }
         loadFocusedMetadata()
     }
 
     func publishMetadataImageRevision(_ updated: PhotoFile, replacing original: PhotoFile, for id: String) {
-        for tab in tabs {
+        advanceHandoffMetadataCapture(id) { $0.replacingFile(original, with: updated) }
+        let request = metadataAutosaves[id]
+        if let request { request.capture = request.capture.replacingFile(original, with: updated) }
+        let affectedTabs = if let tab = request?.tab, !tabs.contains(where: { $0 === tab }) { tabs + [tab] } else { tabs }
+        for tab in affectedTabs {
             guard let previous = tab.byID[id], previous.files.contains(original) else { continue }
             tab.publishMetadataImage(updated, replacing: original, captureID: id)
             guard let current = tab.byID[id] else { continue }
             if let draft = drafts[id], draft.source == previous.primary {
                 setMetadataDraft(MetadataDraft(source: current.primary, snapshot: draft.snapshot,
-                                               baseline: draft.baseline, value: draft.value), for: id)
+                                               baseline: draft.baseline, value: draft.value,
+                                               invalidKeywordInput: draft.invalidKeywordInput), for: id)
                 let oldSignature = metadataSignature(previous)
                 if let version = draftVersions[id], version.matches(oldSignature) {
                     let oldPrefix = metadataSignature(previous, sidecarRevision: nil)
@@ -534,6 +542,7 @@ extension Workspace {
 
     func reloadMetadata(_ capture: PhotoCapture) {
         guard !metadataPending.contains(capture.id) else { return }
+        cancelMetadataAutosave(for: capture.id)
         metadataWriteGeneration[capture.id, default: 0] += 1
         setMetadataDraft(nil, for: capture.id)
         draftVersions.removeValue(forKey: capture.id)
@@ -577,7 +586,8 @@ extension Workspace {
                 let rebased = overlayEdits(from: draft, onto: newBaseline)
                 recoveredDraftIDs.remove(id)
                 setMetadataDraft(
-                    MetadataDraft(source: source, snapshot: review.snapshot, baseline: newBaseline, value: rebased), for: id
+                    MetadataDraft(source: source, snapshot: review.snapshot, baseline: newBaseline, value: rebased,
+                                  invalidKeywordInput: draft.invalidKeywordInput), for: id
                 )
                 let version = metadataSignature(current)
                 draftVersions[id] = MetadataDraftRevision(verified: version)
@@ -605,9 +615,28 @@ extension Workspace {
         direction: Int = 1,
         onAdvance: (@MainActor (String) -> Void)? = nil
     ) {
+        guard let tab = activeTab else { return }
+        if metadataPending.contains(capture.id), advance, hasScheduledMetadataAutosave(for: capture),
+           tab.focus == capture.id, drafts[capture.id]?.invalidKeywordInput == nil {
+            finishMetadataAutosave(for: capture.id)
+            let sourceMode = surfaceMode ?? tab.mode
+            if let next = advanceMetadata(in: tab, from: capture.id, surfaceMode: sourceMode, direction: direction) {
+                loadFocusedMetadata()
+                onAdvance?(next)
+            }
+            return
+        }
+        saveMetadata(capture, in: tab, advance: advance, surfaceMode: surfaceMode,
+                     direction: direction, onAdvance: onAdvance)
+    }
+
+    func saveMetadata(
+        _ capture: PhotoCapture, in tab: ReviewTab, advance: Bool = false, surfaceMode: ReviewMode?,
+        direction: Int = 1, onAdvance: (@MainActor (String) -> Void)? = nil
+    ) {
         let paste = editorialPastes[capture.id]
-        guard let tab = activeTab, canWriteMetadata(for: capture, in: tab),
-              let draft = drafts[capture.id] else { return }
+        guard canWriteMetadata(for: capture, in: tab), let draft = drafts[capture.id],
+              draft.invalidKeywordInput == nil else { return }
         guard draft.source == capture.primary else {
             metadataErrors[capture.id] = XMPStoreError.sourceChanged.localizedDescription
             return
@@ -668,8 +697,9 @@ extension Workspace {
                     writtenLabel = await writtenReviewLabel(result, applying: patch, to: capture)
                 }
                 withExtendedLifetime(lease) {}
-                let latest = paste == nil ? drafts[id]?.value ?? savedValue : savedValue
-                let updated = MetadataDraft(source: draft.source, snapshot: result, baseline: savedValue, value: latest)
+                let latest = paste == nil ? drafts[id] : nil
+                let updated = MetadataDraft(source: draft.source, snapshot: result, baseline: savedValue,
+                                            value: latest?.value ?? savedValue, invalidKeywordInput: latest?.invalidKeywordInput)
                 recoveredDraftIDs.remove(id)
                 certifyDraftWrite(for: capture, sidecarRevision: write.sidecarRevision)
                 setMetadataDraft(updated, for: id)
@@ -759,7 +789,6 @@ extension Workspace {
             showOptimisticRating(request, for: id, in: tab)
         }
         focusedMetadataWrites[id] = Task {
-            defer { focusedMetadataWrites.removeValue(forKey: id) }
             await saveRequestedRatings(for: capture, in: tab, known: known, originalRating: originalRating,
                                        displayedOptimistically: advancesImmediately)
         }
@@ -783,6 +812,7 @@ extension Workspace {
             withExtendedLifetime(lease) {}
             requestedRatings.removeValue(forKey: id)
             queuedRatingEmbeddings.removeValue(forKey: id)
+            focusedMetadataWrites.removeValue(forKey: id)
             finishFocusedMetadataWrite(id, in: tab)
             endReviewMetadataWrite()
         }

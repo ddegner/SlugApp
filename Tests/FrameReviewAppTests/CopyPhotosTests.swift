@@ -8,6 +8,100 @@ import Testing
 
 @MainActor
 struct CopyPhotosTests {
+    @Test func copyWaitsForTheFirstSidecarAndDeliversTheLastCaption() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let original = try jpeg(.green)
+        try fixture.writeSources(["First.JPG": original, "Second.JPG": try jpeg(.blue)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let first = try #require(tab.visible.first)
+        let second = try #require(tab.visible.last)
+        workspace.select(first.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        let caption = "Last correction before sending"
+        workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = caption }
+        try #require(workspace.drafts[first.id]?.isDirty == true)
+        #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        var options = draft.copyOptions
+        options.embedSavedXMP = true
+        workspace.setCopyPhotoOptions(options, for: draft)
+        let plan = try #require(workspace.previewTransfer(draft))
+        workspace.select(second.id, surfaceMode: .grid)
+        await plan.value
+        let preview = try #require(draft.copyPreview)
+        #expect(Set(preview.items.map { $0.destination.lastPathComponent }) == ["First.JPG", "First.xmp"])
+        let jpegURL = try #require(preview.items.first { $0.embedsMetadata }?.destination)
+        let xmpURL = try #require(preview.items.first { $0.destination.pathExtension == "xmp" }?.destination)
+
+        try await #require(workspace.commitTransfer(draft)).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        #expect(try await workspace.metadata.read(xmpURL).metadata.caption == caption)
+        #expect(try await workspace.metadata.readEmbedded(jpegURL).caption == caption)
+        #expect(try Data(contentsOf: first.primary.url) == original)
+    }
+
+    @Test func copyRequiresARevisedPlanWhenMetadataChangesAfterReview() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Frame.JPG": try jpeg(.green)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let frame = try #require(tab.visible.first)
+        workspace.select(frame.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        try await #require(workspace.previewTransfer(draft)).value
+        let oldPlan = try #require(draft.copyPreview)
+
+        workspace.updateInspectorMetadata(frame, in: tab, surfaceMode: .grid) { $0.caption = "New caption after review" }
+        try #require(workspace.drafts[frame.id]?.isDirty == true)
+        try await #require(workspace.commitTransfer(draft)).value
+        #expect(!FileManager.default.fileExists(atPath: oldPlan.destination.path))
+        #expect(draft.copyPreview == nil)
+        #expect(draft.error?.contains("Review the copy plan again") == true)
+        #expect(try await workspace.metadata.read(frame.sidecar).metadata.caption == "New caption after review")
+
+        try await #require(workspace.previewTransfer(draft)).value
+        let updatedPlan = try #require(draft.copyPreview)
+        #expect(updatedPlan.items.contains { $0.destination.pathExtension == "xmp" })
+    }
+
+    @Test func copyKeepsTheCaptionWhenTheSidecarWasChangedOutsideTheApp() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Frame.JPG": try jpeg(.green)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let frame = try #require(tab.visible.first)
+        workspace.select(frame.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        let caption = "Caption awaiting conflict recovery"
+        workspace.updateInspectorMetadata(frame, in: tab, surfaceMode: .grid) { $0.caption = caption }
+        try #require(workspace.drafts[frame.id]?.isDirty == true)
+        let externallyAddedSidecar = Data(Self.sidecar.utf8)
+        try externallyAddedSidecar.write(to: frame.sidecar, options: .atomic)
+
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        try await #require(workspace.previewTransfer(draft)).value
+        #expect(draft.copyPreview == nil)
+        #expect(draft.error?.contains("Frame.JPG") == true)
+        #expect(draft.error?.contains(XMPStoreError.conflict.localizedDescription) == true)
+        #expect(workspace.drafts[frame.id]?.value.caption == caption)
+        #expect(try Data(contentsOf: frame.sidecar) == externallyAddedSidecar)
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
+    }
+
     @Test(arguments: [false, true])
     func jpegOnlyDeliveryUsesTheSettingUnlessTheCopyOptsOut(optOut: Bool) async throws {
         let fixture = try Fixture()

@@ -34,6 +34,7 @@ struct MetadataDraft: Codable, Equatable, Sendable {
     var snapshot: XMPSnapshot
     var baseline: XMPMetadata
     var value: XMPMetadata
+    var invalidKeywordInput: String? = nil
 
     var changedKeywords: [String]? {
         func nonblank(_ values: [String]) -> [String] {
@@ -46,7 +47,7 @@ struct MetadataDraft: Codable, Equatable, Sendable {
     var isDirty: Bool {
         var comparison = value
         comparison.keywords = baseline.keywords
-        return comparison != baseline || changedKeywords != nil
+        return invalidKeywordInput != nil || comparison != baseline || changedKeywords != nil
     }
 }
 
@@ -107,6 +108,7 @@ final class Workspace {
     // An empty value is an explicit XMP clear. Missing values may use legacy local labels.
     var portableLabels: [String: String] = [:]
     var drafts: [String: MetadataDraft] = [:]
+    var metadataAutosaves: [String: MetadataAutosave] = [:]
     var editorialClipboard: EditorialClipboard?
     var editorialPastes: [String: SingleEditorialPaste] = [:]
     var captionFocusRequest: (window: ReviewWindow, token: UUID)?
@@ -147,6 +149,7 @@ final class Workspace {
     @ObservationIgnored var captureOneCatalogSubmitted = false
     var batchTemplateExecutions: [BatchTemplateExecution] = []
     let selectionMetadataState = SelectionMetadataState()
+    private(set) var workspaceRecoveryNotices: [WorkspaceStateNotice]
     private(set) var noticeWindow: ReviewWindow?
     var notice: String? {
         didSet {
@@ -335,6 +338,7 @@ final class Workspace {
     @ObservationIgnored private var reviewSessionSaveTimer: Task<Void, Never>?
     @ObservationIgnored private var reviewSessionWrite: Task<Void, Never>?
     @ObservationIgnored private var reviewSessionWriteRevision = 0
+    @ObservationIgnored private var reviewSessionSaveError: String?
     @ObservationIgnored private var dirtyDrafts: [String: MetadataDraft] = [:]
     @ObservationIgnored private var draftRevision = 0
     @ObservationIgnored private var checkpointRevision = 0
@@ -354,10 +358,20 @@ final class Workspace {
         return tab.selection.compactMap { tab.position[$0] }.sorted().map { visible[$0] }
     }
     var canHandoff: Bool {
-        guard dialog == nil, let tab = activeTab, !tab.isLoading, !runningTransfer, !exports.isWorking,
-              captureOneCatalogStatus == nil else { return false }
+        guard canOpenHandoff else { return false }
         let selection = currentSelection
         return !selection.isEmpty && selection.allSatisfy { handoffBlock(for: $0) == nil }
+    }
+
+    var canBeginDelivery: Bool {
+        guard canOpenHandoff else { return false }
+        let selection = currentSelection
+        return !selection.isEmpty && selection.allSatisfy { !$0.hasAmbiguousCompanions && transferBlock(for: $0) == nil }
+    }
+
+    private var canOpenHandoff: Bool {
+        dialog == nil && activeTab?.isLoading == false && !runningTransfer && !exports.isWorking
+            && captureOneCatalogStatus == nil
     }
 
     func handoffBlock(for capture: PhotoCapture) -> String? {
@@ -366,6 +380,35 @@ final class Workspace {
         if drafts[capture.id]?.isDirty == true { return "Save the metadata draft for \(capture.filename) first." }
         if let error = metadataErrors[capture.id] { return "\(capture.filename). \(error)" }
         return transferBlock(for: capture)
+    }
+
+    func deliveryHandoffBlock(for capture: PhotoCapture) -> String? {
+        if selectionMetadataWriteInProgress(for: capture) {
+            return "Wait for the metadata save for \(capture.filename)."
+        }
+        if let block = selectionHandoffBlock(for: capture) { return block }
+        if editorialPastes[capture.id] != nil { return "Save the metadata paste for \(capture.filename) first." }
+        return handoffBlock(for: capture)
+    }
+
+    func awaitMetadataForDelivery(_ captures: [PhotoCapture]) async throws {
+        try Task.checkCancellation()
+        await awaitSelectionMetadataWrites(for: captures)
+        try Task.checkCancellation()
+        try await flushMetadataAutosaves(for: captures)
+        try Task.checkCancellation()
+    }
+
+    func needsDeliveryMetadataWait(for captures: [PhotoCapture]) -> Bool {
+        captures.contains {
+            metadataPending.contains($0.id) || drafts[$0.id]?.isDirty == true
+                || selectionMetadataWriteInProgress(for: $0)
+        }
+    }
+
+    func advanceHandoffMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        dialog?.advanceCopyMetadataCapture(id, updating: update)
+        exports.draft?.advanceMetadataCapture(id, updating: update)
     }
 
     func admitHandoff(_ captures: [PhotoCapture], copyPlan: PhotoCopyPreview? = nil) throws {
@@ -412,13 +455,31 @@ final class Workspace {
             .appendingPathComponent("Frame Review", isDirectory: true)
         let cache = supportDirectory?.appendingPathComponent("Cache", isDirectory: true) ?? manager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Frame Review", isDirectory: true)
-        let stateURL = support.appendingPathComponent("Workspace.json")
-        let sessionsURL = support.appendingPathComponent("ReviewSessions.json")
+        let stateFile = WorkspaceStateFile(url: support.appendingPathComponent("Workspace.json"), name: "workspace state")
+        let sessionsFile = WorkspaceStateFile(
+            url: support.appendingPathComponent("ReviewSessions.json"), name: "folder review sessions"
+        )
         let draftsURL = support.appendingPathComponent("MetadataDrafts.json")
         metadataEmbeddingJournal = MetadataEmbeddingJournal(folder: support.appending(
             path: "MetadataWrites", directoryHint: .isDirectory
         ))
-        store = WorkspaceStore(url: stateURL, sessionsURL: sessionsURL, draftsURL: draftsURL)
+        let restoredState = stateFile.load(default: SavedWorkspace()) { state in
+            guard let rules = state.autoIngestRules, rules.contains(where: \.enabled) else { return false }
+            state.autoIngestRules = rules.map { rule in
+                var paused = rule
+                paused.enabled = false
+                return paused
+            }
+            return true
+        }
+        let restoredSessions = sessionsFile.load(default: [SavedReviewSession]())
+        saved = restoredState.value
+        reviewSessions = Array(restoredSessions.value.prefix(48))
+        workspaceRecoveryNotices = [restoredState.notice, restoredSessions.notice].compactMap { $0 }
+        store = WorkspaceStore(
+            workspaceFile: stateFile, reviewSessionsFile: sessionsFile, draftsURL: draftsURL,
+            workspaceWriteBlock: restoredState.writeBlock, reviewSessionsWriteBlock: restoredSessions.writeBlock
+        )
         shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"))
         arrangementStore = ReviewArrangementStore(support: support)
         jobLog = JobLog(fileURL: support.appending(path: "Jobs.log"))
@@ -438,10 +499,6 @@ final class Workspace {
         }
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory), jobLog: jobLog)
         media = MediaPipeline(cacheDirectory: cache)
-        saved = (try? JSONDecoder().decode(SavedWorkspace.self, from: Data(contentsOf: stateURL))) ?? SavedWorkspace()
-        reviewSessions = Array(((try? JSONDecoder().decode(
-            [SavedReviewSession].self, from: Data(contentsOf: sessionsURL)
-        )) ?? []).prefix(48))
         if let data = UserDefaults.standard.data(forKey: "reviewPreferences"),
            let decoded = try? JSONDecoder().decode(ReviewPreferences.self, from: data) {
             preferences = decoded
@@ -481,6 +538,10 @@ final class Workspace {
         UserDefaults.standard.set(try? JSONEncoder().encode(preferences), forKey: "reviewPreferences")
     }
 
+    func dismissWorkspaceRecoveryNotice(_ id: URL) {
+        workspaceRecoveryNotices.removeAll { $0.id == id && !$0.blocksSaving }
+    }
+
     func saveWorkspace() {
         let state = saved
         let previous = writeTask
@@ -498,7 +559,7 @@ final class Workspace {
                 guard self?.workspaceWriteRevision == revision else { return }
                 let message = "Couldn’t save local review state. \(error.localizedDescription)"
                 self?.workspaceSaveError = message
-                self?.notice = message
+                if store.workspaceWriteBlock == nil { self?.notice = message }
             }
         }
     }
@@ -506,6 +567,7 @@ final class Workspace {
     func prepareToQuit(
         confirmExport: @escaping @MainActor (_ includesTransfer: Bool) -> Bool = { _ in true },
         confirmCaptureOne: @escaping @MainActor () -> Bool = { true },
+        confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil,
         confirmStop: @escaping @MainActor () -> Bool
     ) -> Task<Bool, Never> {
         quitPhase = .confirming
@@ -531,7 +593,8 @@ final class Workspace {
             // An accepted job may still be committing. Its worker starts cancelled while quitting.
             await transferCommitTask?.value
             await transferTask?.value
-            let saved = await flushPendingSaves()?.value ?? true
+            await drainMetadataAutosaves()
+            let saved = await flushPendingSaves(confirmUnsavedReviewState: confirmUnsavedReviewState)?.value ?? true
             await jobLog.flush()
             if !saved { resumeAfterCancelledQuit() }
             return saved
@@ -543,7 +606,7 @@ final class Workspace {
         startQueuedAutoIngest()
     }
 
-    func flushPendingSaves() -> Task<Bool, Never>? {
+    func flushPendingSaves(confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil) -> Task<Bool, Never>? {
         let sessions = flushReviewSessions()
         if writeTask == nil, workspaceSaveError != nil { saveWorkspace() }
         let workspace = writeTask
@@ -566,15 +629,21 @@ final class Workspace {
             } while writeTask != nil || !metadataRecoveryTasks.isEmpty
                 || !focusedMetadataWrites.isEmpty || draftRevision != checkpointRevision
             guard await flushArrangementSaves() else { return false }
-            if let workspaceSaveError {
+            if let workspaceSaveError, store.workspaceWriteBlock == nil {
                 notice = workspaceSaveError
                 return false
             }
-            if reviewSessionsDirty {
-                notice = "Couldn’t save folder review sessions."
+            let sessionsError = reviewSessionsDirty ? reviewSessionSaveError ?? "Couldn’t save folder review sessions." : nil
+            if let sessionsError, store.reviewSessionsWriteBlock == nil {
+                notice = sessionsError
                 return false
             }
-            return true
+            let blockedSaves = [workspaceSaveError, sessionsError].compactMap { $0 }
+            guard !blockedSaves.isEmpty else { return true }
+            let message = blockedSaves.joined(separator: "\n\n")
+            if let confirmUnsavedReviewState { return confirmUnsavedReviewState(message) }
+            notice = message
+            return false
         }
     }
 
@@ -682,10 +751,16 @@ final class Workspace {
             defer {
                 if self?.reviewSessionWriteRevision == revision { self?.reviewSessionWrite = nil }
             }
-            do { try await store.saveReviewSessions(snapshot) }
-            catch {
-                if self?.reviewSessionWriteRevision == revision { self?.reviewSessionsDirty = true }
-                Logger(subsystem: "com.degner.framereview", category: "Review").error("Could not save folder review sessions.")
+            do {
+                try await store.saveReviewSessions(snapshot)
+                if self?.reviewSessionWriteRevision == revision { self?.reviewSessionSaveError = nil }
+            } catch {
+                if self?.reviewSessionWriteRevision == revision {
+                    self?.reviewSessionsDirty = true
+                    self?.reviewSessionSaveError = "Couldn’t save folder review sessions. \(error.localizedDescription)"
+                }
+                Logger(subsystem: "com.degner.framereview", category: "Review")
+                    .error("Could not save folder review sessions. \(error.localizedDescription)")
             }
         }
         reviewSessionWrite = writer
@@ -894,6 +969,7 @@ final class Workspace {
         discardSelectionMetadata(in: tab.id)
         editorialPastes = editorialPastes.filter { $0.value.tabID != tab.id || metadataPending.contains($0.key) }
         cancelMetadataEmbedding(for: tab)
+        finishMetadataAutosaves(in: tab)
         rememberReviewSession(tab)
         _ = writeReviewSessions()
         tab.pendingFolderRefresh = nil

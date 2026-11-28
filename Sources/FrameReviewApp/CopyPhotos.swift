@@ -4,7 +4,7 @@ import FrameReviewCore
 
 extension Workspace {
     var canBeginCopyPhotos: Bool {
-        !hasReviewModal && !isQuitting && (dialog?.purpose == .copyPhotos || canHandoff)
+        !hasReviewModal && !isQuitting && (dialog?.purpose == .copyPhotos || canBeginDelivery)
     }
 
     func beginCopyPhotos() {
@@ -14,9 +14,8 @@ extension Workspace {
             return
         }
         guard let tab = activeTab else { return }
-        let draft = TransferDraft(purpose: .copyPhotos, prefix: "")
+        let draft = TransferDraft(purpose: .copyPhotos, prefix: "", copyCaptures: currentSelection)
         draft.source = tab.lease
-        draft.copyCaptures = currentSelection
         let initial = tab.canWrite
             ? CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Edit")
             : CopyPhotoOptions()
@@ -92,11 +91,6 @@ extension Workspace {
         let options = draft.copyOptions
         let writePolicy = preferences.metadataWriteMode
         let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsJPEG
-        let captures = draft.copyCaptures
-        if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
-            draft.error = block
-            return nil
-        }
         let date = Date()
         let metadata: (name: String?, patch: XMPPatch?)
         do {
@@ -117,8 +111,17 @@ extension Workspace {
         case .skip: .skip
         case .unique: .unique
         }
-        return draft.preparePreview { request in
+        return draft.preparePreview { [self] request in
             defer { withExtendedLifetime([source, root]) {} }
+            if needsDeliveryMetadataWait(for: draft.copyCaptures) {
+                draft.waitingForCopyMetadata = true
+                defer { if draft.isCurrentPreview(request) { draft.waitingForCopyMetadata = false } }
+                try await awaitMetadataForDelivery(draft.copyCaptures)
+            }
+            let captures = draft.copyCaptures
+            if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
+                throw HandoffAdmissionError(reason: block)
+            }
             let subfolder = try options.destinationSubfolder(on: date)
             let worker = Task.detached(priority: .utility) {
                 try Self.copyPhotoGroups(captures, options: options, patch: metadata.patch, date: date, writePolicy: writePolicy)
@@ -134,7 +137,12 @@ extension Workspace {
             )
             guard draft.isCurrentPreview(request), self.dialog === draft, draft.copyOptions == options,
                   draft.copyDestinationRoot === root, self.preferences.metadataWriteMode == writePolicy else { return }
+            guard draft.copyCaptures == captures else { throw HandoffAdmissionError(reason: Self.copyMetadataChanged) }
+            if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
+                throw HandoffAdmissionError(reason: block)
+            }
             draft.copyPreview = preview
+            draft.reviewedCopyCaptures = captures
             draft.reviewedCopyWritePolicy = writePolicy
             draft.previewCaptionTemplateName = metadata.name
             draft.previewCaptionTemplateHasChanges = metadata.patch != nil
@@ -143,6 +151,36 @@ extension Workspace {
 
     func commitCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, let preview = draft.copyPreview, preview.nameConflicts.isEmpty,
+              !preview.items.isEmpty, draft.copyDestinationRoot != nil else { return nil }
+        guard needsDeliveryMetadataWait(for: draft.copyCaptures) else {
+            return confirmCopyPhotos(draft, operations: operations)
+        }
+        draft.committing = true
+        draft.waitingForCopyMetadata = true
+        draft.error = nil
+        let wait = Task {
+            do {
+                defer {
+                    draft.copyMetadataWait = nil
+                    draft.waitingForCopyMetadata = false
+                    draft.committing = false
+                }
+                try await awaitMetadataForDelivery(draft.copyCaptures)
+            } catch {
+                if !Task.isCancelled { draft.error = error.localizedDescription }
+                return
+            }
+            guard !isQuitting, dialog === draft else { return }
+            await confirmCopyPhotos(draft, operations: operations)?.value
+        }
+        draft.copyMetadataWait = wait
+        return wait
+    }
+
+    private static let copyMetadataChanged = "Metadata changed. Review the copy plan again."
+
+    private func confirmCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
+        guard dialog === draft, let preview = draft.copyPreview, preview.nameConflicts.isEmpty,
               !preview.items.isEmpty, let root = draft.copyDestinationRoot else { return nil }
         if let policy = draft.reviewedCopyWritePolicy, policy != preferences.metadataWriteMode {
             draft.invalidatePlan()
@@ -150,6 +188,11 @@ extension Workspace {
             return nil
         }
         let captures = draft.copyCaptures
+        guard draft.reviewedCopyCaptures == captures else {
+            draft.invalidatePlan()
+            draft.error = Self.copyMetadataChanged
+            return nil
+        }
         let options = draft.copyOptions
         let embedsSavedXMP = options.embedSavedXMP ?? preferences.metadataWriteMode.embedsJPEG
         if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP)
@@ -181,6 +224,10 @@ extension Workspace {
                     if let policy = draft.reviewedCopyWritePolicy, policy != self.preferences.metadataWriteMode {
                         throw HandoffAdmissionError(reason: "Metadata settings changed. Review the copy plan again.")
                     }
+                    guard draft.copyCaptures == captures else {
+                        draft.invalidatePlan()
+                        throw HandoffAdmissionError(reason: Self.copyMetadataChanged)
+                    }
                     if let block = self.copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
                         throw HandoffAdmissionError(reason: block)
                     }
@@ -210,7 +257,7 @@ extension Workspace {
 
     private func copyJPEGDeliveryBlock(_ captures: [PhotoCapture], options: CopyPhotoOptions, embedsSavedXMP: Bool) -> String? {
         captures.lazy.compactMap { capture in
-            self.handoffBlock(for: capture) ?? (options.deliversJPEG(capture)
+            self.deliveryHandoffBlock(for: capture) ?? (options.deliversJPEG(capture)
                 ? self.jpegDeliveryBlock(for: capture, embedsSavedXMP: embedsSavedXMP) : nil)
         }.first
     }

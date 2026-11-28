@@ -1224,7 +1224,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             if workspace.canEmbedMetadata(in: .arw) { add(MetadataEmbeddingFormat.arw.commandTitle, #selector(embedARW)) }
             if workspace.canEmbedMetadata(in: .nef) { add(MetadataEmbeddingFormat.nef.commandTitle, #selector(embedNEF)) }
             if workspace.canRename { add("Rename Selection…", #selector(rename)) }
-            if workspace.canHandoff { add("Copy Photos…", #selector(copyPhotos)) }
+            if workspace.canBeginCopyPhotos { add("Copy Photos…", #selector(copyPhotos)) }
             if workspace.canBeginExport { add("Export Photos…", #selector(exportPhotos)) }
         }
         add("Reveal Frame in Finder", #selector(reveal))

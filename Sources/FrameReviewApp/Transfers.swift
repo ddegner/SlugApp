@@ -127,9 +127,13 @@ final class TransferDraft: Identifiable {
     fileprivate var reviewedRenameRecipe: RenameRecipe?
     var error: String?
     var copyOptions = CopyPhotoOptions()
-    var copyCaptures: [PhotoCapture] = []
+    private(set) var copyCaptures: [PhotoCapture]
+    private let copyCapturePositions: [String: Int]
     var copyPreview: PhotoCopyPreview?
+    var reviewedCopyCaptures: [PhotoCapture]?
     var reviewedCopyWritePolicy: MetadataWritePolicy?
+    var waitingForCopyMetadata = false
+    @ObservationIgnored var copyMetadataWait: Task<Void, Never>?
     var previewCaptionTemplateName: String?
     var previewCaptionTemplateHasChanges = false
     var committing = false
@@ -189,10 +193,21 @@ final class TransferDraft: Identifiable {
         return !groups.isEmpty && primary != nil
     }
 
-    init(purpose: TransferPurpose, prefix: String, renameCaptures: [PhotoCapture] = []) {
+    init(purpose: TransferPurpose, prefix: String, renameCaptures: [PhotoCapture] = [],
+         copyCaptures: [PhotoCapture] = []) {
         self.purpose = purpose
         self.prefix = prefix
         self.renameCaptures = renameCaptures
+        self.copyCaptures = copyCaptures
+        copyCapturePositions = Dictionary(copyCaptures.enumerated().map { ($0.element.id, $0.offset) },
+                                          uniquingKeysWith: { first, _ in first })
+    }
+
+    func advanceCopyMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        guard let index = copyCapturePositions[id] else { return }
+        let capture = copyCaptures[index]
+        let updated = update(capture)
+        if updated != capture { copyCaptures[index] = updated }
     }
 
     func preparePreview(_ operation: @escaping @MainActor (UUID) async throws -> Void) -> Task<Void, Never> {
@@ -225,6 +240,7 @@ final class TransferDraft: Identifiable {
         previewTask?.cancel()
         previewTask = nil
         previewRequest = nil
+        if !committing { waitingForCopyMetadata = false }
     }
 
     func invalidatePlan() {
@@ -232,6 +248,7 @@ final class TransferDraft: Identifiable {
         plan = nil
         reviewedRenameRecipe = nil
         copyPreview = nil
+        reviewedCopyCaptures = nil
         reviewedCopyWritePolicy = nil
         ingestPreview = nil
         previewCaptionTemplateName = nil
@@ -332,11 +349,11 @@ extension Workspace {
     func commitTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
         guard let operations, !isQuitting, !runningTransfer, !exports.isWorking, !draft.committing, !hasTransferPicker(for: draft),
               transferCommitTask == nil, captureOneCatalogStatus == nil else { return nil }
+        if draft.purpose == .copyPhotos { return commitCopyPhotos(draft, operations: operations) }
         guard metadataPending.isEmpty else {
             draft.error = "Wait for the current metadata saves to finish, then start the transfer."
             return nil
         }
-        if draft.purpose == .copyPhotos { return commitCopyPhotos(draft, operations: operations) }
         if draft.purpose == .ingest, draft.ingestPreview != nil { return commitIngest(draft, operations: operations) }
         if draft.rename { return commitRename(draft, operations: operations) }
         guard let job = draft.plan else { return nil }
@@ -885,6 +902,7 @@ extension Workspace {
     }
 
     func stopTransfer() {
+        dialog?.copyMetadataWait?.cancel()
         guard let transferTask, !transferStopRequested else { return }
         transferStopRequested = true
         if let currentJobSummary {

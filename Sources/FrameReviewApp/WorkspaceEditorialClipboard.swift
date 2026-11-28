@@ -34,7 +34,7 @@ extension Workspace {
               activeTab?.canReviewPhotos == true, !capture.hasAmbiguousCompanions,
               !metadataPending.contains(capture.id), editorialPastes[capture.id] == nil else { return false }
         guard let draft = drafts[capture.id], draft.isDirty else { return true }
-        return draft.source == capture.primary && metadataErrors[capture.id] == nil
+        return draft.source == capture.primary && draft.invalidKeywordInput == nil && metadataErrors[capture.id] == nil
             && sidecarWriteProblem(for: capture) == nil && !recoveredDraftIDs.contains(capture.id)
     }
 

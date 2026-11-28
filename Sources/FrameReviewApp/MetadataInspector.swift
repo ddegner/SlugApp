@@ -30,7 +30,6 @@ struct MetadataInspector: View {
         let source: PhotoFile
         let text: String
         let values: [String]
-        let isComplete: Bool
     }
 
     private struct FocusRestoration {
@@ -157,6 +156,9 @@ struct MetadataInspector: View {
             synchronizePresentation()
         }
         .onDisappear {
+            if let field = currentEditingField {
+                workspace.finishMetadataAutosave(for: field.captureID, in: field.tabID)
+            }
             presentation.resumeLiveUpdates()
             sectionDrag.cancel()
         }
@@ -172,7 +174,7 @@ struct MetadataInspector: View {
             captureInfo = (request, info)
         }
         .onChange(of: focusedField) { _, field in
-            if keywordEdit?.isComplete == true, field != keywordEdit?.field { keywordEdit = nil }
+            if field != keywordEdit?.field { keywordEdit = nil }
             guard let field else { return }
             if coalescesBackgroundPresentation {
                 guard let capture = snapshot.capture, field.captureID == capture.id,
@@ -184,7 +186,18 @@ struct MetadataInspector: View {
             guard let field, let capture = snapshot.capture, permitsEditing(capture) else { return }
             track(fieldFocus(.iptc(field), in: capture))
         }
-        .onChange(of: snapshot.capture?.id) { _, id in
+        .onChange(of: currentEditingField) { previous, _ in
+            if let previous {
+                workspace.finishMetadataAutosave(for: previous.captureID, in: previous.tabID)
+            }
+        }
+        .onSubmit {
+            if let field = currentEditingField {
+                workspace.finishMetadataAutosave(for: field.captureID, in: field.tabID)
+            }
+        }
+        .onChange(of: snapshot.capture?.id) { previous, id in
+            if let previous { workspace.finishMetadataAutosave(for: previous, in: tab.id) }
             if keywordEdit?.field.captureID != id { keywordEdit = nil }
             sectionDrag.cancel()
             if let focusRestoration, id != focusRestoration.target.captureID { self.focusRestoration = nil }
@@ -295,6 +308,11 @@ struct MetadataInspector: View {
         return presentation.permitsEditing(capture, current: tab.focused, in: tab.id)
     }
 
+    private func editableMetadataDraft(for capture: PhotoCapture) -> MetadataDraft? {
+        guard deferredSnapshot == nil, let current = workspace.editableInspectorCapture(capture, in: tab) else { return nil }
+        return workspace.inspectorDraft(for: current)
+    }
+
     private var layout: InspectorLayout {
         var layout = workspace.preferences.inspectorLayout ?? InspectorLayout()
         if revealsCaption {
@@ -333,6 +351,7 @@ struct MetadataInspector: View {
         let label = snapshot.label
         let rating = snapshot.rating
         let pending = snapshot.pending
+        let autosaving = deferredSnapshot == nil && workspace.hasScheduledMetadataAutosave(for: capture)
         let draft = snapshot.draft
         let availableDraft = snapshot.availableDraft
         let paste = workspace.editorialPastes[capture.id]
@@ -383,7 +402,8 @@ struct MetadataInspector: View {
                                                         ratingWritePending: snapshot.ratingWritePending)
                                     case .metadata:
                                         metadataFields(capture, camera: camera,
-                                                       editable: writable && !pending && availableDraft != nil && paste == nil,
+                                                       editable: writable && (!pending || autosaving)
+                                                           && availableDraft != nil && paste == nil,
                                                        readOnlyValue: writeProblem == nil ? nil : availableDraft?.value)
                                     case .histogram:
                                         InspectorHistogramGraph(state: histogram, compact: false)
@@ -397,7 +417,7 @@ struct MetadataInspector: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider()
-            saveFooter(capture, snapshot: snapshot, writable: writable)
+            saveFooter(capture, snapshot: snapshot, writable: writable, autosaving: autosaving)
         }
     }
 
@@ -663,8 +683,8 @@ struct MetadataInspector: View {
             }
         case .iptc(let iptc):
             IPTCFieldsEditor(value: { displayedDraft(for: capture)?.value.iptc[$0] }, edit: { field, value in
-                guard permitsEditing(capture), workspace.inspectorDraft(for: capture) != nil else { return }
-                workspace.updateMetadata(capture) { $0.iptc[field] = value }
+                guard deferredSnapshot == nil else { return }
+                workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: surfaceMode) { $0.iptc[field] = value }
             }, focus: $focusedIPTC, captureID: capture.id, labelInset: Self.chromeInset, visibleField: iptc,
                              reservesInputSpace: true)
             .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: Self.chromeInset))
@@ -693,26 +713,30 @@ struct MetadataInspector: View {
     }
 
     private func saveFooter(
-        _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, writable: Bool
+        _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, writable: Bool, autosaving: Bool
     ) -> some View {
         let draft = snapshot.availableDraft
         let invalidKeywords = hasInvalidKeywords(capture, draft: draft)
         let paste = workspace.editorialPastes[capture.id]
-        let canSave = writable && !snapshot.pending && !invalidKeywords && (draft?.isDirty == true || paste != nil)
-        let canAdvance = canSave || (writable && !snapshot.pending && !invalidKeywords
-            && draft != nil && snapshot.metadataError == nil
+        let hasEdit = draft?.isDirty == true || paste != nil
+        let canSave = writable && !snapshot.pending && !invalidKeywords && hasEdit
+        let offersAdvance = hasEdit && (canSave || (writable && autosaving && !invalidKeywords))
+            && snapshot.metadataError == nil
             && tab.captionDestination(from: capture.id, surfaceMode: surfaceMode ?? tab.mode, canEdit: { candidate in
                 !workspace.metadataPending.contains(candidate.id) && workspace.canWriteMetadata(for: candidate, in: tab)
-            }) != nil)
+            }) != nil
         return HStack(spacing: 6) {
-            Button("Save") { saveCurrentMetadata(capture) }
+            if canSave && !autosaving {
+                Button(paste != nil ? "Apply Paste" : (snapshot.metadataError == nil ? "Save Now" : "Retry Save")) {
+                    saveCurrentMetadata(capture)
+                }
                 .help(workspace.shortcutHelp("Save metadata", for: .saveMetadata))
-                .disabled(!canSave)
-            Button("Save & Next") { saveAndNext(capture) }
-                .buttonStyle(.borderedProminent)
-                .tint(canAdvance ? Color.accentColor : .gray)
-                .help(workspace.shortcutHelp("Save and continue editing the same field", for: .saveAndNext))
-                .disabled(!canAdvance)
+            }
+            if offersAdvance {
+                Button("Save & Next") { saveAndNext(capture) }
+                    .buttonStyle(.borderedProminent)
+                    .help(workspace.shortcutHelp("Save and continue editing the same field", for: .saveAndNext))
+            }
             Spacer(minLength: 0)
             if !snapshot.pending && snapshot.isLoadingDraft {
                 ProgressView().controlSize(.small).accessibilityLabel("Reading metadata")
@@ -720,16 +744,17 @@ struct MetadataInspector: View {
                 Label("Check keyword quotes", systemImage: "exclamationmark.circle")
                     .font(.caption).foregroundStyle(.orange).lineLimit(1)
                     .help("Put a comma-containing keyword in matching double quotes.")
-            } else if draft?.isDirty == true {
-                if let error = snapshot.checkpointError {
-                    Label("Draft error", systemImage: "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(.orange).help(error)
-                } else {
-                    Text("Local draft").font(.caption).foregroundStyle(.secondary)
-                        .help("Save to write these metadata edits.")
+            } else if !autosaving {
+                if draft?.isDirty == true {
+                    if let error = snapshot.checkpointError {
+                        Label("Draft error", systemImage: "exclamationmark.circle")
+                            .font(.caption).foregroundStyle(.orange).help(error)
+                    } else {
+                        Text("Local draft").font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if draft?.snapshot.version.exists == true {
+                    Text("XMP sidecar").font(.caption).foregroundStyle(.secondary)
                 }
-            } else if draft?.snapshot.version.exists == true {
-                Text("XMP sidecar").font(.caption).foregroundStyle(.secondary)
             }
         }
         .controlSize(.small)
@@ -741,22 +766,18 @@ struct MetadataInspector: View {
         let field = fieldFocus(.metadata(.keywords), in: capture)
         let binding = Binding(
             get: {
-                guard let values = displayedDraft(for: capture)?.value.keywords else { return "" }
+                guard let draft = displayedDraft(for: capture) else { return "" }
+                if let input = draft.invalidKeywordInput { return input }
+                let values = draft.value.keywords
                 if let keywordEdit, keywordEdit.field == field, keywordEdit.source == capture.primary,
                    keywordEdit.values == values { return keywordEdit.text }
                 return FlatKeywordInput.editorText(values)
             },
             set: { text in
-                guard permitsEditing(capture), let focused = tab.focused,
-                      focused.id == capture.id, focused.primary == capture.primary,
-                      let draft = workspace.inspectorDraft(for: capture) else { return }
+                guard editableMetadataDraft(for: capture) != nil else { return }
                 remember(field)
-                let keywords = FlatKeywordInput.parseEditorText(text)
-                keywordEdit = KeywordEdit(field: field, source: capture.primary, text: text,
-                                          values: keywords ?? draft.value.keywords,
-                                          isComplete: keywords != nil)
-                if let keywords, keywords != draft.value.keywords {
-                    workspace.updateMetadata(capture) { $0.keywords = keywords }
+                keywordEdit = workspace.updateInspectorKeywords(text, in: capture, tab: tab, surfaceMode: surfaceMode).map { values in
+                    KeywordEdit(field: field, source: capture.primary, text: text, values: values)
                 }
             }
         )
@@ -769,11 +790,13 @@ struct MetadataInspector: View {
         Binding(
             get: { displayedDraft(for: capture)?.value[keyPath: path] ?? "" },
             set: { value in
-                guard permitsEditing(capture), let draft = workspace.inspectorDraft(for: capture),
+                guard let draft = editableMetadataDraft(for: capture),
                       (draft.value[keyPath: path] ?? "") != value else { return }
                 remember(fieldFocus(field, in: capture))
                 let original = draft.baseline[keyPath: path]
-                workspace.updateMetadata(capture) { $0[keyPath: path] = value.isEmpty && original == nil ? nil : value }
+                workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: surfaceMode) {
+                    $0[keyPath: path] = value.isEmpty && original == nil ? nil : value
+                }
             }
         )
     }
@@ -819,9 +842,7 @@ struct MetadataInspector: View {
     }
 
     private func hasInvalidKeywords(_ capture: PhotoCapture, draft: MetadataDraft?) -> Bool {
-        keywordEdit?.field == fieldFocus(.metadata(.keywords), in: capture)
-            && keywordEdit?.source == capture.primary
-            && keywordEdit?.isComplete == false && keywordEdit?.values == draft?.value.keywords
+        draft?.source == capture.primary && draft?.invalidKeywordInput != nil
     }
 
     private func metadataShortcutActions(
@@ -829,12 +850,12 @@ struct MetadataInspector: View {
     ) -> [ShortcutCommand: ReviewCommandAction] {
         guard isPaneVisible else { return [:] }
         var actions: [ShortcutCommand: ReviewCommandAction] = [
-            .copyMetadata: .init(isEnabled: workspace.canCopyEditorialMetadata && keywordEdit?.isComplete != false) {
+            .copyMetadata: .init(isEnabled: workspace.canCopyEditorialMetadata) {
                 workspace.copyEditorialMetadata()
             },
             .pasteMetadata: .init(isEnabled: workspace.canPasteEditorialMetadata(
                 editingSelection: editingSelection, session: session
-            ) && keywordEdit?.isComplete != false) {
+            )) {
                 workspace.pasteEditorialMetadata()
             }
         ]
@@ -849,10 +870,11 @@ struct MetadataInspector: View {
         }
         guard let capture = snapshot.capture else { return actions }
         let draft = snapshot.availableDraft
+        let autosaving = workspace.hasScheduledMetadataAutosave(for: capture)
         let canEdit = permitsEditing(capture) && tab.canWrite && !capture.hasAmbiguousCompanions
             && snapshot.transferBlock == nil && snapshot.sidecarWriteProblem == nil
-            && !snapshot.pending && !hasInvalidKeywords(capture, draft: draft)
-        let canSave = canEdit && (draft?.isDirty == true || workspace.editorialPastes[capture.id] != nil)
+            && (!snapshot.pending || autosaving) && !hasInvalidKeywords(capture, draft: draft)
+        let canSave = canEdit && !snapshot.pending && (draft?.isDirty == true || workspace.editorialPastes[capture.id] != nil)
         let canNavigate = canEdit && draft != nil && snapshot.metadataError == nil
         actions[.saveMetadata] = .init(isEnabled: canSave) { saveCurrentMetadata(capture) }
         for (command, direction) in [(ShortcutCommand.saveAndNext, 1), (.saveAndPrevious, -1)] {
@@ -899,7 +921,6 @@ struct MetadataInspector: View {
               !sectionDrag.isDragging, configuredSection == nil, layout.expanded.contains(.metadata),
               layout.metadataFields.contains(request.target.field.inspectorField),
               let capture = tab.focused, capture.id == request.target.captureID,
-              !workspace.metadataPending.contains(request.source.captureID),
               !workspace.metadataPending.contains(capture.id), workspace.inspectorDraft(for: capture) != nil,
               workspace.canWriteMetadata(for: capture, in: tab) else { return nil }
         return request

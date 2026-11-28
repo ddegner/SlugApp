@@ -296,6 +296,13 @@ extension Workspace {
             let commit = try await metadata.applyCaptureSidecar(plan, beforeSidecarPublish: { projections in
                 try journal.save(pending(projections))
             })
+            if let sidecar = commit.sidecarFile, sidecar != commit.previousSidecar {
+                let update: (PhotoCapture) -> PhotoCapture = {
+                    $0.publishingSidecar(sidecar, replacing: commit.previousSidecar)
+                }
+                for tab in tabs { tab.publishMetadataCapture(capture.id, updating: update) }
+                advanceHandoffMetadataCapture(capture.id, updating: update)
+            }
             return (commit, commit.projections.isEmpty ? nil : pending(commit.projections))
         } catch {
             if (error as? XMPSidecarWriteFailure)?.publication == .notPublished {
@@ -491,6 +498,7 @@ extension Workspace {
                         defer {
                             focusedMetadataWrites.removeValue(forKey: id)
                             metadataPending.remove(id)
+                            resumeMetadataAutosave(afterWriteTo: id)
                             endReviewMetadataWrite()
                         }
                         let write = enqueueMetadataEmbedding(record, for: capture, in: tab, lease: lease,

@@ -126,6 +126,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
                                                 isPhotoCopy: workspace.currentJob?.isPhotoCopy == true)
             },
             confirmCaptureOne: Self.confirmLeavingCaptureOne,
+            confirmUnsavedReviewState: Self.confirmQuittingWithUnsavedReviewState,
             confirmStop: { Self.confirmStoppingTransfer(isPhotoCopy: workspace.currentJob?.isPhotoCopy == true) }
         )
         Task { @MainActor in
@@ -172,6 +173,16 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = "Capture One may continue importing after you quit. Check the catalog from the Log when you reopen Frame Review."
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func confirmQuittingWithUnsavedReviewState(_ reason: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Quit with unsaved local review changes?"
+        alert.informativeText = reason + "\n\nAny unsaved changes to this review state will be lost when you quit."
+        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn
     }
 }
@@ -262,6 +273,16 @@ private struct ReviewScene: ViewModifier {
     func body(content: Content) -> some View {
         content
             .focusedSceneValue(\.reviewToolbarWindow, role)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !workspace.workspaceRecoveryNotices.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(workspace.workspaceRecoveryNotices) { notice in
+                            recoveryNotice(notice)
+                        }
+                    }
+                    .background(.bar)
+                }
+            }
             .background {
                 ReviewWindowRegistration(workspace: workspace, role: role, toolbarLayout: toolbarLayout)
                     .allowsHitTesting(false)
@@ -319,6 +340,35 @@ private struct ReviewScene: ViewModifier {
             } message: { request in
                 Text(request.scopeText)
             }
+    }
+
+    private func recoveryNotice(_ notice: WorkspaceStateNotice) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(notice.title).fontWeight(.semibold)
+                    Text(notice.message).font(.caption).textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([notice.fileURL])
+                }
+                if !notice.blocksSaving {
+                    Button("Dismiss", systemImage: "xmark") {
+                        workspace.dismissWorkspaceRecoveryNotice(notice.id)
+                    }
+                    .labelStyle(.iconOnly)
+                    .help("Dismiss recovery notice")
+                }
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            Divider()
+        }
     }
 }
 

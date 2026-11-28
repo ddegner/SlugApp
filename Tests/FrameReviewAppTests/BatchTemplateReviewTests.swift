@@ -73,6 +73,34 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test func handoffWaitsForAnAppliedSelectionButLeavesUnapprovedEditsInTheInspector() async throws {
+        try await withFrames { workspace, tab, frames in
+            let selected = Array(frames.prefix(2))
+            tab.selection = Set(selected.map(\.id))
+            let session = try await readySelection(in: workspace)
+            let before = try folderBytes(tab)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("Reviewed headline"), in: session.scope)
+
+            await workspace.awaitSelectionMetadataWrites(for: selected)
+            for frame in selected {
+                #expect(workspace.selectionHandoffBlock(for: frame)?.contains("Apply or discard") == true)
+            }
+            #expect(workspace.selectionHandoffBlock(for: frames[2]) == nil)
+            #expect(try folderBytes(tab) == before)
+
+            workspace.saveSelectionMetadata(in: session.scope)
+            #expect(workspace.selectionMetadataWriteInProgress(for: selected[0]))
+            #expect(!workspace.selectionMetadataWriteInProgress(for: frames[2]))
+            await workspace.awaitSelectionMetadataWrites(for: selected)
+
+            #expect(!session.isDirty)
+            for frame in selected {
+                #expect(workspace.selectionHandoffBlock(for: frame) == nil)
+                #expect(try await workspace.metadata.read(frame.sidecar).metadata.headline == "Reviewed headline")
+            }
+        }
+    }
+
     @Test func selectionInspectorKeepsItsDraftAndOverrideWithTheRightScope() async throws {
         try await withFrames { workspace, tab, frames in
             tab.selection = [frames[0].id, frames[1].id]
@@ -144,6 +172,8 @@ struct BatchTemplateReviewTests {
             try await #require(session.saveTask).value
             #expect(session.isDirty)
             #expect(session.message?.contains(second.filename) == true)
+            #expect(workspace.selectionHandoffBlock(for: second)?.contains(second.filename) == true)
+            #expect(workspace.selectionHandoffBlock(for: frames[2]) == nil)
             #expect(try folderBytes(tab) == unchanged)
             #expect(try await external.read(second.sidecar) == latest)
 

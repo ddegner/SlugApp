@@ -1379,22 +1379,31 @@ struct CaptionTemplateEditSession {
 }
 
 actor WorkspaceStore {
-    let url: URL
-    let sessionsURL: URL
-    let draftsURL: URL
+    private let workspaceFile: WorkspaceStateFile
+    private let reviewSessionsFile: WorkspaceStateFile
+    private let draftsURL: URL
+    let workspaceWriteBlock: WorkspaceStateNotice?
+    let reviewSessionsWriteBlock: WorkspaceStateNotice?
 
-    init(url: URL, sessionsURL: URL, draftsURL: URL) {
-        self.url = url
-        self.sessionsURL = sessionsURL
+    init(
+        workspaceFile: WorkspaceStateFile, reviewSessionsFile: WorkspaceStateFile, draftsURL: URL,
+        workspaceWriteBlock: WorkspaceStateNotice?, reviewSessionsWriteBlock: WorkspaceStateNotice?
+    ) {
+        self.workspaceFile = workspaceFile
+        self.reviewSessionsFile = reviewSessionsFile
         self.draftsURL = draftsURL
+        self.workspaceWriteBlock = workspaceWriteBlock
+        self.reviewSessionsWriteBlock = reviewSessionsWriteBlock
     }
 
     func save(_ state: SavedWorkspace) throws {
-        try JSONEncoder().encode(state).write(to: url, options: .atomic)
+        if let workspaceWriteBlock { throw workspaceWriteBlock }
+        try workspaceFile.save(state)
     }
 
     func saveReviewSessions(_ sessions: [SavedReviewSession]) throws {
-        try JSONEncoder().encode(sessions).write(to: sessionsURL, options: .atomic)
+        if let reviewSessionsWriteBlock { throw reviewSessionsWriteBlock }
+        try reviewSessionsFile.save(sessions)
     }
 
     func saveMetadataDrafts(_ drafts: [String: MetadataDraft]) throws {
@@ -1825,9 +1834,12 @@ final class ReviewTab: Identifiable {
     }
 
     func publishMetadataImage(_ updated: PhotoFile, replacing original: PhotoFile, captureID: String) {
-        guard let previous = byID[captureID], let index = capturePosition[captureID],
-              previous.files.contains(original) else { return }
-        let revised = previous.replacingFile(original, with: updated)
+        publishMetadataCapture(captureID) { $0.replacingFile(original, with: updated) }
+    }
+
+    func publishMetadataCapture(_ captureID: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        guard let previous = byID[captureID], let index = capturePosition[captureID] else { return }
+        let revised = update(previous)
         guard revised != previous else { return }
         captures[index] = revised
         byID[captureID] = revised

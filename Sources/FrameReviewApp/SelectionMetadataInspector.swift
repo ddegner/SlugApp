@@ -47,12 +47,18 @@ struct SelectionMetadataInspector: View {
             }
             Divider()
             HStack {
-                Button("Save to \(session.scope.count.formatted()) Frames") { save() }
+                if session.canSave {
+                    Button("Apply to \(session.scope.count.formatted()) Photos") {
+                        workspace.saveSelectionMetadata(in: session.scope)
+                    }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("save-selection-metadata")
-                    .disabled(!session.canSave)
                     .help(workspace.shortcutHelp("Save the edited fields to the selected frames", for: .saveMetadata))
-                if session.isLoading {
+                }
+                if session.isSaving {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel("Applying metadata")
+                } else if session.isLoading {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel("Reading metadata")
                 } else if session.canRetry {
@@ -75,10 +81,6 @@ struct SelectionMetadataInspector: View {
         .onChange(of: session.isDirty) { _, dirty in
             if !dirty { replacing.removeAll() }
         }
-    }
-
-    private func save() {
-        workspace.saveSelectionMetadata(in: session.scope)
     }
 
     private func discard() {

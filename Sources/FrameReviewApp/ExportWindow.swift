@@ -196,7 +196,8 @@ struct ExportWindowView: View {
             }
             Spacer()
             if case let .preparing(id, completed, total) = workflow.activity {
-                ProgressView("Preparing \(completed) of \(total)", value: Double(completed), total: Double(total))
+                ProgressView(workflow.waitingForMetadata ? "Saving metadata…" : "Preparing \(completed) of \(total)",
+                             value: Double(completed), total: Double(total))
                     .controlSize(.small)
                     .frame(maxWidth: 180)
                 Button("Stop") { Task { await workflow.stop(jobID: id) } }

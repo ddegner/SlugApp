@@ -628,8 +628,11 @@ public struct CaptureMetadataProjection: Codable, Equatable, Sendable {
 
 public struct CaptureMetadataSidecarResult: Sendable {
     public let snapshot: XMPSnapshot
-    public let sidecarRevision: String?
+    public let previousSidecar: PhotoFile?
+    public let sidecarFile: PhotoFile?
     public let projections: [CaptureMetadataProjection]
+
+    public var sidecarRevision: String? { sidecarFile?.revision }
 }
 
 public struct MetadataProjectionWriteFailure: LocalizedError, Sendable {
@@ -2332,7 +2335,7 @@ public actor XMPStore {
             if !pending.isEmpty { try beforeSidecarPublish(pending) }
         }
         return CaptureMetadataSidecarResult(
-            snapshot: result.snapshot, sidecarRevision: result.sidecarRevision,
+            snapshot: result.snapshot, previousSidecar: result.previousSidecar, sidecarFile: result.sidecarFile,
             projections: projections(for: result.projection, version: result.snapshot.version)
         )
     }
@@ -2421,18 +2424,20 @@ public actor XMPStore {
 
     public func applyWithSidecarRevision(_ plan: XMPSidecarWritePlan) throws -> (snapshot: XMPSnapshot, sidecarRevision: String?) {
         let result = try applySidecar(plan)
-        return (result.snapshot, result.sidecarRevision)
+        return (result.snapshot, result.sidecarFile?.revision)
     }
 
     private func applySidecar(
         _ plan: XMPSidecarWritePlan,
         beforePublishProjection: ((MetadataProjectionRecipe, XMPVersion) throws -> Void)? = nil
-    ) throws -> (snapshot: XMPSnapshot, sidecarRevision: String?, projection: MetadataProjectionRecipe?) {
+    ) throws -> (snapshot: XMPSnapshot, previousSidecar: PhotoFile?, sidecarFile: PhotoFile?,
+                 projection: MetadataProjectionRecipe?) {
         var publication = XMPSidecarWriteFailure.Publication.notPublished
         do {
             try Task.checkCancellation()
             let directory = try Self.reviewedDirectory(for: plan)
             let current = try directory.checked(plan.expectedVersion, keepingData: plan.prepared == nil)
+            let previous = current.state.map { PhotoFile(url: plan.sidecar, kind: .xmp, fileState: $0) }
             try Self.requireCurrentSources(plan.sources)
             let prepared: PreparedSidecarWrite
             if let planned = plan.prepared {
@@ -2456,8 +2461,7 @@ public actor XMPStore {
                     try beforePublishProjection(projection, current.version)
                     _ = try directory.checked(current.version, keepingData: false)
                 }
-                let revision = current.state.map { PhotoFile(url: plan.sidecar, kind: .xmp, fileState: $0).revision }
-                return (prepared.before, revision, prepared.projection)
+                return (prepared.before, previous, previous, prepared.projection)
             }
             let beforeExchange: ((XMPVersion) throws -> Void)?
             if let projection = prepared.projection, let beforePublishProjection {
@@ -2485,8 +2489,8 @@ public actor XMPStore {
                 metadata: verified.metadata, version: saved.version, hasExplicitKeywords: verified.hasExplicitKeywords,
                 hasExplicitLabel: verified.hasExplicitLabel
             )
-            let revision = saved.state.map { PhotoFile(url: plan.sidecar, kind: .xmp, fileState: $0).revision }
-            return (snapshot, revision, prepared.projection)
+            let published = saved.state.map { PhotoFile(url: plan.sidecar, kind: .xmp, fileState: $0) }
+            return (snapshot, previous, published, prepared.projection)
         } catch {
             throw XMPSidecarWriteFailure(publication: publication, underlyingError: error)
         }

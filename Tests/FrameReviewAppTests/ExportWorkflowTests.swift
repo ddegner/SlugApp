@@ -521,6 +521,99 @@ struct ExportWorkflowTests {
         #expect(!FileManager.default.fileExists(atPath: workspace.exports.store.jobsRoot.path))
     }
 
+    @Test(arguments: [false, true])
+    func exportFlushesTheLatestCaptionForItsFrozenSelection(_ embed: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 3,
+            hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        let (workspace, tab, _) = try await openBatch(in: fixture, firstJPEG: jpeg)
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let first = tab.captures[0], second = tab.captures[1]
+        workspace.select(first.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        try #require(workspace.inspectorDraft(for: first) != nil)
+        #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false,
+                                             acceptedFileKinds: embed ? [.raster] : [.raster, .xmp])]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "/chosen/output"
+        draft.embedSavedXMP = embed
+        workspace.exports.windowVisible = true
+
+        let caption = "Caption corrected immediately before export"
+        workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = caption }
+        #expect(workspace.hasScheduledMetadataAutosave(for: first))
+        workspace.startExport(draft, runPlugin: { _, manifestURL, resultURL, verifyStage in
+            try verifyStage()
+            let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            #expect(manifest.captures.count == 1)
+            let capture = try #require(manifest.captures.first)
+            #expect(capture.files.contains { $0.kind == .raster && $0.path.hasSuffix("/First.JPG") })
+            #expect(capture.files.count == (embed ? 1 : 2))
+            let file = try #require(capture.files.first { $0.kind == (embed ? .raster : .xmp) })
+            let staged = manifestURL.deletingLastPathComponent().appending(path: file.path)
+            let reader = XMPStore()
+            let authored = if embed { try await reader.readEmbedded(staged).caption }
+                else { try await reader.read(staged).metadata.caption }
+            #expect(authored == caption)
+            let receipt = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier,
+                                          captures: [.init(id: capture.id, status: .accepted, outputIdentifier: "First.JPG")])
+            try JSONEncoder().encode(receipt).write(to: resultURL, options: .atomic)
+        })
+        workspace.select(second.id, surfaceMode: .grid)
+        try await waitForExport(workspace)
+
+        #expect(draft.error == nil)
+        #expect(workspace.exports.records.first?.accepted == 1)
+        #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == caption)
+        #expect(try Data(contentsOf: first.primary.url) == jpeg)
+        #expect(!FileManager.default.fileExists(atPath: second.sidecar.path))
+        _ = await workspace.flushPendingSaves()?.value
+    }
+
+    @Test func exportDoesNotRegisterWhenThePendingCaptionCannotBeSaved() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let first = tab.captures[0]
+        workspace.select(first.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        let baseline = try #require(workspace.inspectorDraft(for: first))
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false)]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "/chosen/output"
+        workspace.exports.windowVisible = true
+
+        let external = XMPStore()
+        let otherCaption = "Caption written by another app"
+        _ = try await external.apply(XMPPatch(caption: .set(otherCaption)), to: first.sidecar,
+                                     expected: baseline.snapshot.version)
+        let localCaption = "Local correction waiting to save"
+        workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = localCaption }
+        #expect(workspace.hasScheduledMetadataAutosave(for: first))
+        workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("An export with unsaved metadata launched.") })
+        try await waitForExport(workspace)
+
+        #expect(draft.error?.contains(first.filename) == true)
+        #expect(workspace.exports.draft === draft)
+        #expect(try await workspace.exports.store.recent().isEmpty)
+        #expect(workspace.drafts[first.id]?.value.caption == localCaption)
+        #expect(try await external.read(first.sidecar).metadata.caption == otherCaption)
+        _ = await workspace.flushPendingSaves()?.value
+    }
+
     @Test(arguments: [true, false])
     func exportRechecksMetadataAdmissionBeforeRegisteringTheJob(_ dirty: Bool) async throws {
         let fixture = try Fixture()
@@ -902,13 +995,12 @@ struct ExportWorkflowTests {
         #expect(events.entries.first?.affectedPath == previous.manifest.destination)
     }
 
-    private func openBatch(in fixture: Fixture) async throws -> (Workspace, ReviewTab, URL) {
+    private func openBatch(in fixture: Fixture, firstJPEG: Data? = nil) async throws -> (Workspace, ReviewTab, URL) {
         let source = fixture.root.appending(path: "Sources", directoryHint: .isDirectory)
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        for name in ["First.JPG", "Second.JPG"] {
-            try Data(name.utf8).write(to: source.appending(path: name))
-        }
+        try (firstJPEG ?? Data("First.JPG".utf8)).write(to: source.appending(path: "First.JPG"))
+        try Data("Second.JPG".utf8).write(to: source.appending(path: "Second.JPG"))
         let workspace = Workspace(supportDirectory: support)
         workspace.transferReservations = [:]
         let tab = ReviewTab(lease: FolderLease(source))
@@ -922,14 +1014,16 @@ struct ExportWorkflowTests {
         return (workspace, tab, source)
     }
 
-    private func makeSetupPlugin(in fixture: Fixture, folderDestination: Bool) throws -> InstalledExportPlugin {
+    private func makeSetupPlugin(
+        in fixture: Fixture, folderDestination: Bool, acceptedFileKinds: [ExportFileKind] = [.raster]
+    ) throws -> InstalledExportPlugin {
         let directory = fixture.root.appending(path: "Extensions", directoryHint: .isDirectory)
         let package = directory.appending(path: "Fixture", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
         let descriptor = ExportPluginDescriptor(identifier: "example.review-fixture", displayName: "Review Fixture",
                                                 destinationLabel: "Destination",
                                                 destinationKind: folderDestination ? .folder : nil,
-                                                acceptedFileKinds: [.raster])
+                                                acceptedFileKinds: acceptedFileKinds)
         try JSONEncoder().encode(descriptor).write(to: package.appending(path: "extension.json"))
         let program = package.appending(path: "export")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: program)

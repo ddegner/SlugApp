@@ -245,6 +245,41 @@ extension Workspace {
         }
     }
 
+    func awaitSelectionMetadataWrites(for captures: [PhotoCapture]) async {
+        let ids = Set(captures.map(\.id))
+        while let write = selectionMetadataState.sessions.values.lazy
+            .filter({ !$0.scope.captureIDs.isDisjoint(with: ids) }).compactMap(\.saveTask).first {
+            await write.value
+        }
+    }
+
+    func selectionMetadataWriteInProgress(for capture: PhotoCapture) -> Bool {
+        selectionMetadataState.sessions.values.contains {
+            $0.isSaving && $0.scope.captureIDs.contains(capture.id)
+        }
+    }
+
+    func selectionHandoffBlock(for capture: PhotoCapture) -> String? {
+        for session in selectionMetadataState.sessions.values
+            where session.scope.captureIDs.contains(capture.id) && session.isDirty && !session.isSaving {
+            if let error = session.saveError { return error }
+            if let outcome = session.execution?.result?.outcomes.first(where: { $0.id == capture.id }) {
+                switch outcome.status {
+                case .saved, .unchanged, .partial:
+                    // The sidecar is verified. Handoff checks any embedding issue against the output format.
+                    continue
+                case .conflict, .failed, .unwritten, .uncertain:
+                    return "\(capture.filename). \(outcome.detail ?? "The selection metadata has not been verified.")"
+                }
+            }
+            if session.hasInvalidKeywords {
+                return "\(capture.filename). Check the keyword quotes in the selection metadata."
+            }
+            return "\(capture.filename). Apply or discard the selection metadata edits first."
+        }
+        return nil
+    }
+
     func discardSelectionMetadata(in tabID: UUID? = nil) {
         let state = selectionMetadataState
         let discarded = state.sessions.keys.filter { tabID == nil || $0.tabID == tabID }

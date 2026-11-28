@@ -74,7 +74,9 @@ struct TransferSheet: View {
                     .disabled(draft.committing)
                 Spacer()
                 if draft.plan != nil || draft.copyPreview != nil || draft.ingestPreview != nil {
-                    if draft.committing { ProgressView().controlSize(.small) }
+                    if draft.waitingForCopyMetadata {
+                        ProgressView("Saving metadata…").controlSize(.small)
+                    } else if draft.committing { ProgressView().controlSize(.small) }
                     Button("Edit Options") { draft.invalidatePlan() }.disabled(draft.committing)
                     Button(commitTitle) { workspace.commitTransfer(draft) }
                         .buttonStyle(.borderedProminent)
@@ -83,7 +85,7 @@ struct TransferSheet: View {
                             || draft.copyPreview?.nameConflicts.isEmpty == false
                             || draft.ingestPreview?.items.isEmpty == true)
                 } else if draft.preparing {
-                    ProgressView("Checking files and destinations…")
+                    ProgressView(draft.waitingForCopyMetadata ? "Saving metadata…" : "Checking files and destinations…")
                         .controlSize(.small)
                     Button("Stop Checking", action: draft.cancelPreview)
                 } else {
