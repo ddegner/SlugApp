@@ -23,6 +23,15 @@ enum ReviewToolbarSize: String {
         case .large: 17
         }
     }
+
+    var buttonHeight: CGFloat { self == .small ? 28 : 32 }
+}
+
+@MainActor
+func reviewToolbarItem<Content: View>(_ id: String, in colorScheme: ColorScheme,
+                                      @ViewBuilder content: () -> Content) -> some CustomizableToolbarContent {
+    ToolbarItem(id: id, placement: .secondaryAction, content: content)
+        .sharedBackgroundVisibility(colorScheme == .dark ? .hidden : .automatic)
 }
 
 extension ReviewWindow {
@@ -77,6 +86,7 @@ final class ReviewToolbarCustomization: NSObject, NSToolbarDelegate {
 
     func install(on toolbar: NSToolbar) {
         if toolbar.delegate === self {
+            toolbar.autosavesConfiguration = false
             clearCenteredItems(in: toolbar)
             return
         }
@@ -105,6 +115,9 @@ final class ReviewToolbarCustomization: NSObject, NSToolbarDelegate {
         detach()
         self.toolbar = toolbar
         self.source = source
+        // Restore through the saved item list so SwiftUI and AppKit do not replay
+        // a second configuration before the custom title and spacing items exist.
+        toolbar.autosavesConfiguration = false
         toolbar.delegate = self
         clearCenteredItems(in: toolbar)
         if toolbar.itemIdentifiers != desired { toolbar.itemIdentifiers = desired }
@@ -308,8 +321,10 @@ struct ReviewSidePaneToggle: View {
     var body: some View {
         Toggle(isOn: $isOn) {
             ReviewToolbarLabel(pane.title, systemImage: pane.symbol)
+                .modifier(ReviewToolbarCapsule(inset: 7, selected: isOn))
         }
         .toggleStyle(.button)
+        .modifier(ReviewToolbarButtonAppearance())
         .accessibilityLabel(pane.actionTitle(visible: isOn))
         .help(workspace.shortcutHelp(pane.actionTitle(visible: isOn), for: pane.command))
     }
@@ -347,6 +362,57 @@ struct ReviewToolbarLabel: View {
     }
 }
 
+struct ReviewToolbarCapsule: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.reviewToolbarSize) private var size
+    var inset: CGFloat = 0
+    var selected = false
+
+    func body(content: Content) -> some View {
+        if colorScheme == .dark {
+            content
+                .padding(.horizontal, inset)
+                .frame(minWidth: size.buttonHeight, minHeight: size.buttonHeight)
+                .background {
+                    Capsule()
+                        .fill(LinearGradient(
+                            colors: [.white.opacity(selected ? 0.16 : 0.07), .white.opacity(selected ? 0.10 : 0.027)],
+                            startPoint: .top, endPoint: .bottom
+                        ))
+                        .overlay { Capsule().strokeBorder(.white.opacity(selected ? 0.30 : 0.15)) }
+                }
+                .contentShape(Capsule())
+        } else {
+            content
+        }
+    }
+}
+
+struct ReviewToolbarButtonAppearance: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if colorScheme == .dark {
+            content.buttonStyle(.plain)
+        } else {
+            content
+        }
+    }
+}
+
+struct ReviewToolbarMenuAppearance: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if colorScheme == .dark {
+            content.menuStyle(.borderlessButton).menuIndicator(.hidden)
+                .modifier(ReviewToolbarCapsule())
+        } else {
+            content
+        }
+    }
+}
+
 struct ReviewToolbarButton: View {
     let title: String
     let systemImage: String
@@ -363,7 +429,9 @@ struct ReviewToolbarButton: View {
     var body: some View {
         Button(action: action) {
             ReviewToolbarLabel(title, systemImage: systemImage)
+                .modifier(ReviewToolbarCapsule(inset: 7))
         }
+        .modifier(ReviewToolbarButtonAppearance())
         .accessibilityLabel(title)
         .help(help ?? title)
     }
@@ -384,6 +452,7 @@ struct ReviewComparisonMenu: View {
         } label: {
             ReviewToolbarLabel("Compare", systemImage: layout == .vertical ? "rectangle.split.1x2" : "rectangle.split.2x1")
         }
+        .modifier(ReviewToolbarMenuAppearance())
         .accessibilityLabel("Compare")
         .help(window == .preview ? "\(horizontalHelp) or \(verticalHelp)" : "Open Preview with two photos side by side or stacked")
         .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true

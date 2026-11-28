@@ -5,12 +5,17 @@ import UniformTypeIdentifiers
 
 struct WorkspaceView: View {
     @Bindable var workspace: Workspace
+    @Environment(\.colorScheme) private var colorScheme
     @State private var filenameFocus: (tabID: UUID, request: UUID)?
     @AppStorage("reviewContactSheetShowsSources") private var showsSources = true
     private var paneSizes = ReviewPaneSizes(window: .contactSheet)
     @State private var splitPresentation = ReviewSplitPresentation()
     @State private var isFolderDropTarget = false
     @State private var editsCustomSorts = false
+
+    private var sidebarBackground: AnyShapeStyle {
+        ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .regularMaterial)
+    }
 
     private var details: Binding<Bool> {
         Binding(
@@ -31,9 +36,10 @@ struct WorkspaceView: View {
                 folders: AnyView(sidebar), canvas: AnyView(centerPane), details: AnyView(detailsPane),
                 sizeChanged: { pane, extent in paneSizes[pane] = extent }
             )
+            .overlay(alignment: .top) { ReviewToolbarShadow() }
             WorkspaceStatusBar(workspace: workspace)
         }
-        .background(.background)
+        .background(ReviewTheme.background(ReviewTheme.canvas, in: colorScheme, light: .background))
         .background {
             ReviewShortcutRegistration(workspace: workspace, window: .contactSheet, kind: .canvas, actions: [
                 .toggleFolders: ReviewCommandAction(isEnabled: true) { showsSources.toggle() },
@@ -75,7 +81,7 @@ struct WorkspaceView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .toolbar(id: "frame-review.contact-sheet.v1") {
+        .toolbar(id: "frame-review.contact-sheet.v2") {
             sourceActions
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             browsingActions
@@ -83,12 +89,13 @@ struct WorkspaceView: View {
             reviewActions
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             fileActions
-            ToolbarItem(id: "contact-sheet.details", placement: .secondaryAction) {
+            reviewToolbarItem("contact-sheet.details", in: colorScheme) {
                 ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
                     .disabled(workspace.hasReviewModal || workspace.isQuitting)
             }
             .visibilityPriority(.high)
         }
+        .modifier(ReviewToolbarTheme())
     }
 
     @ViewBuilder
@@ -114,7 +121,7 @@ struct WorkspaceView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(.regularMaterial)
+        .background(sidebarBackground)
     }
 
     private func resetLayout() {
@@ -133,16 +140,16 @@ struct WorkspaceView: View {
     @ToolbarContentBuilder
     private var sourceActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
-        ToolbarItem(id: "contact-sheet.folders", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.folders", in: colorScheme) {
             ReviewSidePaneToggle(workspace: workspace, pane: .folders, isOn: $showsSources)
                 .disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
-        ToolbarItem(id: "contact-sheet.open-folder", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.open-folder", in: colorScheme) {
             ReviewToolbarButton("Open Folder", systemImage: "folder", help: workspace.shortcutHelp("Open Folder", for: .openFolder), action: workspace.openFolder)
                 .disabled(commandsBlocked)
         }
-        ToolbarItem(id: "contact-sheet.ingest", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.ingest", in: colorScheme) {
             ReviewToolbarButton("Ingest", systemImage: "sdcard", help: workspace.shortcutHelp("Ingest", for: .ingest), action: workspace.beginIngest)
                 .disabled(commandsBlocked || workspace.runningTransfer || workspace.exports.isWorking
                           || workspace.captureOneCatalogStatus != nil)
@@ -153,16 +160,16 @@ struct WorkspaceView: View {
     private var browsingActions: some CustomizableToolbarContent {
         let tab = workspace.activeTab
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
-        ToolbarItem(id: "contact-sheet.filter", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.filter", in: colorScheme) {
             ReviewToolbarFilters(workspace: workspace, tab: tab)
                 .disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
-        ToolbarItem(id: "contact-sheet.sort", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.sort", in: colorScheme) {
             sortMenu(tab).disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
-        ToolbarItem(id: "contact-sheet.find-filename", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.find-filename", in: colorScheme) {
             ReviewToolbarButton("Find", systemImage: "magnifyingglass", help: workspace.shortcutHelp("Find by Filename", for: .findByFilename), action: workspace.findFilename)
                 .disabled(commandsBlocked)
         }
@@ -171,15 +178,15 @@ struct WorkspaceView: View {
     @ToolbarContentBuilder
     private var reviewActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
-        ToolbarItem(id: "contact-sheet.preview", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.preview", in: colorScheme) {
             ReviewToolbarButton("Preview", systemImage: "photo", help: workspace.shortcutHelp("Show Preview", for: .showPreview),
                                 action: workspace.showPreview)
                 .disabled(commandsBlocked || workspace.focusedCapture == nil)
         }
-        ToolbarItem(id: "contact-sheet.compare", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.compare", in: colorScheme) {
             ReviewComparisonMenu(workspace: workspace, window: .contactSheet)
         }
-        ToolbarItem(id: "contact-sheet.tag", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.tag", in: colorScheme) {
             let action = workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid)
             let tags = workspace.canSetReviewTag(true, surfaceMode: .grid)
             ReviewToolbarButton(tags ? "Tag" : "Untag", systemImage: tags ? "tag" : "tag.fill",
@@ -192,19 +199,19 @@ struct WorkspaceView: View {
     @ToolbarContentBuilder
     private var fileActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
-        ToolbarItem(id: "contact-sheet.rename", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.rename", in: colorScheme) {
             ReviewToolbarButton("Rename", systemImage: "pencil.and.outline", help: workspace.shortcutHelp("Rename Selection", for: .rename), action: workspace.beginRename)
                 .disabled(commandsBlocked || !workspace.canRename)
         }
-        ToolbarItem(id: "contact-sheet.copy-photos", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.copy-photos", in: colorScheme) {
             ReviewToolbarButton("Copy Photos", systemImage: "document.on.document", help: workspace.shortcutHelp("Copy the selected photos in view", for: .copyPhotos), action: workspace.beginCopyPhotos)
                 .disabled(commandsBlocked || !workspace.canBeginCopyPhotos)
         }
-        ToolbarItem(id: "contact-sheet.export-photos", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.export-photos", in: colorScheme) {
             ReviewToolbarButton("Export Photos", systemImage: "square.and.arrow.up", help: workspace.shortcutHelp("Export the selected photos in view", for: .exportPhotos), action: workspace.beginExport)
                 .disabled(!workspace.canBeginExport)
         }
-        ToolbarItem(id: "contact-sheet.external-editor", placement: .secondaryAction) {
+        reviewToolbarItem("contact-sheet.external-editor", in: colorScheme) {
             ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square", help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
                 .disabled(!workspace.canOpenInEditor)
         }
@@ -212,7 +219,7 @@ struct WorkspaceView: View {
 
     private var sidebar: some View {
         FolderSidebarView(workspace: workspace)
-            .background(.regularMaterial)
+            .background(sidebarBackground)
     }
 
     private var landing: some View {
@@ -287,6 +294,7 @@ struct WorkspaceView: View {
         } label: {
             ReviewToolbarLabel("Sort", systemImage: "arrow.up.and.down.text.horizontal")
         }
+        .modifier(ReviewToolbarMenuAppearance())
         .menuIndicator(.hidden)
         .accessibilityLabel("Sort")
         .accessibilityValue(activeOrder ?? "")
@@ -376,6 +384,7 @@ struct ReviewFolderUnavailableView: View {
 
 struct WorkspaceStatusBar: View {
     @Bindable var workspace: Workspace
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let tab = workspace.activeTab.flatMap { $0.canReviewPhotos ? $0 : nil }
@@ -464,6 +473,7 @@ struct WorkspaceStatusBar: View {
                 Text("Thumbnail Size")
             }
             .labelsHidden()
+            .tint(ReviewTheme.zoomTint(in: colorScheme))
             .frame(width: 80)
             .accessibilityLabel("Thumbnail Size")
             Image(systemName: "photo")
@@ -480,6 +490,7 @@ struct ReviewFooter<Content: View>: View {
     let workspace: Workspace
     let height: CGFloat
     @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
@@ -496,7 +507,7 @@ struct ReviewFooter<Content: View>: View {
             .padding(.leading, 6)
             .padding(.trailing, 12)
             .frame(height: height)
-            .background(.bar)
+            .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))
         }
     }
 }
@@ -611,6 +622,7 @@ struct ReviewToolbarFilters: View {
         .padding(.horizontal, 8)
         .controlSize(.small)
         .font(.caption)
+        .modifier(ReviewToolbarCapsule())
         .fixedSize(horizontal: true, vertical: false)
     }
 

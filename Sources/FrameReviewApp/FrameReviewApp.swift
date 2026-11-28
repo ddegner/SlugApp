@@ -386,7 +386,7 @@ private struct ReviewWindowRegistration: NSViewRepresentable {
 
     func updateNSView(_ view: RegistrationView, context: Context) {
         view.toolbarLayout = toolbarLayout
-        if let window = view.window { toolbarLayout.apply(to: window) }
+        view.applyWindowLayout()
     }
 
     final class RegistrationView: NSView {
@@ -397,11 +397,28 @@ private struct ReviewWindowRegistration: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
-            toolbarLayout.apply(to: window)
+            applyWindowLayout()
             switch role {
             case .contactSheet: workspace?.contactSheetWindow = window
             case .preview: workspace?.previewWindow = window
             }
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateTitlebarSeparator()
+        }
+
+        func applyWindowLayout() {
+            guard let window else { return }
+            toolbarLayout.apply(to: window)
+            updateTitlebarSeparator()
+        }
+
+        private func updateTitlebarSeparator() {
+            guard let window else { return }
+            let style: NSTitlebarSeparatorStyle = ReviewTheme.isDark(effectiveAppearance) ? .none : .automatic
+            if window.titlebarSeparatorStyle != style { window.titlebarSeparatorStyle = style }
         }
     }
 }

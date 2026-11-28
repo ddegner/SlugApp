@@ -1256,6 +1256,34 @@ final class AccessiblePhotoTile: NSView {
     var onSelect: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
 
+    func setSelectionShadowVisible(_ visible: Bool) {
+        guard let layer, (layer.shadowOpacity > 0) != visible else { return }
+        // The image layer keeps its corner clip while this layer casts into the gutter.
+        layer.masksToBounds = !visible
+        if visible {
+            layer.shadowColor = NSColor.black.cgColor
+            layer.shadowOpacity = 0.76
+            layer.shadowOffset = CGSize(width: 0, height: -4)
+            layer.shadowRadius = 4.5
+            updateSelectionShadowPath()
+        } else {
+            layer.shadowOpacity = 0
+            layer.shadowPath = nil
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = frame.size != newSize
+        super.setFrameSize(newSize)
+        if changed { updateSelectionShadowPath() }
+    }
+
+    private func updateSelectionShadowPath() {
+        guard let layer, layer.shadowOpacity > 0 else { return }
+        layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: layer.cornerRadius,
+                                  cornerHeight: layer.cornerRadius, transform: nil)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange?()
@@ -1320,6 +1348,7 @@ final class PhotoTile: NSCollectionViewItem {
         for element in [surface, pixelsView] { element.wantsLayer = true }
         surface.layer?.cornerRadius = 4
         surface.layer?.masksToBounds = true
+        pixelsView.layer?.cornerRadius = 4
         pixelsView.layer?.contentsGravity = .resizeAspect
         pixelsView.layer?.backgroundColor = Self.imageBackground
         surface.setAccessibilityElement(true)
@@ -1424,11 +1453,22 @@ final class PhotoTile: NSCollectionViewItem {
     private func updateTileAppearance() {
         let selected = lastPresentation?.selected == true
         let focused = lastPresentation?.focused == true
+        let usesDarkTheme = ReviewTheme.isDark(surface.effectiveAppearance)
+        overlay.usesDarkTheme = usesDarkTheme
         surface.effectiveAppearance.performAsCurrentDrawingAppearance {
-            surface.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            surface.layer?.borderColor = selected ? NSColor.controlAccentColor.cgColor : nil
-            surface.layer?.borderWidth = selected ? (focused ? 2 : 1.5) : 0
+            if usesDarkTheme {
+                surface.layer?.backgroundColor = selected ? ReviewTheme.selectedTile.cgColor : nil
+                surface.layer?.borderColor = nil
+                surface.layer?.borderWidth = 0
+            } else {
+                surface.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+                surface.layer?.borderColor = selected ? NSColor.controlAccentColor.cgColor : nil
+                surface.layer?.borderWidth = selected ? (focused ? 2 : 1.5) : 0
+            }
         }
+        let showsShadow = usesDarkTheme && selected
+        pixelsView.layer?.masksToBounds = showsShadow
+        surface.setSelectionShadowVisible(showsShadow)
         updateThumbnailPresentation()
     }
 
@@ -1437,7 +1477,7 @@ final class PhotoTile: NSCollectionViewItem {
         let placeholder = showsThumbnailPlaceholder && lastPresentation != nil && layer.contents == nil
         let unavailable = placeholder && imageState == .failed
         overlay.thumbnailUnavailable = unavailable
-        var background = Self.imageBackground
+        var background = overlay.usesDarkTheme ? nil : Self.imageBackground
         if placeholder {
             surface.effectiveAppearance.performAsCurrentDrawingAppearance {
                 background = NSColor.labelColor.withAlphaComponent(0.075).cgColor
@@ -1481,7 +1521,7 @@ final class PhotoTile: NSCollectionViewItem {
         imageState = .needsLoad
         pixelsView.layer?.contents = nil
         overlay.metadata = nil
-        updateThumbnailPresentation()
+        updateTileAppearance()
         surface.toolTip = nil
         accessibilitySelect = nil
         imageReady = nil
@@ -1518,6 +1558,9 @@ private final class PhotoTileOverlay: NSView {
         .withSymbolConfiguration(.init(hierarchicalColor: .secondaryLabelColor))
 
     var metadata: Metadata? { didSet { needsDisplay = true } }
+    var usesDarkTheme = false {
+        didSet { if oldValue != usesDarkTheme { needsDisplay = true } }
+    }
     var thumbnailUnavailable = false {
         didSet { if oldValue != thumbnailUnavailable { needsDisplay = true } }
     }
@@ -1527,14 +1570,23 @@ private final class PhotoTileOverlay: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let metadata, bounds.width > 12, bounds.height > 19 else { return }
+        if usesDarkTheme && metadata.selected {
+            drawSelectionBrackets(focused: metadata.focused)
+        }
         if thumbnailUnavailable, let image = Self.unavailableImage {
             let frame = NSRect(x: bounds.midX - image.size.width / 2, y: bounds.midY - image.size.height / 2,
                                width: image.size.width, height: image.size.height)
             image.draw(in: frame)
         }
         let narrow = bounds.width < 72
-        let inset: CGFloat = narrow ? 3 : 5
+        let inset: CGFloat
+        if usesDarkTheme {
+            inset = bounds.width < 82 ? 5 : (bounds.width < 148 ? 6 : 8)
+        } else {
+            inset = narrow ? 3 : 5
+        }
         let available = bounds.width - 2 * inset
+        guard available > 0 else { return }
         let right = bounds.maxX - inset
         let bottom = bounds.minY + inset
         let marksWidth = drawMarks(metadata, right: right, bottom: bottom, available: available, narrow: narrow)
@@ -1549,6 +1601,37 @@ private final class PhotoTileOverlay: NSView {
             drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: top),
                          width: available, showCurrent: showCurrent)
         }
+    }
+
+    private func drawSelectionBrackets(focused: Bool) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let width: CGFloat = focused ? 2 : 1.5
+        let inset = 1 + width / 2
+        let rectangle = bounds.insetBy(dx: inset, dy: inset)
+        let arm = min(bounds.width < 148 ? 10 : 12, min(rectangle.width, rectangle.height) / 3)
+        let radius = min(4, arm / 2)
+        let path = CGMutablePath()
+        let sides: [(CGFloat, CGFloat)] = [(rectangle.minX, 1), (rectangle.maxX, -1)]
+        let ends: [(CGFloat, CGFloat)] = [(rectangle.minY, 1), (rectangle.maxY, -1)]
+        for (x, dx) in sides {
+            for (y, dy) in ends {
+                let end = CGPoint(x: x + dx * arm, y: y)
+                path.move(to: CGPoint(x: x, y: y + dy * arm))
+                path.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: end, radius: radius)
+                path.addLine(to: end)
+            }
+        }
+        context.saveGState()
+        // Filmstrip photos can fill the tile up to the corners.
+        context.setLineWidth(width + 1.5)
+        context.setStrokeColor(NSColor.black.withAlphaComponent(0.72).cgColor)
+        context.addPath(path)
+        context.strokePath()
+        context.setLineWidth(width)
+        context.setStrokeColor(ReviewTheme.brackets.withAlphaComponent(focused ? 1 : 0.82).cgColor)
+        context.addPath(path)
+        context.strokePath()
+        context.restoreGState()
     }
 
     private func drawFilename(_ filename: String, at origin: CGPoint, width: CGFloat, showCurrent: Bool) {
@@ -1580,8 +1663,9 @@ private final class PhotoTileOverlay: NSView {
         let widths: [CGFloat] = [metadata.tagged ? tagSide : 0, metadata.label == nil ? 0 : swatchSide,
                                  ceil(text.size(withAttributes: Self.ratingAttributes).width)].filter { $0 > 0 }
         guard !widths.isEmpty else { return 0 }
-        let padding: CGFloat = narrow ? 2 : 4
-        let spacing: CGFloat = narrow ? 1 : 4
+        let tight = usesDarkTheme && available < 38
+        let padding: CGFloat = tight ? 1 : (narrow ? 2 : 4)
+        let spacing: CGFloat = tight ? 0 : (narrow ? 1 : 4)
         let naturalWidth = 2 * padding + widths.reduce(0, +) + CGFloat(widths.count - 1) * spacing
         let rect = NSRect(x: right - min(available, naturalWidth), y: bottom,
                           width: min(available, naturalWidth), height: Self.badgeHeight)

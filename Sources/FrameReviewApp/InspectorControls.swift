@@ -2,6 +2,11 @@ import AppKit
 import FrameReviewCore
 import SwiftUI
 
+enum SidebarTypography {
+    static let item = Font.callout
+    static let sectionHeading = item.weight(.semibold)
+}
+
 struct PaneIconButton: View {
     static let size: CGFloat = 24
     let title: String
@@ -48,7 +53,7 @@ struct PaneSectionHeader<Item: Hashable, Summary: View, Actions: View>: View {
             } label: {
                 HStack(spacing: 6) {
                     Text(title)
-                        .font(.callout.weight(.semibold))
+                        .font(SidebarTypography.sectionHeading)
                         .layoutPriority(1)
                     Spacer(minLength: 2)
                     if !isExpanded {
@@ -68,6 +73,7 @@ struct PaneSectionHeader<Item: Hashable, Summary: View, Actions: View>: View {
         }
         .padding(.horizontal, horizontalInset)
         .frame(minHeight: 29)
+        .padding(.vertical, 2)
     }
 }
 
@@ -92,7 +98,8 @@ struct InspectorSectionRow<Summary: View, Content: View>: View {
             if isExpanded {
                 content()
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.bottom, 5)
+                    .padding(.top, 3)
+                    .padding(.bottom, 8)
             }
             Divider()
         }
@@ -136,8 +143,11 @@ struct InspectorLabelPicker: View {
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
+            .frame(minWidth: 28, minHeight: PaneIconButton.size)
+            .contentShape(Rectangle())
             .accessibilityHidden(true)
         }
+        .buttonStyle(.borderless)
         .controlSize(.small)
         .accessibilityLabel("Color label")
         .accessibilityValue(current.isEmpty ? "No color label" : current)
@@ -174,9 +184,8 @@ struct ReviewMarkTagButton: View {
     let toggle: () -> Void
 
     var body: some View {
-        Button(picked ? "Untag Frame" : "Tag Frame", systemImage: picked ? "tag.fill" : "tag", action: toggle)
-            .labelStyle(.iconOnly)
-            .help(picked ? "Untag the focused frame" : "Tag the focused frame")
+        PaneIconButton(title: picked ? "Untag Frame" : "Tag Frame", symbol: picked ? "tag.fill" : "tag",
+                       help: picked ? "Untag the focused frame" : "Tag the focused frame", action: toggle)
     }
 }
 
@@ -193,7 +202,7 @@ struct ReviewMarkRatingButtons: View {
                     choose(number)
                 } label: {
                     Image(systemName: filled ? "star.fill" : "star")
-                        .foregroundStyle(filled ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(Color(nsColor: .labelColor))
                         .frame(width: 22, height: 24)
                         .contentShape(Rectangle())
                 }

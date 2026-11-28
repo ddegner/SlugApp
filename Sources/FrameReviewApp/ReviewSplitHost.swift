@@ -420,6 +420,10 @@ private final class ReviewDividerView: NSSplitView {
 
     var paneSizes: [CGSize] { arrangedSubviews.map(\.frame.size) }
 
+    override var dividerColor: NSColor {
+        ReviewTheme.isDark(effectiveAppearance) ? ReviewTheme.divider : super.dividerColor
+    }
+
     override func mouseDown(with event: NSEvent) {
         let before = paneSizes
         dragStarted?()

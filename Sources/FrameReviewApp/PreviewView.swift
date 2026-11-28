@@ -8,6 +8,7 @@ extension FocusedValues {
 
 struct PreviewWindowView: View {
     let workspace: Workspace
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("reviewPreviewShowsFolders") private var showsFolders = false
     @AppStorage("reviewPreviewShowsDetails") private var showsDetails = true
     @AppStorage("reviewLayout.preview.filmstripPosition") private var filmstripPosition = FilmstripPosition.bottom
@@ -18,11 +19,16 @@ struct PreviewWindowView: View {
     @State private var panelsAreHidden = false
     @State private var foldersHaveFocus = false
 
+    private var sidebarBackground: AnyShapeStyle {
+        ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .regularMaterial)
+    }
+
     var body: some View {
         let tab = workspace.activeTab
         let mode: ReviewMode = tab?.mode == .compare ? .compare : .preview
         let content = tab.flatMap { $0.canReviewPhotos ? PreviewContent(workspace: workspace, tab: $0,
-                                                                        mode: mode, session: previewSession) : nil }
+                                                                        mode: mode, session: previewSession,
+                                                                        colorScheme: colorScheme) : nil }
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         let focusCommandsBlocked = commandsBlocked || tab?.focused == nil
         let folders = panelBinding($showsFolders)
@@ -54,48 +60,50 @@ struct PreviewWindowView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .toolbar(id: "frame-review.preview.v1") {
-            ToolbarItem(id: "preview.folders", placement: .secondaryAction) {
+        .toolbar(id: "frame-review.preview.v2") {
+            reviewToolbarItem("preview.folders", in: colorScheme) {
                 ReviewSidePaneToggle(workspace: workspace, pane: .folders, isOn: folders)
                     .disabled(commandsBlocked)
             }
             .visibilityPriority(.high)
-            ToolbarItem(id: "preview.contact-sheet", placement: .secondaryAction) {
+            reviewToolbarItem("preview.contact-sheet", in: colorScheme) {
                 ReviewToolbarButton("Contact Sheet", systemImage: "square.grid.2x2",
                                     help: workspace.shortcutHelp("Show the Contact Sheet", for: .showContactSheet), action: workspace.showGrid)
                     .disabled(commandsBlocked)
             }
-            ToolbarItem(id: "preview.filmstrip", placement: .secondaryAction) {
+            reviewToolbarItem("preview.filmstrip", in: colorScheme) {
                 Toggle(isOn: filmstrip) {
                     ReviewToolbarLabel("Filmstrip", systemImage: "film")
+                        .modifier(ReviewToolbarCapsule(inset: 7, selected: filmstrip.wrappedValue))
                 }
                 .toggleStyle(.button)
+                .modifier(ReviewToolbarButtonAppearance())
                 .help(workspace.shortcutHelp(filmstrip.wrappedValue ? "Hide Filmstrip" : "Show Filmstrip", for: .toggleFilmstrip))
                 .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
-            ToolbarItem(id: "preview.filter", placement: .secondaryAction) {
+            reviewToolbarItem("preview.filter", in: colorScheme) {
                 ReviewToolbarFilters(workspace: workspace, tab: tab)
                     .disabled(commandsBlocked || tab?.canReviewPhotos != true)
             }
             .visibilityPriority(.high)
             ToolbarSpacer(.fixed, placement: .secondaryAction)
-            ToolbarItem(id: "preview.one-up", placement: .secondaryAction) {
+            reviewToolbarItem("preview.one-up", in: colorScheme) {
                 ReviewToolbarButton("1-Up", systemImage: "photo", help: workspace.shortcutHelp("Show one frame", for: .singlePhoto)) {
                     workspace.setPreviewLayout(.single)
                 }
                 .disabled(commandsBlocked || mode != .compare || tab?.canReviewPhotos != true)
             }
-            ToolbarItem(id: "preview.compare", placement: .secondaryAction) {
+            reviewToolbarItem("preview.compare", in: colorScheme) {
                 ReviewComparisonMenu(workspace: workspace, window: .preview)
             }
-            ToolbarItem(id: "preview.pin-reference", placement: .secondaryAction) {
+            reviewToolbarItem("preview.pin-reference", in: colorScheme) {
                 ReviewToolbarButton("Pin Reference", systemImage: "pin",
                                     help: workspace.shortcutHelp("Use the candidate as the reference", for: .pinReference), action: workspace.pinReference)
                     .disabled(commandsBlocked || mode != .compare || !workspace.canPinComparisonReference)
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
-            ToolbarItem(id: "preview.tag", placement: .secondaryAction) {
+            reviewToolbarItem("preview.tag", in: colorScheme) {
                 let tagged = tab?.focused.flatMap { workspace.saved.marks[$0.id]?.picked } == true
                 ReviewToolbarButton(tagged ? "Untag" : "Tag", systemImage: tagged ? "tag.fill" : "tag",
                                     help: workspace.shortcutHelp(tagged ? "Untag Frame" : "Tag Frame", for: .toggleTag)) {
@@ -103,17 +111,18 @@ struct PreviewWindowView: View {
                 }
                 .disabled(focusCommandsBlocked)
             }
-            ToolbarItem(id: "preview.external-editor", placement: .secondaryAction) {
+            reviewToolbarItem("preview.external-editor", in: colorScheme) {
                 ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square",
                                     help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
                     .disabled(commandsBlocked || !workspace.canOpenInEditor)
             }
-            ToolbarItem(id: "preview.details", placement: .secondaryAction) {
+            reviewToolbarItem("preview.details", in: colorScheme) {
                 ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
                     .disabled(commandsBlocked)
             }
             .visibilityPriority(.high)
         }
+        .modifier(ReviewToolbarTheme())
     }
 
     private func shortcutActions(
@@ -143,7 +152,7 @@ struct PreviewWindowView: View {
                 ),
                 presentation: splitPresentation,
                 folders: AnyView(FolderSidebarView(workspace: workspace, window: .preview,
-                                                   onFocusChange: { foldersHaveFocus = $0 }).background(.regularMaterial)),
+                                                   onFocusChange: { foldersHaveFocus = $0 }).background(sidebarBackground)),
                 canvas: AnyView(previewCanvas(content, tab: tab)),
                 details: AnyView(previewDetails(content)),
                 filmstrip: AnyView(Group {
@@ -154,6 +163,7 @@ struct PreviewWindowView: View {
                 }),
                 sizeChanged: { pane, extent in paneSizes[pane] = extent }
             )
+            .overlay(alignment: .top) { ReviewToolbarShadow() }
             ReviewFooter(workspace: workspace, height: 34) {
                 if let content {
                     content.informationBar
@@ -162,6 +172,7 @@ struct PreviewWindowView: View {
                 }
             }
         }
+        .background(ReviewTheme.background(ReviewTheme.canvas, in: colorScheme, light: Color.clear))
     }
 
     @ViewBuilder
@@ -185,7 +196,7 @@ struct PreviewWindowView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(.regularMaterial)
+        .background(sidebarBackground)
     }
 
     private func panelBinding(_ preference: Binding<Bool>) -> Binding<Bool> {
@@ -261,6 +272,7 @@ private struct PreviewContent {
     let tab: ReviewTab
     let mode: ReviewMode
     @Bindable var session: PreviewSession
+    let colorScheme: ColorScheme
 
     func canvas(showsMarks: Bool) -> some View {
         let layout = tab.previewLayout == .vertical
@@ -286,6 +298,9 @@ private struct PreviewContent {
                 eyeZoom: session.eyeZoomRequest, onEyeZoomComplete: completeEyeZoom,
                 comparisonTab: mode == .compare ? tab : nil, marks: marks
             )
+        }
+        .background {
+            if mode == .compare && colorScheme == .dark { Color(nsColor: ReviewTheme.divider) }
         }
         .onChange(of: tab.focused) { _, _ in resetInspectionGestures() }
         .onChange(of: tab.pinned) { _, _ in session.panLink.cancelPinches() }
@@ -349,6 +364,7 @@ private struct PreviewContent {
                     .fontWeight(session.magnification == .fit ? .semibold : .regular)
                     .help(workspace.shortcutHelp("Fit the whole photo in the viewer", for: .fit))
                 Slider(value: zoomProgress, in: 0...1)
+                    .tint(ReviewTheme.zoomTint(in: colorScheme))
                     .frame(width: compact ? 56 : 80)
                     .accessibilityLabel("Zoom from Fit to 100%")
                     .accessibilityValue(zoomDescription)
@@ -677,6 +693,7 @@ private struct PreviewPane: View {
     var onEyeZoomComplete: ((EyeZoomRequest, EyeZoomResult) -> Void)? = nil
     var comparisonTab: ReviewTab? = nil
     var marks: PreviewMarkOverlay? = nil
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var backingScale
     @Environment(\.reviewSplitIsResizing) private var isSplitResizing
     @State private var fitPixels: Int?
@@ -700,7 +717,7 @@ private struct PreviewPane: View {
                 .font(.caption)
                 .padding(.horizontal, 10)
                 .frame(height: 24)
-                .background(.bar)
+                .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))
                 .accessibilityHidden(true)
             }
         }
@@ -834,7 +851,11 @@ private struct PreviewPane: View {
             let profileIndex = capture.flatMap { workspace.activeTab?.position[$0.id] } ?? -1
             #endif
             ZStack {
-                Color(red: 0.055, green: 0.065, blue: 0.08)
+                if colorScheme == .dark {
+                    Color(nsColor: ReviewTheme.canvas)
+                } else {
+                    Color(red: 0.055, green: 0.065, blue: 0.08)
+                }
                 #if FRAME_REVIEW_PROFILE_PREVIEW
                 NativePreview(
                     image: display?.image, magnification: $magnification, captureID: capture?.id,

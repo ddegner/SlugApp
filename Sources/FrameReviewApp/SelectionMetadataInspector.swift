@@ -13,9 +13,9 @@ struct SelectionMetadataInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 11) {
                     HStack {
-                        Text("Edit Metadata").font(.callout.weight(.semibold))
+                        Text("Edit Metadata").font(SidebarTypography.sectionHeading)
                         Spacer()
                         Button("Choose metadata fields", systemImage: "pencil", action: configure)
                             .labelStyle(.iconOnly)
@@ -43,6 +43,7 @@ struct SelectionMetadataInspector: View {
                         }
                     }
                 }
+                .font(SidebarTypography.item)
                 .padding(8)
             }
             Divider()
@@ -96,7 +97,7 @@ struct SelectionMetadataInspector: View {
         let mixed = value == .mixed
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
-                Text(field.title).font(.caption.weight(.semibold))
+                Text(field.title)
                 Spacer()
                 if session.edits[field] == .clear {
                     Text("Will clear").font(.caption).foregroundStyle(.secondary)
@@ -149,7 +150,6 @@ struct SelectionMetadataInspector: View {
                         .accessibilityHidden(true)
                 }
                 TextEditor(text: textBinding(field))
-                    .font(.body)
                     .scrollContentBackground(.hidden)
                     .frame(height: 54)
                     .metadataProofreading(.spellingAndGrammar, text: text(value))
@@ -183,7 +183,7 @@ struct SelectionMetadataInspector: View {
                 if case .shared(let value) = session.value(for: .iptc($0)) { return value }
                 return nil
             }, edit: { field, value in set(.iptc(field), value) }, focus: iptcFocus,
-                             visibleField: iptc, showsFieldTitle: false)
+                             visibleField: iptc, showsFieldTitle: false, labelFont: SidebarTypography.item)
         case .capture:
             EmptyView()
         }

@@ -743,7 +743,7 @@ struct FolderSidebarView: View {
 
     private func placeholder(_ message: String) -> some View {
         Text(message)
-            .font(.caption)
+            .font(SidebarTypography.item)
             .foregroundStyle(.secondary)
             .selectionDisabled()
     }
@@ -873,7 +873,7 @@ private struct FolderSidebarRow<Actions: View>: View {
         HStack(spacing: 6) {
             FolderSidebarGlyph(showsChildren: showsChildren)
             Text(verbatim: name)
-                .font(.callout.weight(active ? .semibold : .regular))
+                .font(SidebarTypography.item)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }

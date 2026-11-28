@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import FrameReviewCore
@@ -426,6 +427,7 @@ struct FolderRefreshTests {
         let request = reviewRequest(capture, representation: .thumbnail, pixels: 128, pairedJPEG: true)
         let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
         let tile = PhotoTile(nibName: nil, bundle: nil)
+        tile.view.appearance = NSAppearance(named: .aqua)
         tile.showsThumbnailPlaceholder = true
         defer { tile.cancelVisible() }
         let original = FolderLease(root)
@@ -488,6 +490,7 @@ struct FolderRefreshTests {
         let larger = reviewRequest(capture, representation: .thumbnail, pixels: 512, pairedJPEG: true)
         let ready = try await workspace.media.image(for: larger, priority: .visible)
         let tile = PhotoTile(nibName: nil, bundle: nil)
+        tile.view.appearance = NSAppearance(named: .aqua)
         tile.showsThumbnailPlaceholder = true
         defer { tile.cancelVisible() }
         let pixels = try #require(tile.view.subviews.first?.layer)

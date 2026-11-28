@@ -424,7 +424,7 @@ struct MetadataInspector: View {
     private func header(_ capture: PhotoCapture) -> some View {
         HStack(spacing: 6) {
             Text(capture.filename)
-                .font(.callout.weight(.semibold))
+                .font(SidebarTypography.item)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(capture.isPair ? "\(capture.primary.url.path)\nRAW + JPEG share one XMP sidecar."
@@ -591,7 +591,7 @@ struct MetadataInspector: View {
                 rows.append([field])
             }
         }
-        return VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 6) {
             ForEach(rows, id: \.self) { row in
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(row) { field in
@@ -610,13 +610,13 @@ struct MetadataInspector: View {
         let value = field.value(captureInfo: camera, metadata: metadata)
         let display = value.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
         return VStack(alignment: .leading, spacing: 1) {
-            Text(field.title).font(.caption).foregroundStyle(.secondary)
+            Text(field.title).foregroundStyle(.secondary)
             Text(display)
-                .font(.callout)
                 .lineLimit(field.needsFullWidth ? 2 : 1, reservesSpace: true)
                 .help(display)
                 .textSelection(.enabled)
         }
+        .font(SidebarTypography.item)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(field.title)
@@ -626,7 +626,7 @@ struct MetadataInspector: View {
     private func metadataFields(
         _ capture: PhotoCapture, camera: CaptureInfo, editable: Bool, readOnlyValue: XMPMetadata?
     ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(layout.metadataFields) { field in
                 if case .capture = field {
                     readout(field, camera: camera, metadata: nil)
@@ -648,6 +648,7 @@ struct MetadataInspector: View {
                 }
             }
         }
+        .font(SidebarTypography.item)
     }
 
     @ViewBuilder
@@ -666,7 +667,7 @@ struct MetadataInspector: View {
                 guard deferredSnapshot == nil else { return }
                 workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: surfaceMode) { $0.iptc[field] = value }
             }, focus: $focusedIPTC, captureID: capture.id, labelInset: Self.chromeInset, visibleField: iptc,
-                             reservesInputSpace: true)
+                             reservesInputSpace: true, labelFont: SidebarTypography.item)
             .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: Self.chromeInset))
         case .capture:
             EmptyView()
@@ -676,10 +677,9 @@ struct MetadataInspector: View {
     private func caption(in capture: PhotoCapture) -> some View {
         let caption = edit(capture, .metadata(.caption), \.caption)
         return VStack(alignment: .leading, spacing: 3) {
-            Text("Caption").font(.caption.weight(.semibold))
+            Text("Caption")
                 .padding(.horizontal, Self.chromeInset)
             TextEditor(text: caption)
-                .font(.body)
                 .scrollContentBackground(.hidden)
                 .frame(maxWidth: .infinity)
                 .frame(height: 54)
@@ -715,16 +715,12 @@ struct MetadataInspector: View {
                 Label("Check keyword quotes", systemImage: "exclamationmark.circle")
                     .font(.caption).foregroundStyle(.orange).lineLimit(1)
                     .help("Put a comma-containing keyword in matching double quotes.")
-            } else if !autosaving {
-                if draft?.isDirty == true {
-                    if let error = snapshot.checkpointError {
-                        Label("Draft error", systemImage: "exclamationmark.circle")
-                            .font(.caption).foregroundStyle(.orange).help(error)
-                    } else {
-                        Text("Local draft").font(.caption).foregroundStyle(.secondary)
-                    }
-                } else if draft?.snapshot.version.exists == true {
-                    Text("XMP sidecar").font(.caption).foregroundStyle(.secondary)
+            } else if !autosaving, draft?.isDirty == true {
+                if let error = snapshot.checkpointError {
+                    Label("Draft error", systemImage: "exclamationmark.circle")
+                        .font(.caption).foregroundStyle(.orange).help(error)
+                } else {
+                    Text("Local draft").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -777,7 +773,7 @@ struct MetadataInspector: View {
     ) -> some View {
         let wraps = field == .headline || field == .copyright || field == .keywords
         return VStack(alignment: .leading, spacing: 3) {
-            Text(field.title).font(.caption.weight(.semibold))
+            Text(field.title)
                 .padding(.horizontal, Self.chromeInset)
             TextField(field.title, text: binding, prompt: prompt, axis: wraps ? .vertical : .horizontal)
                 .lineLimit(wraps ? 2 : 1, reservesSpace: true)

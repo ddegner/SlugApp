@@ -159,15 +159,15 @@ struct ReviewWindowTests {
 
     @Test func existingPhotoTileRefreshesLayerColorWhenWindowAppearanceChanges() throws {
         let window = NSWindow()
+        window.appearance = NSAppearance(named: .aqua)
         let tile = PhotoTile(nibName: nil, bundle: nil)
         window.contentView?.addSubview(tile.view)
 
-        window.appearance = NSAppearance(named: .aqua)
+        let layer = try #require(tile.view.layer)
         window.appearance = NSAppearance(named: .darkAqua)
-        let dark = try #require(tile.view.layer?.backgroundColor)
+        #expect(layer.backgroundColor == nil)
         window.appearance = NSAppearance(named: .aqua)
-        let light = try #require(tile.view.layer?.backgroundColor)
-        #expect(light != dark)
+        #expect(layer.backgroundColor != nil)
     }
 
     @Test func reconnectFocusChangesInvalidateTheCommandScope() async throws {
@@ -1157,7 +1157,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func thumbnailOutlinesFollowSelectionRatherThanFocus() async throws {
+    @Test func thumbnailSelectionStylingFollowsSelectionRatherThanFocus() async throws {
         try await withReview { workspace, tab, captures in
             let capture = captures[0]
             let request = ReviewImageRequest(
@@ -1165,6 +1165,7 @@ struct ReviewWindowTests {
                 representation: .thumbnail, maximumPixelSize: 176
             )
             let tile = PhotoTile(nibName: nil, bundle: nil)
+            tile.view.appearance = NSAppearance(named: .aqua)
             defer { tile.cancelVisible() }
             let layer = try #require(tile.view.layer)
 
@@ -1183,6 +1184,15 @@ struct ReviewWindowTests {
             #expect(tile.view.accessibilityHelp() == nil)
             show(selected: true, focused: false)
             #expect(layer.borderWidth == 1.5)
+
+            tile.view.appearance = NSAppearance(named: .darkAqua)
+            #expect(layer.borderWidth == 0)
+            #expect(layer.backgroundColor == ReviewTheme.selectedTile.cgColor)
+            #expect(layer.shadowOpacity > 0)
+            show(selected: false, focused: true)
+            #expect(layer.backgroundColor == nil)
+            #expect(layer.shadowOpacity == 0)
+            #expect(tile.view.accessibilityHelp() == "Current frame")
         }
     }
 

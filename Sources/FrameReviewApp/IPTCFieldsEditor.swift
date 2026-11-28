@@ -180,6 +180,7 @@ struct IPTCFieldsEditor: View {
     let visibleField: IPTCField
     var showsFieldTitle = true
     var reservesInputSpace = false
+    var labelFont = Font.caption.weight(.semibold)
     @State private var recordRows = IPTCEditableRows<IPTCRecord>()
 
     var body: some View {
@@ -190,7 +191,7 @@ struct IPTCFieldsEditor: View {
     private func fieldEditor(_ field: IPTCField, title: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if showsFieldTitle {
-                Text(title).font(.caption.weight(.semibold))
+                Text(title).font(labelFont)
                     .padding(.horizontal, labelInset)
             }
             if templateOperation == .captureTime {
@@ -260,7 +261,7 @@ struct IPTCFieldsEditor: View {
                     ForEach(field.recordFields, id: \.self) { member in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(member.title)
-                                .font(.caption.weight(.semibold))
+                                .font(labelFont)
                                 .padding(.horizontal, labelInset)
                             input(member.title, kind: member.kind, target: IPTCEditTarget(field: field, row: index, member: member), get: {
                                 recordRows.entry(at: index, in: records(field))?.fields[member]
