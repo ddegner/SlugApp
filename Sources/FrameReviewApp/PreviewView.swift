@@ -179,7 +179,8 @@ struct PreviewWindowView: View {
     @ViewBuilder
     private func previewCanvas(_ content: PreviewContent?, tab: ReviewTab?) -> some View {
         if let content {
-            content.canvas(showsMarks: !splitPresentation.visible.contains(.details)).id(content.tab.id)
+            PreviewCanvasView(content: content, showsMarks: !splitPresentation.visible.contains(.details))
+                .id(content.tab.id)
         } else if let tab {
             ReviewFolderUnavailableView(workspace: workspace, tab: tab)
         } else {
@@ -189,11 +190,13 @@ struct PreviewWindowView: View {
 
     private func previewDetails(_ content: PreviewContent?) -> some View {
         Group {
-            if let content {
-                MetadataInspector(workspace: workspace, tab: content.tab, surfaceMode: content.mode,
-                                  showsTemplate: false).id(content.tab.id)
-            } else {
-                ReviewDetailsPlaceholder()
+            if splitPresentation.visible.contains(.details) {
+                if let content {
+                    MetadataInspector(workspace: workspace, tab: content.tab, surfaceMode: content.mode,
+                                      showsTemplate: false).id(content.tab.id)
+                } else {
+                    ReviewDetailsPlaceholder()
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -217,6 +220,13 @@ struct PreviewWindowView: View {
             paneSizes[pane] = pane.defaultSize
         }
     }
+}
+
+private struct PreviewCanvasView: View {
+    let content: PreviewContent
+    let showsMarks: Bool
+
+    var body: some View { content.canvas(showsMarks: showsMarks) }
 }
 
 private struct PreviewFilmstrip: View {

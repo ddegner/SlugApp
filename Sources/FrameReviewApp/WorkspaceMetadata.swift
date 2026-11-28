@@ -808,8 +808,9 @@ extension Workspace {
 
             while let request = requestedMarks[id] {
                 guard canWriteMetadata(for: capture, in: tab) else {
-                    if let lastSaved { displaySavedMark(lastSaved.snapshot, request: lastSaved.request, for: capture, in: tab) }
-                    return
+                    let reason = sidecarWriteProblem(for: capture) ?? transferBlock(for: capture)
+                        ?? (tab.isDriveDisconnected ? "The photo’s drive is disconnected." : "The folder is no longer writable.")
+                    throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: reason])
                 }
                 if let earlier = superseding, earlier.policy != request.policy {
                     superseding = nil
@@ -873,7 +874,8 @@ extension Workspace {
                 }
             }
         } catch {
-            if let earlier = superseding, let target = earlier.record.remaining.first,
+            if let earlier = superseding, tab.lease === lease, canWriteMetadata(for: capture, in: tab),
+               let target = earlier.record.remaining.first,
                (try? await metadata.read(target.sidecar).version) == target.sidecarVersion {
                 await finishReviewMetadataEmbeddings(earlier.record, capture: capture, tab: tab,
                                                      lease: lease, policy: earlier.policy)

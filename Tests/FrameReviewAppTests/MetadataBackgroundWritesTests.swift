@@ -67,6 +67,43 @@ struct MetadataBackgroundWritesTests {
         }
     }
 
+    @Test func disconnectBetweenQueuedMarksKeepsVerifiedMetadataAndReportsTheUnwrittenRating() async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            workspace.preferences.autoAdvance = true
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.rate(2, surfaceMode: .grid)
+            let initialWrite = try #require(workspace.focusedMetadataWrites[frame.id])
+            await initialWrite.value
+
+            workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+            let labelWrite = try #require(workspace.setLabel(.red, surfaceMode: .preview))
+            try await waitUntil { gate.calls == 1 }
+            workspace.rate(4, surfaceMode: .preview)
+            #expect(workspace.ratings[frame.id] == 4)
+            #expect(tab.focus == frames[1].id)
+
+            tab.markDriveDisconnected()
+            gate.resume()
+            await labelWrite.value
+
+            let saved = try await workspace.metadata.read(frame.sidecar)
+            #expect(saved.metadata.label == "Red")
+            #expect(saved.metadata.rating == 2)
+            #expect(workspace.portableLabels[frame.id] == "Red")
+            #expect(workspace.ratings[frame.id] == 2)
+            #expect(workspace.requestedRating(for: frame.id) == nil)
+            let reason = "The photo’s drive is disconnected."
+            #expect(workspace.metadataErrors[frame.id] == reason)
+            #expect(workspace.jobOutcomes.contains {
+                $0.destination == frame.sidecar.path && $0.phase == .needsAttention && $0.message == reason
+            })
+        }
+    }
+
     @Test func batchesPrepareSixteenSidecarsAndAnInteractiveWriteGoesFirst() async throws {
         let gate = EmbeddingGate(pauses: 3)
         try await withFrames(count: 18, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
