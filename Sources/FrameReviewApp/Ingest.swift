@@ -307,6 +307,7 @@ extension Workspace {
         let backup = draft.backup
         let sources = draft.ingestSources
         let options = draft.ingestOptions
+        let writePolicy = preferences.metadataWriteMode
         let metadata: (name: String?, patch: XMPPatch?)
         do {
             metadata = try ingestCaptionTemplate(for: options, allowsInactiveSavedTemplate: true)
@@ -319,7 +320,7 @@ extension Workspace {
             defer { withExtendedLifetime([primary, backup].compactMap { $0 } + sources.map(\.lease)) {} }
             do {
                 let preview = try await self.planIngest(
-                    sources: sources, options: options, patch: metadata.patch, date: date,
+                    sources: sources, options: options, patch: metadata.patch, date: date, writePolicy: writePolicy,
                     primary: primary, backup: backup, operations: operations
                 )
                 guard draft.isCurrentPreview(request), self.dialog === draft, draft.ingestOptions == options,
@@ -359,12 +360,12 @@ extension Workspace {
     }
 
     func planIngest(
-        sources: [IngestSourceEntry], options: IngestOptions, patch: XMPPatch?, date: Date,
+        sources: [IngestSourceEntry], options: IngestOptions, patch: XMPPatch?, date: Date, writePolicy: MetadataWritePolicy = .default,
         primary: FolderLease, backup: FolderLease?, operations: FileOperations
     ) async throws -> IngestPreview {
         let worker = Task.detached(priority: .utility) {
             try Self.checkIngestSources(sources)
-            return try Self.makeIngestGroups(sources, options: options, patch: patch, date: date)
+            return try Self.makeIngestGroups(sources, options: options, patch: patch, date: date, writePolicy: writePolicy)
         }
         let groups = try await withTaskCancellationHandler {
             try await worker.value
@@ -504,7 +505,7 @@ extension Workspace {
     }
 
     nonisolated private static func makeIngestGroups(
-        _ sources: [IngestSourceEntry], options: IngestOptions, patch: XMPPatch?, date: Date
+        _ sources: [IngestSourceEntry], options: IngestOptions, patch: XMPPatch?, date: Date, writePolicy: MetadataWritePolicy
     ) throws -> [IngestGroup] {
         let timeZone = TimeZone.current
         let needsCaptureDate = options.usesCaptureDate
@@ -547,14 +548,15 @@ extension Workspace {
                 if patch == nil, !files.contains(capture.sidecar), FileManager.default.fileExists(atPath: capture.sidecar.path) {
                     files.append(capture.sidecar)
                 }
-                let reference = images.contains(capture.primary) ? capture.primary : images[0]
                 groups.append(IngestGroup(
                     files: files, relativeDirectory: destination,
                     outputStem: try options.outputStem(original: capture.storageStem, on: date, offset: groups.count,
                                                        timeZone: timeZone, captureDay: captureDay, jobFolder: jobFolder),
-                    metadata: patch.map { PhotoCopyMetadata(image: reference.url, sidecar: capture.sidecar, patch: $0) },
+                    metadata: patch.map {
+                        PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: $0, writePolicy: writePolicy)
+                    },
                     expectedNoSidecar: patch == nil && !files.contains(capture.sidecar) ? capture.sidecar : nil,
-                    sourceRoot: root
+                    sourceRoot: root, reviewedCapture: patch == nil ? nil : capture
                 ))
             }
         }

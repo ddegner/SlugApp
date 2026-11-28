@@ -714,9 +714,7 @@ struct MetadataInspector: View {
                 .help(workspace.shortcutHelp("Save and continue editing the same field", for: .saveAndNext))
                 .disabled(!canAdvance)
             Spacer(minLength: 0)
-            if snapshot.pending {
-                ProgressView().controlSize(.small).accessibilityLabel("Saving XMP")
-            } else if snapshot.isLoadingDraft {
+            if !snapshot.pending && snapshot.isLoadingDraft {
                 ProgressView().controlSize(.small).accessibilityLabel("Reading metadata")
             } else if invalidKeywords {
                 Label("Check keyword quotes", systemImage: "exclamationmark.circle")
@@ -728,7 +726,7 @@ struct MetadataInspector: View {
                         .font(.caption).foregroundStyle(.orange).help(error)
                 } else {
                     Text("Local draft").font(.caption).foregroundStyle(.secondary)
-                        .help("Save to write these edits to the XMP sidecar.")
+                        .help("Save to write these metadata edits.")
                 }
             } else if draft?.snapshot.version.exists == true {
                 Text("XMP sidecar").font(.caption).foregroundStyle(.secondary)
@@ -1078,9 +1076,7 @@ struct TemplateEditor: View {
                 MetadataTemplateApplySummary(template: editing.draft, layout: fieldLayout)
                     .disabled(isApplying)
                 Spacer(minLength: 0)
-                if isApplying {
-                    applyProgress
-                } else if filePanel != nil {
+                if filePanel != nil {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel("Template file operation")
                 } else if let fileStatus {
@@ -1094,7 +1090,6 @@ struct TemplateEditor: View {
                 if let result {
                     Button("Done") { dismiss() }
                         .keyboardShortcut(.cancelAction)
-                        .disabled(isApplying)
                     let count = result.retryableIDs.count
                     if count > 0 {
                         Button(frameAction("Retry", count: count)) { startApply(retrying: result) }
@@ -1104,7 +1099,6 @@ struct TemplateEditor: View {
                 } else {
                     Button("Close", action: close)
                         .keyboardShortcut(.cancelAction)
-                        .disabled(isApplying)
                     Button(selected == 0 ? "Apply" : frameAction("Apply to", count: selected)) { startApply() }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
@@ -1116,22 +1110,6 @@ struct TemplateEditor: View {
 
     private func frameAction(_ action: String, count: Int) -> String {
         "\(action) \(count.formatted()) \(count == 1 ? "Frame" : "Frames")"
-    }
-
-    private var applyProgress: some View {
-        HStack(spacing: 6) {
-            if let execution, preparation == nil {
-                let writing = execution.checked == execution.total
-                ProgressView(value: Double(writing ? execution.processed : execution.checked), total: Double(execution.total))
-                    .frame(width: 48)
-                Text(writing ? "Applying…" : "Checking Files…")
-            } else {
-                ProgressView().controlSize(.small)
-                Text("Checking Files…")
-            }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
     }
 
     @ViewBuilder
@@ -1241,7 +1219,8 @@ struct TemplateEditor: View {
     }
 
     private func close() {
-        if editing.hasChanges { prompt = .discardDraft }
+        if execution != nil { dismiss() }
+        else if editing.hasChanges { prompt = .discardDraft }
         else { dismiss() }
     }
 

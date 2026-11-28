@@ -282,7 +282,14 @@ private struct ReviewScene: ViewModifier {
             .onDisappear {
                 if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
                 if workspace.captureOneCatalogRequest?.window == role { workspace.captureOneCatalogRequest = nil }
+                if workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil }
                 workspace.reviewWindowDidClose(role)
+            }
+            .sheet(item: Binding(
+                get: { workspace.pairedJPEGImport?.window == role ? workspace.pairedJPEGImport : nil },
+                set: { if $0 == nil, workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil } }
+            )) { request in
+                PairedJPEGImportView(workspace: workspace, request: request)
             }
             .alert("Frame Review", isPresented: Binding(
                 get: { workspace.noticeWindow == role && workspace.notice != nil },

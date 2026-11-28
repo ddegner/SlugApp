@@ -1,0 +1,218 @@
+import Foundation
+import ImageIO
+import os
+import Testing
+import UniformTypeIdentifiers
+@testable import FrameReviewCore
+
+struct CaptureMetadataWritingTests {
+    @Test(arguments: MetadataWritePolicy.allCases)
+    func projectsOnlyTheResolvedEdit(_ policy: MetadataWritePolicy) async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let raw = capture.primary
+            let jpeg = try #require(capture.raster)
+            let originalRAW = try Data(contentsOf: raw.url)
+            let originalJPEG = try Data(contentsOf: jpeg.url)
+            let edit = XMPPatch(rating: .clear, label: .clear, caption: .set(" and friends"),
+                                captionPlacement: .append, keywords: .append(["editorial"]))
+            let plan = try await store.planCaptureWrite(edit, to: capture, policy: policy)
+            try await store.validate(plan)
+            let saved = try await store.applyCaptureSidecar(plan)
+            #expect(saved.snapshot.metadata.caption == "Canonical and friends")
+            #expect(saved.snapshot.metadata.rating == 0)
+            #expect(saved.snapshot.metadata.keywords == ["canonical", "editorial"])
+            #expect(saved.snapshot.hasExplicitLabel && saved.snapshot.metadata.label == nil)
+            #expect(saved.snapshot.metadata.credit == "Sidecar credit")
+            #expect(try Data(contentsOf: raw.url) == originalRAW)
+            #expect(try Data(contentsOf: jpeg.url) == originalJPEG)
+
+            let targets: [PhotoFile] = switch policy {
+            case .sidecar: []
+            case .sidecarAndJPEG: [jpeg]
+            case .sidecarAndRAW: [raw]
+            case .sidecarRAWAndJPEG: [raw, jpeg]
+            }
+            #expect(saved.projections.map(\.image) == targets)
+            var current = capture
+            for projection in saved.projections {
+                let encoded = try JSONEncoder().encode(projection)
+                let decoded = try JSONDecoder().decode(CaptureMetadataProjection.self, from: encoded)
+                #expect(projection == decoded)
+                let updated = try await store.applyCaptureProjection(decoded, capture: current)
+                current = current.replacingFile(projection.image, with: updated)
+                let embedded = if updated.kind == .raw { try await store.readDNG(updated) } else { try await store.readJPEG(updated) }
+                #expect(embedded.metadata.caption == "Canonical and friends")
+                #expect(embedded.metadata.keywords == ["canonical", "editorial"])
+                #expect(embedded.metadata.rating == 0)
+                #expect(embedded.hasExplicitLabel)
+                #expect(embedded.metadata.credit == (updated.kind == .raw ? "RAW credit" : "JPEG credit"))
+                let imageBytes = try Data(contentsOf: updated.url)
+                let xmp: Data? = if updated.kind == .raw { try DNGXMPLayout(imageBytes).packet(in: imageBytes) }
+                                 else { try JPEGXMPLayout(imageBytes).packet(in: imageBytes) }
+                let packet = try XMPPacket(xmp)
+                #expect(try packet.document.nodes(forXPath: "//*[@xml:lang='fr']").first?.stringValue == "Target translation")
+            }
+            if !targets.contains(jpeg) { #expect(try Data(contentsOf: jpeg.url) == originalJPEG) }
+            if !targets.contains(raw) { #expect(try Data(contentsOf: raw.url) == originalRAW) }
+        }
+    }
+
+    @Test func changedSidecarPreventsApplyingAnOlderProjection() async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let original = try Data(contentsOf: capture.primary.url)
+            let plan = try await store.planCaptureWrite(XMPPatch(rating: .set(3)), to: capture, policy: .sidecarAndRAW)
+            let saved = try await store.applyCaptureSidecar(plan)
+            let projection = try #require(saved.projections.first)
+            _ = try await store.apply(XMPPatch(rating: .set(4)), to: capture.sidecar, expected: saved.snapshot.version)
+            do {
+                _ = try await store.applyCaptureProjection(projection, capture: capture)
+                Issue.record("An obsolete edit reached the original")
+            } catch let failure as MetadataProjectionWriteFailure {
+                #expect(failure.publication == .notPublished)
+                #expect(failure.underlyingError as? XMPStoreError == .conflict)
+            }
+            #expect(try Data(contentsOf: capture.primary.url) == original)
+            #expect(try await store.read(capture.sidecar).metadata.rating == 4)
+        }
+    }
+
+    @Test func durableProjectionReceiptPrecedesSidecarPublication() async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let oldBytes = try Data(contentsOf: capture.sidecar)
+            let before = try await store.read(capture.sidecar)
+            let staged = OSAllocatedUnfairLock(initialState: [CaptureMetadataProjection]())
+            let plan = try await store.planCaptureWrite(XMPPatch(rating: .set(1)), to: capture, policy: .sidecarAndRAW)
+            let simulatedError = XMPStoreError.io("Save pending image work", 5)
+            do {
+                _ = try await store.applyCaptureSidecar(plan) { projections in
+                    let observed = try Data(contentsOf: capture.sidecar)
+                    #expect(observed == oldBytes)
+                    staged.withLock { $0 = projections }
+                    throw simulatedError
+                }
+                Issue.record("A sidecar was published after receipt persistence failed")
+            } catch let error as XMPSidecarWriteFailure {
+                #expect(error.publication == .notPublished)
+                #expect(error.underlyingError as? XMPStoreError == simulatedError)
+            }
+            #expect(staged.withLock { $0.first?.sidecarVersion } != before.version)
+            #expect(try await store.read(capture.sidecar) == before)
+
+            let saved = try await store.applyCaptureSidecar(plan) { projections in
+                let observed = try Data(contentsOf: capture.sidecar)
+                #expect(observed == oldBytes)
+                staged.withLock { $0 = projections }
+            }
+            #expect(saved.projections == staged.withLock { $0 })
+            #expect(saved.snapshot.version == saved.projections.first?.sidecarVersion)
+
+            let noChange = try await store.planCaptureWrite(XMPPatch(rating: .set(1)), to: capture, policy: .sidecarAndRAW)
+            let unchanged = try await store.applyCaptureSidecar(noChange) { projections in
+                staged.withLock { $0 = projections }
+            }
+            #expect(unchanged.snapshot.version == saved.snapshot.version)
+            #expect(unchanged.projections == staged.withLock { $0 })
+        }
+    }
+
+    @Test func transferRendersWithoutWritingTheSource() async throws {
+        try await withPair { capture in
+            let jpeg = try #require(capture.raster)
+            let before = try Data(contentsOf: jpeg.url)
+            let originalSidecar = try Data(contentsOf: capture.sidecar)
+            let edit = XMPPatch(keywords: .append(["added"]), credit: .clear)
+            let plan = try XMPStore.renderCopyMetadata(edit, sourceSidecar: capture.sidecar, sourceImage: capture.primary.url)
+            let rewritten = try #require(try XMPStore.renderMetadataProjection(plan.projection, in: jpeg.url))
+            let layout = try JPEGXMPLayout(rewritten)
+            let xmp = try #require(layout.packet(in: rewritten))
+            let packet = try XMPPacket(xmp)
+            #expect(try packet.metadata().keywords == ["canonical", "added"])
+            #expect(try packet.metadata().credit == "")
+            #expect(try Data(contentsOf: jpeg.url) == before)
+            #expect(try Data(contentsOf: capture.sidecar) == originalSidecar)
+        }
+    }
+
+    @Test func editorialPasteKeepsOrderedCreatorsAndExactKeywordEntries() async throws {
+        try await withPair { capture in
+            let jpeg = try #require(capture.raster)
+            let sourceImage = capture.directory.appending(path: "Source.jpg")
+            let sourceSidecar = capture.directory.appending(path: "Source.xmp")
+            try Data(contentsOf: jpeg.url).write(to: sourceImage)
+            try Data("""
+                <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:creator><rdf:Seq><rdf:li>Reporter</rdf:li><rdf:li>Contributor</rdf:li></rdf:Seq></dc:creator>
+                    <dc:subject><rdf:Bag><rdf:li>Repeat</rdf:li><rdf:li>Repeat</rdf:li></rdf:Bag></dc:subject>
+                  </rdf:Description>
+                </rdf:RDF></x:xmpmeta>
+                """.utf8).write(to: sourceSidecar)
+            let source = try #require(PhotoFile(url: sourceImage, kind: .raster))
+            let sidecar = try #require(PhotoFile(url: sourceSidecar, kind: .xmp))
+            let sourceCapture = PhotoCapture(id: "Source", files: [source, sidecar], directory: capture.directory,
+                                             storageStem: "Source", hasAmbiguousCompanions: false)
+            let store = XMPStore()
+            let editorial = try await store.readEditorialMetadataSnapshot(for: sourceCapture)
+            let plan = try await store.planCaptureEditorialPaste(editorial, to: capture, policy: .sidecarRAWAndJPEG)
+            let saved = try await store.applyCaptureSidecar(plan)
+            let projection = try #require(saved.projections.first { $0.image == jpeg })
+            let updated = try await store.applyCaptureProjection(projection, capture: capture)
+            let result = try await store.readJPEG(updated)
+            #expect(result.metadata.keywords == ["Repeat", "Repeat"])
+            #expect(result.metadata.rating == 5)
+            let image = try Data(contentsOf: updated.url)
+            let layout = try JPEGXMPLayout(image)
+            let packet = try XMPPacket(layout.packet(in: image))
+            #expect(try packet.document.nodes(forXPath: "//*[local-name()='creator']/*/*").map(\.stringValue) ==
+                    ["Reporter", "Contributor"])
+        }
+    }
+
+    private func withPair(_ check: (PhotoCapture) async throws -> Void) async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let raw = directory.appending(path: "Pair.dng")
+        let jpeg = directory.appending(path: "Pair.jpg")
+        let sidecar = directory.appending(path: "Pair.xmp")
+        try DNGFixture(order: .little).file(packet: packet(caption: "RAW", keyword: "raw", credit: "RAW credit")).write(to: raw)
+        let jpegPacket = packet(caption: "JPEG", keyword: "jpeg", credit: "JPEG credit")
+        try JPEGTestFixture.inserting([JPEGTestFixture.xmpSegment(jpegPacket)], in: makeJPEG()).write(to: jpeg)
+        try packet(caption: "Canonical", keyword: "canonical", credit: "Sidecar credit").write(to: sidecar)
+        for try await scan in PhotoLibrary.scan(directory) where scan.isComplete {
+            let capture = try #require(scan.captures.first)
+            #expect(capture.isPair)
+            try await check(capture)
+            return
+        }
+        Issue.record("No complete capture scan")
+    }
+
+    private func packet(caption: String, keyword: String, credit: String) -> Data {
+        Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                  xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
+                <dc:description><rdf:Alt><rdf:li xml:lang="x-default">\(caption)</rdf:li><rdf:li xml:lang="fr">Target translation</rdf:li></rdf:Alt></dc:description>
+                <dc:subject><rdf:Bag><rdf:li>\(keyword)</rdf:li></rdf:Bag></dc:subject>
+                <photoshop:Credit>\(credit)</photoshop:Credit><xmp:Label>Green</xmp:Label><xmp:Rating>5</xmp:Rating>
+              </rdf:Description>
+            </rdf:RDF></x:xmpmeta>
+            """.utf8)
+    }
+
+    private func makeJPEG() throws -> Data {
+        let context = try #require(CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
+                                            space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try #require(context.makeImage())
+        let data = NSMutableData()
+        let output = try #require(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(output, image, nil)
+        #expect(CGImageDestinationFinalize(output))
+        return data as Data
+    }
+}

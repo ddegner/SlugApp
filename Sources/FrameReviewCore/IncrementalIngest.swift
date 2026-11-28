@@ -3,6 +3,7 @@ import Foundation
 struct IngestFileProof: Sendable {
     let digest: String
     let revalidate: @Sendable () throws -> Void
+    var metadataIssue: CopyMetadataIssue?
 }
 
 typealias IngestSourceProof = IngestFileProof
@@ -34,13 +35,24 @@ struct IngestVerificationIndex {
         }
     }
 
-    private let receipts: [String: [FileJobItem]]
+    private struct Receipt {
+        let item: FileJobItem
+        let templateSidecar: FileJobItem?
+    }
+
+    private let receipts: [String: [Receipt]]
 
     init(jobs: [FileJob]) {
-        var index: [String: [FileJobItem]] = [:]
+        var index: [String: [Receipt]] = [:]
         for job in jobs where job.kind == .copy {
+            var sidecars: [Int: [FileJobRole: FileJobItem]] = [:]
+            for item in job.items where item.isIngestTemplateSidecar && item.status == .complete {
+                sidecars[item.group, default: [:]][item.role] = item
+            }
             for item in job.items where item.status == .complete && item.verifiedSHA256 != nil {
-                index[item.destination.path, default: []].append(item)
+                index[item.destination.path, default: []].append(
+                    Receipt(item: item, templateSidecar: sidecars[item.group]?[item.role])
+                )
             }
         }
         receipts = index
@@ -56,16 +68,25 @@ struct IngestVerificationIndex {
             let key = Input(item)
             let source = try inputs[key] ?? item.ingestSourceProof()
             inputs[key] = source
-            guard let output = try proveOutput(item, digest: source.digest) else { return nil }
+            let template = planned.first {
+                $0.group == item.group && $0.role == item.role && $0.isIngestTemplateSidecar
+                    && $0.destination.deletingLastPathComponent() == item.destination.deletingLastPathComponent()
+            }
+            guard let output = try proveOutput(item, digest: source.digest, template: template) else { return nil }
             outputs.append(output)
         }
         return IngestCaptureProof(files: Array(inputs.values) + outputs)
     }
 
-    private func proveOutput(_ planned: FileJobItem, digest: String) throws -> IngestFileProof? {
-        for receipt in receipts[planned.destination.path] ?? [] where receipt.verifiedSHA256 == digest {
+    private func proveOutput(_ planned: FileJobItem, digest: String, template: FileJobItem?) throws -> IngestFileProof? {
+        for receipt in receipts[planned.destination.path] ?? [] {
+            // New settings apply to incoming files. A verified byte-different media copy can
+            // retain its previous embedding only when the capture's admitted template is the same.
+            let priorPolicy = planned.isIngestMediaWithDifferentEmbedding(from: receipt.item)
+                && template.map { receipt.templateSidecar?.matchesIngestTemplate(of: $0) == true } == true
+            guard receipt.item.verifiedSHA256 == digest || priorPolicy else { continue }
             do {
-                if let proof = try receipt.ingestReceiptProof() { return proof }
+                if let proof = try receipt.item.ingestReceiptProof() { return proof }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

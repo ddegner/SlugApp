@@ -8,6 +8,39 @@ import Testing
 
 @MainActor
 struct CopyPhotosTests {
+    @Test(arguments: [false, true])
+    func jpegOnlyDeliveryUsesTheSettingUnlessTheCopyOptsOut(optOut: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let original = try jpeg(.green)
+        try fixture.writeSources(["Frame.ARW": Data("RAW".utf8), "Frame.JPG": original,
+                                  "Frame.xmp": Data(Self.sidecar.utf8)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .default
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        var options = draft.copyOptions
+        options.components = .jpegOnly
+        if optOut { options.embedSavedXMP = false }
+        workspace.setCopyPhotoOptions(options, for: draft)
+        try await #require(workspace.previewTransfer(draft)).value
+        let preview = try #require(draft.copyPreview)
+        let jpegItem = try #require(preview.items.first { $0.destination.pathExtension.lowercased() == "jpg" })
+        #expect(jpegItem.embedsMetadata == !optOut)
+        try await #require(workspace.commitTransfer(draft)).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        if optOut {
+            #expect(try Data(contentsOf: jpegItem.destination) == original)
+        } else {
+            let saved = try await workspace.metadata.readEmbedded(jpegItem.destination)
+            #expect(saved.caption == "Source caption" && saved.rating == 4)
+        }
+        #expect(try Data(contentsOf: fixture.photos.appending(path: "Frame.JPG")) == original)
+    }
+
     @Test func stoppedIngestReservesAnIncompletePairAgainstManualCopy() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -195,6 +228,7 @@ struct CopyPhotosTests {
         let originals = ["Frame.JPG": Data([1]), "Frame.xmp": Data(Self.sidecar.utf8)]
         try fixture.writeSources(originals)
         let (workspace, _) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.selectAll()
         workspace.beginCopyPhotos()
@@ -472,6 +506,7 @@ struct CopyPhotosTests {
         ]
         try fixture.writeSources(originals)
         let (workspace, tab) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.tabs.forEach(workspace.close) }
         let destinationRoot = fixture.root.appending(path: "Chosen Output", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: destinationRoot, withIntermediateDirectories: false)
@@ -724,6 +759,7 @@ struct CopyPhotosTests {
         ]
         try fixture.writeSources(originals)
         let (workspace, tab) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.close(tab) }
         workspace.saved.template = CaptionTemplate(
             caption: "Editorial: ", keywordText: "after the concert",
@@ -773,6 +809,7 @@ struct CopyPhotosTests {
         let photo = Data("original photo".utf8)
         try fixture.writeSources(["Frame.JPG": photo])
         let (workspace, tab) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.close(tab) }
         workspace.saved.template = CaptionTemplate(caption: "Current template")
         let named = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Reviewed desk"), named: "Desk")
@@ -821,6 +858,7 @@ struct CopyPhotosTests {
         ]
         try fixture.writeSources(originals)
         let (workspace, tab) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.close(tab) }
         var template = CaptionTemplate(caption: "Dormant caption")
         template.setApplied(false, for: .common(.caption))

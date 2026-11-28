@@ -129,6 +129,7 @@ final class TransferDraft: Identifiable {
     var copyOptions = CopyPhotoOptions()
     var copyCaptures: [PhotoCapture] = []
     var copyPreview: PhotoCopyPreview?
+    var reviewedCopyWritePolicy: MetadataWritePolicy?
     var previewCaptionTemplateName: String?
     var previewCaptionTemplateHasChanges = false
     var committing = false
@@ -231,6 +232,7 @@ final class TransferDraft: Identifiable {
         plan = nil
         reviewedRenameRecipe = nil
         copyPreview = nil
+        reviewedCopyWritePolicy = nil
         ingestPreview = nil
         previewCaptionTemplateName = nil
         previewCaptionTemplateHasChanges = false
@@ -776,9 +778,20 @@ extension Workspace {
                 let issue = latest.items.first { $0.error != nil }.flatMap { item in
                     item.error.map { "\(item.destination.lastPathComponent). \($0)" }
                 }
+                let skippedEmbeddings = latest.items.filter { $0.status == .complete && $0.metadataIssue?.isSkipped == true }
+                var embeddingSummary: String?
+                if let first = skippedEmbeddings.first, let reason = first.metadataIssue?.reason {
+                    let count = skippedEmbeddings.count
+                    let summary = count == 1 ? "1 verified copy kept its original embedded metadata."
+                        : "\(count) verified copies kept their original embedded metadata."
+                    embeddingSummary = summary
+                    recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .warning,
+                                 step: "Embedded metadata skipped", message: "\(summary) \(reason)",
+                                 affectedPath: first.destination.path)
+                }
                 showJobOutcome(.transfer(currentJobSummary ?? latest.summary, progress: liveTransferProgress,
                                          phase: latest.isComplete ? .done : .needsAttention,
-                                         message: issue ?? (latest.isComplete ? nil : operationMessage)))
+                                         message: issue ?? (latest.isComplete ? embeddingSummary : operationMessage)))
             } catch {
                 continuation.finish()
                 await listener.value

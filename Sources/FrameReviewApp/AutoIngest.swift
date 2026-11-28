@@ -126,6 +126,7 @@ extension Workspace {
     ) async -> Bool {
         guard canStartAutomaticTransfer else { return false }
         let attemptID = UUID()
+        let writePolicy = preferences.metadataWriteMode
         let pending = unfinishedTransferJobs.last { $0.autoIngestRuleID == rule.id }
         do {
             let leases = try autoIngestDependencies?.openRule(rule, mount) ?? access.openAutoIngestRule(rule, on: mount)
@@ -153,7 +154,7 @@ extension Workspace {
             }
             let preview = try await planIngest(
                 sources: [source], options: rule.options, patch: ingestCaptionTemplate(for: rule.options).patch,
-                date: Date(), primary: leases.primary,
+                date: Date(), writePolicy: writePolicy, primary: leases.primary,
                 backup: leases.backup, operations: operations
             )
             try Task.checkCancellation()

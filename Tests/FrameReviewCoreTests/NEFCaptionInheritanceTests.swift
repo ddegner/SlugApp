@@ -117,8 +117,13 @@ struct NEFCaptionInheritanceTests {
         #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
 
         #expect(throws: XMPStoreError.invalidLocation) {
-            _ = try XMPStore.renderCopySidecar(patch, sourceSidecar: capture.sidecar, sourceImage: image.url)
+            _ = try XMPStore.renderCopySidecar(
+                patch, sourceSidecar: capture.sidecar, sourceImage: image.url,
+                metadataReaderVersion: .protectedCreatorIdentityInheritance
+            )
         }
+        let copy = try #require(try XMPStore.renderCopySidecar(patch, sourceSidecar: capture.sidecar, sourceImage: image.url))
+        #expect(try XMPPacket(copy).metadata().caption == expected)
         let unsampled = try await store.planSidecarWrite(
             patch, to: capture.sidecar, sourceFiles: capture.files, inheritingKeywordsFrom: image,
             validatingCapture: capture
@@ -200,10 +205,15 @@ struct NEFCaptionInheritanceTests {
 
         // Already prepared transfer rows retain their old resolver and byte interpretation.
         let replayBytes = try #require(try XMPStore.renderCopySidecar(
-            patch, sourceSidecar: capture.sidecar, sourceImage: capture.primary.url
+            patch, sourceSidecar: capture.sidecar, sourceImage: capture.primary.url,
+            metadataReaderVersion: .protectedCreatorIdentityInheritance
         ))
         let replayCaption = try XMPPacket(replayBytes).metadata().caption
         #expect(replayCaption == (withPhysicalCaption ? Self.cameraCaption : "") + addition)
+        let newCopy = try #require(try XMPStore.renderCopySidecar(
+            patch, sourceSidecar: capture.sidecar, sourceImage: capture.primary.url
+        ))
+        #expect(try XMPPacket(newCopy).metadata().caption == expectedAfter)
 
         let unsampled = try await store.planSidecarWrite(
             patch, to: capture.sidecar, sourceFiles: capture.files, inheritingKeywordsFrom: capture.primary,
@@ -310,6 +320,37 @@ struct NEFCaptionInheritanceTests {
         #expect(try await store.readReviewMetadata(for: updated).portableLabel == "Orange")
     }
 
+    @Test(arguments: [String?.none, "0", "4", "-1", "2.5"])
+    func metadataOnlyNefUsesTheSameRatingInEveryReviewProjection(_ physicalRating: String?) async throws {
+        let folder = try makeFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let jpeg = folder.appending(path: "Frame.JPG")
+        try writePairedJPEG(to: jpeg, label: "Purple", rating: "5")
+        let packet = colorLabelPacket(nil, rating: physicalRating)
+        let capture = try await writeUndecodableCapture(metadataOnlyNikon(packet: packet), in: folder)
+        let store = XMPStore()
+        let expected = physicalRating.flatMap(Int.init)
+
+        let full = try await store.readReviewMetadata(for: capture)
+        let selected = try await store.readSelectionEditorialMetadata(for: capture)
+        let batch = try #require(try await store.readReviewMarks(for: [capture]).first ?? nil)
+        let direct = try await store.readReviewMarks(sidecar: capture.sidecar, embedded: capture.primary.url, pairedJPEG: jpeg)
+        #expect(full.values.rating == expected)
+        #expect(full.values.hasExplicitRating == (physicalRating != nil))
+        #expect(selected.values.rating == expected)
+        #expect(batch.rating == expected)
+        #expect(direct.rating == expected)
+        #expect(try await store.readRating(sidecar: capture.sidecar, embedded: capture.primary.url) == expected)
+        #expect(batch.label == "Purple" && full.portableLabel == "Purple")
+
+        _ = try await store.apply(XMPPatch(rating: .set(0), label: .clear), to: capture.sidecar, expected: full.snapshot.version)
+        let cleared = try await readPair(in: folder)
+        let clearedFull = try await store.readReviewMetadata(for: cleared)
+        let clearedBatch = try #require(try await store.readReviewMarks(for: [cleared]).first ?? nil)
+        #expect(clearedFull.values.rating == 0 && clearedBatch.rating == 0)
+        #expect(clearedFull.portableLabel == "" && clearedBatch.label == "")
+    }
+
     private func readPair(in folder: URL) async throws -> PhotoCapture {
         var captures: [PhotoCapture] = []
         for try await scan in PhotoLibrary.scan(folder) where scan.isComplete { captures = scan.captures }
@@ -341,14 +382,15 @@ struct NEFCaptionInheritanceTests {
         #expect(direct.label == expected)
     }
 
-    private func colorLabelPacket(_ label: String?, photoMechanicClass: Int? = nil) -> Data {
+    private func colorLabelPacket(_ label: String?, photoMechanicClass: Int? = nil, rating: String? = nil) -> Data {
         let labelAttribute = label.map { "xmp:Label=\"\($0)\"" } ?? ""
         let classAttribute = photoMechanicClass.map { "pm:ColorClass=\"\($0)\"" } ?? ""
+        let ratingAttribute = rating.map { "xmp:Rating=\"\($0)\"" } ?? ""
         return Data("""
             <x:xmpmeta xmlns:x="adobe:ns:meta/">
               <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
                 <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
-                    xmlns:pm="http://ns.camerabits.com/photomechanic/1.0/" \(labelAttribute) \(classAttribute)/>
+                    xmlns:pm="http://ns.camerabits.com/photomechanic/1.0/" \(labelAttribute) \(classAttribute) \(ratingAttribute)/>
               </rdf:RDF>
             </x:xmpmeta>
             """.utf8)
@@ -430,7 +472,7 @@ struct NEFCaptionInheritanceTests {
         return bytes + Data(count: 4) + values
     }
 
-    private func writePairedJPEG(to url: URL, label: String? = nil) throws {
+    private func writePairedJPEG(to url: URL, label: String? = nil, rating: String? = nil) throws {
         let context = try #require(CGContext(
             data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
@@ -440,9 +482,9 @@ struct NEFCaptionInheritanceTests {
         let editorial = [kCGImagePropertyIPTCCaptionAbstract: Self.pairedCaption] as CFDictionary
         CGImageDestinationAddImage(encoder, image, [kCGImagePropertyIPTCDictionary: editorial] as CFDictionary)
         try #require(CGImageDestinationFinalize(encoder))
-        if let label {
+        if label != nil || rating != nil {
             let image = try Data(contentsOf: url)
-            try JPEGTestFixture.inserting([try JPEGTestFixture.xmpSegment(colorLabelPacket(label))], in: image).write(to: url)
+            try JPEGTestFixture.inserting([try JPEGTestFixture.xmpSegment(colorLabelPacket(label, rating: rating))], in: image).write(to: url)
         }
     }
 }

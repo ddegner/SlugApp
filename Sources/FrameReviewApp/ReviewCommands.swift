@@ -108,6 +108,10 @@ struct ReviewCommands: Commands {
             Divider()
             item(.copyMetadata)
             item(.pasteMetadata)
+            Button("Import Metadata from Paired JPEG…") {
+                if let focusedReviewWindow { workspace.beginPairedJPEGMetadataImport(in: focusedReviewWindow) }
+            }
+            .disabled(!canUseReviewCommands || !workspace.canBeginPairedJPEGMetadataImport)
             Divider()
             item(.batchTemplate)
             Menu("Embed Saved Metadata") {

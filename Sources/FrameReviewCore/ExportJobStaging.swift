@@ -110,12 +110,13 @@ public enum ExportJobStager {
     /// Progress reports the number of verified captures, with intermediate updates coalesced.
     public static func prepare(
         captures: [PhotoCapture], descriptor: ExportPluginDescriptor, destination: String,
-        options: [String: ExportOptionValue], jobID: UUID, jobsRoot: URL,
+        options: [String: ExportOptionValue], jobID: UUID, jobsRoot: URL, embedSavedJPEG: Bool = false,
         progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
     ) async throws -> StagedExportJob {
         let worker = Task.detached(priority: .utility) {
             try prepareOnWorker(captures: captures, descriptor: descriptor, destination: destination,
-                                options: options, jobID: jobID, jobsRoot: jobsRoot, progress: progress)
+                                options: options, jobID: jobID, jobsRoot: jobsRoot, embedSavedJPEG: embedSavedJPEG,
+                                progress: progress)
         }
         return try await withTaskCancellationHandler {
             try await worker.value
@@ -126,7 +127,7 @@ public enum ExportJobStager {
 
     private static func prepareOnWorker(
         captures: [PhotoCapture], descriptor: ExportPluginDescriptor, destination: String,
-        options: [String: ExportOptionValue], jobID: UUID, jobsRoot: URL,
+        options: [String: ExportOptionValue], jobID: UUID, jobsRoot: URL, embedSavedJPEG: Bool,
         progress: @Sendable (Int, Int) -> Void
     ) throws -> StagedExportJob {
         try Task.checkCancellation()
@@ -145,18 +146,26 @@ public enum ExportJobStager {
             guard members.contains(where: { $0.kind.isImage }) else {
                 throw ExportJobStagingError.unsupportedCapture(capture.filename)
             }
-            return CapturePlan(id: UUID(), members: members)
+            let sidecar = embedSavedJPEG && !acceptedKinds.contains(.xmp) ? capture.sidecar : nil
+            return CapturePlan(id: UUID(), members: members, sidecarToEmbed: sidecar)
         }
-        let manifest = ExportJobManifest(jobID: jobID, extensionIdentifier: descriptor.identifier,
-                                         destination: destination, options: options,
-                                         captures: plans.map(\.prepared))
-        try manifest.validate(against: descriptor)
+        func makeManifest(for captures: [ExportPreparedCapture]) throws -> ExportJobManifest {
+            let manifest = ExportJobManifest(jobID: jobID, extensionIdentifier: descriptor.identifier,
+                                             destination: destination, options: options, captures: captures)
+            try manifest.validate(against: descriptor)
+            return manifest
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let manifestData = try encoder.encode(manifest)
-        guard manifestData.count <= ExportProtocol.maximumEncodedBytes else {
-            throw ExportProtocolError.invalidManifest("This export has too many files for one job.")
+        func encode(_ manifest: ExportJobManifest) throws -> Data {
+            let data = try encoder.encode(manifest)
+            guard data.count <= ExportProtocol.maximumEncodedBytes else {
+                throw ExportProtocolError.invalidManifest("This export has too many files for one job.")
+            }
+            return data
         }
+        let originalManifest = try makeManifest(for: plans.map { $0.prepared() })
+        let originalManifestData = try encode(originalManifest)
         try recheck(captures)
 
         let root = try ExportStageDirectory.openRoot(jobsRoot)
@@ -165,6 +174,7 @@ public enum ExportJobStager {
         defer { if !published { job.removeIfOwned(in: root) } }
         let files = try job.create("files")
         var stagedCaptures: [ExportStageCaptureProof] = []
+        var changedCaptures: [Int: ExportPreparedCapture] = [:]
         stagedCaptures.reserveCapacity(plans.count)
         progress(0, plans.count)
         var lastProgress = ContinuousClock.now
@@ -172,9 +182,13 @@ public enum ExportJobStager {
             try Task.checkCancellation()
             let directory = plan.id.uuidString
             let folder = try files.create(directory)
-            let members = try plan.members.map { try copy($0, to: folder) }
+            let members = try plan.members.map { try copy($0, to: folder, savedSidecar: plan.sidecarToEmbed) }
             try folder.synchronize()
-            stagedCaptures.append(ExportStageCaptureProof(directory: directory, identity: folder.identity, members: members))
+            stagedCaptures.append(ExportStageCaptureProof(directory: directory, identity: folder.identity,
+                                                         members: members.map(\.proof)))
+            if zip(members, plan.members).contains(where: { $0.byteCount != $1.bytes }) {
+                changedCaptures[index] = plan.prepared(byteCounts: members.map(\.byteCount))
+            }
             let complete = index + 1
             let now = ContinuousClock.now
             if complete == 1 || complete == plans.count || lastProgress.duration(to: now) >= .milliseconds(150) {
@@ -187,6 +201,10 @@ public enum ExportJobStager {
         try StagedExportJob.verifyDirectories(root: root, job: job, files: files)
         try StagedExportJob.verifyCaptures(stagedCaptures, in: files)
         try files.synchronize()
+        let manifest = try changedCaptures.isEmpty ? originalManifest : makeManifest(
+            for: originalManifest.captures.enumerated().map { changedCaptures[$0.offset] ?? $0.element }
+        )
+        let manifestData = try changedCaptures.isEmpty ? originalManifestData : encode(manifest)
         let manifestProof = try job.writeManifest(manifestData)
         try root.synchronize()
         try Task.checkCancellation()
@@ -199,11 +217,12 @@ public enum ExportJobStager {
     private struct CapturePlan {
         let id: UUID
         let members: [PhotoFile]
+        let sidecarToEmbed: URL?
 
-        var prepared: ExportPreparedCapture {
-            ExportPreparedCapture(id: id, files: members.map { member in
+        func prepared(byteCounts: [Int64]? = nil) -> ExportPreparedCapture {
+            ExportPreparedCapture(id: id, files: members.enumerated().map { index, member in
                 ExportPreparedFile(path: "files/\(id.uuidString)/\(member.url.lastPathComponent)",
-                                   kind: ExportFileKind(member.kind), byteCount: member.bytes)
+                                   kind: ExportFileKind(member.kind), byteCount: byteCounts?[index] ?? member.bytes)
             })
         }
     }
@@ -214,7 +233,9 @@ public enum ExportJobStager {
         }
     }
 
-    private static func copy(_ source: PhotoFile, to folder: ExportStageDirectory) throws -> ExportStageMemberProof {
+    private static func copy(
+        _ source: PhotoFile, to folder: ExportStageDirectory, savedSidecar: URL?
+    ) throws -> (proof: ExportStageMemberProof, byteCount: Int64) {
         let sourceFD = open(source.url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard sourceFD >= 0 else { throw ExportJobStagingError.changedCapture(source.url.lastPathComponent) }
         defer { close(sourceFD) }
@@ -231,14 +252,32 @@ public enum ExportJobStager {
         let writer = FileHandle(fileDescriptor: destination, closeOnDealloc: false)
         var expected = SHA256()
         var byteCount: Int64 = 0
-        while let bytes = try reader.read(upToCount: 1024 * 1024), !bytes.isEmpty {
-            try Task.checkCancellation()
-            byteCount += Int64(bytes.count)
-            guard byteCount <= source.bytes else { throw ExportJobStagingError.changedCapture(leaf) }
+        let rendered: Data?
+        do {
+            rendered = if let savedSidecar, MetadataEmbeddingFormat(image: source) == .jpeg {
+                try XMPStore.renderSavedJPEGMetadata(from: savedSidecar, in: source)
+            } else {
+                nil
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ExportJobStagingError.jpegMetadata(leaf, error.localizedDescription)
+        }
+        if let bytes = rendered {
+            byteCount = Int64(bytes.count)
             expected.update(data: bytes)
             try writer.write(contentsOf: bytes)
+        } else {
+            while let bytes = try reader.read(upToCount: 1024 * 1024), !bytes.isEmpty {
+                try Task.checkCancellation()
+                byteCount += Int64(bytes.count)
+                guard byteCount <= source.bytes else { throw ExportJobStagingError.changedCapture(leaf) }
+                expected.update(data: bytes)
+                try writer.write(contentsOf: bytes)
+            }
         }
-        guard byteCount == source.bytes, sourceIsCurrent(), source.isCurrent() else {
+        guard rendered != nil || byteCount == source.bytes, sourceIsCurrent(), source.isCurrent() else {
             throw ExportJobStagingError.changedCapture(leaf)
         }
         try writer.synchronize()
@@ -260,7 +299,7 @@ public enum ExportJobStager {
         let revision = PhotoFile(url: url, kind: source.kind, fileState: state).revision
         let verified = ExportStageMemberProof(name: leaf, kind: source.kind, revision: revision)
         guard folder.containsUnchanged(verified) else { throw ExportJobStagingError.couldNotVerify(leaf) }
-        return verified
+        return (verified, byteCount)
     }
 }
 
@@ -269,6 +308,7 @@ public enum ExportJobStagingError: LocalizedError, Equatable, Sendable {
     case unsupportedCapture(String)
     case invalidStagingFolder
     case couldNotVerify(String)
+    case jpegMetadata(String, String)
 
     public var errorDescription: String? {
         switch self {
@@ -276,6 +316,7 @@ public enum ExportJobStagingError: LocalizedError, Equatable, Sendable {
         case .unsupportedCapture(let name): "The selected extension cannot export the image in \(name)."
         case .invalidStagingFolder: "Frame Review could not open the private export folder."
         case .couldNotVerify(let name): "Frame Review could not verify its export copy of \(name)."
+        case .jpegMetadata(let name, let reason): "Couldn’t embed saved XMP in \(name). \(reason)"
         }
     }
 }

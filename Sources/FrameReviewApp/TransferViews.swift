@@ -152,6 +152,8 @@ struct TransferSheet: View {
                     captureCount: draft.copyCaptures.count, sourceFolder: draft.source?.url, provisionalExample: copyExample,
                     chosenPath: draft.primary?.url.path,
                     needsDestinationReconnect: draft.copyNeedsDestinationReconnect,
+                    canEmbedSavedXMP: draft.copyCaptures.contains(where: draft.copyOptions.deliversJPEG),
+                    defaultEmbedSavedXMP: workspace.preferences.metadataWriteMode.embedsJPEG,
                     templateAvailable: workspace.saved.template.hasStoredValues,
                     captionTemplates: workspace.saved.namedCaptionTemplates,
                     presets: workspace.saved.copyPhotoPresets ?? [],
@@ -229,7 +231,8 @@ struct TransferSheet: View {
 
     private func ingestSummary(_ preview: IngestPreview) -> some View {
         let sizes = Dictionary(grouping: preview.items, by: \.role).mapValues { items in
-            (files: items.count, bytes: items.reduce(Int64(0)) { $0 + $1.bytes })
+            (files: items.count, bytes: items.reduce(Int64(0)) { $0 + $1.bytes },
+             estimated: items.contains(where: \.embedsMetadata))
         }
         return VStack(alignment: .leading, spacing: 8) {
             Text("\(preview.captureCount) \(preview.captureCount == 1 ? "capture" : "captures") to ingest")
@@ -237,6 +240,8 @@ struct TransferSheet: View {
             ingestDestination("Primary", url: preview.primary, counts: sizes[.primary])
             if let backup = preview.backup { ingestDestination("Backup", url: backup, counts: sizes[.backup]) }
             captionTemplateSummary
+            let primaryItems = preview.items.filter { $0.role == .primary }
+            projectionSummary(embedded: primaryItems.count(where: \.embedsMetadata), issues: primaryItems.compactMap(\.metadataIssue))
             if preview.skippedCaptureCount > 0 {
                 Text("\(preview.skippedCaptureCount) previously verified \(preview.skippedCaptureCount == 1 ? "capture" : "captures") skipped")
                     .foregroundStyle(.secondary)
@@ -248,6 +253,7 @@ struct TransferSheet: View {
                             DisclosureGroup {
                                 ForEach(preview.items[range]) { item in
                                     plannedFile(item.source, to: item.destination, role: item.role)
+                                    if let issue = item.metadataIssue { projectionIssue(issue) }
                                 }
                             } label: {
                                 captureHeading(preview.items[range.lowerBound].source, actions: range.count)
@@ -260,9 +266,11 @@ struct TransferSheet: View {
         }
     }
 
-    private func ingestDestination(_ title: String, url: URL, counts: (files: Int, bytes: Int64)?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(title) · \(counts?.files ?? 0) files · \(ByteCountFormatter.string(fromByteCount: counts?.bytes ?? 0, countStyle: .file))")
+    private func ingestDestination(_ title: String, url: URL, counts: (files: Int, bytes: Int64, estimated: Bool)?) -> some View {
+        let bytes = ByteCountFormatter.string(fromByteCount: counts?.bytes ?? 0, countStyle: .file)
+        let size = counts?.estimated == true ? "about \(bytes)" : bytes
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("\(title) · \(counts?.files ?? 0) files · \(size)")
                 .font(.callout.weight(.medium))
             Text(url.path).foregroundStyle(.secondary).font(.caption)
                 .lineLimit(1).truncationMode(.middle).help(url.path)
@@ -290,6 +298,8 @@ struct TransferSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if toCopy > 0 { captionTemplateSummary }
+            projectionSummary(embedded: preview.items.count { $0.embedsMetadata && !$0.isAlreadyPresent },
+                              issues: preview.items.compactMap(\.metadataIssue))
             if !preview.items.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -324,18 +334,41 @@ struct TransferSheet: View {
     private func plannedCopyFile(_ item: PhotoCopyItem) -> some View {
         let source = item.source.lastPathComponent
         let destination = item.destination.lastPathComponent
-        return HStack(spacing: 6) {
-            Text(verbatim: source == destination ? destination : source + " → " + destination)
-                .font(.callout)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            Spacer(minLength: 4)
-            Text(item.isAlreadyPresent ? "Already present" : "To copy")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(verbatim: source == destination ? destination : source + " → " + destination)
+                    .font(.callout)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(item.isAlreadyPresent ? "Already present" : "To copy")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let issue = item.metadataIssue { projectionIssue(issue) }
         }
         .padding(.vertical, 3)
         .help(item.destination.path)
+    }
+
+    @ViewBuilder private func projectionSummary(embedded: Int, issues: [CopyMetadataIssue]) -> some View {
+        let skipped = issues.count { $0.isSkipped }
+        if embedded > 0 {
+            Text("Embed metadata in \(embedded) copied \(embedded == 1 ? "file" : "files").")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if skipped > 0 {
+            Text("Embedded metadata will be skipped for \(skipped) \(skipped == 1 ? "file" : "files").")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func projectionIssue(_ issue: CopyMetadataIssue) -> some View {
+        Text(verbatim: issue.reason)
+            .font(.caption)
+            .foregroundStyle(issue.isSkipped ? Color.secondary : Color.orange)
     }
 
     @ViewBuilder private var captionTemplateSummary: some View {

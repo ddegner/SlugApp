@@ -1,6 +1,5 @@
 import Foundation
 import FrameReviewCore
-import ImageIO
 
 struct ReviewCustomSortPreset: Codable, Equatable, Identifiable, Sendable {
     let slot: Int
@@ -420,51 +419,25 @@ struct ReviewSortCameraFacts: Sendable {
     fileprivate subscript(field: ReviewSortVariable.Camera) -> ReviewSortValue? { values[field] }
 
     fileprivate static func read(from url: URL, usesEXIFOrientation: Bool) -> Self? {
-        guard !Task.isCancelled else { return nil }
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
-              CGImageSourceGetCount(source) > 0,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options)
-                as? [CFString: Any] else { return nil }
-        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
-        let auxiliary = properties[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]
-        let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
-        var width = number(properties[kCGImagePropertyPixelWidth])
-        var height = number(properties[kCGImagePropertyPixelHeight])
-        if usesEXIFOrientation, (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? 1) {
-            swap(&width, &height)
-        }
-        let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first
+        guard let facts = XMPStore.readCameraFacts(for: url) else { return nil }
+        let (width, height) = usesEXIFOrientation && facts.swapsDimensions ? (facts.height, facts.width) : (facts.width, facts.height)
         var values: [ReviewSortVariable.Camera: ReviewSortValue] = [:]
         values[.width] = width.map(ReviewSortValue.number)
         values[.height] = height.map(ReviewSortValue.number)
-        values[.serial] = .textValue(exif[kCGImagePropertyExifBodySerialNumber] as? String)
-            ?? .textValue(auxiliary[kCGImagePropertyExifAuxSerialNumber] as? String)
-        values[.iso] = (
-            number(iso) ?? number(exif[kCGImagePropertyExifISOSpeed]) ??
-            number(exif[kCGImagePropertyExifStandardOutputSensitivity]) ??
-            number(exif[kCGImagePropertyExifRecommendedExposureIndex])
-        ).map(ReviewSortValue.number)
-        values[.focalLength] = number(exif[kCGImagePropertyExifFocalLength]).map(ReviewSortValue.number)
-        values[.lensModel] = .textValue(exif[kCGImagePropertyExifLensModel] as? String)
-            ?? .textValue(auxiliary[kCGImagePropertyExifAuxLensModel] as? String)
-        values[.aperture] = number(exif[kCGImagePropertyExifFNumber]).map(ReviewSortValue.number)
-        values[.shutter] = number(exif[kCGImagePropertyExifExposureTime]).map(ReviewSortValue.number)
-        values[.exposureBias] = number(exif[kCGImagePropertyExifExposureBiasValue]).map(ReviewSortValue.number)
-        values[.make] = .textValue(tiff[kCGImagePropertyTIFFMake] as? String)
-        values[.model] = .textValue(tiff[kCGImagePropertyTIFFModel] as? String)
+        values[.serial] = facts.serial.map(ReviewSortValue.text)
+        values[.iso] = facts.iso.map(ReviewSortValue.number)
+        values[.focalLength] = facts.focalLength?.decimal.map(ReviewSortValue.number)
+        values[.lensModel] = facts.lens.map(ReviewSortValue.text)
+        values[.aperture] = facts.aperture?.decimal.map(ReviewSortValue.number)
+        values[.shutter] = facts.exposureTime?.decimal.map(ReviewSortValue.number)
+        values[.exposureBias] = facts.exposureBias?.decimal.map(ReviewSortValue.number)
+        values[.make] = facts.make.map(ReviewSortValue.text)
+        values[.model] = facts.model.map(ReviewSortValue.text)
         if let width, let height, width > 0, height > 0 {
             values[.pixels] = .number(width * height)
             values[.maxDimension] = .number(max(width, height))
             values[.aspectRatio] = .number(width / height)
         }
         return Task.isCancelled ? nil : Self(values: values)
-    }
-
-    private static func number(_ value: Any?) -> Decimal? {
-        guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
-              value.doubleValue.isFinite else { return nil }
-        let decimal = value.decimalValue
-        return decimal.isNaN ? nil : decimal
     }
 }

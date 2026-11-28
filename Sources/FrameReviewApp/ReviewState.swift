@@ -208,6 +208,22 @@ struct ReviewPreferences: Codable, Equatable {
     var showInspector = false
     var preferPairedJPEG = true
     var inspectorLayout: InspectorLayout?
+    private var metadataWritePreference: String?
+
+    var metadataWriteMode: MetadataWritePolicy {
+        get { metadataWritePreference.flatMap(MetadataWritePolicy.init(rawValue:)) ?? .default }
+        set { metadataWritePreference = newValue.rawValue }
+    }
+
+    var embedInJPEGs: Bool {
+        get { metadataWriteMode.embedsJPEG }
+        set { metadataWriteMode = MetadataWritePolicy(embedsJPEG: newValue, embedsRAW: embedInRAWs) }
+    }
+
+    var embedInRAWs: Bool {
+        get { metadataWriteMode.embedsRAW }
+        set { metadataWriteMode = MetadataWritePolicy(embedsJPEG: embedInJPEGs, embedsRAW: newValue) }
+    }
 }
 
 struct SavedWorkspace: Codable {
@@ -1541,6 +1557,7 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var customSortResult: CustomSortResult?
     var customSortPending = false
     @ObservationIgnored var byID: [String: PhotoCapture] = [:]
+    @ObservationIgnored private var capturePosition: [String: Int] = [:]
     @ObservationIgnored var position: [String: Int] = [:]
     @ObservationIgnored var scanTask: Task<Void, Never>?
     @ObservationIgnored private(set) var folderScopeGeneration = 0
@@ -1789,11 +1806,14 @@ final class ReviewTab: Identifiable {
         self.captures = captures
         captureGeneration &+= 1
         var capturesByID = [String: PhotoCapture](minimumCapacity: captures.count)
-        for capture in captures {
+        var positions = [String: Int](minimumCapacity: captures.count)
+        for (index, capture) in captures.enumerated() {
             let previous = capturesByID.updateValue(capture, forKey: capture.id)
             precondition(previous == nil, "Duplicate capture ID")
+            positions[capture.id] = index
         }
         byID = capturesByID
+        capturePosition = positions
         if complete {
             if filenameFindSelection?.followsMatches != true { replaceFindSelection(with: selection.filter { byID[$0] != nil }) }
             if let reference, byID[reference] == nil { self.reference = nil }
@@ -1802,6 +1822,16 @@ final class ReviewTab: Identifiable {
         updateVisible(marks: migratedMarks ?? marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
         if complete { completedOnce = true }
         return migratedMarks
+    }
+
+    func publishMetadataImage(_ updated: PhotoFile, replacing original: PhotoFile, captureID: String) {
+        guard let previous = byID[captureID], let index = capturePosition[captureID],
+              previous.files.contains(original) else { return }
+        let revised = previous.replacingFile(original, with: updated)
+        guard revised != previous else { return }
+        captures[index] = revised
+        byID[captureID] = revised
+        if let visibleIndex = position[captureID] { visible[visibleIndex] = revised }
     }
 
     private func migrateAmbiguousMarks(_ marks: [String: LocalMark]) -> [String: LocalMark]? {

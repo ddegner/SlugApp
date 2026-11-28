@@ -255,20 +255,19 @@ struct BatchTemplateReviewTests {
             let original = try folderBytes(tab)
 
             let execution = try await workspace.startBatchTemplate(template)
-            #expect(workspace.displayedJobStatus?.id == execution.jobID)
-            #expect(workspace.displayedJobStatus?.phase == .checking)
-            #expect(workspace.displayedJobStatus?.progressLabel == "0 of 5 frames checked")
+            #expect(workspace.displayedJobStatus == nil)
+            #expect(execution.jobStatus.phase == .checking)
+            #expect(execution.jobStatus.progressLabel == "0 of 5 frames checked")
             let result = try await waitForResult(execution, in: workspace)
 
             #expect(execution.total == approvedIDs.count)
             #expect(result.outcomes.map(\.id) == approvedIDs)
             #expect(result.outcomes.map(\.status) == Array(repeating: .saved, count: selected.count))
-            #expect(workspace.displayedJobStatus?.id == execution.jobID && workspace.displayedJobStatus?.phase == .done)
-            #expect(workspace.displayedJobStatus?.progressLabel == "5 of 5 frames verified")
-            #expect(workspace.displayedJobStatus?.canStop == false && workspace.notice == nil)
+            #expect(execution.verified == 5)
+            #expect(workspace.displayedJobStatus == nil && workspace.notice == nil)
             await workspace.jobLog.flush()
             let log = await workspace.jobLog.snapshot(matching: .init(jobID: execution.jobID, order: .oldestFirst))
-            #expect(log.entries.map(\.step) == ["Started", "Writing sidecars", "Done"])
+            #expect(log.entries.map(\.step) == ["Started", "Writing metadata", "Done"])
             #expect(log.entries.allSatisfy { $0.workflow == .batchMetadata && $0.affectedPath == tab.lease.url.path })
             for capture in selected {
                 let saved = try await workspace.metadata.read(capture.sidecar)
@@ -347,12 +346,12 @@ struct BatchTemplateReviewTests {
 
             #expect(retry.total == 1)
             #expect(retry.jobID == firstApply.jobID && finished.jobID == firstApply.jobID)
-            #expect(workspace.displayedJobStatus?.phase == .done)
-            #expect(workspace.displayedJobStatus?.progressLabel == "5 of 5 frames verified")
+            #expect(workspace.displayedJobStatus == nil)
+            #expect(retry.verified == 1)
             await workspace.jobLog.flush()
             let log = await workspace.jobLog.snapshot(matching: .init(jobID: retry.jobID, order: .oldestFirst))
-            #expect(log.entries.map(\.step) == ["Started", "Writing sidecars", "Failed", "Needs attention",
-                                                 "Retry started", "Writing sidecars", "Done"])
+            #expect(log.entries.map(\.step) == ["Started", "Writing metadata", "Failed", "Needs attention",
+                                                 "Retry started", "Writing metadata", "Done"])
             #expect(log.entries.first { $0.step == "Failed" }?.affectedPath == failed.sidecar.path)
             #expect(finished.outcomes.map(\.id) == selected.map(\.id))
             #expect(finished.outcomes.map(\.status) == Array(repeating: .saved, count: selected.count))
@@ -373,8 +372,8 @@ struct BatchTemplateReviewTests {
             let execution = try await workspace.startBatchTemplate(CaptionTemplate(caption: caption(for: first.primary.url)))
             let result = try await waitForResult(execution, in: workspace)
             #expect(result.outcomes.map(\.status) == [.unchanged, .saved])
-            #expect(workspace.displayedJobStatus?.phase == .done)
-            #expect(workspace.displayedJobStatus?.progressLabel == "2 of 2 frames verified")
+            #expect(execution.verified == 2)
+            #expect(workspace.displayedJobStatus == nil)
             #expect(try await workspace.metadata.read(first.sidecar) == original)
         }
     }
@@ -482,6 +481,7 @@ struct BatchTemplateReviewTests {
         try manager.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }
         let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.preferences.metadataWriteMode = .sidecar
         workspace.refreshHistory()
         await workspace.historyTask?.value
         try #require(workspace.transferReservations?.isEmpty == true)

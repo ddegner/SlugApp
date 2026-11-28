@@ -15,6 +15,7 @@ extension JobLogWorkflow {
         case .rename: "Renaming"
         case .export: "Exporting"
         case .captureOneCatalog: "Creating Capture One catalog"
+        case .saveMetadata: "Saving metadata"
         case .batchMetadata: "Applying metadata"
         case .embedMetadata: "Embedding metadata"
         default: rawValue
@@ -75,7 +76,8 @@ struct JobStatus: Equatable, Identifiable {
         let singular = progress.total == 1
         let units = switch workflow {
         case .export: singular ? "photo prepared" : "photos prepared"
-        case .batchMetadata: "\(singular ? "frame" : "frames") \(phase == .checking ? "checked" : "verified")"
+        case .batchMetadata:
+            "\(singular ? "frame" : "frames") \(phase == .checking ? "checked" : phase == .running ? "processed" : "verified")"
         default: singular ? "file verified" : "files verified"
         }
         return "\(progress.completed) of \(progress.total) \(units)"
@@ -146,9 +148,57 @@ extension Workspace {
             }
         }
         if let catalog = captureOneCatalogStatus { statuses.append(catalog) }
-        if let embedding = metadataEmbeddingProgress { statuses.append(embedding.jobStatus) }
-        statuses.append(contentsOf: batchTemplateExecutions.reversed().map(\.jobStatus))
+        if let embedding = metadataEmbeddingProgress, visibleMetadataJobs.contains(embedding.jobID) {
+            statuses.append(embedding.jobStatus)
+        }
+        statuses.append(contentsOf: batchTemplateExecutions.reversed()
+            .filter { visibleMetadataJobs.contains($0.jobID) }.map(\.jobStatus))
+        if let id = reviewMetadataActivity, visibleMetadataJobs.contains(id) {
+            statuses.append(JobStatus(id: id, workflow: .saveMetadata, phase: .running))
+        }
         return statuses
+    }
+
+    func startMetadataJobProgress(_ id: UUID) {
+        guard !visibleMetadataJobs.contains(id), metadataJobRevealTasks[id] == nil else { return }
+        let delay = metadataProgressDelay
+        metadataJobRevealTasks[id] = Task { [weak self] in
+            do { try await Task.sleep(for: delay) }
+            catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.metadataJobRevealTasks.removeValue(forKey: id)
+            self.visibleMetadataJobs.insert(id)
+        }
+    }
+
+    func stopMetadataJobProgress(_ id: UUID) {
+        metadataJobRevealTasks.removeValue(forKey: id)?.cancel()
+        visibleMetadataJobs.remove(id)
+    }
+
+    func beginReviewMetadataWrite() {
+        reviewMetadataWriteCount += 1
+        guard reviewMetadataActivity == nil else { return }
+        let id = UUID()
+        reviewMetadataActivity = id
+        startMetadataJobProgress(id)
+    }
+
+    func endReviewMetadataWrite() {
+        reviewMetadataWriteCount -= 1
+        guard reviewMetadataWriteCount == 0, let id = reviewMetadataActivity else { return }
+        stopMetadataJobProgress(id)
+        reviewMetadataActivity = nil
+    }
+
+    func showMetadataJobOutcome(_ status: JobStatus) {
+        if status.phase == .done {
+            dismissJobOutcome(status.id)
+            recordJobLog(jobID: status.id, workflow: status.workflow, step: status.phase.title,
+                         message: status.message ?? status.headline, affectedPath: status.destination)
+        } else {
+            showJobOutcome(status)
+        }
     }
 
     func showJobOutcome(_ status: JobStatus) {

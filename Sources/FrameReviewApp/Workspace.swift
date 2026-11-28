@@ -26,6 +26,7 @@ enum ReviewWindow: String {
 struct RatingRequest {
     let number: Int
     let surfaceMode: ReviewMode
+    let policy: MetadataWritePolicy
 }
 
 struct MetadataDraft: Codable, Equatable, Sendable {
@@ -49,7 +50,7 @@ struct MetadataDraft: Codable, Equatable, Sendable {
     }
 }
 
-private struct HandoffAdmissionError: LocalizedError {
+struct HandoffAdmissionError: LocalizedError {
     let reason: String
     var errorDescription: String? { reason }
 }
@@ -61,10 +62,17 @@ final class Workspace {
 
     @ObservationIgnored let access: FolderAccess
     @ObservationIgnored let media: MediaPipeline
-    @ObservationIgnored let metadata = XMPStore()
+    @ObservationIgnored let metadata: XMPStore
     @ObservationIgnored let ratingReader: XMPStore
     @ObservationIgnored let readReviewMarkBatch: ReviewMarkBatchReader
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
+    @ObservationIgnored let metadataEmbeddingJournal: MetadataEmbeddingJournal
+    @ObservationIgnored let metadataImageWriteQueue = MetadataImageWriteQueue()
+    @ObservationIgnored var queuedRatingEmbeddings: [String: UUID] = [:]
+    @ObservationIgnored var manualMetadataImageWriteID: UUID?
+    @ObservationIgnored var metadataBatchSidecarsReady: Set<String> = []
+    @ObservationIgnored var metadataRecoveryTabs: Set<UUID> = []
+    @ObservationIgnored var metadataRecoveryTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored let store: WorkspaceStore
     @ObservationIgnored let arrangementStore: ReviewArrangementStore
     @ObservationIgnored let jobLog: JobLog
@@ -105,6 +113,7 @@ final class Workspace {
     var editorialCopyRequest: UUID?
     @ObservationIgnored var editorialCopyTask: Task<Void, Never>?
     var metadataErrors: [String: String] = [:]
+    var metadataEmbeddingIssues: [String: [URL: MetadataEmbeddingIssue]] = [:]
     private(set) var handoffAdmissionCaptureIDs: Set<String> = []
     var sidecarWriteProblems: [String: (revision: String, message: String)] = [:]
     private(set) var draftCheckpointError: String?
@@ -124,6 +133,11 @@ final class Workspace {
         didSet { if metadataEmbeddingRequest == nil { startQueuedAutoIngest() } }
     }
     var metadataEmbeddingProgress: MetadataEmbeddingProgress?
+    var reviewMetadataActivity: UUID?
+    var visibleMetadataJobs: Set<UUID> = []
+    @ObservationIgnored var reviewMetadataWriteCount = 0
+    @ObservationIgnored var metadataJobRevealTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored let metadataProgressDelay: Duration
     var captureOneCatalogRequest: CaptureOneCatalogRequest? {
         didSet { if captureOneCatalogRequest == nil { startQueuedAutoIngest() } }
     }
@@ -159,9 +173,17 @@ final class Workspace {
     var showTemplateEditor = false {
         didSet { if !showTemplateEditor { startQueuedAutoIngest() } }
     }
+    var pairedJPEGImport: PairedJPEGImportRequest? {
+        didSet { if pairedJPEGImport == nil { startQueuedAutoIngest() } }
+    }
     var filenameFindRequest = UUID()
     var unfinishedTransferJobs: [FileJob] = []
-    var transferReservations: [UUID: TransferReservation]?
+    var transferReservations: [UUID: TransferReservation]? {
+        didSet {
+            guard oldValue == nil, transferReservations != nil else { return }
+            for tab in tabs where tab.completedOnce { recoverMetadataEmbeddings(in: tab) }
+        }
+    }
     var currentJob: FileJob? {
         didSet { currentJobSummary = currentJob?.summary }
     }
@@ -247,7 +269,7 @@ final class Workspace {
         let hasWorkflowPicker = transferPickerDraftID != nil && transferPickerDraftID == dialog?.id
         let hasReviewPicker = lastPicker != nil && !hasWorkflowPicker
         return dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker || showTemplateEditor
-            || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil
+            || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil || pairedJPEGImport != nil
     }
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
@@ -370,13 +392,17 @@ final class Workspace {
         transferFault: @escaping FileOperations.FaultInjection = { _, _ in },
         folderAccess: FolderAccess? = nil,
         autoIngestDependencies: AutoIngestDependencies? = nil,
+        metadataWriter: XMPStore = XMPStore(),
         embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility),
-        readReviewMarkBatch: ReviewMarkBatchReader? = nil
+        readReviewMarkBatch: ReviewMarkBatchReader? = nil,
+        metadataProgressDelay: Duration = .milliseconds(300)
     ) {
         self.folderScanner = folderScanner ?? { PhotoLibrary.scan($0, previousCaptures: $1, observe: $2) }
         usesTargetedFolderRefresh = folderScanner == nil
         self.autoIngestDependencies = autoIngestDependencies
+        metadata = metadataWriter
         self.embeddingMetadataWriter = embeddingMetadataWriter
+        self.metadataProgressDelay = metadataProgressDelay
         let ratingReader = XMPStore(qos: .utility)
         self.ratingReader = ratingReader
         self.readReviewMarkBatch = readReviewMarkBatch ?? { try await ratingReader.readReviewMarks(for: $0) }
@@ -389,6 +415,9 @@ final class Workspace {
         let stateURL = support.appendingPathComponent("Workspace.json")
         let sessionsURL = support.appendingPathComponent("ReviewSessions.json")
         let draftsURL = support.appendingPathComponent("MetadataDrafts.json")
+        metadataEmbeddingJournal = MetadataEmbeddingJournal(folder: support.appending(
+            path: "MetadataWrites", directoryHint: .isDirectory
+        ))
         store = WorkspaceStore(url: stateURL, sessionsURL: sessionsURL, draftsURL: draftsURL)
         shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"))
         arrangementStore = ReviewArrangementStore(support: support)
@@ -520,19 +549,22 @@ final class Workspace {
         let workspace = writeTask
         let transferCommit = transferCommitTask
         guard sessions != nil || workspace != nil || transferCommit != nil || !focusedMetadataWrites.isEmpty
-                || draftRevision != checkpointRevision || draftCheckpoint != nil || !pendingArrangements.isEmpty else { return nil }
+                || !metadataRecoveryTasks.isEmpty || draftRevision != checkpointRevision
+                || draftCheckpoint != nil || !pendingArrangements.isEmpty else { return nil }
         return Task {
             await sessions?.value
             await workspace?.value
             await transferCommit?.value
             repeat {
+                while let recovery = metadataRecoveryTasks.values.first { await recovery.value }
                 while let write = focusedMetadataWrites.values.first { await write.value }
                 await writeTask?.value
                 if let checkpoint = flushMetadataDrafts(), !(await checkpoint.value) {
                     notice = draftCheckpointError ?? "Couldn’t save local caption drafts."
                     return false
                 }
-            } while writeTask != nil || !focusedMetadataWrites.isEmpty || draftRevision != checkpointRevision
+            } while writeTask != nil || !metadataRecoveryTasks.isEmpty
+                || !focusedMetadataWrites.isEmpty || draftRevision != checkpointRevision
             guard await flushArrangementSaves() else { return false }
             if let workspaceSaveError {
                 notice = workspaceSaveError
@@ -874,6 +906,7 @@ final class Workspace {
         cancelCustomSort(in: tab, clearResult: true)
         tab.labelMigration?.cancel()
         tab.watcher = nil
+        metadataRecoveryTabs.remove(tab.id)
         tabs.remove(at: index)
         if activeID == tab.id {
             activeID = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
@@ -912,6 +945,7 @@ final class Workspace {
     func reviewVolumeDidUnmount(at volume: URL) {
         invalidateBrowseFolders(on: volume)
         for tab in reviewTabs(on: volume) {
+            metadataRecoveryTabs.remove(tab.id)
             tab.markDriveDisconnected()
             resetArrangement(in: tab)
             cancelCustomSort(in: tab, clearResult: true)
@@ -1177,6 +1211,7 @@ final class Workspace {
                             if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
                         }
                         synchronizeArrangement(in: tab)
+                        recoverMetadataEmbeddings(in: tab)
                         if !includesSubfolders, !completedScopeChange { migrateLocalLabels(in: tab) }
                     }
                     let restored = resolveReviewPosition(in: tab)

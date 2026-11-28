@@ -41,10 +41,16 @@ struct CopyPhotoOptions: Codable, Equatable {
     var sequenceDigits = 4
     var components: CopyPhotoComponents = .both
     var includeAudio = true
+    var embedSavedXMP: Bool?
     var applyTemplate = false
     var captionTemplateID: UUID?
     var completion: CopyPhotoCompletion = .none
     var collision: CopyPhotoCollision = .review
+
+    func deliversJPEG(_ capture: PhotoCapture) -> Bool {
+        guard let raster = capture.raster, MetadataEmbeddingFormat(image: raster) == .jpeg else { return false }
+        return !capture.isPair || components == .jpegOnly
+    }
 
     func destinationSubfolder(on date: Date) throws -> String? {
         guard destination != .sourceFolder else { return nil }

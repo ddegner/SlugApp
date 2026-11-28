@@ -98,6 +98,11 @@ struct ExportWindowView: View {
                     }
                     destination(draft, descriptor: descriptor)
                     ForEach(descriptor.options, id: \.key) { option in optionField(option, draft: draft) }
+                    if draft.offersSavedXMP {
+                        Toggle("Embed saved XMP", isOn: Binding(get: { draft.embedSavedXMP }, set: { draft.embedSavedXMP = $0 }))
+                            .toggleStyle(.checkbox)
+                            .help("Include saved captions, ratings, and other XMP fields in the exported JPEGs.")
+                    }
                     scope(draft)
                 }
                 if let error = draft.error {

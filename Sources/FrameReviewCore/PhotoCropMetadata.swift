@@ -9,22 +9,10 @@ public enum PhotoCropMetadata {
     /// An explicit sidecar value takes precedence over the original and its paired rendition.
     /// An invalid or unreadable crop packet returns nil.
     public static func hasCrop(for capture: PhotoCapture) -> Bool? {
-        do {
-            try Task.checkCancellation()
-            if let sidecar = capture.reviewSidecar, let data = try XMPPacket.readFile(sidecar),
-               let state = try state(in: XMPPacket(data)) {
-                return state
-            }
-            if let state = try embeddedState(capture.primary) { return state }
-            if capture.isPair, let raster = capture.raster,
-               let state = try embeddedState(raster) { return state }
-            return false
-        } catch {
-            return nil
-        }
+        XMPStore.readCrop(for: capture)
     }
 
-    private static func embeddedState(_ file: PhotoFile) throws -> Bool? {
+    static func embeddedState(_ file: PhotoFile) throws -> Bool? {
         guard file.isCurrent() else { throw XMPStoreError.sourceChanged }
         let image = file.url
         let packet: Data?
@@ -50,7 +38,7 @@ public enum PhotoCropMetadata {
         return bytes as Data
     }
 
-    private static func state(in packet: XMPPacket) throws -> Bool? {
+    static func state(in packet: XMPPacket) throws -> Bool? {
         guard let root = packet.document.rootElement() else { return nil }
         let node = root.uri == rdf ? root : root.elements(forLocalName: "RDF", uri: rdf).first
         let subjects = node?.children?.compactMap { $0 as? XMLElement } ?? []

@@ -20,7 +20,9 @@ extension Workspace {
         let initial = tab.canWrite
             ? CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Edit")
             : CopyPhotoOptions()
-        setCopyPhotoOptions(saved.copyPhotoOptions ?? initial, for: draft)
+        var options = saved.copyPhotoOptions ?? initial
+        options.embedSavedXMP = nil
+        setCopyPhotoOptions(options, for: draft)
         dialog = draft
     }
 
@@ -88,8 +90,10 @@ extension Workspace {
     ) -> Task<Void, Never>? {
         guard dialog === draft, let root = draft.copyDestinationRoot, let source = draft.source else { return nil }
         let options = draft.copyOptions
+        let writePolicy = preferences.metadataWriteMode
+        let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsJPEG
         let captures = draft.copyCaptures
-        if let block = captures.lazy.compactMap({ self.handoffBlock(for: $0) }).first {
+        if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
             draft.error = block
             return nil
         }
@@ -117,7 +121,7 @@ extension Workspace {
             defer { withExtendedLifetime([source, root]) {} }
             let subfolder = try options.destinationSubfolder(on: date)
             let worker = Task.detached(priority: .utility) {
-                try Self.copyPhotoGroups(captures, options: options, patch: metadata.patch, date: date)
+                try Self.copyPhotoGroups(captures, options: options, patch: metadata.patch, date: date, writePolicy: writePolicy)
             }
             let groups = try await withTaskCancellationHandler {
                 try await worker.value
@@ -129,8 +133,9 @@ extension Workspace {
                 groups: groups, destination: root.url, subfolder: subfolder, conflicts: policy
             )
             guard draft.isCurrentPreview(request), self.dialog === draft, draft.copyOptions == options,
-                  draft.copyDestinationRoot === root else { return }
+                  draft.copyDestinationRoot === root, self.preferences.metadataWriteMode == writePolicy else { return }
             draft.copyPreview = preview
+            draft.reviewedCopyWritePolicy = writePolicy
             draft.previewCaptionTemplateName = metadata.name
             draft.previewCaptionTemplateHasChanges = metadata.patch != nil
         }
@@ -139,8 +144,15 @@ extension Workspace {
     func commitCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, let preview = draft.copyPreview, preview.nameConflicts.isEmpty,
               !preview.items.isEmpty, let root = draft.copyDestinationRoot else { return nil }
+        if let policy = draft.reviewedCopyWritePolicy, policy != preferences.metadataWriteMode {
+            draft.invalidatePlan()
+            draft.error = "Metadata settings changed. Review the copy plan again."
+            return nil
+        }
         let captures = draft.copyCaptures
-        if let block = captures.lazy.compactMap({ self.handoffBlock(for: $0) }).first
+        let options = draft.copyOptions
+        let embedsSavedXMP = options.embedSavedXMP ?? preferences.metadataWriteMode.embedsJPEG
+        if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP)
             ?? copyPlanBlock(for: preview) {
             draft.error = block
             return nil
@@ -166,6 +178,12 @@ extension Workspace {
                     while let refresh = self.historyTask { await refresh.value }
                     try Task.checkCancellation()
                     guard self.dialog === draft else { throw CancellationError() }
+                    if let policy = draft.reviewedCopyWritePolicy, policy != self.preferences.metadataWriteMode {
+                        throw HandoffAdmissionError(reason: "Metadata settings changed. Review the copy plan again.")
+                    }
+                    if let block = self.copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
+                        throw HandoffAdmissionError(reason: block)
+                    }
                     try self.admitHandoff(captures, copyPlan: preview)
                 }
                 let destination = FolderLease.reusing(root, for: preview.destination)
@@ -190,8 +208,21 @@ extension Workspace {
         }
     }
 
+    private func copyJPEGDeliveryBlock(_ captures: [PhotoCapture], options: CopyPhotoOptions, embedsSavedXMP: Bool) -> String? {
+        captures.lazy.compactMap { capture in
+            self.handoffBlock(for: capture) ?? (options.deliversJPEG(capture)
+                ? self.jpegDeliveryBlock(for: capture, embedsSavedXMP: embedsSavedXMP) : nil)
+        }.first
+    }
+
+    func jpegDeliveryBlock(for capture: PhotoCapture, embedsSavedXMP: Bool) -> String? {
+        guard let issue = metadataEmbeddingIssue(for: capture, format: .jpeg),
+              issue.publicationUncertain || !embedsSavedXMP else { return nil }
+        return issue.message
+    }
+
     nonisolated private static func copyPhotoGroups(
-        _ captures: [PhotoCapture], options: CopyPhotoOptions, patch: XMPPatch?, date: Date
+        _ captures: [PhotoCapture], options: CopyPhotoOptions, patch: XMPPatch?, date: Date, writePolicy: MetadataWritePolicy
     ) throws -> [PhotoCopyGroup] {
         try captures.enumerated().map { offset, capture in
             try Task.checkCancellation()
@@ -206,18 +237,16 @@ extension Workspace {
                 }
             }
             let urls = members.map(\.url)
-            let metadata = patch.flatMap { patch in
-                let image = members.contains(capture.primary) ? capture.primary : members.first(where: { $0.kind.isImage })
-                return image.map {
-                    PhotoCopyMetadata(image: $0.url, sidecar: capture.sidecar, patch: patch)
-                }
+            let metadata = patch.map { patch in
+                PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: patch, writePolicy: writePolicy)
             }
             return PhotoCopyGroup(
                 files: urls,
                 outputStem: try options.outputStem(original: capture.storageStem, on: date, offset: offset),
                 metadata: metadata,
                 expectedNoSidecar: patch == nil && !urls.contains(capture.sidecar) ? capture.sidecar : nil,
-                reviewedCapture: capture
+                reviewedCapture: capture,
+                embedSavedJPEG: options.deliversJPEG(capture) && (options.embedSavedXMP ?? writePolicy.embedsJPEG)
             )
         }
     }

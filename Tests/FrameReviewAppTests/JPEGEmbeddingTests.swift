@@ -9,6 +9,35 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct JPEGEmbeddingTests {
+    @Test(arguments: [false, true])
+    func defaultRatingEmbedsInJPEGAndPreservesRAW(paired: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpeg = try fixture.makeJPEG("A.jpg")
+        let raw = paired ? try fixture.makeRAW("A.ARW") : nil
+        let rawBytes = try raw.map { try Data(contentsOf: $0) }
+        try await fixture.writeSidecar(XMPPatch(caption: .set("Sidecar caption")), for: jpeg)
+
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let capture = try #require(tab.captures.first)
+        #expect(capture.isPair == paired)
+        tab.choose(capture.id, extending: false, toggling: false)
+        workspace.rate(4)
+        let write = try #require(workspace.focusedMetadataWrites[capture.id])
+        await write.value
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+
+        let sidecar = try await workspace.metadata.read(capture.sidecar)
+        #expect(sidecar.metadata.rating == 4 && sidecar.metadata.caption == "Sidecar caption")
+        let image = try #require(PhotoFile(url: jpeg, kind: .raster))
+        let embedded = try await workspace.metadata.readJPEG(image)
+        #expect(embedded.metadata.rating == 4 && embedded.metadata.caption == "Embedded caption")
+        if let raw {
+            #expect(try Data(contentsOf: raw) == rawBytes)
+        }
+    }
+
     @Test func batchTemplateExpandsImportedPhotoMechanicVariablesPerPhoto() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -25,7 +54,7 @@ struct JPEGEmbeddingTests {
             iptc: [.event: .set(.text("New event"))], templateVariableStyle: .photoMechanic
         )
         let template = try CaptionTemplate(importing: PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(patch)))
-        let (workspace, tab) = try await fixture.open()
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         workspace.selectAll()
         let approved = Set(workspace.currentSelection.map(\.id))
@@ -63,7 +92,7 @@ struct JPEGEmbeddingTests {
         let cleared = try fixture.makeJPEG("B.jpg")
         try await fixture.writeSidecar(XMPPatch(keywords: .replace([])), for: cleared)
         let before = try [inherited, cleared].map { try Data(contentsOf: $0) }
-        let (workspace, tab) = try await fixture.open()
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         workspace.selectAll()
         workspace.saved.template = try CaptionTemplate(importing: XMPPatch(
@@ -123,7 +152,7 @@ struct JPEGEmbeddingTests {
         </rdf:RDF>
         """.utf8))
         let template = try CaptionTemplate(importing: imported)
-        let (workspace, tab) = try await fixture.open()
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         let capture = try #require(tab.captures.first)
         workspace.selectAll()
@@ -159,7 +188,7 @@ struct JPEGEmbeddingTests {
         let missingSidecar = fixture.sidecar(for: missing)
         let preservedFiles = [dated, missing, missingSidecar]
         let originals = try preservedFiles.map { try Data(contentsOf: $0) }
-        let (workspace, tab) = try await fixture.open()
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         let first = try #require(tab.captures.first)
         workspace.selectAll()
@@ -191,7 +220,7 @@ struct JPEGEmbeddingTests {
         let originalSidecar = try Data(contentsOf: firstSidecar)
         let images = [first, second]
         let originalImages = try images.map { try Data(contentsOf: $0) }
-        let (workspace, tab) = try await fixture.open()
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         workspace.selectAll()
         let approved = Set(workspace.currentSelection.map(\.id))
@@ -234,7 +263,7 @@ struct JPEGEmbeddingTests {
         try await fixture.writeSidecar(XMPPatch(iptc: [.dateCreated: .set(oldDate)]), for: missing)
         let sources = [dated, missing, fixture.sidecar(for: missing)]
         let original = try sources.map { try Data(contentsOf: $0) }
-        let (workspace, sourceTab) = try await fixture.open()
+        let (workspace, sourceTab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.tabs.forEach(workspace.close) }
         var template = CaptionTemplate()
         template.setIPTCAction(dateAction, for: .dateCreated)
@@ -310,7 +339,7 @@ struct JPEGEmbeddingTests {
         let editorial = IPTCValue.text("2019-05-12T14:06:09.004+05:45")
         try await fixture.writeSidecar(XMPPatch(iptc: [.dateCreated: .set(editorial)]), for: first)
         let originals = try [first, second].map { try Data(contentsOf: $0) }
-        let (workspace, tab) = try await fixture.open()
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         workspace.selectAll()
         let approved = Set(workspace.currentSelection.map(\.id))
@@ -464,8 +493,8 @@ struct JPEGEmbeddingTests {
         let write = try #require(workspace.embedMetadata(request))
         #expect(workspace.metadataEmbeddingProgress?.total == 3)
         let jobID = try #require(workspace.metadataEmbeddingProgress?.jobID)
-        #expect(workspace.displayedJobStatus?.id == jobID && workspace.displayedJobStatus?.phase == .running)
-        #expect(workspace.displayedJobStatus?.progressLabel == "0 of 3 files verified")
+        #expect(workspace.displayedJobStatus == nil)
+        #expect(workspace.metadataEmbeddingProgress?.jobStatus.progressLabel == "0 of 3 files verified")
         #expect(!workspace.metadataPending.contains(original[2].id))
         await write.value
 
@@ -814,12 +843,14 @@ struct JPEGEmbeddingTests {
         workspace.requestMetadataEmbedding(in: .jpeg)
         let request = try #require(workspace.metadataEmbeddingRequest)
         let task = try #require(workspace.embedMetadata(request))
-        let status = try #require(workspace.displayedJobStatus)
-        #expect(status.canStop)
         defer {
             task.cancel()
             release.signal()
         }
+        let id = try #require(workspace.metadataEmbeddingProgress?.jobID)
+        await workspace.metadataJobRevealTasks[id]?.value
+        let status = try #require(workspace.displayedJobStatus)
+        #expect(status.canStop)
         func awaitPublish(_ count: Int) async throws {
             let deadline = ContinuousClock.now + .seconds(5)
             while entered.withLock({ $0 }) < count, ContinuousClock.now < deadline {
@@ -961,6 +992,7 @@ struct JPEGEmbeddingTests {
 
         @MainActor
         func open(
+            metadataWriteMode: MetadataWritePolicy? = nil,
             embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility),
             recursive: Bool = false, watchesFolder: Bool = false
         ) async throws -> (Workspace, ReviewTab) {
@@ -969,6 +1001,7 @@ struct JPEGEmbeddingTests {
                 folderScanner: { PhotoLibrary.scan($0, recursive: recursive, previousCaptures: $1, observe: $2) },
                 embeddingMetadataWriter: embeddingMetadataWriter
             )
+            if let metadataWriteMode { workspace.preferences.metadataWriteMode = metadataWriteMode }
             workspace.transferReservations = [:]
             let lease = FolderLease(photos)
             let tab: ReviewTab

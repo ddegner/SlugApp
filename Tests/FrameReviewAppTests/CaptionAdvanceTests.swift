@@ -32,7 +32,7 @@ struct CaptionAdvanceTests {
     }
 
     @Test func clipboardFreezesUnsavedCaptionAndPasteWritesOnlyAfterSave() async throws {
-        try await withShortlist(mode: .grid) { workspace, tab, captures in
+        try await withShortlist(mode: .grid, writeMode: .sidecar) { workspace, tab, captures in
             let first = captures[0]
             let target = captures[2]
             workspace.setSelectionMetadataMode(.thisPhoto)
@@ -127,7 +127,7 @@ struct CaptionAdvanceTests {
 
     @Test(arguments: [ReviewMode.grid, .preview])
     func savesAndAdvancesWithinTheVisibleShortlist(_ mode: ReviewMode) async throws {
-        try await withShortlist(mode: mode) { workspace, tab, captures in
+        try await withShortlist(mode: mode, writeMode: .sidecar) { workspace, tab, captures in
             let first = captures[0]
             let intervening = captures[1]
             let next = captures[2]
@@ -194,7 +194,7 @@ struct CaptionAdvanceTests {
             let destination = try await saveAndWait(first, in: workspace)
 
             #expect(destination == (hasEligibleSelection ? eligible.id : nil))
-            #expect(tab.focused == (hasEligibleSelection ? eligible : first))
+            #expect(tab.focused?.id == (hasEligibleSelection ? eligible.id : first.id))
             #expect(tab.selection == selection)
             #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == "Saved before skipping the held frames")
             for untouched in captures where untouched != first {
@@ -218,7 +218,7 @@ struct CaptionAdvanceTests {
             let destination = try await saveAndWait(lastSelect, in: workspace)
 
             #expect(destination == nil)
-            #expect(tab.focused == lastSelect)
+            #expect(tab.focused?.id == lastSelect.id)
             #expect(tab.selection == selection)
             #expect(workspace.metadataErrors[lastSelect.id] == nil)
             #expect(workspace.drafts[lastSelect.id]?.isDirty == false)
@@ -228,7 +228,7 @@ struct CaptionAdvanceTests {
         }
     }
 
-    @Test func aConflictingSidecarLeavesTheDraftAndFocusInPlace() async throws {
+    @Test func aConflictingSidecarKeepsTheDraftWithoutMovingFocusBack() async throws {
         try await withShortlist(mode: .preview) { workspace, tab, captures in
             let first = captures[0]
             let next = captures[2]
@@ -247,8 +247,8 @@ struct CaptionAdvanceTests {
 
             let destination = try await saveAndWait(first, in: workspace)
 
-            #expect(destination == nil)
-            #expect(tab.focused == first)
+            #expect(destination == next.id)
+            #expect(tab.focused == next)
             #expect(tab.selection == selection)
             #expect(workspace.drafts[first.id]?.value.caption == "Unsaved correction")
             #expect(workspace.drafts[first.id]?.snapshot.version == original.version)
@@ -316,7 +316,7 @@ struct CaptionAdvanceTests {
     }
 
     @Test func replacingThePhotoKeepsItsOldDraftOffTheReplacement() async throws {
-        try await withShortlist(mode: .preview) { workspace, tab, captures in
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, captures in
             let original = captures[0]
             let oldCaption = "Draft for the original photo"
             try await editCaption(oldCaption, for: original, in: workspace)
@@ -541,24 +541,26 @@ struct CaptionAdvanceTests {
                     #expect(!manager.fileExists(atPath: captures[index].sidecar.path))
                 }
 
-                try await editCaption("Revised first keeper", for: first, in: workspace)
-                let destination = try await saveAndWait(first, in: workspace)
+                let updatedFirst = try #require(tab.byID[first.id])
+                try await editCaption("Revised first keeper", for: updatedFirst, in: workspace)
+                let destination = try await saveAndWait(updatedFirst, in: workspace)
                 #expect(destination == next.id)
                 #expect(tab.selection == selection)
-                try #require(tab.focused == next)
+                let updatedNext = try #require(tab.focused)
+                try #require(updatedNext.id == next.id)
                 #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == "Revised first keeper")
 
-                try await editCaption("My draft for the second keeper", for: next, in: workspace)
+                try await editCaption("My draft for the second keeper", for: updatedNext, in: workspace)
                 let external = XMPStore()
                 let elsewhere = try await external.apply(
                     XMPPatch(caption: .set("External correction")), to: next.sidecar, expected: nextPacket.version
                 )
                 let interveningBytes = try Data(contentsOf: next.sidecar)
-                let conflictedDestination = try await saveAndWait(next, in: workspace)
+                let conflictedDestination = try await saveAndWait(updatedNext, in: workspace)
 
                 #expect(conflictedDestination == nil)
                 #expect(workspace.runningTransfer)
-                #expect(tab.focused == next)
+                #expect(tab.focused?.id == next.id)
                 #expect(tab.selection == selection)
                 #expect(workspace.drafts[next.id]?.value.caption == "My draft for the second keeper")
                 #expect(workspace.drafts[next.id]?.isDirty == true)
@@ -665,6 +667,7 @@ struct CaptionAdvanceTests {
         )
         _ = try await saveAndWait(capture, in: workspace)
         try #require(workspace.metadataErrors[capture.id] == XMPStoreError.conflict.localizedDescription)
+        workspace.activeTab?.focus = capture.id
         return external
     }
 
@@ -686,7 +689,8 @@ struct CaptionAdvanceTests {
     }
 
     private func withShortlist(
-        mode: ReviewMode, transferFault: @escaping FileOperations.FaultInjection = { _, _ in },
+        mode: ReviewMode, writeMode: MetadataWritePolicy = .default,
+        transferFault: @escaping FileOperations.FaultInjection = { _, _ in },
         _ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
         let manager = FileManager.default
@@ -703,6 +707,7 @@ struct CaptionAdvanceTests {
             supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory), transferFault: transferFault
         )
         workspace.preferences.autoAdvance = false
+        workspace.preferences.metadataWriteMode = writeMode
         workspace.transferReservations = [:]
         let tab = ReviewTab(lease: FolderLease(photos))
         workspace.tabs = [tab]

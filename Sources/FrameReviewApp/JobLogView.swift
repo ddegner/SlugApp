@@ -271,7 +271,7 @@ struct JobLogView: View {
                 }
                 .padding(10)
             }
-        case .application, .autoIngest, .batchMetadata, .embedMetadata:
+        case .application, .autoIngest, .saveMetadata, .batchMetadata, .embedMetadata:
             EmptyView()
         }
     }

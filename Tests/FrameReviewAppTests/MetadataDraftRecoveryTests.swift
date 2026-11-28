@@ -1,10 +1,11 @@
 import CoreGraphics
 import Foundation
-import FrameReviewCore
 import ImageIO
+import os
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewApp
+@testable import FrameReviewCore
 
 @MainActor
 struct MetadataDraftRecoveryTests {
@@ -107,8 +108,10 @@ struct MetadataDraftRecoveryTests {
             FlatKeywordInput.editorText([original[2]])
         ].joined(separator: ", ")
         let edited = try #require(FlatKeywordInput.parseEditorText(input))
-        workspace.updateMetadata(capture) { $0.keywords = edited }
-        workspace.saveMetadata(capture)
+        let updated = try #require(workspace.focusedCapture)
+        #expect(updated.id == capture.id)
+        workspace.updateMetadata(updated) { $0.keywords = edited }
+        workspace.saveMetadata(updated)
         try await flush(workspace)
 
         let saved = try await store.read(capture.sidecar)
@@ -283,6 +286,78 @@ struct MetadataDraftRecoveryTests {
         #expect(!FileManager.default.fileExists(atPath: restoredCapture.sidecar.path))
     }
 
+    @Test func saveAndNextAdvancesWithBothMetadataWritesBlocked() async throws {
+        let fixture = try Fixture(includeNextFrame: true)
+        defer { fixture.remove() }
+        let sidecarStarted = OSAllocatedUnfairLock(initialState: false)
+        let embedStarted = OSAllocatedUnfairLock(initialState: false)
+        let releaseSidecar = DispatchSemaphore(value: 0)
+        let releaseImage = DispatchSemaphore(value: 0)
+        let sidecarWriter = XMPStore {
+            sidecarStarted.withLock { $0 = true }
+            guard releaseSidecar.wait(timeout: .now() + .seconds(10)) == .success else { throw CancellationError() }
+        }
+        let imageWriter = XMPStore {
+            embedStarted.withLock { $0 = true }
+            guard releaseImage.wait(timeout: .now() + .seconds(10)) == .success else { throw CancellationError() }
+        }
+        let (workspace, capture) = try await fixture.open(metadataWriter: sidecarWriter, embeddingWriter: imageWriter)
+        workspace.preferences.metadataWriteMode = .sidecarRAWAndJPEG
+        let tab = try #require(workspace.activeTab)
+        let next = try #require(tab.visible.last)
+        defer {
+            releaseSidecar.signal()
+            releaseImage.signal()
+            workspace.close(tab)
+        }
+        workspace.updateMetadata(capture) { $0.caption = "Background caption" }
+        workspace.saveMetadata(capture, advance: true)
+        #expect(workspace.displayedJobStatus == nil)
+        try await waitUntil { sidecarStarted.withLock { $0 } }
+        #expect(workspace.focusedCapture?.id == next.id)
+        #expect(workspace.drafts[capture.id]?.isDirty == true)
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        let activityID = try #require(workspace.reviewMetadataActivity)
+        await workspace.metadataJobRevealTasks[activityID]?.value
+        #expect(workspace.displayedJobStatus?.headline == "Saving metadata")
+
+        releaseSidecar.signal()
+        try await waitUntil { embedStarted.withLock { $0 } }
+        let reader = XMPStore()
+        #expect(try await reader.read(capture.sidecar).metadata.caption == "Background caption")
+        #expect(try await reader.readEmbedded(capture.primary.url).caption == nil)
+        #expect(workspace.metadataPending.contains(capture.id))
+        releaseImage.signal()
+        try await flush(workspace)
+
+        #expect(try await reader.readEmbedded(capture.primary.url).caption == "Background caption")
+        #expect(workspace.displayedJobStatus == nil)
+        #expect(workspace.metadataPending.isEmpty)
+    }
+
+    @Test func reopeningARecordedEmbeddingVerifiesAndFinishesThePendingJPEG() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        var captures: [PhotoCapture] = []
+        for try await scan in PhotoLibrary.scan(fixture.photos) where scan.isComplete { captures = scan.captures }
+        let capture = try #require(captures.first)
+        let writer = XMPStore()
+        let plan = try await writer.planCaptureWrite(XMPPatch(caption: .set("Recorded caption")), to: capture,
+                                                     policy: .sidecarRAWAndJPEG)
+        let sidecar = try await writer.applyCaptureSidecar(plan)
+        #expect(sidecar.projections.count == 1)
+        let journal = MetadataEmbeddingJournal(folder: fixture.support.appending(path: "MetadataWrites"))
+        try journal.save(PendingMetadataEmbedding(id: UUID(), folder: fixture.photos, captureID: capture.id,
+                                                   expectedImages: [capture.primary], remaining: sidecar.projections))
+        let (workspace, _) = try await fixture.open()
+        try await waitUntil { workspace.metadataPending.contains(capture.id) ||
+            workspace.activeTab?.byID[capture.id]?.primary != capture.primary }
+        try await flush(workspace)
+
+        #expect(try await writer.readEmbedded(capture.primary.url).caption == "Recorded caption")
+        #expect(try await journal.records(in: fixture.photos).isEmpty)
+    }
+
     @Test func textEnteredAfterSaveStartsStaysInTheDraftAndKeepsFocus() async throws {
         let fixture = try Fixture(includeNextFrame: true)
         defer { fixture.remove() }
@@ -444,6 +519,7 @@ struct MetadataDraftRecoveryTests {
         )
 
         let (workspace, capture) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         #expect(workspace.drafts[capture.id]?.value.iptc[.city] == .text("Embedded city"))
         workspace.updateMetadata(capture) {
             $0.iptc[.city] = .text("")
@@ -609,8 +685,10 @@ struct MetadataDraftRecoveryTests {
             if includeNextFrame { try Self.jpeg(red: 0.6).write(to: photos.appending(path: "B.jpg")) }
         }
 
-        func open() async throws -> (Workspace, PhotoCapture) {
-            let workspace = Workspace(supportDirectory: support)
+        func open(metadataWriter: XMPStore = XMPStore(),
+                  embeddingWriter: XMPStore = XMPStore(qos: .utility)) async throws -> (Workspace, PhotoCapture) {
+            let workspace = Workspace(supportDirectory: support, metadataWriter: metadataWriter,
+                                      embeddingMetadataWriter: embeddingWriter)
             workspace.transferReservations = [:]
             workspace.addTab(FolderLease(photos))
             let scan = try #require(workspace.activeTab?.scanTask)

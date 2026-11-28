@@ -145,6 +145,15 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
         if isPair, let raster { return "\(primary.url.pathExtension.uppercased()) + \(raster.url.pathExtension.uppercased())" }
         return primary.url.pathExtension.uppercased()
     }
+
+    public func replacingFile(_ original: PhotoFile, with updated: PhotoFile) -> PhotoCapture {
+        guard original.url == updated.url, original.kind == updated.kind,
+              let index = files.firstIndex(of: original) else { return self }
+        var revised = files
+        revised[index] = updated
+        return PhotoCapture(id: id, files: revised, directory: directory, storageStem: storageStem,
+                            hasAmbiguousCompanions: hasAmbiguousCompanions)
+    }
 }
 
 public struct FolderScanRootIdentity: Equatable, Sendable {

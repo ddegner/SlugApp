@@ -15,6 +15,7 @@ struct PortableLabelTests {
         let imageBytes = try Data(contentsOf: image)
         let initial = try await fixture.writeSidecar(XMPPatch(caption: .set("Original caption")), for: image)
         let (workspace, tab) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.close(tab) }
         let capture = try #require(tab.captures.first)
         tab.choose(capture.id, extending: false, toggling: false)

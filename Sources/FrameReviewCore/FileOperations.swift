@@ -59,6 +59,8 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     fileprivate var stageToken: UUID?
     fileprivate var stageVerified: Bool?
     fileprivate var copyMetadata: PreparedCopyMetadata?
+    fileprivate var copyImageMetadata: PreparedCopyImageMetadata?
+    public fileprivate(set) var metadataIssue: CopyMetadataIssue?
     fileprivate var reviewedCopyOutput: ReviewedCopyOutput?
     fileprivate var expectedNoSidecar: URL?
     fileprivate var verifiedOutputByteCount: Int64?
@@ -69,11 +71,26 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     fileprivate var autoIngestRuleID: UUID?
 
     fileprivate var stageName: String { ".frame-review-\((stageToken ?? id).uuidString).partial" }
+    fileprivate var plannedCopyBytes: Int64 {
+        copyMetadata?.plannedByteCount ?? copyImageMetadata?.savedJPEG?.outputByteCount ?? sourceVersion.byteCount
+    }
+    fileprivate var transformsCopy: Bool { copyMetadata != nil || copyImageMetadata != nil }
 
     fileprivate func checkPhotoCopySourceVersion() throws {
         if let copyMetadata { try copyMetadata.checkSources() }
-        else if try FileVersion.read(source) != sourceVersion { throw FileOperationError.changed(source) }
+        else {
+            guard try FileVersion.read(source) == sourceVersion else { throw FileOperationError.changed(source) }
+            try copyImageMetadata?.metadataSources.check()
+        }
         try checkExpectedSidecarAbsence()
+    }
+
+    fileprivate func renderTransformedCopy() throws -> RenderedCopyMetadata {
+        if let copyMetadata { return RenderedCopyMetadata(bytes: try copyMetadata.render()) }
+        if let copyImageMetadata {
+            return try copyImageMetadata.render(source: source, expectedVersion: sourceVersion)
+        }
+        return RenderedCopyMetadata(issue: metadataIssue)
     }
 
     fileprivate func checkExpectedSidecarAbsence() throws {
@@ -82,16 +99,19 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
 
     func ingestSourceProof() throws -> IngestSourceProof {
         try checkPhotoCopySourceVersion()
+        let rendered = try copyMetadata?.plannedDigest == nil ? renderTransformedCopy() : RenderedCopyMetadata()
         let digest: String
-        if let copyMetadata {
-            digest = try copyMetadata.plannedDigest ?? PreparedCopyMetadata.digest(copyMetadata.render())
+        if let planned = copyMetadata?.plannedDigest {
+            digest = planned
+        } else if let data = rendered.bytes {
+            digest = PreparedCopyMetadata.digest(data)
         } else {
             let file = try ReadFile(url: source)
             guard file.version == sourceVersion else { throw FileOperationError.changed(source) }
             digest = try file.consume()
         }
         try checkPhotoCopySourceVersion()
-        return IngestSourceProof(digest: digest, revalidate: { try checkPhotoCopySourceVersion() })
+        return IngestSourceProof(digest: digest, revalidate: { try checkPhotoCopySourceVersion() }, metadataIssue: rendered.issue)
     }
 
     func ingestReceiptProof() throws -> IngestFileProof? {
@@ -114,6 +134,27 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
             try folder.checkPathIdentity()
         })
     }
+
+    var isIngestTemplateSidecar: Bool { copyMetadata != nil }
+
+    func matchesIngestTemplate(of other: Self) -> Bool {
+        guard let earlier = copyMetadata, let current = other.copyMetadata else { return false }
+        return earlier.sources == current.sources && earlier.patch == current.patch
+            && earlier.fixedDateBirthClock == current.fixedDateBirthClock
+            && earlier.variableCaptureDayFallback == current.variableCaptureDayFallback
+            && earlier.variableCaptureShortDate == current.variableCaptureShortDate
+    }
+
+    func isIngestMediaWithDifferentEmbedding(from other: Self) -> Bool {
+        guard copyMetadata == nil, other.copyMetadata == nil, source == other.source,
+              sourceVersion == other.sourceVersion else { return false }
+        return (copyImageMetadata == nil) != (other.copyImageMetadata == nil)
+    }
+}
+
+public struct CopyMetadataIssue: Codable, Sendable {
+    public let reason: String
+    public let isSkipped: Bool
 }
 
 fileprivate struct ReviewedCopyOutput: Codable, Sendable {
@@ -137,9 +178,12 @@ fileprivate struct PreparedCopyMetadata: Codable, Sendable {
     var plannedDigest: String?
     var plannedByteCount: Int64?
 
+    var sources: CopyMetadataSources {
+        CopyMetadataSources(image: image, imageVersion: imageVersion, sidecar: sidecar, sidecarVersion: sidecarVersion)
+    }
+
     func checkSources() throws {
-        guard try FileVersion.readIfPresent(image) == imageVersion else { throw FileOperationError.changed(image) }
-        guard try FileVersion.readIfPresent(sidecar) == sidecarVersion else { throw FileOperationError.changed(sidecar) }
+        try sources.check()
     }
 
     func render() throws -> Data {
@@ -180,9 +224,93 @@ fileprivate struct PreparedCopyMetadata: Codable, Sendable {
         return bytes
     }
 
+    func planWithImageProjection() throws -> (sidecar: Self?, projection: MetadataProjectionRecipe) {
+        try checkSources()
+        let rendered = try XMPStore.renderCopyMetadata(
+            patch, sourceSidecar: sidecar, sourceImage: image, fixedDateBirthClock: fixedDateBirthClock,
+            variableCaptureDayFallback: variableCaptureDayFallback, variableCaptureShortDate: variableCaptureShortDate,
+            metadataReaderVersion: metadataReaderVersion ?? .current
+        )
+        try checkSources()
+        guard let bytes = rendered.sidecar else {
+            guard sidecarVersion == nil else { throw FileOperationError.changed(sidecar) }
+            return (nil, rendered.projection)
+        }
+        var planned = self
+        planned.plannedDigest = Self.digest(bytes)
+        planned.plannedByteCount = Int64(bytes.count)
+        return (planned, rendered.projection)
+    }
+
     static func digest(_ bytes: Data) -> String {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
+}
+
+fileprivate struct CopyMetadataSources: Codable, Equatable, Sendable {
+    let image: URL
+    let imageVersion: FileVersion
+    let sidecar: URL
+    let sidecarVersion: FileVersion?
+
+    func check() throws {
+        guard try FileVersion.readIfPresent(image) == imageVersion else { throw FileOperationError.changed(image) }
+        guard try FileVersion.readIfPresent(sidecar) == sidecarVersion else { throw FileOperationError.changed(sidecar) }
+    }
+}
+
+fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
+    let metadataSources: CopyMetadataSources
+    var projection: MetadataProjectionRecipe?
+    var savedJPEG: PreparedSavedJPEGCopy?
+
+    func render(source: URL, expectedVersion: FileVersion) throws -> RenderedCopyMetadata {
+        try metadataSources.check()
+        guard try FileVersion.read(source) == expectedVersion else { throw FileOperationError.changed(source) }
+        let output: RenderedCopyMetadata
+        if let savedJPEG {
+            guard let image = PhotoFile(url: source, kind: .raster),
+                  let bytes = try Self.renderSavedJPEG(in: image, sources: metadataSources, template: savedJPEG.template),
+                  Int64(bytes.count) == savedJPEG.outputByteCount,
+                  PreparedCopyMetadata.digest(bytes) == savedJPEG.outputDigest else {
+                throw FileOperationError.changed(source)
+            }
+            output = RenderedCopyMetadata(bytes: bytes)
+        } else if let projection {
+            do {
+                output = RenderedCopyMetadata(bytes: try XMPStore.renderMetadataProjection(projection, in: source))
+            } catch let error as XMPStoreError where error.isUnsupportedMetadataEmbedding {
+                output = RenderedCopyMetadata(issue: CopyMetadataIssue(reason: error.localizedDescription, isSkipped: true))
+            }
+        } else {
+            throw FileOperationError.invalidRecipe
+        }
+        guard try FileVersion.read(source) == expectedVersion else { throw FileOperationError.changed(source) }
+        try metadataSources.check()
+        return output
+    }
+
+    static func renderSavedJPEG(in image: PhotoFile, sources: CopyMetadataSources, template: PreparedCopyMetadata?) throws -> Data? {
+        try sources.check()
+        let bytes = if let template {
+            try XMPStore.renderSavedJPEGMetadata(packet: template.render(), in: image)
+        } else {
+            try XMPStore.renderSavedJPEGMetadata(from: sources.sidecar, in: image)
+        }
+        try sources.check()
+        return bytes
+    }
+}
+
+fileprivate struct PreparedSavedJPEGCopy: Codable, Sendable {
+    let template: PreparedCopyMetadata?
+    let outputByteCount: Int64
+    let outputDigest: String
+}
+
+fileprivate struct RenderedCopyMetadata {
+    var bytes: Data?
+    var issue: CopyMetadataIssue?
 }
 
 private func requireMissingCopySidecar(_ sidecar: URL) throws {
@@ -364,14 +492,16 @@ public struct PhotoCopyGroup: Sendable {
     public let metadata: PhotoCopyMetadata?
     public let expectedNoSidecar: URL?
     public let reviewedCapture: PhotoCapture?
+    public let embedSavedJPEG: Bool
 
     public init(files: [URL], outputStem: String? = nil, metadata: PhotoCopyMetadata? = nil,
-                expectedNoSidecar: URL? = nil, reviewedCapture: PhotoCapture? = nil) {
+                expectedNoSidecar: URL? = nil, reviewedCapture: PhotoCapture? = nil, embedSavedJPEG: Bool = false) {
         self.files = files
         self.outputStem = outputStem
         self.metadata = metadata
         self.expectedNoSidecar = expectedNoSidecar
         self.reviewedCapture = reviewedCapture
+        self.embedSavedJPEG = embedSavedJPEG
     }
 }
 
@@ -389,6 +519,8 @@ public struct PhotoCopyItem: Identifiable, Sendable {
     public let source: URL
     public let destination: URL
     public let isAlreadyPresent: Bool
+    public let embedsMetadata: Bool
+    public let metadataIssue: CopyMetadataIssue?
 }
 
 public struct PhotoCopyNameConflict: Identifiable, Sendable {
@@ -426,9 +558,11 @@ public struct IngestGroup: Sendable {
 
     public init(
         files: [URL], relativeDirectory: [String] = [], outputStem: String? = nil,
-        metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil, sourceRoot: URL? = nil
+        metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil, sourceRoot: URL? = nil,
+        reviewedCapture: PhotoCapture? = nil
     ) {
-        copy = PhotoCopyGroup(files: files, outputStem: outputStem, metadata: metadata, expectedNoSidecar: expectedNoSidecar)
+        copy = PhotoCopyGroup(files: files, outputStem: outputStem, metadata: metadata, expectedNoSidecar: expectedNoSidecar,
+                              reviewedCapture: reviewedCapture)
         self.relativeDirectory = relativeDirectory
         self.sourceRoot = sourceRoot
     }
@@ -445,6 +579,8 @@ public struct IngestPreviewItem: Identifiable, Sendable {
     public let source: URL
     public let destination: URL
     public let bytes: Int64
+    public let embedsMetadata: Bool
+    public let metadataIssue: CopyMetadataIssue?
 }
 
 public struct IngestPreview: Sendable {
@@ -615,7 +751,9 @@ public actor FileOperations {
         return PhotoCopyPreview(
             items: job.items.map {
                 PhotoCopyItem(id: $0.id, group: $0.group, source: $0.source, destination: $0.destination,
-                              isAlreadyPresent: $0.reviewedCopyOutput != nil)
+                              isAlreadyPresent: $0.reviewedCopyOutput != nil,
+                              embedsMetadata: $0.copyImageMetadata != nil && $0.metadataIssue == nil,
+                              metadataIssue: $0.metadataIssue)
             },
             captureRanges: captureRanges(in: job.items),
             destination: target, skippedGroups: skipped, nameConflicts: nameConflicts,
@@ -760,7 +898,8 @@ public actor FileOperations {
         return IngestPreview(
             items: items.map {
                 IngestPreviewItem(id: $0.id, group: $0.group, role: $0.role, source: $0.source,
-                                  destination: $0.destination, bytes: $0.copyMetadata?.plannedByteCount ?? $0.sourceVersion.byteCount)
+                                  destination: $0.destination, bytes: $0.plannedCopyBytes,
+                                  embedsMetadata: $0.copyImageMetadata != nil, metadataIssue: $0.metadataIssue)
             },
             captureRanges: captureRanges(in: items),
             primary: first.url, backup: targets.dropFirst().first?.root, captureCount: plannedCaptures,
@@ -979,7 +1118,7 @@ public actor FileOperations {
         case .copy:
             // Each source, including a transformed sidecar, is consumed once for the missing copies.
             func copyInput(_ item: FileJobItem) -> CopyInputKey {
-                item.copyMetadata == nil ? .original(item.source) : .templated(item.group)
+                item.copyMetadata == nil ? .original(item.source) : .templatedSidecar(item.group)
             }
             let bySource = Dictionary(grouping: job.items.indices) { copyInput(job.items[$0]) }
             var seenSources = Set<CopyInputKey>()
@@ -1198,9 +1337,10 @@ public actor FileOperations {
             let item = items[index]
             let name = item.destination.lastPathComponent
             guard let state = try folder.state(name) else { continue }
-            let byteCount = item.copyMetadata?.plannedByteCount ?? item.sourceVersion.byteCount
+            let byteCount = item.plannedCopyBytes
             let conflict = FileOperationError.duplicateDestination(item.destination)
-            guard state.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), state.st_size == byteCount else { return conflict }
+            guard state.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+                  item.copyImageMetadata != nil || state.st_size == byteCount else { return conflict }
             if FileIdentity(state) == item.sourceVersion.identity {
                 var source = stat()
                 guard lstat(item.source.path, &source) == 0 else { throw ioError(item.source) }
@@ -1222,6 +1362,7 @@ public actor FileOperations {
             try proof.revalidate()
             guard try folder.version(name) == version else { throw FileOperationError.changed(item.destination) }
             items[index].reviewedCopyOutput = ReviewedCopyOutput(version: version, digest: proof.digest)
+            if let issue = proof.metadataIssue { items[index].metadataIssue = issue }
         }
         return nil
     }
@@ -1242,12 +1383,12 @@ public actor FileOperations {
         func reviewedFile(at url: URL) -> PhotoFile? {
             group.reviewedCapture?.files.first { $0.url.path == url.path }
         }
-        if group.metadata == nil, group.files.count == 1, let image = group.files.first,
+        if group.metadata == nil, !group.embedSavedJPEG, group.files.count == 1, let image = group.files.first,
            PhotoFile.Kind.from(extension: image.pathExtension)?.isImage == true {
             let source = try readPlannedSource(image, seen: &seen, reviewed: reviewedFile(at: image))
             return CopyCaptureInput(sources: [source], members: [source.0],
                                     imageStem: source.0.deletingPathExtension().lastPathComponent,
-                                    metadata: nil, expectedNoSidecar: group.expectedNoSidecar)
+                                    metadata: nil, imageMetadata: [:], expectedNoSidecar: group.expectedNoSidecar)
         }
         let originalFiles = group.files.filter {
             group.metadata == nil || PhotoFile.Kind.from(extension: $0.pathExtension) != .xmp
@@ -1260,22 +1401,45 @@ public actor FileOperations {
         }
         var members = files
         var preparedMetadata: PreparedCopyMetadata?
+        var imageMetadata: [URL: CopyImageMetadataPlan] = [:]
         var expectedNoSidecar = group.expectedNoSidecar
+        let deliveryJPEG: (file: PhotoFile, path: URL, version: FileVersion, sidecar: URL)?
+        if group.embedSavedJPEG {
+            guard let capture = group.reviewedCapture, !capture.hasAmbiguousCompanions,
+                  let raster = capture.raster, MetadataEmbeddingFormat(image: raster) == .jpeg,
+                  let source = sources.first(where: { $0.0 == resolveCopyPath(raster.url) }) else {
+                throw FileOperationError.invalidRecipe
+            }
+            deliveryJPEG = (raster, source.0, source.1, capture.sidecar)
+        } else {
+            deliveryJPEG = nil
+        }
         if let metadata = group.metadata {
             let metadataImage = resolveCopyPath(metadata.image)
             let sidecar = resolveCopyPath(metadata.sidecar)
             guard metadata.image.isFileURL, metadata.sidecar.isFileURL,
-                  let metadataSource = sources.first(where: { $0.0 == metadataImage }),
+                  metadataImage.deletingLastPathComponent() == image.deletingLastPathComponent(),
+                  PhotoFile.Kind.from(extension: metadataImage.pathExtension)?.isImage == true,
                   PhotoFile.Kind.from(extension: sidecar.pathExtension) == .xmp,
                   sidecar.deletingLastPathComponent() == image.deletingLastPathComponent(),
+                  CopyDestinations.captureID(for: metadataImage) == CopyDestinations.captureID(for: image),
                   CopyDestinations.captureID(for: sidecar) == CopyDestinations.captureID(for: metadataImage) else {
+                throw FileOperationError.invalidRecipe
+            }
+            let metadataVersion: FileVersion
+            if let selected = sources.first(where: { $0.0 == metadataImage }) {
+                metadataVersion = selected.1
+            } else if let reviewed = reviewedFile(at: metadata.image), reviewed.kind == .raw {
+                // The RAW can seed a JPEG-only copy. It is still a reviewed input and never an output.
+                metadataVersion = try FileVersion.read(metadataImage, matching: reviewed)
+            } else {
                 throw FileOperationError.invalidRecipe
             }
             var patch = metadata.patch
             if patch.dateCreatedSource == .today {
                 patch.dateCreatedSource = .fixedDay(templateDate.today)
             }
-            let birth = metadataSource.1.identity.created
+            let birth = metadataVersion.identity.created
             let fixedDateBirthClock: String?
             if case .fixedDay? = patch.dateCreatedSource {
                 fixedDateBirthClock = XMPDateCreatedSource.birthClock(
@@ -1309,17 +1473,52 @@ public actor FileOperations {
             } else {
                 sidecarVersion = try FileVersion.readIfPresent(sidecar)
             }
+            let projectionSources = sources.filter { source, _ in
+                guard source != deliveryJPEG?.path else { return false }
+                let ext = source.pathExtension
+                guard let kind = PhotoFile.Kind.from(extension: ext) else { return false }
+                return metadata.writePolicy.requestsProjection(of: kind, extension: ext)
+            }
             let candidate = PreparedCopyMetadata(
-                image: metadataImage, imageVersion: metadataSource.1, sidecar: sidecar,
+                image: metadataImage, imageVersion: metadataVersion, sidecar: sidecar,
                 sidecarVersion: sidecarVersion, patch: patch,
                 fixedDateBirthClock: fixedDateBirthClock, variableCaptureDayFallback: variableCaptureDayFallback,
                 variableCaptureShortDate: variableCaptureShortDate,
                 readsContainerMetadata: true, metadataReaderVersion: .current
             )
-            // Existing sidecars always contribute a destination. Resolve absent candidates to know whether to add one.
-            preparedMetadata = try candidate.sidecarVersion == nil ? candidate.plannedOutput() : candidate
+            if projectionSources.isEmpty {
+                // Existing sidecars always contribute a destination. Resolve absent candidates to know whether to add one.
+                preparedMetadata = try candidate.sidecarVersion == nil ? candidate.plannedOutput() : candidate
+            } else {
+                let plan = try candidate.planWithImageProjection()
+                preparedMetadata = plan.sidecar
+                for (source, _) in projectionSources {
+                    imageMetadata[source] = planCopyImageMetadata(plan.projection, for: source, metadataSources: candidate.sources)
+                }
+            }
             if preparedMetadata == nil { expectedNoSidecar = sidecar }
             else { members.append(sidecar) }
+        }
+        if let deliveryJPEG {
+            let sidecar = resolveCopyPath(deliveryJPEG.sidecar)
+            let sidecarVersion: FileVersion?
+            if let reviewed = reviewedFile(at: deliveryJPEG.sidecar) {
+                sidecarVersion = try FileVersion.read(sidecar, matching: reviewed)
+            } else {
+                try requireMissingCopySidecar(sidecar)
+                sidecarVersion = nil
+                expectedNoSidecar = sidecar
+            }
+            let inputs = preparedMetadata?.sources
+                ?? CopyMetadataSources(image: deliveryJPEG.path, imageVersion: deliveryJPEG.version,
+                                       sidecar: sidecar, sidecarVersion: sidecarVersion)
+            if let bytes = try PreparedCopyImageMetadata.renderSavedJPEG(in: deliveryJPEG.file, sources: inputs, template: preparedMetadata) {
+                let saved = PreparedSavedJPEGCopy(template: preparedMetadata, outputByteCount: Int64(bytes.count),
+                                                 outputDigest: PreparedCopyMetadata.digest(bytes))
+                imageMetadata[deliveryJPEG.path] = CopyImageMetadataPlan(
+                    prepared: PreparedCopyImageMetadata(metadataSources: inputs, savedJPEG: saved)
+                )
+            }
         }
         var kinds = Set<PhotoFile.Kind>()
         let capture = CopyDestinations.captureID(for: image)
@@ -1332,7 +1531,18 @@ public actor FileOperations {
             }
         }
         return CopyCaptureInput(sources: sources, members: members, imageStem: image.deletingPathExtension().lastPathComponent,
-                                metadata: preparedMetadata, expectedNoSidecar: expectedNoSidecar)
+                                metadata: preparedMetadata, imageMetadata: imageMetadata, expectedNoSidecar: expectedNoSidecar)
+    }
+
+    private func planCopyImageMetadata(
+        _ projection: MetadataProjectionRecipe, for source: URL, metadataSources: CopyMetadataSources
+    ) -> CopyImageMetadataPlan? {
+        guard !projection.isEmpty else { return nil }
+        let ext = source.pathExtension
+        guard let kind = PhotoFile.Kind.from(extension: ext), MetadataEmbeddingFormat(fileExtension: ext, kind: kind) != nil else {
+            return CopyImageMetadataPlan(issue: CopyMetadataIssue(reason: "Embedded metadata is unavailable for this format.", isSkipped: true))
+        }
+        return CopyImageMetadataPlan(prepared: PreparedCopyImageMetadata(metadataSources: metadataSources, projection: projection))
     }
 
     private func appendCopyFiles(
@@ -1340,10 +1550,12 @@ public actor FileOperations {
         identity: FileIdentity, volumeUUID: String?, metadata: PreparedCopyMetadata?, items: inout [FileJobItem]
     ) {
         for ((source, version), leaf) in zip(input.sources, names) {
+            let embedded = input.imageMetadata[source]
             items.append(FileJobItem(
                 id: UUID(), group: group, source: source,
                 destination: destination.appendingPathComponent(leaf, isDirectory: false), role: role,
                 sourceVersion: version, folderIdentity: identity, volumeUUID: volumeUUID,
+                copyImageMetadata: embedded?.prepared, metadataIssue: embedded?.issue,
                 expectedNoSidecar: input.expectedNoSidecar
             ))
         }
@@ -1431,21 +1643,34 @@ public actor FileOperations {
 
         let sourceItem = job.items[firstIndex]
         let digest: String
+        let revalidatesProjectedImage: Bool
+        let metadataIssue: CopyMetadataIssue?
         do {
             let sibling = indexes.first(where: {
                 job.items[$0].status == .complete && job.items[$0].verifiedSHA256 != nil
             }).map { job.items[$0] }
-            let bytes: Data?
-            if let copyMetadata = sourceItem.copyMetadata {
-                do { bytes = try copyMetadata.render() }
-                catch {
-                    if error is CancellationError || sibling == nil { throw error }
-                    bytes = nil
-                }
-            } else {
-                bytes = nil
+            var rendered: RenderedCopyMetadata
+            var canReadOriginal: Bool
+            do {
+                rendered = try sourceItem.renderTransformedCopy()
+                canReadOriginal = sourceItem.copyMetadata == nil
+            } catch {
+                if error is CancellationError || sibling == nil { throw error }
+                rendered = RenderedCopyMetadata()
+                canReadOriginal = false
             }
-            if let bytes {
+            var generatedDigest = rendered.bytes.map {
+                sourceItem.copyMetadata?.plannedDigest ?? PreparedCopyMetadata.digest($0)
+            }
+            if sourceItem.copyImageMetadata != nil, let sibling, generatedDigest != sibling.verifiedSHA256 {
+                // Once a destination verifies, any later backup must use its exact bytes and record the same skip.
+                rendered = RenderedCopyMetadata(issue: sibling.metadataIssue)
+                generatedDigest = nil
+                canReadOriginal = sibling.metadataIssue?.isSkipped == true
+            }
+            if let bytes = rendered.bytes, let generatedDigest {
+                revalidatesProjectedImage = sourceItem.copyImageMetadata != nil
+                metadataIssue = rendered.issue
                 for index in indexes {
                     guard let writer = writers[index] else { continue }
                     do {
@@ -1455,22 +1680,29 @@ public actor FileOperations {
                         try recordFailure(error, at: index, in: &job, reporter: &reporter)
                     }
                 }
-                digest = sourceItem.copyMetadata?.plannedDigest ?? PreparedCopyMetadata.digest(bytes)
+                digest = generatedDigest
             } else {
                 let source: ReadFile
                 let requiredDigest: String?
-                if sourceItem.copyMetadata == nil, let original = try? ReadFile(url: sourceItem.source),
+                if canReadOriginal, let original = try? ReadFile(url: sourceItem.source),
                    original.version == sourceItem.sourceVersion {
                     source = original
                     requiredDigest = indexes.compactMap { job.items[$0].verifiedSHA256 }.first
+                    revalidatesProjectedImage = sourceItem.copyImageMetadata != nil && sibling == nil
+                    metadataIssue = rendered.issue
                 } else if let existing = sibling {
                     source = try ReadFile(url: existing.destination)
                     requiredDigest = existing.verifiedSHA256
+                    revalidatesProjectedImage = false
+                    metadataIssue = existing.metadataIssue
                 } else {
                     throw FileOperationError.changed(sourceItem.source)
                 }
                 var failures: [Int: FileOperationError] = [:]
                 digest = try source.consume(writers: writers, failures: &failures)
+                if let plannedDigest = sourceItem.copyMetadata?.plannedDigest, digest != plannedDigest {
+                    throw FileOperationError.originalSourceRequired(sourceItem.source)
+                }
                 if let requiredDigest, digest != requiredDigest {
                     if source.url != sourceItem.source { throw FileOperationError.originalSourceRequired(sourceItem.source) }
                     throw FileOperationError.changed(source.url)
@@ -1499,16 +1731,20 @@ public actor FileOperations {
                 let synchronized = try writer.sync(modified: sourceItem.sourceVersion.modified)
                 try fault(job.items[index], .afterStageSync)
                 let staged = try ReadFile(folder: writer.folder, name: job.items[index].stageName)
-                guard staged.version == synchronized, try staged.consume() == digest else {
+                guard staged.version == synchronized,
+                      sourceItem.copyMetadata?.plannedByteCount == nil || synchronized.byteCount == sourceItem.plannedCopyBytes,
+                      try staged.consume() == digest else {
                     throw FileOperationError.unverified(job.items[index].destination)
                 }
                 job.items[index].stageIdentity = synchronized.identity
                 job.items[index].verifiedSHA256 = digest
-                if sourceItem.copyMetadata != nil { job.items[index].verifiedOutputByteCount = synchronized.byteCount }
+                job.items[index].metadataIssue = metadataIssue
+                if sourceItem.transformsCopy { job.items[index].verifiedOutputByteCount = synchronized.byteCount }
                 job.items[index].stageVerified = true
                 try journal.update(job.items[index], jobID: job.id)
                 try publishCopy(index, in: &job, folder: writer.folder, verifiedVersion: staged.version,
-                                captures: &captures, reporter: &reporter)
+                                captures: &captures, reporter: &reporter,
+                                revalidateProjectedImage: revalidatesProjectedImage)
             } catch {
                 try recordFailure(error, at: index, in: &job, reporter: &reporter)
             }
@@ -1595,7 +1831,7 @@ public actor FileOperations {
 
     private func publishCopy(
         _ index: Int, in job: inout FileJob, folder: JobDirectory, verifiedVersion: FileVersion,
-        captures: inout DestinationCaptureIndex, reporter: inout ProgressReporter
+        captures: inout DestinationCaptureIndex, reporter: inout ProgressReporter, revalidateProjectedImage: Bool = false
     ) throws {
         let item = job.items[index]
         try fault(item, .beforePublish)
@@ -1604,6 +1840,16 @@ public actor FileOperations {
         }
         let outputName = item.destination.lastPathComponent
         try captures.check(index, in: folder, job: job)
+        if revalidateProjectedImage {
+            do {
+                try item.checkPhotoCopySourceVersion()
+            } catch {
+                // This stage failed source verification and must not be reused by recovery.
+                job.items[index].stageVerified = false
+                job.items[index].verifiedSHA256 = nil
+                throw error
+            }
+        }
         try item.checkExpectedSidecarAbsence()
         try folder.move(item.stageName, to: outputName)
         try folder.sync()
@@ -1774,6 +2020,7 @@ private struct CopyCaptureInput {
     let members: [URL]
     let imageStem: String
     let metadata: PreparedCopyMetadata?
+    let imageMetadata: [URL: CopyImageMetadataPlan]
     let expectedNoSidecar: URL?
 
     func stem(for requested: String?, caseSensitive: Bool) -> String? {
@@ -1786,9 +2033,14 @@ private struct CopyCaptureInput {
     }
 }
 
+private struct CopyImageMetadataPlan {
+    var prepared: PreparedCopyImageMetadata?
+    var issue: CopyMetadataIssue?
+}
+
 private enum CopyInputKey: Hashable {
     case original(URL)
-    case templated(Int)
+    case templatedSidecar(Int)
 }
 
 fileprivate struct IngestTargetTree: Sendable {

@@ -1,4 +1,5 @@
 import AppKit
+import FrameReviewCore
 
 struct ShortcutModifiers: OptionSet, Hashable, Sendable {
     let rawValue: UInt8

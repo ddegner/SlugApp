@@ -80,15 +80,22 @@ final class ExportDraft: Identifiable {
     private(set) var destinationSnapshot: IngestDirectorySnapshot?
     var destinationText = ""
     var options: [String: ExportOptionValue] = [:]
+    var embedSavedXMP: Bool
     var scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
     var error: String?
 
-    init(source: FolderLease, captures: [PhotoCapture]) {
+    init(source: FolderLease, captures: [PhotoCapture], embedSavedXMP: Bool = false) {
         self.source = source
         self.captures = captures
+        self.embedSavedXMP = embedSavedXMP
     }
 
     var plugin: InstalledExportPlugin? { plugins.first { $0.id == pluginID } }
+
+    var offersSavedXMP: Bool {
+        guard let kinds = plugin?.descriptor.acceptedFileKinds, kinds.contains(.raster), !kinds.contains(.xmp) else { return false }
+        return captures.contains { $0.raster.flatMap(MetadataEmbeddingFormat.init(image:)) == .jpeg }
+    }
 
     var destination: String {
         if plugin?.descriptor.effectiveDestinationKind == .folder { return destinationSnapshot?.url.path ?? "" }
@@ -247,6 +254,7 @@ final class ExportWorkflow {
         let jobID = UUID()
         let destination = draft.destination
         let options = draft.options
+        let embedSavedJPEG = draft.offersSavedXMP && draft.embedSavedXMP
         var source: FolderLease? = draft.source
         let captures = draft.captures
         let destinationFolder = draft.destinationFolder
@@ -280,7 +288,7 @@ final class ExportWorkflow {
                 do {
                     defer { source = nil }
                     staged = try await prepare(captures, source: source, plugin: plugin, destination: destination,
-                                               options: options, jobID: jobID)
+                                               options: options, jobID: jobID, embedSavedJPEG: embedSavedJPEG)
                 }
                 let record: ExportJobRecord
                 do {
@@ -414,12 +422,12 @@ final class ExportWorkflow {
 
     private func prepare(
         _ captures: [PhotoCapture], source: FolderLease?, plugin: InstalledExportPlugin, destination: String,
-        options: [String: ExportOptionValue], jobID: UUID
+        options: [String: ExportOptionValue], jobID: UUID, embedSavedJPEG: Bool
     ) async throws -> StagedExportJob {
         defer { withExtendedLifetime(source) {} }
         return try await ExportJobStager.prepare(captures: captures, descriptor: plugin.descriptor,
                                                  destination: destination, options: options, jobID: jobID,
-                                                 jobsRoot: store.jobsRoot) { [weak self] completed, total in
+                                                 jobsRoot: store.jobsRoot, embedSavedJPEG: embedSavedJPEG) { [weak self] completed, total in
             Task { @MainActor in
                 if case let .preparing(id, previous, _) = self?.activity, id == jobID, completed > previous {
                     self?.activity = .preparing(jobID, completed: completed, total: total)
@@ -511,7 +519,8 @@ extension Workspace {
             return
         }
         if exports.draft == nil, let tab = activeTab {
-            exports.draft = ExportDraft(source: tab.lease, captures: currentSelection)
+            exports.draft = ExportDraft(source: tab.lease, captures: currentSelection,
+                                        embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
         }
         presentExportWindow?()
     }
@@ -522,13 +531,21 @@ extension Workspace {
             draft.error = "Finish the current operation before starting the export."
             return
         }
-        if let block = draft.captures.lazy.compactMap({ self.handoffBlock(for: $0) }).first {
+        let deliversJPEGWithoutXMP = draft.offersSavedXMP
+        let embedsSavedXMP = draft.embedSavedXMP
+        let captures = draft.captures
+        if let block = captures.lazy.compactMap({ self.handoffBlock(for: $0)
+            ?? (deliversJPEGWithoutXMP ? self.jpegDeliveryBlock(for: $0, embedsSavedXMP: embedsSavedXMP) : nil)
+        }).first {
             draft.error = block
             return
         }
-        let captures = draft.captures
         exports.start(draft, runPlugin: runPlugin, admitRegistration: { [weak self] in
             guard let self else { throw CancellationError() }
+            if deliversJPEGWithoutXMP,
+               let block = captures.lazy.compactMap({ self.jpegDeliveryBlock(for: $0, embedsSavedXMP: embedsSavedXMP) }).first {
+                throw HandoffAdmissionError(reason: block)
+            }
             try admitHandoff(captures)
             return { [weak self] in self?.releaseHandoffAdmission() }
         }, onAccepted: { [weak self] record in

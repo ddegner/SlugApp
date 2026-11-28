@@ -7,6 +7,8 @@ struct CopyPhotoOptionsView: View {
     let provisionalExample: String?
     let chosenPath: String?
     let needsDestinationReconnect: Bool
+    let canEmbedSavedXMP: Bool
+    let defaultEmbedSavedXMP: Bool
     let templateAvailable: Bool
     let captionTemplates: [CaptionTemplatePreset]
     let presets: [CopyPhotoPreset]
@@ -222,11 +224,20 @@ struct CopyPhotoOptionsView: View {
     }
 
     private var metadataSummary: String? {
-        guard options.applyTemplate else { return nil }
+        let parts = [options.applyTemplate ? templateSummary : nil,
+                     canEmbedSavedXMP && embedsSavedXMP ? "Embed saved XMP" : nil].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var templateSummary: String {
         if let id = options.captionTemplateID {
             return captionTemplates.first(where: { $0.id == id })?.name ?? "Template unavailable"
         }
         return templateAvailable ? "Current Template" : "Current Template unavailable"
+    }
+
+    private var embedsSavedXMP: Bool {
+        options.embedSavedXMP ?? defaultEmbedSavedXMP
     }
 
     private var completionSummary: String? {
@@ -234,6 +245,11 @@ struct CopyPhotoOptionsView: View {
     }
 
     @ViewBuilder private var metadataOptions: some View {
+        if canEmbedSavedXMP {
+            Toggle("Embed saved XMP", isOn: Binding(get: { embedsSavedXMP }, set: { options.embedSavedXMP = $0 }))
+                .toggleStyle(.checkbox)
+                .help("Include saved captions, ratings, and other XMP fields in JPEG-only copies.")
+        }
         Toggle("Apply Metadata", isOn: $options.applyTemplate)
             .toggleStyle(.checkbox)
         if options.applyTemplate {
@@ -249,8 +265,8 @@ struct CopyPhotoOptionsView: View {
                             .disabled(true)
                     }
                 }
-            } else if let metadataSummary {
-                Text(metadataSummary).font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(templateSummary).font(.caption).foregroundStyle(.secondary)
             }
         }
     }

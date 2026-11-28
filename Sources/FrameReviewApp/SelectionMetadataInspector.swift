@@ -52,9 +52,9 @@ struct SelectionMetadataInspector: View {
                     .accessibilityIdentifier("save-selection-metadata")
                     .disabled(!session.canSave)
                     .help(workspace.shortcutHelp("Save the edited fields to the selected frames", for: .saveMetadata))
-                if session.isLoading || session.isSaving {
+                if session.isLoading {
                     ProgressView().controlSize(.small)
-                        .accessibilityLabel(session.isSaving ? "Saving metadata" : "Reading metadata")
+                        .accessibilityLabel("Reading metadata")
                 } else if session.canRetry {
                     Button("Retry") { workspace.retrySelectionMetadata(in: session.scope) }
                 } else if session.message != nil {

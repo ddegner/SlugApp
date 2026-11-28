@@ -310,6 +310,27 @@ struct MarkNavigationTests {
         }
     }
 
+    @Test func consecutivePreviewRatingsAdvanceBeforeTheSaveTasksStart() async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.preferences.autoAdvance = true
+            workspace.preferences.metadataWriteMode = .sidecar
+            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+            tab.choose(captures[0].id, extending: false, toggling: false)
+
+            workspace.rate(2, surfaceMode: .preview)
+            #expect(tab.focused?.id == captures[1].id)
+            workspace.rate(4, surfaceMode: .preview)
+            #expect(tab.focused?.id == captures[2].id)
+            #expect(workspace.isRatingWritePending(captures[0].id))
+            #expect(workspace.isRatingWritePending(captures[1].id))
+
+            let flushed = try #require(workspace.flushPendingSaves())
+            #expect(await flushed.value)
+            #expect(try await workspace.metadata.read(captures[0].sidecar).metadata.rating == 2)
+            #expect(try await workspace.metadata.read(captures[1].sidecar).metadata.rating == 4)
+        }
+    }
+
     enum RatingCase: CaseIterable {
         case middleDowngrade, lastDowngrade, latestCorrection
     }

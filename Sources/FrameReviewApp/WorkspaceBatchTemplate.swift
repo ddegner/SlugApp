@@ -6,6 +6,7 @@ enum BatchMetadataEdit {
     case template(CaptionTemplate, XMPPatch)
     case fields(XMPPatch)
     case editorialPaste(EditorialMetadataSnapshot)
+    case pairedJPEGImport(PairedJPEGMetadataImportMode)
 
     var template: CaptionTemplate? {
         if case let .template(template, _) = self { return template }
@@ -15,20 +16,31 @@ enum BatchMetadataEdit {
     var patch: XMPPatch {
         switch self {
         case .template(_, let patch), .fields(let patch): patch
-        case .editorialPaste: XMPPatch()
+        case .editorialPaste, .pairedJPEGImport: XMPPatch()
         }
     }
 
     var hasChanges: Bool {
-        if case .editorialPaste = self { return true }
-        return patch != XMPPatch()
+        switch self {
+        case .editorialPaste, .pairedJPEGImport: true
+        case .template, .fields: patch != XMPPatch()
+        }
     }
 }
 
 struct BatchTemplateReview {
     struct Target {
         let capture: PhotoCapture
-        let write: XMPSidecarWritePlan
+        let write: CaptureMetadataWritePlan
+        let jpegImport: PairedJPEGMetadataImportPlan?
+
+        init(capture: PhotoCapture, write: CaptureMetadataWritePlan, jpegImport: PairedJPEGMetadataImportPlan? = nil) {
+            self.capture = capture
+            self.write = write
+            self.jpegImport = jpegImport
+        }
+
+        var authoredPatch: XMPPatch? { jpegImport?.patch }
     }
 
     let tabID: UUID
@@ -38,6 +50,7 @@ struct BatchTemplateReview {
     let timeZone: TimeZone
     let locale: Locale
     let calendar: Calendar
+    let policy: MetadataWritePolicy
     let targets: [Target]
 
     var template: CaptionTemplate? { edit.template }
@@ -52,6 +65,7 @@ struct BatchTemplateResult {
             case failed = "Failed"
             case unwritten = "Unwritten"
             case uncertain = "Verify Manually"
+            case partial = "Sidecar Saved"
 
             var needsAttention: Bool { self != .saved && self != .unchanged }
 
@@ -108,10 +122,10 @@ final class BatchTemplateExecution {
 
     var jobStatus: JobStatus {
         JobStatus(id: jobID, workflow: .batchMetadata, phase: isWriting ? .running : .checking,
-                  progress: isWriting ? .init(completed: previousVerified + verified, total: scopeTotal)
+                  progress: isWriting ? .init(completed: previousVerified + processed, total: scopeTotal)
                       : .init(completed: checked, total: total),
                   destination: destination,
-                  message: isWriting ? "Writing and verifying XMP sidecars." : "Checking the selected frames and sidecars.")
+                  message: isWriting ? "Writing and verifying metadata." : "Checking the selected frames and sidecars.")
     }
 }
 
@@ -137,6 +151,10 @@ extension Workspace {
         let timeZone = TimeZone.current
         let edit = BatchMetadataEdit.template(template, template.xmpPatch.resolvingToday(in: timeZone))
         return try await prepareBatchMetadata(edit, in: timeZone, retrying: prior)
+    }
+
+    func preparePairedJPEGMetadataImport(_ mode: PairedJPEGMetadataImportMode) async throws -> BatchTemplateReview {
+        try await prepareBatchMetadata(.pairedJPEGImport(mode), in: .current, retrying: nil)
     }
 
     func startSelectionMetadataBatch(
@@ -168,6 +186,7 @@ extension Workspace {
         let locale: Locale
         let calendar: Calendar
         let edit: BatchMetadataEdit
+        let policy: MetadataWritePolicy
 
         if let prior {
             guard tab.id == prior.review.tabID, lease === prior.review.lease else {
@@ -182,12 +201,18 @@ extension Workspace {
             locale = prior.review.locale
             calendar = prior.review.calendar
             edit = prior.review.edit
+            policy = prior.review.policy
         } else {
-            captures = selected
+            if case .pairedJPEGImport = proposedEdit {
+                captures = selected.filter(\.canImportPairedJPEGMetadata)
+            } else {
+                captures = selected
+            }
             timeZone = proposedTimeZone
             locale = .current
             calendar = .current
             edit = proposedEdit
+            policy = preferences.metadataWriteMode
         }
 
         guard !captures.isEmpty, edit.hasChanges else {
@@ -206,23 +231,22 @@ extension Workspace {
             do {
                 let expected = baseline?[capture.id]
                 if baseline != nil, expected?.capture != capture { throw XMPStoreError.sourceChanged }
-                let write: XMPSidecarWritePlan
                 switch edit {
                 case .editorialPaste(let snapshot):
-                    write = try await planner.planEditorialMetadataPaste(
-                        snapshot, to: capture, expectedSidecarVersion: expected?.version
+                    let write = try await planner.planCaptureEditorialPaste(
+                        snapshot, to: capture, policy: policy, expectedSidecarVersion: expected?.version
                     )
+                    targets.append(.init(capture: capture, write: write))
+                case .pairedJPEGImport(let mode):
+                    let result = try await planner.planPairedJPEGMetadataImport(mode, to: capture, policy: policy)
+                    targets.append(.init(capture: capture, write: result.write, jpegImport: result))
                 case .template, .fields:
-                    write = try await planner.planSidecarWrite(
-                        edit.patch, to: capture.sidecar, sourceFiles: capture.files.filter { $0.kind != .xmp },
-                        inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: timeZone,
-                        locale: locale, calendar: calendar,
-                        requiresExistingSidecar: capture.files.contains { $0.kind == .xmp },
-                        validatingCapture: capture, prepareReplacement: baseline != nil,
-                        expectedSidecarVersion: expected?.version
+                    let write = try await planner.planCaptureWrite(
+                        edit.patch, to: capture, policy: policy, fixedDateTimeZone: timeZone,
+                        locale: locale, calendar: calendar, expectedSidecarVersion: expected?.version
                     )
+                    targets.append(.init(capture: capture, write: write))
                 }
-                targets.append(.init(capture: capture, write: write))
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -232,7 +256,7 @@ extension Workspace {
         try Task.checkCancellation()
         if let error = batchScopeIssue(tab, lease: lease, selection: selection, captures: captures) { throw error }
         return BatchTemplateReview(tabID: tab.id, lease: lease, selection: selection, edit: edit,
-                                   timeZone: timeZone, locale: locale, calendar: calendar, targets: targets)
+                                   timeZone: timeZone, locale: locale, calendar: calendar, policy: policy, targets: targets)
     }
 
     func applyBatchTemplate(
@@ -250,8 +274,9 @@ extension Workspace {
         let execution = BatchTemplateExecution(review: review, prior: prior)
         let taskID = execution.jobID.uuidString
         batchTemplateExecutions.append(execution)
+        startMetadataJobProgress(execution.jobID)
         let startMessage = if prior == nil {
-            "Checking \(execution.total) selected frames before writing XMP sidecars."
+            "Checking \(execution.total) selected frames before writing metadata."
         } else {
             "Rechecking \(execution.total) unwritten frames."
         }
@@ -262,7 +287,9 @@ extension Workspace {
         focusedMetadataWrites[taskID] = Task {
             defer {
                 batchTemplateExecutions.removeAll { $0 === execution }
+                stopMetadataJobProgress(execution.jobID)
                 focusedMetadataWrites.removeValue(forKey: taskID)
+                metadataBatchSidecarsReady.subtract(ids)
                 metadataPending.subtract(ids)
                 loadFocusedMetadata()
             }
@@ -313,27 +340,51 @@ extension Workspace {
             }
             return captures.map { preflight[$0.id] ?? .init($0, .unwritten) }
         }
-        if let error = batchScopeIssue(tab, lease: review.lease, selection: review.selection,
-                                       captures: captures, reserved: true, accepted: true) {
-            return captures.map { .init($0, .unwritten, error.localizedDescription) }
-        }
-
         execution.isWriting = true
-        recordJobLog(jobID: execution.jobID, workflow: .batchMetadata, step: "Writing sidecars",
+        recordJobLog(jobID: execution.jobID, workflow: .batchMetadata, step: "Writing metadata",
                      message: "Checked all \(execution.total) frames in this attempt.", affectedPath: execution.destination)
         var effects = BatchTemplateMetadataEffects()
         var outcomes: [BatchTemplateResult.Outcome] = []
         outcomes.reserveCapacity(review.targets.count)
+        var processed = 0
         var verified = 0
+        var embeddings: [(index: Int, write: MetadataImageWrite<MetadataProjectionOutcome>)] = []
+        @MainActor func publishOutcome(_ outcome: BatchTemplateResult.Outcome, at index: Int) {
+            outcomes[index] = outcome
+            if outcome.status.needsAttention {
+                logBatchTemplateIssue(outcome, target: review.targets[index], jobID: execution.jobID)
+            } else {
+                verified += 1
+            }
+            processed += 1
+            if processed.isMultiple(of: MetadataImageWriteQueue.batchWindow) || processed == review.targets.count {
+                execution.verified = verified
+                execution.processed = processed
+            }
+        }
+        @MainActor func finishNextEmbedding() async {
+            let (index, write) = embeddings.removeFirst()
+            let capture = review.targets[index].capture
+            let embedded = await metadataEmbeddingResult(write, for: capture)
+            let outcome = embedded.problem.map { BatchTemplateResult.Outcome(capture, .partial, $0) } ?? outcomes[index]
+            publishOutcome(outcome, at: index)
+        }
         for (index, target) in review.targets.enumerated() {
+            if embeddings.count == MetadataImageWriteQueue.batchWindow { await finishNextEmbedding() }
             let capture = target.capture
             let outcome: BatchTemplateResult.Outcome
+            var embedding: MetadataImageWrite<MetadataProjectionOutcome>?
             do {
-                let result = try await metadata.apply(target.write)
-                await recordBatchTemplateMetadata(result, applying: review.edit.patch, to: capture, effects: &effects)
-                let status: BatchTemplateResult.Outcome.Status = result.version == target.write.expectedVersion ? .unchanged : .saved
-                outcome = .init(capture, status)
-                verified += 1
+                let (write, pending) = try await commitCaptureMetadata(target.write, for: capture, lease: review.lease)
+                let result = write.snapshot
+                await recordBatchTemplateMetadata(result, applying: target.authoredPatch ?? review.edit.patch,
+                                                  to: capture, effects: &effects)
+                logUnsupportedMetadataTargets(for: capture, policy: review.policy, jobID: execution.jobID, workflow: .batchMetadata)
+                if let pending {
+                    embedding = enqueueMetadataEmbedding(pending, for: capture, in: tab, lease: review.lease,
+                                                        jobID: execution.jobID, workflow: .batchMetadata, priority: .batch)
+                }
+                outcome = .init(capture, result.version == target.write.expectedVersion ? .unchanged : .saved)
             } catch let failure as XMPSidecarWriteFailure {
                 metadataErrors[capture.id] = failure.localizedDescription
                 outcome = batchFailure(for: capture, error: failure.underlyingError,
@@ -343,13 +394,17 @@ extension Workspace {
                 outcome = batchFailure(for: capture, error: error, publicationPossible: true)
             }
             outcomes.append(outcome)
-            if outcome.status.needsAttention { logBatchTemplateIssue(outcome, target: target, jobID: execution.jobID) }
-            if index.isMultiple(of: 16) || index == review.targets.count - 1 {
-                execution.processed = index + 1
-                execution.verified = verified
+            if let embedding {
+                embeddings.append((index, embedding))
+            } else {
+                publishOutcome(outcome, at: index)
+            }
+            if (index + 1).isMultiple(of: MetadataImageWriteQueue.batchWindow) || index == review.targets.count - 1 {
+                finishBatchTemplateMetadata(effects, in: tab)
+                effects = BatchTemplateMetadataEffects()
             }
         }
-        finishBatchTemplateMetadata(effects, in: tab)
+        while !embeddings.isEmpty { await finishNextEmbedding() }
         return outcomes
     }
 
@@ -369,7 +424,7 @@ extension Workspace {
         let reason = issue.map(batchTemplateIssueMessage)
             ?? result.outcomes.first(where: { $0.status == .unwritten && $0.detail != nil })?.detail
         let message = reason.map { "\($0)\n\(summary)" } ?? summary
-        showJobOutcome(JobStatus(id: result.jobID, workflow: .batchMetadata,
+        showMetadataJobOutcome(JobStatus(id: result.jobID, workflow: .batchMetadata,
                                  phase: attention == 0 ? .done : .needsAttention,
                                  progress: .init(completed: saved + unchanged, total: result.outcomes.count),
                                  destination: destination, message: message))
@@ -380,13 +435,12 @@ extension Workspace {
     }
 
     private func batchScopeIssue(
-        _ tab: ReviewTab, lease: FolderLease, selection: [String], captures: [PhotoCapture],
-        reserved: Bool = false, accepted: Bool = false
+        _ tab: ReviewTab, lease: FolderLease, selection: [String], captures: [PhotoCapture]
     ) -> BatchTemplateReviewError? {
         guard activeTab === tab, tab.lease === lease, tab.canReviewPhotos, tab.visibleSelectionIDs == Set(selection) else {
             return BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
-        guard (accepted || !isQuitting), transferCommitTask == nil, tab.canWrite, !tab.isLoading else {
+        guard !isQuitting, transferCommitTask == nil, tab.canWrite, !tab.isLoading else {
             return BatchTemplateReviewError("Wait for the folder and file operations to finish, then try again.")
         }
         for capture in captures {
@@ -395,7 +449,7 @@ extension Workspace {
             }
             if let block = transferBlock(for: capture) { return BatchTemplateReviewError("\(capture.filename). \(block)") }
             if capture.hasAmbiguousCompanions || drafts[capture.id]?.isDirty == true || editorialPastes[capture.id] != nil
-                || (!reserved && metadataPending.contains(capture.id)) {
+                || metadataPending.contains(capture.id) {
                 return BatchTemplateReviewError("\(capture.filename) has unsaved edits, an ongoing write, or ambiguous companions.")
             }
         }

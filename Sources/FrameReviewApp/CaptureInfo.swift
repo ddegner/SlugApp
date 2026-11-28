@@ -1,6 +1,5 @@
 import Foundation
 import FrameReviewCore
-import ImageIO
 
 enum CaptureInfoField: String, CaseIterable, Codable, Identifiable, Sendable {
     case captureDate, captureTime, shutterSpeed, aperture, iso, focalLength
@@ -60,13 +59,8 @@ struct CaptureInfo: Equatable, Sendable {
             guard !Task.isCancelled else { return .empty }
             guard includeImageFacts else { return CaptureInfo(values: values) }
 
-            let options = [kCGImageSourceShouldCache: false] as CFDictionary
-            if let source = CGImageSourceCreateWithURL(url as CFURL, options),
-               CGImageSourceGetCount(source) > 0,
-               let properties = CGImageSourceCopyPropertiesAtIndex(
-                   source, CGImageSourceGetPrimaryImageIndex(source), options
-               ) as? [CFString: Any] {
-                CaptureInfo.addImageFacts(properties, to: &values)
+            if let facts = XMPStore.readCameraFacts(for: url) {
+                CaptureInfo.addImageFacts(facts, to: &values)
             }
 
             return Task.isCancelled ? .empty : CaptureInfo(values: values)
@@ -74,58 +68,31 @@ struct CaptureInfo: Equatable, Sendable {
     }
 
     private static func addImageFacts(
-        _ properties: [CFString: Any], to values: inout [CaptureInfoField: String]
+        _ facts: CaptureImageFacts, to values: inout [CaptureInfoField: String]
     ) {
-        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
-        let exifAux = properties[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]
-        let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
-        if let seconds = positiveNumber(exif[kCGImagePropertyExifExposureTime]) {
+        if let seconds = facts.exposureTime?.positive {
             values[.shutterSpeed] = formattedShutter(seconds)
         }
-        if let aperture = positiveNumber(exif[kCGImagePropertyExifFNumber]) {
+        if let aperture = facts.aperture?.positive {
             values[.aperture] = "ƒ/" + decimal(aperture)
         }
-        let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first
-        if let sensitivity = positiveNumber(iso)
-            ?? positiveNumber(exif[kCGImagePropertyExifISOSpeed])
-            ?? positiveNumber(exif[kCGImagePropertyExifStandardOutputSensitivity])
-            ?? positiveNumber(exif[kCGImagePropertyExifRecommendedExposureIndex]) {
+        if let sensitivity = facts.positiveISO {
             values[.iso] = decimal(sensitivity, maximumFractionDigits: 0)
         }
-        if let focalLength = positiveNumber(exif[kCGImagePropertyExifFocalLength]) {
+        if let focalLength = facts.focalLength?.positive {
             values[.focalLength] = decimal(focalLength) + " mm"
         }
-        if let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
-           let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 {
+        if let size = facts.orientedPixelDimensions {
             // Report the orientation-corrected image dimensions from ImageIO.
             // RAW sensor margins and the embedded JPEG may have different dimensions.
-            let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-            values[.dimensions] = (5...8).contains(orientation) ? "\(height) × \(width)" : "\(width) × \(height)"
+            values[.dimensions] = "\(size.width) × \(size.height)"
         }
-        values[.camera] = cameraName(make: cleanText(tiff[kCGImagePropertyTIFFMake]),
-                                     model: cleanText(tiff[kCGImagePropertyTIFFModel]))
-        values[.lens] = cleanText(exif[kCGImagePropertyExifLensModel]) ?? cleanText(exifAux[kCGImagePropertyExifAuxLensModel])
-        if let compensation = number(exif[kCGImagePropertyExifExposureBiasValue]) {
+        values[.camera] = cameraName(make: facts.make, model: facts.model)
+        values[.lens] = facts.lens
+        if let compensation = facts.exposureBias?.double {
             let sign = compensation > 0 ? "+" : ""
             values[.exposureCompensation] = sign + decimal(compensation) + " EV"
         }
-    }
-
-    private static func number(_ value: Any?) -> Double? {
-        guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
-              value.doubleValue.isFinite else { return nil }
-        return value.doubleValue
-    }
-
-    private static func positiveNumber(_ value: Any?) -> Double? {
-        guard let number = number(value), number > 0 else { return nil }
-        return number
-    }
-
-    private static func cleanText(_ value: Any?) -> String? {
-        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else { return nil }
-        return text
     }
 
     private static func cameraName(make: String?, model: String?) -> String? {

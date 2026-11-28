@@ -17,6 +17,7 @@ struct InspectorDraftReadinessTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let workspace = Workspace(supportDirectory: fixture.support)
+        workspace.preferences.metadataWriteMode = .sidecar
         let tab = addTab(fixture.photos, to: workspace)
         defer { workspace.close(tab) }
         workspace.refreshHistory()

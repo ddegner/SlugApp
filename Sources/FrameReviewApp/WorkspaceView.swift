@@ -1,4 +1,5 @@
 import AppKit
+import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -938,6 +939,15 @@ struct SettingsView: View {
                 Toggle("Advance after rating or tagging in Preview", isOn: $workspace.preferences.autoAdvance)
                 Toggle("Use paired JPEG for fit previews and thumbnails", isOn: $workspace.preferences.preferPairedJPEG)
                 Toggle("Show Details in the Contact Sheet", isOn: $workspace.preferences.showInspector)
+            }
+            Section("Metadata") {
+                LabeledContent("XMP sidecar", value: "Always saved")
+                Toggle("Embed in JPEGs", isOn: $workspace.preferences.embedInJPEGs)
+                    .accessibilityIdentifier("metadataEmbedJPEG")
+                    .help("Applies to paired and standalone JPEGs when saving edits or applying a transfer template.")
+                Toggle("Embed in supported RAWs", isOn: $workspace.preferences.embedInRAWs)
+                    .accessibilityIdentifier("metadataEmbedRAW")
+                    .help("Embedding changes RAW file checksums, including DNG. Support depends on the camera layout.")
             }
             externalEditorSetting
             Section("Preview Zoom") {

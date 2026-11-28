@@ -265,14 +265,14 @@ struct CustomReviewSortTests {
         let captures = try await readCaptures(folder)
         let cropped = try #require(captures.first { $0.filename == "Crop.JPG" })
         let uncropped = try #require(captures.first { $0.filename == "Plain.JPG" })
-        #expect(PhotoCropMetadata.hasCrop(for: cropped) == true)
-        #expect(PhotoCropMetadata.hasCrop(for: uncropped) == false)
+        #expect(XMPStore.readCrop(for: cropped) == true)
+        #expect(XMPStore.readCrop(for: uncropped) == false)
 
         try cropPacket(#"c:HasCrop="False""#).write(to: cropped.sidecar)
-        #expect(PhotoCropMetadata.hasCrop(for: cropped) == false)
+        #expect(XMPStore.readCrop(for: cropped) == false)
         try cropPacket(#"c:HasCrop="True" c:CropLeft="0.8" c:CropTop="0.1" c:CropRight="0.2" c:CropBottom="0.9""#)
             .write(to: cropped.sidecar, options: .atomic)
-        #expect(PhotoCropMetadata.hasCrop(for: cropped) == nil)
+        #expect(XMPStore.readCrop(for: cropped) == nil)
     }
 
     @Test(arguments: [ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_PHOTO_MECHANIC_CROP"]].compactMap { $0 })
@@ -280,7 +280,7 @@ struct CustomReviewSortTests {
         let image = URL(fileURLWithPath: path)
         let captures = try await readCaptures(image.deletingLastPathComponent())
         let capture = try #require(captures.first { $0.filename == image.lastPathComponent })
-        #expect(PhotoCropMetadata.hasCrop(for: capture) == true)
+        #expect(XMPStore.readCrop(for: capture) == true)
     }
 
     private func cropPacket(_ attributes: String) -> Data {
