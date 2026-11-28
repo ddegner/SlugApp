@@ -417,7 +417,7 @@ struct MetadataInspector: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider()
-            saveFooter(capture, snapshot: snapshot, writable: writable, autosaving: autosaving)
+            metadataFooter(capture, snapshot: snapshot, writable: writable, autosaving: autosaving)
         }
     }
 
@@ -564,40 +564,20 @@ struct MetadataInspector: View {
         pending: Bool, ratingWritePending: Bool
     ) -> some View {
         HStack(spacing: 6) {
-            Button(mark.picked ? "Untag Frame" : "Tag Frame", systemImage: mark.picked ? "tag.fill" : "tag") {
+            ReviewMarkTagButton(picked: mark.picked) {
                 guard permitsEditing(capture) else { return }
                 workspace.togglePick(surfaceMode: surfaceMode)
             }
-            .labelStyle(.iconOnly)
-            .help(mark.picked ? "Untag the focused frame" : "Tag the focused frame")
             InspectorLabelPicker(current: label) {
                 guard permitsEditing(capture) else { return }
                 workspace.setLabel($0, surfaceMode: surfaceMode)
             }
                 .disabled(!writable || pending)
-            HStack(spacing: 2) {
-                ForEach(1...5, id: \.self) { number in
-                    let filled = number <= rating
-                    Button {
-                        guard permitsEditing(capture) else { return }
-                        workspace.toggleRating(number, surfaceMode: surfaceMode)
-                    } label: {
-                        Image(systemName: filled ? "star.fill" : "star")
-                            .foregroundStyle(filled ? Color.accentColor : Color.secondary)
-                            .frame(width: 22, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("\(number) star\(number == 1 ? "" : "s")")
-                    .accessibilityAddTraits(number == rating ? .isSelected : [])
-                    .help(number == rating
-                          ? workspace.shortcutHelp("Remove this rating", for: .rate0)
-                          : workspace.shortcutHelp("Set the focused frame’s rating", for: ShortcutCommand.ratingCommands[number]))
-                }
+            ReviewMarkRatingButtons(workspace: workspace, rating: rating) { number in
+                guard permitsEditing(capture) else { return }
+                workspace.toggleRating(number, surfaceMode: surfaceMode)
             }
             .disabled(!writable || (pending && !ratingWritePending))
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Star rating")
         }
         .controlSize(.small)
         .padding(.horizontal, Self.chromeInset)
@@ -712,30 +692,21 @@ struct MetadataInspector: View {
         }
     }
 
-    private func saveFooter(
+    private func metadataFooter(
         _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, writable: Bool, autosaving: Bool
     ) -> some View {
         let draft = snapshot.availableDraft
         let invalidKeywords = hasInvalidKeywords(capture, draft: draft)
         let paste = workspace.editorialPastes[capture.id]
-        let hasEdit = draft?.isDirty == true || paste != nil
-        let canSave = writable && !snapshot.pending && !invalidKeywords && hasEdit
-        let offersAdvance = hasEdit && (canSave || (writable && autosaving && !invalidKeywords))
-            && snapshot.metadataError == nil
-            && tab.captionDestination(from: capture.id, surfaceMode: surfaceMode ?? tab.mode, canEdit: { candidate in
-                !workspace.metadataPending.contains(candidate.id) && workspace.canWriteMetadata(for: candidate, in: tab)
-            }) != nil
+        // Pasted and recovered drafts need explicit approval. A failed autosave can be retried here.
+        let canApply = writable && !snapshot.pending && !invalidKeywords && !autosaving
+            && (draft?.isDirty == true || paste != nil)
         return HStack(spacing: 6) {
-            if canSave && !autosaving {
-                Button(paste != nil ? "Apply Paste" : (snapshot.metadataError == nil ? "Save Now" : "Retry Save")) {
+            if canApply {
+                Button(paste != nil ? "Apply Paste" : (snapshot.metadataError == nil ? "Apply Draft" : "Retry Save")) {
                     saveCurrentMetadata(capture)
                 }
                 .help(workspace.shortcutHelp("Save metadata", for: .saveMetadata))
-            }
-            if offersAdvance {
-                Button("Save & Next") { saveAndNext(capture) }
-                    .buttonStyle(.borderedProminent)
-                    .help(workspace.shortcutHelp("Save and continue editing the same field", for: .saveAndNext))
             }
             Spacer(minLength: 0)
             if !snapshot.pending && snapshot.isLoadingDraft {

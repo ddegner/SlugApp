@@ -16,7 +16,7 @@ enum ReviewResizablePane: String, Hashable {
     var defaultSize: CGFloat {
         switch self {
         case .folders: 220
-        case .details: 294
+        case .details: 240
         case .filmstripBottom: 112
         case .filmstripLeft: 144
         }
@@ -36,7 +36,8 @@ struct ReviewPaneSizes: DynamicProperty {
 
     init(window: ReviewWindow) {
         _folders = AppStorage(wrappedValue: 220, "reviewLayout.\(window.rawValue).folders")
-        _details = AppStorage(wrappedValue: 294, "reviewLayout.\(window.rawValue).details")
+        _details = AppStorage(wrappedValue: Double(ReviewResizablePane.details.defaultSize),
+                              "reviewLayout.\(window.rawValue).details")
     }
 
     subscript(pane: ReviewResizablePane) -> CGFloat {

@@ -2,35 +2,159 @@ import AppKit
 import Foundation
 import FrameReviewCore
 import Observation
+import SwiftUI
 import Testing
 import os
 @testable import FrameReviewApp
 
 @MainActor
 struct ReviewWindowTests {
+    @Test func nativeCustomizationPalettesOfferEachCommandOnce() async throws {
+        try await withReview { workspace, _, _ in
+            let toolbars = [
+                (AnyView(WorkspaceView(workspace: workspace)), ReviewWindow.contactSheet, "contact-sheet.preview"),
+                (AnyView(PreviewWindowView(workspace: workspace)), ReviewWindow.preview, "preview.external-editor")
+            ]
+            for (content, role, expectedCommand) in toolbars {
+                let host = NSHostingController(rootView: content)
+                host.sceneBridgingOptions = [.toolbars]
+                let window = NSWindow(contentViewController: host)
+                window.isReleasedWhenClosed = false
+                window.setContentSize(NSSize(width: 880, height: 600))
+                window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+                window.orderBack(nil)
+                defer { window.close() }
+
+                for _ in 0..<20 where window.toolbar == nil {
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                let toolbar = try #require(window.toolbar)
+                #expect(toolbar.allowsUserCustomization)
+                for _ in 0..<20 where !(toolbar.delegate is ReviewToolbarCustomization) {
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                let delegate = try #require(toolbar.delegate as? ReviewToolbarCustomization)
+                #expect(toolbar.centeredItemIdentifiers.isEmpty)
+                let defaults = delegate.toolbarDefaultItemIdentifiers(toolbar)
+                #expect(defaults.first == role.toolbarTitleIdentifier)
+                if role == .contactSheet {
+                    #expect(!defaults.contains(.init(expectedCommand)))
+                } else {
+                    #expect(defaults == [role.toolbarTitleIdentifier])
+                }
+                let title = try #require(delegate.toolbar(toolbar, itemForItemIdentifier: role.toolbarTitleIdentifier,
+                                                          willBeInsertedIntoToolbar: false))
+                #expect(title.paletteLabel == role.toolbarTitleLabel)
+                let allowed = delegate.toolbarAllowedItemIdentifiers(toolbar)
+                #expect(allowed.filter { $0 == .space || $0 == .flexibleSpace } == [.space, .flexibleSpace])
+                let commands = allowed.filter { $0 != .space && $0 != .flexibleSpace }
+                #expect(commands.contains(.init(expectedCommand)))
+                #expect(commands.contains(role.toolbarTitleIdentifier))
+                // AppKit aborts palette presentation when a command identifier appears twice.
+                #expect(Set(commands).count == commands.count)
+            }
+        }
+    }
+
+    @Test(arguments: ["reviewToolbar.review.items", "reviewToolbar.review.customItems"])
+    func contactSheetToolbarUpgradesStockLayoutAndKeepsEditedItems(previousKey: String) throws {
+        let suite = "FrameReview.ToolbarDefaults.\(UUID())"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let preview = NSToolbarItem.Identifier("contact-sheet.preview")
+        let titleID = ReviewWindow.contactSheet.toolbarTitleIdentifier
+        let filters = NSToolbarItem.Identifier("contact-sheet.filter")
+        let sort = NSToolbarItem.Identifier("contact-sheet.sort")
+        let find = NSToolbarItem.Identifier("contact-sheet.find-filename")
+        let ingest = NSToolbarItem.Identifier("contact-sheet.ingest")
+        let export = NSToolbarItem.Identifier("contact-sheet.export-photos")
+        let previous: [NSToolbarItem.Identifier] = [
+            filters, .space, sort, find, .flexibleSpace, ingest, .space, export
+        ]
+        let previousDefaults = previousKey == "reviewToolbar.review.items" ? previous : [titleID, .space] + previous
+        preferences.set(previousDefaults.map(\.rawValue), forKey: previousKey)
+        let original = TestToolbarDelegate(items: [preview] + previous)
+        let toolbar = NSToolbar(identifier: .init(suite))
+        toolbar.delegate = original
+        toolbar.itemIdentifiers = original.items
+
+        let defaults = ReviewToolbarCustomization(role: .contactSheet, title: "First Folder", preferences: preferences)
+        defaults.install(on: toolbar)
+        #expect(toolbar.itemIdentifiers == [
+            titleID, .flexibleSpace, filters, .space, sort, .flexibleSpace,
+            ingest, .space, export, .space, find
+        ])
+        let title = try #require(toolbar.items.first?.view as? NSTextField)
+        #expect(title.stringValue == "First Folder")
+        defaults.updateTitle("Second Folder")
+        #expect(title.stringValue == "Second Folder")
+        // A deliberate return to the previous order should survive the next launch.
+        toolbar.itemIdentifiers = previousDefaults
+        defaults.detach()
+
+        let reopened = NSToolbar(identifier: .init(suite))
+        reopened.delegate = original
+        reopened.itemIdentifiers = original.items
+        let reopenedDefaults = ReviewToolbarCustomization(role: .contactSheet, title: "Second Folder", preferences: preferences)
+        reopenedDefaults.install(on: reopened)
+        #expect(reopened.itemIdentifiers == previousDefaults)
+    }
+
+    @Test(arguments: [false, true])
+    func previewToolbarSimplifiesStockLayoutAndKeepsCustomOrder(customized: Bool) throws {
+        let suite = "FrameReview.ToolbarDefaults.\(UUID())"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let title = ReviewWindow.preview.toolbarTitleIdentifier
+        let filmstrip = NSToolbarItem.Identifier("preview.filmstrip")
+        let details = NSToolbarItem.Identifier("preview.details")
+        let nativeDefaults = [filmstrip, .space, details]
+        let previous = customized ? [details, filmstrip] : [title, .space] + nativeDefaults
+        preferences.set(previous.map(\.rawValue), forKey: "reviewToolbar.preview.customItems")
+
+        let original = TestToolbarDelegate(items: nativeDefaults)
+        let toolbar = NSToolbar(identifier: .init(suite))
+        toolbar.delegate = original
+        toolbar.itemIdentifiers = nativeDefaults
+        let defaults = ReviewToolbarCustomization(role: .preview, title: "DSC_2187.jpg", preferences: preferences)
+        defaults.install(on: toolbar)
+
+        #expect(toolbar.itemIdentifiers == (customized ? previous : [title]))
+        #expect(defaults.toolbarAllowedItemIdentifiers(toolbar).contains(filmstrip))
+    }
+
+    private final class TestToolbarDelegate: NSObject, NSToolbarDelegate {
+        let items: [NSToolbarItem.Identifier]
+
+        init(items: [NSToolbarItem.Identifier]) { self.items = items }
+
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { items }
+        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { items }
+        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                     willBeInsertedIntoToolbar inserted: Bool) -> NSToolbarItem? {
+            NSToolbarItem(itemIdentifier: identifier)
+        }
+    }
+
     @Test func toolbarLayoutChangesChromeInPlaceAndKeepsWindowTitlePolicy() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 600),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         let toolbar = NSToolbar(identifier: "FrameReview.ReviewWindowTests")
         window.toolbar = toolbar
 
-        ReviewToolbarLayout.standard.apply(to: window, role: .contactSheet)
+        window.title = "Folder Name"
+        ReviewToolbarLayout.standard.apply(to: window)
         let standardHeight = window.frame.height - window.contentLayoutRect.height
         #expect(window.toolbarStyle == .unified)
-        #expect(window.titleVisibility == .visible)
+        #expect(window.titleVisibility == .hidden)
+        #expect(window.title == "Folder Name")
 
-        ReviewToolbarLayout.compact.apply(to: window, role: .contactSheet)
+        ReviewToolbarLayout.compact.apply(to: window)
         let compactHeight = window.frame.height - window.contentLayoutRect.height
         #expect(compactHeight < standardHeight)
         #expect(window.toolbarStyle == .unifiedCompact)
-        #expect(window.titleVisibility == .visible)
+        #expect(window.titleVisibility == .hidden)
         #expect(window.toolbar === toolbar)
-
-        for layout in ReviewToolbarLayout.allCases {
-            layout.apply(to: window, role: .preview)
-            #expect(window.titleVisibility == .hidden)
-            #expect(window.toolbar === toolbar)
-        }
     }
 
     @Test func existingPhotoTileRefreshesLayerColorWhenWindowAppearanceChanges() throws {

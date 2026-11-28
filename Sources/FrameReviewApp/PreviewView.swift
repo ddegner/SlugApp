@@ -49,6 +49,11 @@ struct PreviewWindowView: View {
         .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
             panelsAreHidden: panelsAreHidden, togglePanels: { panelsAreHidden.toggle() }, resetLayout: resetLayout
         ))
+        .background {
+            ReviewToolbarRegistration(role: .preview, title: tab?.focused?.filename ?? "Preview")
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .toolbar(id: "frame-review.preview.v1") {
             ToolbarItem(id: "preview.folders", placement: .secondaryAction) {
                 ReviewSidePaneToggle(workspace: workspace, pane: .folders, isOn: folders)
@@ -98,13 +103,11 @@ struct PreviewWindowView: View {
                 }
                 .disabled(focusCommandsBlocked)
             }
-            .defaultCustomization(.hidden)
             ToolbarItem(id: "preview.external-editor", placement: .secondaryAction) {
                 ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square",
                                     help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
                     .disabled(commandsBlocked || !workspace.canOpenInEditor)
             }
-            .defaultCustomization(.hidden)
             ToolbarItem(id: "preview.details", placement: .secondaryAction) {
                 ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
                     .disabled(commandsBlocked)
@@ -151,11 +154,12 @@ struct PreviewWindowView: View {
                 }),
                 sizeChanged: { pane, extent in paneSizes[pane] = extent }
             )
-            if let content {
-                Divider()
-                content.informationBar
-            } else {
-                WorkspaceOperationStatus(workspace: workspace, standalone: true)
+            ReviewFooter(workspace: workspace, height: 34) {
+                if let content {
+                    content.informationBar
+                } else {
+                    WorkspaceOperationStatus(workspace: workspace)
+                }
             }
         }
     }
@@ -163,7 +167,7 @@ struct PreviewWindowView: View {
     @ViewBuilder
     private func previewCanvas(_ content: PreviewContent?, tab: ReviewTab?) -> some View {
         if let content {
-            content.canvas.id(content.tab.id)
+            content.canvas(showsMarks: !splitPresentation.visible.contains(.details)).id(content.tab.id)
         } else if let tab {
             ReviewFolderUnavailableView(workspace: workspace, tab: tab)
         } else {
@@ -258,10 +262,13 @@ private struct PreviewContent {
     let mode: ReviewMode
     @Bindable var session: PreviewSession
 
-    var canvas: some View {
+    func canvas(showsMarks: Bool) -> some View {
         let layout = tab.previewLayout == .vertical
             ? AnyLayout(VStackLayout(spacing: 1))
             : AnyLayout(HStackLayout(spacing: 1))
+        let marks = showsMarks ? tab.focused.map {
+            PreviewMarkOverlay(workspace: workspace, tab: tab, capture: $0, mode: mode)
+        } : nil
         return layout {
             if mode == .compare {
                 PreviewPane(
@@ -277,7 +284,7 @@ private struct PreviewContent {
                 acceptsKeys: true, panLink: session.panLink,
                 onInspectionChange: { session.candidateInspection = $0 }, emptyMessage: emptyMessage,
                 eyeZoom: session.eyeZoomRequest, onEyeZoomComplete: completeEyeZoom,
-                comparisonTab: mode == .compare ? tab : nil
+                comparisonTab: mode == .compare ? tab : nil, marks: marks
             )
         }
         .onChange(of: tab.focused) { _, _ in resetInspectionGestures() }
@@ -319,9 +326,6 @@ private struct PreviewContent {
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
-        .padding(.horizontal, 12)
-        .frame(minHeight: 34)
-        .background(.bar)
     }
 
     private func informationControls(compact: Bool) -> some View {
@@ -561,6 +565,75 @@ private struct PreviewKeyRouter: NSViewRepresentable {
     }
 }
 
+private struct PreviewMarkOverlay: View {
+    let workspace: Workspace
+    let tab: ReviewTab
+    let capture: PhotoCapture
+    let mode: ReviewMode
+
+    var body: some View {
+        let writable = workspace.canWriteMetadata(for: capture, in: tab)
+        let pending = workspace.metadataPending.contains(capture.id)
+        let labelControls = tagAndColor(canLabel: writable && !pending)
+        let ratingControls = stars(canRate: writable && (!pending || workspace.isRatingWritePending(capture.id)))
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                labelControls.fixedSize()
+                Spacer(minLength: 0)
+                ratingControls.fixedSize()
+            }
+            VStack(spacing: 5) {
+                labelControls.frame(maxWidth: .infinity, alignment: .leading)
+                ratingControls.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .padding(10)
+        .controlSize(.small)
+        .environment(\.colorScheme, .dark)
+        .disabled(!canMark)
+    }
+
+    private var canMark: Bool {
+        !workspace.hasReviewModal && !workspace.isQuitting && workspace.activeTab === tab && tab.focused?.id == capture.id
+    }
+
+    private func tagAndColor(canLabel: Bool) -> some View {
+        let mark = workspace.saved.marks[capture.id] ?? LocalMark()
+        let label = workspace.portableLabels[capture.id] ?? (mark.label == .none ? "" : mark.label.title)
+        return HStack(spacing: 8) {
+            ReviewMarkTagButton(picked: mark.picked) {
+                guard canMark else { return }
+                workspace.togglePick(surfaceMode: mode)
+            }
+            InspectorLabelPicker(current: label) {
+                guard canMark else { return }
+                workspace.setLabel($0, surfaceMode: mode)
+            }
+            .disabled(!canLabel)
+            .id(capture.id)
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 9)
+        .frame(height: 30)
+        .background(.black.opacity(0.72), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("preview-marks-tag-color")
+    }
+
+    private func stars(canRate: Bool) -> some View {
+        let rating = workspace.requestedRatings[capture.id]?.number ?? workspace.ratings[capture.id] ?? 0
+        return ReviewMarkRatingButtons(workspace: workspace, rating: rating) { number in
+            guard canMark else { return }
+            workspace.toggleRating(number, surfaceMode: mode)
+        }
+        .disabled(!canRate)
+        .padding(.horizontal, 6)
+        .frame(height: 30)
+        .background(.black.opacity(0.72), in: Capsule())
+        .accessibilityIdentifier("preview-marks-rating")
+    }
+}
+
 private struct PreviewPane: View {
     private struct FitExtent: Equatable {
         let pixels: Int
@@ -603,6 +676,7 @@ private struct PreviewPane: View {
     var eyeZoom: EyeZoomRequest? = nil
     var onEyeZoomComplete: ((EyeZoomRequest, EyeZoomResult) -> Void)? = nil
     var comparisonTab: ReviewTab? = nil
+    var marks: PreviewMarkOverlay? = nil
     @Environment(\.displayScale) private var backingScale
     @Environment(\.reviewSplitIsResizing) private var isSplitResizing
     @State private var fitPixels: Int?
@@ -612,7 +686,7 @@ private struct PreviewPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            viewport
+            viewport.overlay(alignment: .bottom) { marks }
             if let title {
                 HStack(spacing: 6) {
                     Text(title).fontWeight(.semibold)

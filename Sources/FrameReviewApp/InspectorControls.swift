@@ -169,6 +169,47 @@ struct InspectorLabelPicker: View {
     }
 }
 
+struct ReviewMarkTagButton: View {
+    let picked: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(picked ? "Untag Frame" : "Tag Frame", systemImage: picked ? "tag.fill" : "tag", action: toggle)
+            .labelStyle(.iconOnly)
+            .help(picked ? "Untag the focused frame" : "Tag the focused frame")
+    }
+}
+
+struct ReviewMarkRatingButtons: View {
+    let workspace: Workspace
+    let rating: Int
+    let choose: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(1...5, id: \.self) { number in
+                let filled = number <= rating
+                Button {
+                    choose(number)
+                } label: {
+                    Image(systemName: filled ? "star.fill" : "star")
+                        .foregroundStyle(filled ? Color.accentColor : Color.secondary)
+                        .frame(width: 22, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("\(number) star\(number == 1 ? "" : "s")")
+                .accessibilityAddTraits(number == rating ? .isSelected : [])
+                .help(number == rating
+                      ? workspace.shortcutHelp("Remove this rating", for: .rate0)
+                      : workspace.shortcutHelp("Set the focused frame’s rating", for: ShortcutCommand.ratingCommands[number]))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Star rating")
+    }
+}
+
 struct InspectorFieldChooser: View {
     private enum Category: String, CaseIterable {
         case camera = "Camera & File"

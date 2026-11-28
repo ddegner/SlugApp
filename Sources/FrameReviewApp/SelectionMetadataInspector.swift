@@ -46,33 +46,36 @@ struct SelectionMetadataInspector: View {
                 .padding(8)
             }
             Divider()
-            HStack {
-                if session.canSave {
-                    Button("Apply to \(session.scope.count.formatted()) Photos") {
-                        workspace.saveSelectionMetadata(in: session.scope)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("save-selection-metadata")
-                    .help(workspace.shortcutHelp("Save the edited fields to the selected frames", for: .saveMetadata))
-                }
-                if session.isSaving {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel("Applying metadata")
-                } else if session.isLoading {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel("Reading metadata")
-                } else if session.canRetry {
-                    Button("Retry") { workspace.retrySelectionMetadata(in: session.scope) }
-                } else if session.message != nil {
-                    Button("Reload") { workspace.reloadSelectionMetadata(in: session.scope) }
-                }
-                if !session.isSaving, session.isDirty, session.pasteSourceName == nil {
-                    Button("Discard", action: discard)
-                }
+            VStack(alignment: .leading, spacing: 4) {
                 if session.hasInvalidKeywords {
                     Text("Check keyword quotes").font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 0)
+                HStack {
+                    if session.canEdit || session.canSave {
+                        Button("Save to \(session.scope.count.formatted()) Photos") {
+                            workspace.saveSelectionMetadata(in: session.scope)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!session.canSave)
+                        .accessibilityIdentifier("save-selection-metadata")
+                        .help(workspace.shortcutHelp("Save the edited fields to the selected frames", for: .saveMetadata))
+                    }
+                    if session.isSaving {
+                        ProgressView().controlSize(.small)
+                            .accessibilityLabel("Applying metadata")
+                    } else if session.isLoading {
+                        ProgressView().controlSize(.small)
+                            .accessibilityLabel("Reading metadata")
+                    } else if session.canRetry {
+                        Button("Retry") { workspace.retrySelectionMetadata(in: session.scope) }
+                    } else if session.message != nil {
+                        Button("Reload") { workspace.reloadSelectionMetadata(in: session.scope) }
+                    }
+                    if !session.isSaving, session.isDirty, session.pasteSourceName == nil {
+                        Button("Discard", action: discard)
+                    }
+                    Spacer(minLength: 0)
+                }
             }
             .controlSize(.small)
             .padding(.horizontal, 8)

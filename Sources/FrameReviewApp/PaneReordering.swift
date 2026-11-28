@@ -6,6 +6,7 @@ struct PaneReordering<Item: Hashable>: ViewModifier {
     let item: Item
     let drag: PaneDragController<Item>
     var isEnabled = true
+    var spansListSection = false
     var moveUp: (() -> Void)?
     var moveDown: (() -> Void)?
     let move: (Item, VerticalEdge) -> Void
@@ -26,14 +27,14 @@ struct PaneReordering<Item: Hashable>: ViewModifier {
         let edge = drag.target?.item == item ? drag.target?.edge : nil
         content
             .background {
-                PaneDropRegion(item: item, drag: drag, move: move)
+                PaneDropRegion(item: item, drag: drag, spansListSection: spansListSection, move: move)
                     .id(item)
                     .disabled(!isEnabled)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
             .overlay(alignment: edge == .top ? .top : .bottom) {
-                if edge != nil {
+                if edge != nil, !spansListSection {
                     Capsule()
                         .fill(.secondary)
                         .frame(height: 2)
@@ -63,6 +64,7 @@ struct PaneReordering<Item: Hashable>: ViewModifier {
     @ObservationIgnored private var resignObserver: NSObjectProtocol?
     @ObservationIgnored private var scrollTask: Task<Void, Never>?
     @ObservationIgnored private var pointer: CGPoint?
+    @ObservationIgnored private var sectionIndicator: PaneSectionDropIndicator?
 
     init(canMove: @escaping (Item, Item) -> Bool = { _, _ in true }) {
         self.canMove = canMove
@@ -143,20 +145,45 @@ struct PaneReordering<Item: Hashable>: ViewModifier {
         let clip = scroll.contentView
         guard clip.convert(clip.visibleRect, to: nil).contains(point), let window = source.window else {
             target = nil
+            sectionIndicator?.removeFromSuperview()
             return
         }
+        let sectionDrag = regions[source.item]?.view?.spansListSection == true
         let rows = regions.compactMap { item, region -> (Item, CGRect)? in
-            guard let view = region.view, view.window === window, view.isEnabled else { return nil }
-            return (item, view.convert(view.bounds, to: nil))
+            guard canMove(source.item, item), let view = region.view, view.window === window, view.isEnabled,
+                  let frame = view.dropFrame() else { return nil }
+            return (item, frame)
         }
-        target = Self.dropTarget(for: source.item, at: point.y, in: rows, canMove: canMove)
+        target = Self.dropTarget(for: source.item, at: point.y, in: rows, snapToSectionEdges: sectionDrag, canMove: canMove)
+        if sectionDrag, let target, let frame = rows.first(where: { $0.0 == target.item })?.1 {
+            let indicator = sectionIndicator ?? PaneSectionDropIndicator()
+            sectionIndicator = indicator
+            if indicator.superview !== clip {
+                clip.addSubview(indicator, positioned: .above, relativeTo: nil)
+            }
+            let edgeY = target.edge == .top ? frame.maxY - 2 : frame.minY
+            indicator.frame = clip.convert(CGRect(x: frame.minX, y: edgeY, width: frame.width, height: 2), from: nil)
+        } else {
+            sectionIndicator?.removeFromSuperview()
+        }
     }
 
     static func dropTarget(for source: Item, at y: CGFloat, in rows: [(Item, CGRect)],
+                           snapToSectionEdges: Bool = false,
                            canMove: (Item, Item) -> Bool = { _, _ in true }) -> Target? {
-        guard let (item, rect) = rows.first(where: { _, rect in y >= rect.minY && y < rect.maxY }),
-              item != source, canMove(source, item) else { return nil }
+        let hovered = rows.first { item, rect in y >= rect.minY && y < rect.maxY && canMove(source, item) }
+        let match = hovered ?? (snapToSectionEdges ? nearestSection() : nil)
+        guard let (item, rect) = match, item != source else { return nil }
         return Target(item: item, edge: y >= rect.midY ? .top : .bottom)
+
+        func nearestSection() -> (Item, CGRect)? {
+            rows.filter { canMove(source, $0.0) }.min { first, second in
+                let firstDistance = distance(to: first.1)
+                let secondDistance = distance(to: second.1)
+                return firstDistance == secondDistance ? first.1.maxY > second.1.maxY : firstDistance < secondDistance
+            }
+        }
+        func distance(to rect: CGRect) -> CGFloat { max(rect.minY - y, y - rect.maxY, 0) }
     }
 
     fileprivate func finish(_ view: PaneDragSurface<Item>.TrackingView, at point: CGPoint) {
@@ -179,6 +206,7 @@ struct PaneReordering<Item: Hashable>: ViewModifier {
     func cancel() {
         source = nil
         target = nil
+        sectionIndicator?.removeFromSuperview()
         pointer = nil
         isDragging = false
         scrollTask?.cancel()
@@ -190,16 +218,27 @@ struct PaneReordering<Item: Hashable>: ViewModifier {
     }
 }
 
+private final class PaneSectionDropIndicator: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.secondaryLabelColor.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 1, yRadius: 1).fill()
+    }
+}
+
 private struct PaneDropRegion<Item: Hashable>: NSViewRepresentable {
     @Environment(\.isEnabled) private var isEnabled
     let item: Item
     let drag: PaneDragController<Item>
+    let spansListSection: Bool
     let move: (Item, VerticalEdge) -> Void
 
     func makeNSView(context: Context) -> RegionView { RegionView(item: item, drag: drag) }
 
     func updateNSView(_ view: RegionView, context: Context) {
         view.isEnabled = isEnabled
+        view.spansListSection = spansListSection
         view.move = move
     }
 
@@ -209,6 +248,7 @@ private struct PaneDropRegion<Item: Hashable>: NSViewRepresentable {
         let item: Item
         weak var drag: PaneDragController<Item>?
         var isEnabled = true
+        var spansListSection = false
         var move: ((Item, VerticalEdge) -> Void)?
 
         init(item: Item, drag: PaneDragController<Item>) {
@@ -218,6 +258,23 @@ private struct PaneDropRegion<Item: Hashable>: NSViewRepresentable {
         }
 
         required init?(coder: NSCoder) { nil }
+
+        func dropFrame() -> CGRect? {
+            let frame = convert(bounds, to: nil)
+            guard spansListSection else { return frame }
+            guard let outline = enclosingScrollView?.documentView as? NSOutlineView else { return nil }
+            let headerRow = outline.row(for: self)
+            guard headerRow >= 0, let header = outline.item(atRow: headerRow),
+                  let section = outline.parent(forItem: header) else { return nil }
+            // The native Section owns the heading and all of its visible content rows.
+            let lastChildIndex = outline.numberOfChildren(ofItem: section) - 1
+            guard lastChildIndex >= 0 else { return nil }
+            let lastRow = outline.row(forItem: outline.child(lastChildIndex, ofItem: section))
+            guard lastRow >= headerRow else { return nil }
+            let extent = outline.rect(ofRow: headerRow).union(outline.rect(ofRow: lastRow))
+            let windowExtent = outline.convert(extent, to: nil)
+            return CGRect(x: frame.minX, y: windowExtent.minY, width: frame.width, height: windowExtent.height)
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

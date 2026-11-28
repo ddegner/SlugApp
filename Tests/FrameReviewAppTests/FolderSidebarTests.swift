@@ -219,6 +219,40 @@ struct FolderSidebarTests {
         #expect(target(second, at: 168) == nil)
     }
 
+    @Test func sidebarSectionDropsSnapAroundTheWholeSection() {
+        typealias Item = FolderSidebarView.OrderItem
+        let open = Item.section(.open)
+        let favorites = Item.section(.favorites)
+        let browse = Item.section(.browse)
+        let first = Item.open(UUID())
+        let last = Item.open(UUID())
+        let regions = [
+            (first, CGRect(x: 8, y: 240, width: 180, height: 30)),
+            (last, CGRect(x: 8, y: 180, width: 180, height: 30)),
+            (open, CGRect(x: 8, y: 180, width: 180, height: 120)),
+            (favorites, CGRect(x: 8, y: 110, width: 180, height: 60)),
+            (browse, CGRect(x: 8, y: 10, width: 180, height: 90))
+        ]
+
+        func target(_ source: Item, at y: CGFloat) -> PaneDragController<Item>.Target? {
+            PaneDragController.dropTarget(for: source, at: y, in: regions, snapToSectionEdges: source.group == nil) {
+                $0.group == $1.group
+            }
+        }
+        #expect(target(browse, at: 254)?.item == open)
+        #expect(target(browse, at: 254)?.edge == .top)
+        #expect(target(browse, at: 196)?.item == open)
+        #expect(target(browse, at: 196)?.edge == .bottom)
+        #expect(target(browse, at: 178)?.item == open)
+        #expect(target(browse, at: 178)?.edge == .bottom)
+        #expect(target(open, at: 4)?.item == browse)
+        #expect(target(open, at: 4)?.edge == .bottom)
+        #expect(target(open, at: 197) == nil)
+
+        #expect(target(last, at: 254)?.item == first)
+        #expect(target(last, at: 230) == nil)
+    }
+
     @Test func clearingFiltersKeepsSortSelectionAndPinnedFrame() async throws {
         let fixture = try FolderFixture()
         defer { fixture.remove() }

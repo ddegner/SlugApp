@@ -31,12 +31,7 @@ struct WorkspaceView: View {
                 folders: AnyView(sidebar), canvas: AnyView(centerPane), details: AnyView(detailsPane),
                 sizeChanged: { pane, extent in paneSizes[pane] = extent }
             )
-            if workspace.activeTab?.canReviewPhotos == true {
-                Divider()
-                WorkspaceStatusBar(workspace: workspace)
-            } else {
-                WorkspaceOperationStatus(workspace: workspace, standalone: true)
-            }
+            WorkspaceStatusBar(workspace: workspace)
         }
         .background(.background)
         .background {
@@ -74,6 +69,11 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $editsCustomSorts) {
             CustomReviewSortEditor(workspace: workspace)
+        }
+        .background {
+            ReviewToolbarRegistration(role: .contactSheet, title: workspace.activeTab?.title ?? "Contact Sheet")
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .toolbar(id: "frame-review.contact-sheet.v1") {
             sourceActions
@@ -187,7 +187,6 @@ struct WorkspaceView: View {
                                 action: action.perform)
             .disabled(commandsBlocked || !action.isEnabled)
         }
-        .defaultCustomization(.hidden)
     }
 
     @ToolbarContentBuilder
@@ -205,17 +204,10 @@ struct WorkspaceView: View {
             ReviewToolbarButton("Export Photos", systemImage: "square.and.arrow.up", help: workspace.shortcutHelp("Export the selected photos in view", for: .exportPhotos), action: workspace.beginExport)
                 .disabled(!workspace.canBeginExport)
         }
-        .defaultCustomization(.hidden)
         ToolbarItem(id: "contact-sheet.external-editor", placement: .secondaryAction) {
             ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square", help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
                 .disabled(!workspace.canOpenInEditor)
         }
-        .defaultCustomization(.hidden)
-        ToolbarItem(id: "contact-sheet.transfer-history", placement: .secondaryAction) {
-            ReviewToolbarButton("Log", systemImage: "list.bullet.rectangle", help: workspace.shortcutHelp("Log", for: .showLog)) { workspace.openJobLog() }
-                .disabled(commandsBlocked)
-        }
-        .defaultCustomization(.hidden)
     }
 
     private var sidebar: some View {
@@ -388,44 +380,43 @@ struct WorkspaceStatusBar: View {
     var body: some View {
         let tab = workspace.activeTab.flatMap { $0.canReviewPhotos ? $0 : nil }
         let findStatus = tab.flatMap { $0.showsFilenameFind ? $0.filenameFindStatus : nil }
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                if let tab {
-                    ReviewFolderPath(url: tab.lease.url)
-                } else {
-                    Spacer(minLength: 0)
-                }
-                findCount(findStatus)
-                if let tab {
-                    ReviewFilterProgress(tab: tab)
-                    browseOnly(tab)
-                }
-                operationStatus
-                if let tab {
-                    thumbnailSizeControl
-                    photoCounts(tab)
-                }
-            }
-            HStack(spacing: 8) {
-                if let tab {
-                    ReviewFooterInfo {
+        ReviewFooter(workspace: workspace, height: 29) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    if let tab {
                         ReviewFolderPath(url: tab.lease.url)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                    findCount(findStatus)
+                    if let tab {
                         ReviewFilterProgress(tab: tab)
                         browseOnly(tab)
+                    }
+                    operationStatus
+                    if let tab {
+                        thumbnailSizeControl
                         photoCounts(tab)
                     }
                 }
-                findCount(findStatus)
-                Spacer(minLength: 0)
-                operationStatus
-                if tab != nil { thumbnailSizeControl }
+                HStack(spacing: 8) {
+                    if let tab {
+                        ReviewFooterInfo {
+                            ReviewFolderPath(url: tab.lease.url)
+                            ReviewFilterProgress(tab: tab)
+                            browseOnly(tab)
+                            photoCounts(tab)
+                        }
+                    }
+                    findCount(findStatus)
+                    Spacer(minLength: 0)
+                    operationStatus
+                    if tab != nil { thumbnailSizeControl }
+                }
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 13)
-        .frame(height: 29)
-        .background(.bar)
     }
 
     private var operationStatus: some View {
@@ -485,6 +476,31 @@ struct WorkspaceStatusBar: View {
     }
 }
 
+struct ReviewFooter<Content: View>: View {
+    let workspace: Workspace
+    let height: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                PaneIconButton(title: "Log", symbol: "list.bullet.rectangle", help: workspace.shortcutHelp("Log", for: .showLog)) {
+                    workspace.openJobLog()
+                }
+                .accessibilityIdentifier("reviewFooterLog")
+                .disabled(workspace.isQuitting)
+                content()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 12)
+            .frame(height: height)
+            .background(.bar)
+        }
+    }
+}
+
 struct ReviewFooterInfo<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @State private var isPresented = false
@@ -507,11 +523,12 @@ struct ReviewFolderPath: View {
 
     var body: some View {
         let path = url.path
-        Text(verbatim: path)
+        let breadcrumb = url.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: " › ")
+        Text(verbatim: breadcrumb.isEmpty ? path : breadcrumb)
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .truncationMode(.middle)
+            .truncationMode(.head)
             .accessibilityLabel("Folder Path")
             .accessibilityValue(path)
             .accessibilityIdentifier("review-folder-path")
@@ -753,28 +770,17 @@ struct ReviewFilterProgress: View {
 
 struct WorkspaceOperationStatus: View {
     let workspace: Workspace
-    var standalone = false
     @State private var showsDetails = false
 
     var body: some View {
         let statuses = workspace.displayedJobStatuses
         let message = workspace.currentJobSummary?.isComplete == true ? nil : workspace.operationMessage
-        VStack(spacing: 0) {
-            if standalone && (!statuses.isEmpty || message != nil) {
-                Divider()
-                control(statuses, fallback: message)
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, minHeight: 29, alignment: .trailing)
-                    .background(.bar)
-            } else {
-                control(statuses, fallback: message)
+        control(statuses, fallback: message)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .onChange(of: statuses.isEmpty) { _, empty in
+                if empty { showsDetails = false }
             }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .onChange(of: statuses.isEmpty) { _, empty in
-            if empty { showsDetails = false }
-        }
     }
 
     @ViewBuilder

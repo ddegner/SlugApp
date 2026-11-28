@@ -6,7 +6,7 @@ struct FrameReviewApp: App {
     @State private var workspace = Workspace()
     @NSApplicationDelegateAdaptor(ReviewApplicationDelegate.self) private var applicationDelegate
     @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetToolbarLayout = ReviewToolbarLayout.standard
-    @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewToolbarLayout = ReviewToolbarLayout.standard
+    @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewToolbarLayout = ReviewToolbarLayout.compact
     @AppStorage(ReviewWindow.contactSheet.toolbarSizeKey) private var contactSheetToolbarSize = ReviewToolbarSize.small
     @AppStorage(ReviewWindow.preview.toolbarSizeKey) private var previewToolbarSize = ReviewToolbarSize.small
     @AppStorage(ReviewWindow.contactSheet.toolbarLabelStyleKey) private var contactSheetToolbarLabels = ToolbarLabelStyle.iconOnly
@@ -17,7 +17,6 @@ struct FrameReviewApp: App {
             Window("Contact Sheet", id: ReviewWindow.contactSheet.rawValue) {
                 ContactSheetScene(workspace: workspace)
                     .frame(minWidth: 680, minHeight: 460)
-                    .navigationTitle(workspace.activeTab?.title ?? "Contact Sheet")
                     .environment(\.reviewToolbarSize, contactSheetToolbarSize)
                     .modifier(ReviewScene(workspace: workspace, role: .contactSheet,
                                           toolbarLayout: contactSheetToolbarLayout, applicationDelegate: applicationDelegate))
@@ -387,7 +386,7 @@ private struct ReviewWindowRegistration: NSViewRepresentable {
 
     func updateNSView(_ view: RegistrationView, context: Context) {
         view.toolbarLayout = toolbarLayout
-        if let window = view.window { toolbarLayout.apply(to: window, role: role) }
+        if let window = view.window { toolbarLayout.apply(to: window) }
     }
 
     final class RegistrationView: NSView {
@@ -398,7 +397,7 @@ private struct ReviewWindowRegistration: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
-            toolbarLayout.apply(to: window, role: role)
+            toolbarLayout.apply(to: window)
             switch role {
             case .contactSheet: workspace?.contactSheetWindow = window
             case .preview: workspace?.previewWindow = window

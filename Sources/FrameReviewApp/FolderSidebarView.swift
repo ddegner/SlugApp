@@ -23,38 +23,28 @@ struct FolderSidebarView: View {
         let observesListings = isPaneVisible && !workspace.isQuitting
         let observedOpenTabs = observesListings ? rows.open.map(\.tab).filter { workspace.listsSidebarChildren(in: $0) } : []
         let visibleIDs = rows.visibleIDs
-        VStack(spacing: 0) {
-            folderList(rows, visibleIDs: visibleIDs)
-                .background {
-                    ZStack {
-                        ForEach(observesListings ? rows.browse.filter { $0.isExpanded } : []) { node in
-                            let revision = workspace.browseFolderRevision
-                            Color.clear.task(id: revision) {
-                                await monitorListing(.browse(node.id), version: .browse(revision),
-                                                     updates: workspace.browseFolderUpdates(node.reference, within: node.root))
-                            }
-                        }
-                        ForEach(observedOpenTabs) { tab in
-                            let lease = tab.lease
-                            let identity = ObjectIdentifier(lease)
-                            Color.clear.task(id: identity) {
-                                await monitorListing(.open(tab.id), version: .open(identity),
-                                                     updates: workspace.openFolderChildrenUpdates(lease))
-                            }
+        folderList(rows, visibleIDs: visibleIDs)
+            .background {
+                ZStack {
+                    ForEach(observesListings ? rows.browse.filter { $0.isExpanded } : []) { node in
+                        let revision = workspace.browseFolderRevision
+                        Color.clear.task(id: revision) {
+                            await monitorListing(.browse(node.id), version: .browse(revision),
+                                                 updates: workspace.browseFolderUpdates(node.reference, within: node.root))
                         }
                     }
-                    .accessibilityHidden(true)
-                    .allowsHitTesting(false)
+                    ForEach(observedOpenTabs) { tab in
+                        let lease = tab.lease
+                        let identity = ObjectIdentifier(lease)
+                        Color.clear.task(id: identity) {
+                            await monitorListing(.open(tab.id), version: .open(identity),
+                                                 updates: workspace.openFolderChildrenUpdates(lease))
+                        }
+                    }
                 }
-            Divider()
-            Button("Log", systemImage: "list.bullet.rectangle") { workspace.openJobLog() }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .help(workspace.shortcutHelp("Log", for: .showLog))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, FolderSidebarLayout.horizontalInset)
-                .frame(minHeight: 29)
-        }
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            }
         .disabled(workspace.hasReviewModal || workspace.isQuitting)
         .onChange(of: listFocused) { _, focused in onFocusChange(focused) }
         .onChange(of: isPaneVisible) { _, visible in
@@ -250,7 +240,7 @@ struct FolderSidebarView: View {
                     if expansion(for: section).wrappedValue {
                         switch section {
                         case .open:
-                            if rows.open.isEmpty { placeholder(section.emptyTitle) }
+                            if rows.open.isEmpty { sectionPlaceholder(section) }
                             ForEach(rows.open) { folder in
                                 selectableRow(.open(folder.id)) {
                                     openRow(folder, favoritePaths: favoritePaths)
@@ -262,12 +252,12 @@ struct FolderSidebarView: View {
                                 }
                             }
                         case .favorites:
-                            if rows.favorites.isEmpty { placeholder(section.emptyTitle) }
+                            if rows.favorites.isEmpty { sectionPlaceholder(section) }
                             ForEach(rows.favorites) { reference in
                                 selectableRow(.favorite(reference.path)) { favoriteRow(reference) }
                             }
                         case .browse:
-                            if rows.browse.isEmpty { placeholder(section.emptyTitle) }
+                            if rows.browse.isEmpty { sectionPlaceholder(section) }
                             ForEach(rows.browse) { node in
                                 selectableRow(.browse(node.id)) { browseRow(node, favoritePaths: favoritePaths) }
                                 if node.isExpanded {
@@ -368,7 +358,8 @@ struct FolderSidebarView: View {
             let target = order[index + offset]
             return { move(item, relativeTo: target, edge: offset < 0 ? .top : .bottom) }
         }
-        return PaneReordering(item: item, drag: drag, moveUp: step(by: -1), moveDown: step(by: 1)) { source, edge in
+        return PaneReordering(item: item, drag: drag, spansListSection: item.group == nil,
+                              moveUp: step(by: -1), moveDown: step(by: 1)) { source, edge in
             move(source, relativeTo: item, edge: edge)
         }
     }
@@ -742,6 +733,12 @@ struct FolderSidebarView: View {
         .fixedSize()
         .frame(width: PaneIconButton.size, height: PaneIconButton.size)
         .help("Actions for \(name)")
+    }
+
+    private func sectionPlaceholder(_ section: FolderSection) -> some View {
+        placeholder(section.emptyTitle)
+            .padding(.horizontal, FolderSidebarLayout.horizontalInset)
+            .listRowInsets(EdgeInsets())
     }
 
     private func placeholder(_ message: String) -> some View {
