@@ -210,6 +210,7 @@ struct TransferSheet: View {
                 CopyPhotoOptionsView(
                     options: Binding(get: { draft.copyOptions }, set: { workspace.setCopyPhotoOptions($0, for: draft) }),
                     captureCount: draft.copyCaptures.count, sourceFolder: draft.source?.url, provisionalExample: copyExample,
+                    canCopyToSource: draft.canCopyToSource,
                     chosenPath: draft.primary?.url.path,
                     needsDestinationReconnect: draft.copyNeedsDestinationReconnect,
                     canEmbedSavedXMP: draft.copyCaptures.contains(where: draft.copyOptions.deliversJPEG),

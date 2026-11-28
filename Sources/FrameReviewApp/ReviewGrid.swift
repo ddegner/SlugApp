@@ -184,8 +184,7 @@ final class GridSurface: NSCollectionView {
             monitorArrangementPointer()
             return
         }
-        owner.choose(at: index, modifiers: event.modifierFlags)
-        if event.clickCount == 2 { owner.workspace.openPreview() }
+        owner.choose(at: index, modifiers: event.modifierFlags, opensPreview: event.clickCount == 2)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -1041,9 +1040,18 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
     #endif
 
-    func choose(at index: IndexPath, modifiers: NSEvent.ModifierFlags) {
+    func choose(at index: IndexPath, modifiers: NSEvent.ModifierFlags, opensPreview: Bool = false) {
         guard let id = data.itemIdentifier(for: index) else { return }
+        if opensPreview { showReferenceAloneIfNeeded(id) }
         workspace.select(id, modifiers: modifiers, surfaceMode: surfaceMode)
+        if opensPreview { workspace.openPreview() }
+    }
+
+    private func showReferenceAloneIfNeeded(_ id: String) {
+        guard filmstrip, surfaceMode == .compare, tab.reference == id else { return }
+        // Opening the reference or invoking its file actions makes it the current photo.
+        workspace.setPreviewLayout(.single)
+        surfaceMode = .preview
     }
 
     fileprivate var canReorderArrangement: Bool {
@@ -1184,18 +1192,24 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
               let id = data.itemIdentifier(for: index), tab.position[id] != nil else {
             return nil
         }
-        if !tab.selection.contains(id) { workspace.select(id, surfaceMode: surfaceMode) }
-        else {
-            tab.cancelPendingReviewPosition()
-            tab.focus = id
-            workspace.loadFocusedMetadata()
+        let isReference = tab.mode == .compare && tab.reference == id
+        if isReference {
+            if !tab.selection.contains(id) {
+                // Menu eligibility follows the clicked photo. Keep the candidate on screen during tracking.
+                tab.choose(id, extending: false, toggling: false, focusTarget: false)
+            }
+        } else {
+            focusMenuFrame(id)
         }
         let menu = NSMenu()
-        func add(_ name: String, _ action: Selector) {
-            let item = NSMenuItem(title: name, action: action, keyEquivalent: "")
+        func menuItem(_ name: String, _ action: Selector) -> NSMenuItem {
+            let item = NSMenuItem(title: name, action: isReference ? #selector(performReferenceAction(_:)) : action,
+                                  keyEquivalent: "")
+            if isReference { item.representedObject = (id, action) }
             item.target = self
-            menu.addItem(item)
+            return item
         }
+        func add(_ name: String, _ action: Selector) { menu.addItem(menuItem(name, action)) }
         add("Preview Frame", #selector(preview))
         if workspace.canOpenInEditor { add("Open in Editor", #selector(openInEditor)) }
         if workspace.canPinComparisonReference { add("Compare From Here", #selector(compare)) }
@@ -1206,12 +1220,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         let ratingMenu = NSMenu()
         for rating in 0...5 {
-            let item = NSMenuItem(
-                title: rating == 0 ? "Unrated" : "\(rating) Star\(rating == 1 ? "" : "s")",
-                action: #selector(rate(_:)), keyEquivalent: ""
-            )
+            let item = menuItem(rating == 0 ? "Unrated" : "\(rating) Star\(rating == 1 ? "" : "s")", #selector(rate(_:)))
             item.tag = rating
-            item.target = self
             ratingMenu.addItem(item)
         }
         let ratingItem = NSMenuItem(title: "Rate Frame", action: nil, keyEquivalent: "")
@@ -1229,6 +1239,23 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         add("Reveal Frame in Finder", #selector(reveal))
         return menu
+    }
+
+    @objc private func performReferenceAction(_ sender: NSMenuItem) {
+        guard let (id, action) = sender.representedObject as? (String, Selector),
+              !workspace.hasReviewModal, workspace.activeTab === tab, tab.position[id] != nil else { return }
+        showReferenceAloneIfNeeded(id)
+        focusMenuFrame(id)
+        NSApp.sendAction(action, to: self, from: sender)
+    }
+
+    private func focusMenuFrame(_ id: String) {
+        if !tab.selection.contains(id) { workspace.select(id, surfaceMode: surfaceMode) }
+        else {
+            tab.cancelPendingReviewPosition()
+            tab.focus = id
+            workspace.loadFocusedMetadata()
+        }
     }
 
     @objc private func preview() { workspace.openPreview() }

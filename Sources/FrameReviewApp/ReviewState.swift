@@ -1521,6 +1521,7 @@ final class ReviewTab: Identifiable {
     var visible: [PhotoCapture] = []
     var selection: Set<String> = [] {
         didSet {
+            selectionBeforeRange = nil
             guard !appliesFilenameFindSelection, oldValue != selection, filenameFindSelection != nil else { return }
             filenameFindSelection?.followsMatches = false
             filenameFindSelection?.excluded.subtract(selection)
@@ -1529,6 +1530,7 @@ final class ReviewTab: Identifiable {
     var focus: String?
     var contactSheetReveal: ContactSheetRevealRequest?
     var anchor: String?
+    @ObservationIgnored private var selectionBeforeRange: Set<String>?
     var reference: String?
     var scope: ReviewScope = .all {
         didSet {
@@ -2047,13 +2049,17 @@ final class ReviewTab: Identifiable {
         filenameFindSelection?.followsMatches = false
     }
 
-    func choose(_ id: String, extending: Bool, toggling: Bool) {
+    func choose(_ id: String, extending: Bool, toggling: Bool, focusTarget: Bool = true) {
         guard let index = position[id] else { return }
         cancelPendingReviewPosition()
         stopFollowingFindMatches()
-        if extending, let anchor, let start = position[anchor] {
+        if extending, let focus, let start = (anchor.flatMap { position[$0] } ?? position[focus]) {
+            anchor = visible[start].id
             let range = min(index, start)...max(index, start)
-            selection.formUnion(visible[range].map(\.id))
+            // Moving the endpoint can shrink the range while retaining separate Command-click picks.
+            let base = selectionBeforeRange ?? selection
+            selection = base.union(visible[range].lazy.map(\.id))
+            selectionBeforeRange = base
         } else if toggling {
             if selection.remove(id) != nil { filenameFindSelection?.excluded.insert(id) }
             else { selection.insert(id) }
@@ -2062,7 +2068,7 @@ final class ReviewTab: Identifiable {
             selection = [id]
             anchor = id
         }
-        focus = id
+        if focusTarget { focus = id }
     }
 
     func navigationTarget(by delta: Int, surfaceMode: ReviewMode, allowsCurrent: Bool = false) -> PhotoCapture? {

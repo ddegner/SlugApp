@@ -8,7 +8,7 @@ struct InspectorPresentationSnapshot: Equatable {
     let label: String
     let rating: Int
     let pending: Bool
-    let ratingWritePending: Bool
+    let reviewMarkWritePending: Bool
     let draft: MetadataDraft?
     let availableDraft: MetadataDraft?
     let isLoadingDraft: Bool
@@ -28,8 +28,8 @@ struct InspectorPresentationSnapshot: Equatable {
         #endif
         mark = id.flatMap { workspace.saved.marks[$0] } ?? LocalMark()
         label = id.flatMap { workspace.portableLabels[$0] } ?? (mark.label == .none ? "" : mark.label.title)
-        ratingWritePending = id.map { workspace.isRatingWritePending($0) } ?? false
-        rating = id.flatMap { workspace.requestedRatings[$0]?.number ?? workspace.ratings[$0] } ?? 0
+        reviewMarkWritePending = id.map { workspace.requestedMarks[$0] != nil } ?? false
+        rating = id.flatMap { workspace.requestedRating(for: $0) ?? workspace.ratings[$0] } ?? 0
         pending = id.map { workspace.metadataPending.contains($0) } ?? false
         draft = id.flatMap { workspace.drafts[$0] }
         let verifiedDraft = capture.flatMap { workspace.inspectorDraft(for: $0) }

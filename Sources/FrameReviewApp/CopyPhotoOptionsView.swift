@@ -5,6 +5,7 @@ struct CopyPhotoOptionsView: View {
     let captureCount: Int
     let sourceFolder: URL?
     let provisionalExample: String?
+    let canCopyToSource: Bool
     let chosenPath: String?
     let needsDestinationReconnect: Bool
     let canEmbedSavedXMP: Bool
@@ -78,6 +79,7 @@ struct CopyPhotoOptionsView: View {
             Picker("Copy To", selection: $options.destination) {
                 ForEach(CopyPhotoDestination.allCases, id: \.self) { value in
                     Text(value.rawValue).tag(value)
+                        .disabled(!canCopyToSource && !value.usesFolderPicker)
                 }
             }
             if options.destination.usesFolderPicker { destinationFolder }

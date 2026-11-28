@@ -361,6 +361,45 @@ struct CopyPhotosTests {
         #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == bytes)
     }
 
+    @Test(.enabled(if: geteuid() != 0))
+    func readOnlySourceRequestsADestinationForSavedOptionsAndPresets() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let bytes = try jpeg(.green)
+        try fixture.writeSources(["Frame.JPG": bytes])
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: fixture.photos.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.photos.path) }
+
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let recipe = CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Selects",
+                                      filenamePattern: "{original}_edit")
+        workspace.saved.copyPhotoOptions = recipe
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        #expect(!draft.canCopyToSource)
+        #expect(draft.copyOptions.destination == .chooseEachTime)
+        #expect(draft.copyOptions.subfolderPattern == "Selects")
+        #expect(draft.copyOptions.filenamePattern == "{original}_edit")
+        #expect(!draft.qualifies)
+
+        var preset = recipe
+        preset.destination = .sourceFolder
+        workspace.loadCopyPhotoPreset(CopyPhotoPreset(name: "Same folder", options: preset), in: draft)
+        #expect(draft.copyOptions.destination == .chooseEachTime)
+        #expect(draft.copyOptions.subfolderPattern.isEmpty)
+        #expect(!draft.qualifies)
+
+        draft.primary = FolderLease(fixture.root)
+        try await #require(workspace.previewTransfer(draft)).value
+        try await #require(workspace.commitTransfer(draft)).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        #expect(try Data(contentsOf: fixture.root.appending(path: "Frame_edit.JPG")) == bytes)
+        #expect(try fixture.contents(of: fixture.photos) == ["Frame.JPG": bytes])
+    }
+
     @Test func resolvingOneConflictKeepsReviewAsTheNextCopyPolicy() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

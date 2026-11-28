@@ -5,6 +5,23 @@ import Testing
 
 @MainActor
 struct WorkspaceStateRecoveryTests {
+    @Test func rapidTagsPersistTogetherAndLeaveTheLastCompletedBackup() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let workspace = Workspace(supportDirectory: fixture.root)
+        workspace.saved.marks["earlier"] = LocalMark(picked: true)
+        await save(workspace)
+
+        for index in 0..<64 {
+            workspace.saved.marks["frame-\(index)"] = LocalMark(picked: true)
+            workspace.saveWorkspace()
+        }
+        let flush = try #require(workspace.flushPendingSaves())
+        #expect(await flush.value)
+        #expect(try fixture.readWorkspace(at: fixture.workspace.url).marks == workspace.saved.marks)
+        #expect(try fixture.readWorkspace(at: fixture.workspace.backupURL).marks == ["earlier": LocalMark(picked: true)])
+    }
+
     @Test func firstRunIsQuietAndSavesMaintainAValidatedSnapshot() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

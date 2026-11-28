@@ -127,6 +127,7 @@ final class TransferDraft: Identifiable {
     fileprivate var reviewedRenameRecipe: RenameRecipe?
     var error: String?
     var copyOptions = CopyPhotoOptions()
+    let canCopyToSource: Bool
     private(set) var copyCaptures: [PhotoCapture]
     private let copyCapturePositions: [String: Int]
     var copyPreview: PhotoCopyPreview?
@@ -205,11 +206,12 @@ final class TransferDraft: Identifiable {
     }
 
     init(purpose: TransferPurpose, prefix: String, renameCaptures: [PhotoCapture] = [],
-         copyCaptures: [PhotoCapture] = []) {
+         copyCaptures: [PhotoCapture] = [], canCopyToSource: Bool = false) {
         self.purpose = purpose
         self.prefix = prefix
         self.renameCaptures = renameCaptures
         self.copyCaptures = copyCaptures
+        self.canCopyToSource = canCopyToSource
         copyCapturePositions = Dictionary(copyCaptures.enumerated().map { ($0.element.id, $0.offset) },
                                           uniquingKeysWith: { first, _ in first })
     }

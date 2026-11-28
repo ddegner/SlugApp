@@ -59,6 +59,7 @@ struct MediaPipelineTests {
         let pipeline = MediaPipeline(memoryLimit: 40_000)
         let smaller = try await pipeline.image(for: bounded, priority: .preview)
         #expect(!smaller.isNativeResolution)
+        #expect(pipeline.peekCachedInspectionRequest(for: bounded) == nil)
 
         let inspection = await bounded.inspectionRequest()
         #expect(inspection.maximumPixelSize == 96)
@@ -73,6 +74,13 @@ struct MediaPipelineTests {
         #expect(full.pixelHeight == 96)
         #expect(full.isNativeResolution)
         #expect(pipeline.peekCachedImage(for: inspection)?.isNativeResolution == true)
+        #expect(pipeline.peekCachedInspectionRequest(for: bounded) == inspection)
+        let changed = ReviewImageRequest(url: url, revision: "replaced", isRAW: false,
+                                         representation: .detail, maximumPixelSize: 60)
+        #expect(pipeline.peekCachedInspectionRequest(for: changed) == nil)
+
+        _ = try await pipeline.image(for: request(url, maximumPixelSize: 60), priority: .visible)
+        #expect(pipeline.peekCachedInspectionRequest(for: bounded) == nil)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW_EXPANSION_DIR"] != nil))

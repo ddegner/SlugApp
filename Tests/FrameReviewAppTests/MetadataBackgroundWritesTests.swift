@@ -9,6 +9,64 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct MetadataBackgroundWritesTests {
+    @Test(arguments: [true, false])
+    func ratingAndColorShortcutsKeepBothMarksOnTheOriginalPhoto(ratingFirst: Bool) async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            workspace.preferences.autoAdvance = false
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            if ratingFirst { workspace.rate(4, surfaceMode: .grid) }
+            else { workspace.setLabel(.red, surfaceMode: .grid) }
+            try await waitUntil { gate.calls == 1 }
+            if ratingFirst { workspace.setLabel(.red, surfaceMode: .grid) }
+            else { workspace.rate(4, surfaceMode: .grid) }
+            tab.choose(frames[1].id, extending: false, toggling: false)
+
+            gate.resume()
+            let flush = try #require(workspace.flushPendingSaves())
+            #expect(await flush.value)
+            let sidecar = try await workspace.metadata.read(frame.sidecar)
+            let embedded = try await workspace.metadata.readEmbedded(frame.primary.url)
+            #expect(sidecar.metadata.label == "Red")
+            #expect(sidecar.metadata.rating == 4)
+            #expect(embedded.label == "Red")
+            #expect(embedded.rating == 4)
+            #expect(tab.focus == frames[1].id)
+            #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
+        }
+    }
+
+    @Test func labelCorrectionsKeepTheLastColorAndAPendingPreviewRatingAdvancesOnlyOnce() async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            workspace.preferences.autoAdvance = true
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            workspace.setLabel(.red, surfaceMode: .preview)
+            try await waitUntil { gate.calls == 1 }
+            workspace.setLabel(.blue, surfaceMode: .preview)
+            workspace.setLabel(.orange, surfaceMode: .preview)
+            workspace.rate(4, surfaceMode: .preview)
+            #expect(tab.focus == frames[1].id)
+
+            tab.choose(frame.id, extending: false, toggling: false)
+            gate.resume()
+            let flush = try #require(workspace.flushPendingSaves())
+            #expect(await flush.value)
+            let sidecar = try await workspace.metadata.read(frame.sidecar)
+            let embedded = try await workspace.metadata.readEmbedded(frame.primary.url)
+            #expect(sidecar.metadata.label == "Orange")
+            #expect(sidecar.metadata.rating == 4)
+            #expect(embedded.label == "Orange")
+            #expect(embedded.rating == 4)
+            #expect(tab.focus == frame.id)
+            #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
+        }
+    }
+
     @Test func batchesPrepareSixteenSidecarsAndAnInteractiveWriteGoesFirst() async throws {
         let gate = EmbeddingGate(pauses: 3)
         try await withFrames(count: 18, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
@@ -31,7 +89,7 @@ struct MetadataBackgroundWritesTests {
 
             tab.choose(interactive.id, extending: false, toggling: false)
             workspace.rate(4, surfaceMode: .grid)
-            try await waitUntil { workspace.queuedRatingEmbeddings[interactive.id] != nil }
+            try await waitUntil { workspace.queuedMarkEmbeddings[interactive.id] != nil }
             #expect(gate.calls == 1)
             #expect(try await workspace.metadata.read(interactive.sidecar).metadata.rating == 4)
 
@@ -62,7 +120,7 @@ struct MetadataBackgroundWritesTests {
             let second = frames[1]
             tab.choose(second.id, extending: false, toggling: false)
             workspace.rate(2, surfaceMode: .grid)
-            try await waitUntil { workspace.queuedRatingEmbeddings[second.id] != nil }
+            try await waitUntil { workspace.queuedMarkEmbeddings[second.id] != nil }
             #expect(try await workspace.metadata.read(second.sidecar).metadata.rating == 2)
             workspace.rate(5, surfaceMode: .grid)
             try await waitUntil { (try? await workspace.metadata.read(second.sidecar).metadata.rating) == 5 }

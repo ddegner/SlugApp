@@ -108,6 +108,23 @@ struct PreviewNeighborReplayTests {
             return image
         }
         try #require(displayed != nil)
+        if mode == .compare {
+            let referenceViewer = try #require(viewers(in: host).first { !$0.prefersInitialFocus })
+            func shows(_ viewer: PreviewScroll, _ capture: PhotoCapture) -> Bool {
+                guard let contents = viewer.documentView?.subviews.first?.layer?.contents as AnyObject? else { return false }
+                return fitBuckets.contains { cachedFit(for: capture, at: $0) === contents }
+            }
+            workspace.select(pin.id, surfaceMode: .grid)
+            try #require(await waitFor {
+                let other = referenceViewer.documentView?.subviews.first?.layer?.contents
+                return shows(viewer, pin) && other == nil ? true : nil
+            } == true)
+            #expect(tab.mode == .compare)
+            workspace.moveFocus(by: direction, surfaceMode: .compare)
+            try #require(await waitFor {
+                shows(viewer, target) && shows(referenceViewer, pin) ? true : nil
+            } == true)
+        }
         #expect(!window.isVisible)
     }
 

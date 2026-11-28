@@ -111,7 +111,7 @@ struct IncrementalIngestTests {
         #expect(allSkipped.items.isEmpty)
         #expect(try await service.jobs().count == 1)
 
-        let mixed = try await service.previewIngest(groups: [existing, additional], primary: fixture.primary, incremental: true)
+        let mixed = try await service.previewIngest(groups: [additional, existing], primary: fixture.primary, incremental: true)
         #expect(mixed.skippedCaptureCount == 1)
         #expect(mixed.items.map(\.destination.lastPathComponent) == ["Second.ARW"])
         let newFolder = fixture.primary.appendingPathComponent("New", isDirectory: true)

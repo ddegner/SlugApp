@@ -210,7 +210,7 @@ struct MetadataDraftRecoveryTests {
         workspace.notice = nil
         workspace.rate(4)
         #expect(workspace.notice?.contains(strictError.localizedDescription) == true)
-        #expect(workspace.requestedRatings[focused.id] == nil)
+        #expect(workspace.requestedRating(for: focused.id) == nil)
         #expect(!workspace.metadataPending.contains(focused.id))
         #expect(workspace.focusedMetadataWrites[focused.id] == nil)
         #expect(workspace.metadataWriteGeneration[focused.id] == generation)
@@ -218,7 +218,7 @@ struct MetadataDraftRecoveryTests {
         workspace.notice = nil
         #expect(workspace.setLabel(.red) == nil)
         #expect(workspace.notice?.contains(strictError.localizedDescription) == true)
-        #expect(workspace.requestedRatings[focused.id] == nil)
+        #expect(workspace.requestedRating(for: focused.id) == nil)
         #expect(!workspace.metadataPending.contains(focused.id))
         #expect(workspace.focusedMetadataWrites[focused.id] == nil)
         #expect(workspace.metadataWriteGeneration[focused.id] == generation)

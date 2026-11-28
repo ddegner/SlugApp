@@ -136,6 +136,76 @@ struct MarkNavigationTests {
         }
     }
 
+    @Test func changingShiftRangeDropsOnlyFramesOutsideTheNewRange() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            workspace.select(captures[0].id, surfaceMode: .grid)
+            workspace.select(captures[2].id, modifiers: .command, surfaceMode: .grid)
+            workspace.select(captures[3].id, modifiers: .shift, surfaceMode: .grid)
+            #expect(workspace.currentSelection == [captures[0], captures[2], captures[3]])
+
+            let shiftLeft = try keyEvent(123, characters: "\u{F702}", modifiers: .shift)
+            #expect(workspace.handleReviewShortcut(shiftLeft, surfaceMode: .grid))
+            #expect(workspace.currentSelection == [captures[0], captures[2]])
+            #expect(workspace.handleReviewShortcut(shiftLeft, surfaceMode: .grid))
+            #expect(workspace.currentSelection == Array(captures.prefix(3)))
+
+            workspace.clearSelection(surfaceMode: .grid)
+            workspace.select(captures[0].id, modifiers: .shift, surfaceMode: .grid)
+            #expect(workspace.currentSelection == [captures[0]])
+        }
+    }
+
+    @Test func changingFiltersKeepsTheCurrentCaptureTimeRead() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.sort = .captured
+            workspace.changeFilters()
+            let dates = try #require(tab.dateTask)
+            workspace.applyReviewFilter(.scope(.untagged))
+            #expect(tab.dateTask == dates)
+            #expect(!dates.isCancelled)
+            await dates.value
+            #expect(tab.dates.count == captures.count)
+        }
+    }
+
+    @Test(arguments: [ReviewFilterCommand.scope(.picks), .rating(4), .label(.red)])
+    func returningToAFilteredParentReflectsSubfolderEdits(_ filter: ReviewFilterCommand) async throws {
+        try await withReview { workspace, subfolder, captures in
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.preferences.autoAdvance = false
+            subfolder.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            let parent = ReviewTab(lease: FolderLease(subfolder.lease.url.deletingLastPathComponent()), includesSubfolders: true)
+            workspace.tabs.append(parent)
+            defer { workspace.close(parent) }
+            for try await batch in PhotoLibrary.scan(parent.lease.url, includingSubfolders: true) where batch.isComplete {
+                parent.isLoading = false
+                parent.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
+            }
+            let target = captures[1]
+            try #require(parent.byID[target.id] != nil)
+            workspace.activate(parent)
+            workspace.applyReviewFilter(filter, isolate: true)
+            await parent.allRatingsTask?.value
+            #expect(parent.visible.isEmpty)
+
+            workspace.activate(subfolder)
+            workspace.select(target.id, surfaceMode: .grid)
+            switch filter {
+            case .scope: workspace.toggleReviewTag(surfaceMode: .grid)
+            case .rating(let value):
+                workspace.rate(value, surfaceMode: .grid)
+                await workspace.focusedMetadataWrites[target.id]?.value
+            case .label(let label):
+                await workspace.setLabel(label, surfaceMode: .grid)?.value
+            default: Issue.record("Unexpected test filter")
+            }
+            workspace.activate(parent)
+            #expect(parent.visible.map(\.id) == [target.id])
+        }
+    }
+
     @Test func plainTTogglesTheSheetSelectionOrFocusedPreviewFrame() async throws {
         try await withReview { workspace, tab, captures in
             workspace.preferences.autoAdvance = false

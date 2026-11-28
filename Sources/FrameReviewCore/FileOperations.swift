@@ -849,7 +849,7 @@ public actor FileOperations {
             let resolved = source.resolvingSymlinksInPath()
             return (resolved, PhotoLibrary.identifierComponent(resolved.path, caseSensitive: false))
         }
-        let receipts = incremental ? IngestVerificationIndex(jobs: try jobs()) : nil
+        var receipts: IngestVerificationIndex?
         let needsUnifiedStems = targets.contains(where: \.caseSensitive)
         var seen = Set<URL>()
         var absentSidecars: [URL] = []
@@ -881,6 +881,12 @@ public actor FileOperations {
             if let sidecar = group.copy.expectedNoSidecar {
                 try requireMissingCopySidecar(sidecar)
                 absentSidecars.append(sidecar)
+            }
+            // A capture can only be skipped when every destination file already exists.
+            // A fresh job folder therefore needs no historical transfer records at all.
+            if incremental, receipts == nil, let first = capture.first,
+               FileManager.default.fileExists(atPath: first.destination.path) {
+                receipts = IngestVerificationIndex(jobs: try jobs())
             }
             if let proof = try receipts?.prove(capture) {
                 proofs.append(proof)

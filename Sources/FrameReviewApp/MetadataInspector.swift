@@ -401,7 +401,7 @@ struct MetadataInspector: View {
                                     case .marks:
                                         markingControls(capture, mark: mark, label: label, rating: rating,
                                                         writable: writable, pending: pending,
-                                                        ratingWritePending: snapshot.ratingWritePending)
+                                                        reviewMarkWritePending: snapshot.reviewMarkWritePending)
                                     case .metadata:
                                         metadataFields(capture, camera: camera,
                                                        editable: writable && (!pending || autosaving)
@@ -564,7 +564,7 @@ struct MetadataInspector: View {
 
     private func markingControls(
         _ capture: PhotoCapture, mark: LocalMark, label: String, rating: Int, writable: Bool,
-        pending: Bool, ratingWritePending: Bool
+        pending: Bool, reviewMarkWritePending: Bool
     ) -> some View {
         HStack(spacing: 6) {
             ReviewMarkTagButton(picked: mark.picked) {
@@ -575,12 +575,12 @@ struct MetadataInspector: View {
                 guard permitsEditing(capture) else { return }
                 workspace.setLabel($0, surfaceMode: surfaceMode)
             }
-                .disabled(!writable || pending)
+                .disabled(!writable || (pending && !reviewMarkWritePending))
             ReviewMarkRatingButtons(workspace: workspace, rating: rating) { number in
                 guard permitsEditing(capture) else { return }
                 workspace.toggleRating(number, surfaceMode: surfaceMode)
             }
-            .disabled(!writable || (pending && !ratingWritePending))
+            .disabled(!writable || (pending && !reviewMarkWritePending))
         }
         .controlSize(.small)
         .padding(.horizontal, Self.chromeInset)

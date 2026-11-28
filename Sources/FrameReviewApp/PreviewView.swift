@@ -276,24 +276,32 @@ private struct PreviewContent {
     let colorScheme: ColorScheme
 
     func canvas(showsMarks: Bool) -> some View {
+        let focused = tab.focused
+        let focusIsReference = mode == .compare && focused != nil && focused?.id == tab.reference
+        let spacing: CGFloat = focusIsReference ? 0 : 1
         let layout = tab.previewLayout == .vertical
-            ? AnyLayout(VStackLayout(spacing: 1))
-            : AnyLayout(HStackLayout(spacing: 1))
-        let marks = showsMarks ? tab.focused.map {
+            ? AnyLayout(VStackLayout(spacing: spacing))
+            : AnyLayout(HStackLayout(spacing: spacing))
+        let marks = showsMarks ? focused.map {
             PreviewMarkOverlay(workspace: workspace, tab: tab, capture: $0, mode: mode)
         } : nil
         return layout {
             if mode == .compare {
                 PreviewPane(
-                    workspace: workspace, capture: tab.pinned, lease: tab.lease,
+                    workspace: workspace, capture: focusIsReference ? nil : tab.pinned, lease: tab.lease,
                     title: "Reference", magnification: session.linked ? $session.magnification : $session.referenceMagnification,
                     acceptsKeys: false, panLink: session.panLink,
                     onInspectionChange: { session.referenceInspection = $0 }
                 )
+                // Keep the reference's independent pan position when the Contact Sheet focuses the pin.
+                .frame(width: focusIsReference ? 0 : nil, height: focusIsReference ? 0 : nil)
+                .clipped()
+                .accessibilityHidden(focusIsReference)
             }
             PreviewPane(
-                workspace: workspace, capture: tab.focused, lease: tab.lease,
-                title: mode == .compare ? "Candidate" : nil, magnification: $session.magnification,
+                workspace: workspace, capture: focused, lease: tab.lease,
+                title: mode == .compare ? (focusIsReference ? "Reference" : "Candidate") : nil,
+                magnification: $session.magnification,
                 acceptsKeys: true, panLink: session.panLink,
                 onInspectionChange: { session.candidateInspection = $0 }, emptyMessage: emptyMessage,
                 eyeZoom: session.eyeZoomRequest, onEyeZoomComplete: completeEyeZoom,
@@ -587,8 +595,9 @@ private struct PreviewMarkOverlay: View {
     var body: some View {
         let writable = workspace.canWriteMetadata(for: capture, in: tab)
         let pending = workspace.metadataPending.contains(capture.id)
-        let labelControls = tagAndColor(canLabel: writable && !pending)
-        let ratingControls = stars(canRate: writable && (!pending || workspace.isRatingWritePending(capture.id)))
+        let canEditMarks = writable && (!pending || workspace.requestedMarks[capture.id] != nil)
+        let labelControls = tagAndColor(canLabel: canEditMarks)
+        let ratingControls = stars(canRate: canEditMarks)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 labelControls.fixedSize()
@@ -634,7 +643,7 @@ private struct PreviewMarkOverlay: View {
     }
 
     private func stars(canRate: Bool) -> some View {
-        let rating = workspace.requestedRatings[capture.id]?.number ?? workspace.ratings[capture.id] ?? 0
+        let rating = workspace.requestedRating(for: capture.id) ?? workspace.ratings[capture.id] ?? 0
         return ReviewMarkRatingButtons(workspace: workspace, rating: rating) { number in
             guard canMark else { return }
             workspace.toggleRating(number, surfaceMode: mode)
@@ -766,7 +775,10 @@ private struct PreviewPane: View {
             }, lease: ObjectIdentifier(lease))
             let inspecting = magnification.inspectsPixels && detailWork.request != nil
             let inspectionWork = ScopedWork(request: inspecting ? detailWork.request : nil, lease: detailWork.lease)
-            let prepared = inspecting && inspection?.work == detailWork ? inspection?.request : nil
+            let knownDetail = inspection?.work == detailWork ? inspection?.request : nil
+            let prepared = inspecting ? knownDetail ?? detailWork.request.flatMap {
+                workspace.media.peekCachedInspectionRequest(for: $0)
+            } : nil
             let request = prepared ?? fitRequest
             let retained = capture.flatMap { capture in
                 rendered.flatMap { $0.belongs(to: capture) ? $0 : nil }
@@ -808,7 +820,7 @@ private struct PreviewPane: View {
             // The detail request reads the source dimensions before decoding its pixels.
             // A raster fitting entirely below the requested limit already gives us that size.
             let estimatedLongSide: Int? = {
-                if inspection?.work == detailWork, let sourceSize = inspection?.request.inspectedLongSide { return sourceSize }
+                if let sourceSize = (prepared ?? knownDetail)?.inspectedLongSide { return sourceSize }
                 guard let fitRequest, !fitRequest.isRAW, fitRequest.url == capture?.primary.url else { return nil }
                 let fitImage = if request == fitRequest { exact }
                     else if retained?.request == fitRequest { retained?.image }
@@ -900,7 +912,7 @@ private struct PreviewPane: View {
             .task(id: inspectionWork, priority: .utility) {
                 guard let base = inspectionWork.request, inspection?.work != inspectionWork else { return }
                 defer { withExtendedLifetime(lease) {} }
-                let detail = await base.inspectionRequest()
+                let detail = if let prepared { prepared } else { await base.inspectionRequest() }
                 guard !Task.isCancelled else { return }
                 inspection = (inspectionWork, detail)
             }
@@ -951,6 +963,8 @@ private struct PreviewPane: View {
         let detail: ReviewImageRequest
         if inspection?.work == work, let prepared = inspection?.request {
             detail = prepared
+        } else if let cached = workspace.media.peekCachedInspectionRequest(for: request) {
+            detail = cached
         } else {
             detail = await request.inspectionRequest()
         }

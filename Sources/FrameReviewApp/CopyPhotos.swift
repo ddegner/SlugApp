@@ -14,9 +14,11 @@ extension Workspace {
             return
         }
         guard let tab = activeTab else { return }
-        let draft = TransferDraft(purpose: .copyPhotos, prefix: "", copyCaptures: currentSelection)
+        let canCopyToSource = tab.canWrite && FileManager.default.isWritableFile(atPath: tab.lease.url.path)
+        let draft = TransferDraft(purpose: .copyPhotos, prefix: "", copyCaptures: currentSelection,
+                                  canCopyToSource: canCopyToSource)
         draft.source = tab.lease
-        let initial = tab.canWrite
+        let initial = canCopyToSource
             ? CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Edit")
             : CopyPhotoOptions()
         var options = saved.copyPhotoOptions ?? initial
@@ -26,6 +28,13 @@ extension Workspace {
     }
 
     func setCopyPhotoOptions(_ options: CopyPhotoOptions, for draft: TransferDraft, retryDestination: Bool = false) {
+        var options = options
+        if !draft.canCopyToSource, !options.destination.usesFolderPicker {
+            // A preset for the original folder may contain a dormant subfolder pattern.
+            if options.destination == .sourceFolder { options.subfolderPattern = "" }
+            options.destination = .chooseEachTime
+            draft.primary = nil
+        }
         let previous = draft.copyOptions
         draft.copyOptions = options
         if options.destination == .chosenFolder {
@@ -287,13 +296,14 @@ extension Workspace {
             let metadata = patch.map { patch in
                 PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: patch, writePolicy: writePolicy)
             }
+            let hasOutputXMP = metadata != nil || members.contains { $0.kind == .xmp }
             return PhotoCopyGroup(
                 files: urls,
                 outputStem: try options.outputStem(original: capture.storageStem, on: date, offset: offset),
                 metadata: metadata,
-                expectedNoSidecar: patch == nil && !urls.contains(capture.sidecar) ? capture.sidecar : nil,
+                expectedNoSidecar: hasOutputXMP ? nil : capture.sidecar,
                 reviewedCapture: capture,
-                embedSavedJPEG: options.deliversJPEG(capture) && (options.embedSavedXMP ?? writePolicy.embedsJPEG)
+                embedSavedJPEG: hasOutputXMP && options.deliversJPEG(capture) && (options.embedSavedXMP ?? writePolicy.embedsJPEG)
             )
         }
     }

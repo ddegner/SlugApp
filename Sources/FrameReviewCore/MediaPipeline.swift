@@ -253,6 +253,7 @@ public actor MediaPipeline {
     private struct DecodedCache: Sendable {
         var entries: [ReviewImageRequest: CacheEntry] = [:]
         var renditions: [RenditionIdentity: Set<ReviewImageRequest>] = [:]
+        var inspections: [RenditionIdentity: ReviewImageRequest] = [:]
         var cost = 0
         private var accessClock: UInt64 = 0
 
@@ -299,6 +300,8 @@ public actor MediaPipeline {
             cost += entry.value.cost - (previous?.value.cost ?? 0)
             if request.representation != .detail {
                 renditions[RenditionIdentity(request), default: []].insert(request)
+            } else if request.inspectedDimensions != nil {
+                inspections[RenditionIdentity(request)] = request
             }
         }
 
@@ -348,6 +351,9 @@ public actor MediaPipeline {
                 if renditions[identity]?.isEmpty == true {
                     renditions.removeValue(forKey: identity)
                 }
+            } else if request.inspectedDimensions != nil {
+                let identity = RenditionIdentity(request)
+                if inspections[identity] == request { inspections.removeValue(forKey: identity) }
             }
             return entry.value
         }
@@ -451,6 +457,12 @@ public actor MediaPipeline {
     /// Returns the exact decoded image from memory without scheduling any work.
     public nonisolated func peekCachedImage(for request: ReviewImageRequest) -> ReviewImage? {
         memory.withLock { $0.image(for: request) }
+    }
+
+    /// Returns the source-sized detail request while its decoded pixels are still in memory.
+    public nonisolated func peekCachedInspectionRequest(for request: ReviewImageRequest) -> ReviewImageRequest? {
+        guard request.representation == .detail else { return nil }
+        return memory.withLock { $0.inspections[RenditionIdentity(request)] }
     }
 
     /// Returns an exact grid image or a sufficiently sized primary HEIF rendition from memory.

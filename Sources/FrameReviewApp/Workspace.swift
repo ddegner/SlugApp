@@ -23,10 +23,35 @@ enum ReviewWindow: String {
     case preview = "preview"
 }
 
-struct RatingRequest {
-    let number: Int
+enum ReviewMarkValue: Equatable {
+    case rating(Int)
+    case label(LocalLabel)
+
+    var rating: Int? {
+        if case let .rating(number) = self { return number }
+        return nil
+    }
+
+    func changesSameField(as other: Self) -> Bool {
+        switch (self, other) {
+        case (.rating, .rating), (.label, .label): true
+        default: false
+        }
+    }
+
+    var patch: XMPPatch {
+        switch self {
+        case .rating(let number): XMPPatch(rating: .set(number))
+        case .label(let label): XMPPatch(label: label == .none ? .clear : .set(label.title))
+        }
+    }
+}
+
+struct ReviewMarkRequest {
+    let value: ReviewMarkValue
     let surfaceMode: ReviewMode
     let policy: MetadataWritePolicy
+    var presentedRating = false
 }
 
 struct MetadataDraft: Codable, Equatable, Sendable {
@@ -69,7 +94,7 @@ final class Workspace {
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
     @ObservationIgnored let metadataEmbeddingJournal: MetadataEmbeddingJournal
     @ObservationIgnored let metadataImageWriteQueue = MetadataImageWriteQueue()
-    @ObservationIgnored var queuedRatingEmbeddings: [String: UUID] = [:]
+    @ObservationIgnored var queuedMarkEmbeddings: [String: UUID] = [:]
     @ObservationIgnored var manualMetadataImageWriteID: UUID?
     @ObservationIgnored var metadataBatchSidecarsReady: Set<String> = []
     @ObservationIgnored var metadataRecoveryTabs: Set<UUID> = []
@@ -96,7 +121,13 @@ final class Workspace {
         didSet {
             guard activeID != oldValue else { return }
             if let previous = tabs.first(where: { $0.id == oldValue }) { cancelCustomSort(in: previous) }
-            if let tab = activeTab { synchronizeCustomSort(in: tab) }
+            if let tab = activeTab {
+                // A parent Contact Sheet and an open subfolder can contain the same captures.
+                if tab.completedOnce, tab.canReviewPhotos, tab.scope.filtersByTag || tab.usesFolderReviewMarks {
+                    tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                }
+                synchronizeCustomSort(in: tab)
+            }
         }
     }
     var recents: [FolderReference] = []
@@ -227,7 +258,8 @@ final class Workspace {
     @ObservationIgnored var focusedMetadataWrites: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var metadataEmbeddingRefresh: MetadataEmbeddingRefresh?
     @ObservationIgnored var recoveredDraftIDs: Set<String> = []
-    var requestedRatings: [String: RatingRequest] = [:]
+    var requestedMarks: [String: ReviewMarkRequest] = [:]
+    var followingMarks: [String: ReviewMarkRequest] = [:]
     @ObservationIgnored var presentReviewWindow: ((ReviewWindow) -> Void)?
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
     @ObservationIgnored var presentExportWindow: (() -> Void)?
@@ -331,7 +363,7 @@ final class Workspace {
         window?.close()
     }
     @ObservationIgnored var writeTask: Task<Void, Never>?
-    @ObservationIgnored private var workspaceWriteRevision = 0
+    @ObservationIgnored private var pendingWorkspaceSave: SavedWorkspace?
     @ObservationIgnored private var workspaceSaveError: String?
     @ObservationIgnored var arrangementWrites: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var pendingArrangements: [String: ReviewArrangement] = [:]
@@ -546,23 +578,21 @@ final class Workspace {
     }
 
     func saveWorkspace() {
-        let state = saved
-        let previous = writeTask
-        workspaceWriteRevision += 1
-        let revision = workspaceWriteRevision
-        writeTask = Task { [weak self, store] in
-            await previous?.value
-            defer {
-                if self?.workspaceWriteRevision == revision { self?.writeTask = nil }
-            }
-            do {
-                try await store.save(state)
-                if self?.workspaceWriteRevision == revision { self?.workspaceSaveError = nil }
-            } catch {
-                guard self?.workspaceWriteRevision == revision else { return }
-                let message = "Couldn’t save local review state. \(error.localizedDescription)"
-                self?.workspaceSaveError = message
-                if store.workspaceWriteBlock == nil { self?.notice = message }
+        pendingWorkspaceSave = saved
+        guard writeTask == nil else { return }
+        writeTask = Task {
+            defer { writeTask = nil }
+            while let state = pendingWorkspaceSave {
+                pendingWorkspaceSave = nil
+                do {
+                    try await store.save(state)
+                    workspaceSaveError = nil
+                } catch {
+                    if pendingWorkspaceSave != nil { continue }
+                    let message = "Couldn’t save local review state. \(error.localizedDescription)"
+                    workspaceSaveError = message
+                    if store.workspaceWriteBlock == nil { notice = message }
+                }
             }
         }
     }
@@ -1318,7 +1348,7 @@ final class Workspace {
         synchronizeArrangement(in: tab)
         synchronizeCustomSort(in: tab, updatesVisible: false)
         if tab.sort == .captured {
-            loadCaptureDates(tab)
+            if tab.dateTask == nil { loadCaptureDates(tab) }
         } else if let dateTask = tab.dateTask {
             dateTask.cancel()
             tab.dateTask = nil
@@ -1439,7 +1469,11 @@ final class Workspace {
 
     func select(_ id: String, modifiers: NSEvent.ModifierFlags = [], surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
-        tab.choose(id, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
+        let canFocus = (surfaceMode ?? tab.mode) != .compare || id != tab.reference
+        let extending = modifiers.contains(.shift)
+        let toggling = modifiers.contains(.command)
+        guard canFocus || extending || toggling else { return }
+        tab.choose(id, extending: extending, toggling: toggling, focusTarget: canFocus)
         if tab.scope == .selected {
             tab.updateVisible(marks: saved.marks, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
         }
@@ -1573,6 +1607,11 @@ final class Workspace {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         if layout == .single {
             tab.mode = .preview
+            if tab.focused == nil, let frame = tab.visibleSelectionOrFirst {
+                tab.cancelPendingReviewPosition()
+                tab.focusKeepingMultipleSelection(on: frame.id)
+                loadFocusedMetadata()
+            }
         } else if window == .preview && tab.mode == .compare {
             tab.comparisonIsVertical = layout == .vertical
         } else {

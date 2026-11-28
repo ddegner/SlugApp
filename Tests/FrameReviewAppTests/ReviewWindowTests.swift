@@ -729,6 +729,86 @@ struct ReviewWindowTests {
             #expect(workspace.handleReviewShortcut(single, surfaceMode: .compare))
             #expect(tab.previewLayout == .single)
             #expect(tab.pinned == reference)
+            #expect(tab.focused == reference)
+        }
+    }
+
+    @Test func compareFilmstripKeepsThePinDistinctAndTargetsItsOwnFileActions() async throws {
+        try await withReview { workspace, tab, captures in
+            let reference = captures[0]
+            let candidate = captures[1]
+            tab.reference = reference.id
+            workspace.select(candidate.id, surfaceMode: .compare)
+            workspace.preferences.autoAdvance = false
+            try await withPinchGrid(workspace, tab, filmstrip: true) { controller, _, _, _ in
+                controller.surfaceMode = .compare
+                controller.update(generation: tab.layoutGeneration, size: 106)
+                let pin = IndexPath(item: try #require(tab.position[reference.id]), section: 0)
+                controller.choose(at: pin, modifiers: [])
+                #expect(tab.mode == .compare)
+                #expect(tab.focused == candidate)
+                #expect(tab.selection == [candidate.id])
+
+                controller.choose(at: pin, modifiers: .command)
+                #expect(tab.selection == [candidate.id, reference.id])
+                #expect(tab.focused == candidate)
+                let menu = try #require(controller.contextMenu(at: pin))
+                #expect(tab.mode == .compare)
+                #expect(tab.focused == candidate)
+                let tagIndex = menu.indexOfItem(withTitle: "Tag Frame")
+                try #require(tagIndex >= 0)
+                menu.performActionForItem(at: tagIndex)
+                #expect(tab.mode == .preview)
+                #expect(tab.focused == reference)
+                #expect(workspace.saved.marks[reference.id]?.picked == true)
+                #expect(workspace.saved.marks[candidate.id]?.picked != true)
+
+                workspace.setPreviewLayout(.horizontal)
+                controller.surfaceMode = .compare
+                #expect(tab.focused == candidate)
+                controller.choose(at: pin, modifiers: [], opensPreview: true)
+                #expect(tab.mode == .preview)
+                #expect(tab.focused == reference)
+                #expect(tab.pinned == reference)
+            }
+        }
+    }
+
+    @Test func selectingThePinInTheContactSheetKeepsTheClickedPhotoAsTheMarkTarget() async throws {
+        try await withReview { workspace, tab, captures in
+            let reference = captures[0]
+            let candidate = captures[1]
+            tab.reference = reference.id
+            workspace.select(candidate.id, surfaceMode: .compare)
+            try await withPinchGrid(workspace, tab) { controller, _, _, _ in
+                let pin = IndexPath(item: try #require(tab.position[reference.id]), section: 0)
+                try workspace.admitHandoff([reference])
+                #expect(workspace.canBeginCopyPhotos && workspace.canRename)
+                let menu = try #require(controller.contextMenu(at: pin))
+                #expect(tab.mode == .compare)
+                #expect(tab.focused == candidate)
+                #expect(tab.selection == [reference.id])
+                #expect(menu.indexOfItem(withTitle: "Copy Photos…") == -1)
+                #expect(menu.indexOfItem(withTitle: "Rename Selection…") == -1)
+                workspace.releaseHandoffAdmission()
+                let tagIndex = menu.indexOfItem(withTitle: "Tag Frame")
+                try #require(tagIndex >= 0)
+                menu.performActionForItem(at: tagIndex)
+                #expect(tab.mode == .compare)
+                #expect(tab.focused == reference)
+                #expect(workspace.saved.marks[reference.id]?.picked == true)
+                #expect(workspace.saved.marks[candidate.id]?.picked != true)
+
+                workspace.select(candidate.id, surfaceMode: .grid)
+                controller.choose(at: pin, modifiers: [])
+                #expect(tab.mode == .compare)
+                #expect(tab.focused == reference)
+                #expect(tab.selection == [reference.id])
+                #expect(tab.pinned == reference)
+                workspace.toggleReviewTag(surfaceMode: .grid)
+                #expect(workspace.saved.marks[reference.id]?.picked == false)
+                #expect(workspace.saved.marks[candidate.id]?.picked != true)
+            }
         }
     }
 
