@@ -6,7 +6,7 @@ Frame Review prepares independent copies of the approved files and their support
 
 Open **Window → Log** and choose an export from the Job menu to read its saved receipt after relaunching. **Recent Exports** in Export setup opens the same Log filtered to Export. **Check Result** reconciles the saved record with the helper’s latest receipt. Frame Review gives accepted captures credit only when it reads a matching receipt. Omitted captures remain pending, as do captures without a valid receipt. A later receipt cannot erase a capture that was already accepted. Frame Review keeps the deliverable status tied to that job and leaves a new export as an explicit action.
 
-For an exporter that supports retry, **Retry Unfinished** runs the same job against its saved destination after the previous helper returns. Frame Review checks the exporter, staged files and accepted receipts before launching it again. The exporter uses the existing receipt to skip accepted captures. For a folder export, the saved folder authorization must still resolve to the original directory. A remounted volume can be reused when its UUID and the folder’s identity and path still match. If a later receipt rewrites or omits an accepted entry, Frame Review keeps the previous results and prepared copies until a corrected receipt is checked.
+After a failure, start a new export from the original selection. Each export gets its own job ID and manifest. The earlier job stays in Log with its receipt and errors. **Check Result** reads a receipt for that job.
 
 ## Install an exporter
 
@@ -23,7 +23,7 @@ The independently runnable Local Folder example includes installation commands a
 | `displayName` | Name shown in Export |
 | `destinationLabel` | Label for the folder or destination text field |
 | `destinationKind` | `folder` uses a native folder picker. `text` passes an exact nonempty string and is the default. |
-| `supportsRetry` | Optional Boolean. Set `true` only when the exporter can resume the same job safely as described below. |
+| `supportsRetry` | Optional Boolean accepted for compatibility with existing exporters. Frame Review starts a new job for each export. |
 | `acceptedFileKinds` | Subset of `raw`, `raster`, `xmp`, `adjustment`, and `audio` |
 | `options` | Ordered list of declarations with `key`, `label`, and `kind`. Add `required` and `defaultValue` where applicable. `choice` also needs `choices`. |
 
@@ -33,6 +33,6 @@ The executable receives two arguments, the absolute paths to `manifest.json` and
 
 **Stop** cancels preparation or writes a regular `stop` marker for the active helper. Check the marker during work, report any completed captures, and leave unresolved captures pending. The Local Folder example checks between files and while copying. The script controls when it returns, so the stop request may take time. Quitting during an export shows a warning. **Keep Working** leaves the export running. **Quit Anyway** requests Stop and quits without waiting for the helper to return. Start a new export after reopening Frame Review if the previous one was interrupted. **Check Result** in Log can read a later receipt for the original job. A completed job can release its prepared copies once the runner has returned.
 
-An exporter that declares retry support receives the same manifest and result paths on every attempt. Read and validate the previous result before writing, skip every accepted capture, and carry its accepted result forward unchanged. Use the job and capture IDs as a stable idempotency key for unfinished work. For a service, this also covers a previous request that committed before its receipt reached Frame Review. Refuse to resume if the previous result is unreadable or the prior delivery cannot be resolved safely. Serialize independent invocations for the same job. The Local Folder example uses an exclusive lock on the job directory and verifies any already published files for unfinished captures before recording acceptance.
+Use the job and capture IDs as idempotency keys within a job. Carry accepted results forward unchanged when updating its receipt. The Local Folder example verifies existing destination files before giving them credit.
 
-Keep the installed package and its helper files unchanged for the lifetime of a retryable job. Store generated state and caches outside the package, including Python bytecode caches. Frame Review checks up to 1,024 members across eight levels of nested folders and disregards regular `.DS_Store` files created by Finder. Packages with symbolic links, unsupported file types, or contents that exceed those limits can still start a new export.
+Store generated state and caches outside the installed package, including Python bytecode caches.

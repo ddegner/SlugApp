@@ -341,13 +341,6 @@ struct JobLogExportDetails: View {
                     workspace.checkExportResult(jobID)
                 }
                 .disabled(!workflow.canPerformJobAction || record.stoppedBeforeLaunch)
-                if record.canRetry {
-                    Button("Retry Unfinished") {
-                        guard isSelected() else { return }
-                        workspace.retryExport(jobID)
-                    }
-                    .disabled(!workflow.canPerformJobAction || !workspace.canRetryExport)
-                }
             }
         }
     }

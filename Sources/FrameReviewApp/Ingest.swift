@@ -3,15 +3,18 @@ import Darwin
 import Foundation
 import FrameReviewCore
 
-struct IngestSourceEntry: Identifiable {
-    let id = UUID()
+struct IngestSourceEntry: Identifiable, Sendable {
+    let id: UUID
     let lease: FolderLease
     fileprivate var identity: IngestSourceIdentity?
     var captures: [PhotoCapture] = []
     var scanning = false
     var problem: String?
 
-    init(lease: FolderLease) { self.lease = lease }
+    init(lease: FolderLease, id: UUID = UUID()) {
+        self.lease = lease
+        self.id = id
+    }
 
     var row: IngestSourceRow {
         let status = problem ?? (!scanning && captures.isEmpty ? "No photos found." : nil)
@@ -161,35 +164,41 @@ extension Workspace {
         draft.ingestSources[slot].problem = nil
         draft.ingestScans[id]?.cancel()
         draft.ingestScans[id] = Task { [weak draft] in
-            let scanned: Result<(IngestSourceIdentity, [PhotoCapture]), any Error>
+            let scanned: Result<IngestSourceEntry, any Error>
             do {
-                guard let identity = await Task.detached(priority: .utility, operation: {
-                    IngestSourceIdentity(lease.url)
-                }).value else { throw IngestInputError.unavailableSource }
-                try Task.checkCancellation()
-                var captures: [PhotoCapture] = []
-                for try await result in PhotoLibrary.scan(lease.url, recursive: true) where result.isComplete {
-                    captures = result.captures
-                }
-                guard await Task.detached(priority: .utility, operation: {
-                    IngestSourceIdentity(lease.url) == identity
-                }).value else { throw IngestInputError.changedSource(id) }
-                scanned = .success((identity, captures))
+                scanned = .success(try await Self.scanIngestSource(lease, id: id))
             } catch {
                 scanned = .failure(error)
             }
             guard !Task.isCancelled, let draft,
                   let index = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
             switch scanned {
-            case let .success((identity, captures)):
-                draft.ingestSources[index].identity = identity
-                draft.ingestSources[index].captures = captures
+            case let .success(source):
+                draft.ingestSources[index] = source
             case let .failure(error):
                 draft.ingestSources[index].problem = error.localizedDescription
             }
             draft.ingestSources[index].scanning = false
             draft.ingestScans.removeValue(forKey: id)
         }
+    }
+
+    nonisolated static func scanIngestSource(_ lease: FolderLease, id: UUID = UUID()) async throws -> IngestSourceEntry {
+        let root = lease.url
+        guard let identity = await Task.detached(priority: .utility, operation: {
+            IngestSourceIdentity(root)
+        }).value else { throw IngestInputError.unavailableSource }
+        try Task.checkCancellation()
+        var source = IngestSourceEntry(lease: lease, id: id)
+        source.identity = identity
+        for try await result in PhotoLibrary.scan(root, recursive: true) where result.isComplete {
+            source.captures = result.captures
+        }
+        guard await Task.detached(priority: .utility, operation: {
+            IngestSourceIdentity(root) == identity
+        }).value else { throw IngestInputError.changedSource(id) }
+        try Task.checkCancellation()
+        return source
     }
 
     func ingestVolumeDidUnmount(at volume: URL, in draft: TransferDraft) {
@@ -385,6 +394,18 @@ extension Workspace {
         try Task.checkCancellation()
     }
 
+    func confirmPreparedIngest(
+        _ preview: IngestPreview, sources: [IngestSourceEntry], finish: IngestFinishAction?,
+        operations: FileOperations, autoIngestRuleID: UUID? = nil, validate: @MainActor () throws -> Void
+    ) async throws -> FileJob {
+        try await recheckIngestSources(sources)
+        try validate()
+        if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
+            throw HandoffAdmissionError(reason: block)
+        }
+        return try await operations.confirmIngest(preview, after: finish, autoIngestRuleID: autoIngestRuleID)
+    }
+
     nonisolated private static func checkIngestSources(_ sources: [IngestSourceEntry]) throws {
         for source in sources {
             try Task.checkCancellation()
@@ -395,13 +416,15 @@ extension Workspace {
     }
 
     func commitIngest(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
-        guard dialog === draft, let preview = draft.ingestPreview, !preview.items.isEmpty else { return nil }
+        guard dialog === draft, let preview = draft.ingestPreview, !preview.items.isEmpty,
+              let primary = draft.primary else { return nil }
         if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
             draft.error = block
             return nil
         }
         let options = draft.ingestOptions
         let sources = draft.ingestSources
+        let backup = draft.backup
         draft.committing = true
         draft.error = nil
         let task = Task {
@@ -410,23 +433,28 @@ extension Workspace {
                 transferCommitTask = nil
             }
             do {
-                try await recheckIngestSources(sources)
-                guard draft.ingestPreview != nil else { return }
-                let job = try await operations.confirmIngest(preview, after: options.finishAction)
-                guard let primary = job.items.first(where: { $0.role == .primary }) else {
+                let job = try await confirmPreparedIngest(preview, sources: sources, finish: options.finishAction,
+                                                         operations: operations) {
+                    guard self.dialog === draft, draft.ingestPreview != nil else { throw CancellationError() }
+                }
+                guard let primaryItem = job.items.first(where: { $0.role == .primary }) else {
                     throw FileOperationError.noFiles
                 }
-                let folder = primary.destination.deletingLastPathComponent()
-                guard startConfirmedTransfer(draft, job: job, alreadyPersisted: true, manualIngestFolder: folder) != nil
-                else { return }
+                let folder = primaryItem.destination.deletingLastPathComponent()
+                try launchConfirmedIngest(job, sources: sources.map(\.lease), primary: primary, backup: backup,
+                                          ejectWhenComplete: options.ejectWhenComplete, manualFolder: folder)
                 var next = options
-                next.primaryPath = draft.primary?.url.path
-                next.backupPath = draft.backup?.url.path
+                next.primaryPath = primary.url.path
+                next.backupPath = backup?.url.path
                 if next.usesJobSequence, next.jobSequence < Int.max {
                     next.jobSequence += 1
                 }
                 saved.ingestOptions = next
                 saveWorkspace()
+                finishTransferDraft(draft)
+                openIngestFolder(folder, inBackground: false, root: primary)
+            } catch is CancellationError {
+                return
             } catch IngestInputError.changedSource(let id) {
                 invalidateChangedIngestSource(id, in: draft)
             } catch {

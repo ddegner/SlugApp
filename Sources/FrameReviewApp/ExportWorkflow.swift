@@ -12,54 +12,6 @@ struct ExportRetryDestination: Codable, Sendable {
     let snapshot: IngestDirectorySnapshot
     let bookmark: Data
     let volumeUUID: String?
-
-    struct Opened: Sendable {
-        let lease: FolderLease
-        let snapshot: IngestDirectorySnapshot
-        let volumeUUID: String?
-
-        func validate() throws {
-            guard IngestDirectorySnapshot(lease.url) == snapshot, lease.currentVolumeUUID == volumeUUID else {
-                throw ExportRetryDestination.changedFolder
-            }
-        }
-    }
-
-    func open() throws -> Opened {
-        let lease = try FolderAccess.openScopedFolderBookmark(bookmark)
-        let currentVolumeUUID = lease.currentVolumeUUID
-        guard let visible = IngestDirectorySnapshot(lease.url), matchesRestored(visible, volumeUUID: currentVolumeUUID) else {
-            throw Self.changedFolder
-        }
-        return Opened(lease: lease, snapshot: visible, volumeUUID: currentVolumeUUID)
-    }
-
-    func matchesRestored(_ visible: IngestDirectorySnapshot, volumeUUID currentVolumeUUID: String?) -> Bool {
-        guard currentVolumeUUID == volumeUUID else { return false }
-        if visible == snapshot { return true }
-        // macOS may give the same volume a different device number each time it mounts.
-        return volumeUUID?.isEmpty == false && visible.url == snapshot.url && visible.inode == snapshot.inode &&
-            visible.createdSeconds == snapshot.createdSeconds && visible.createdNanoseconds == snapshot.createdNanoseconds
-    }
-
-    private static var changedFolder: ExportProtocolError {
-        .invalidManifest("The original export folder changed.")
-    }
-}
-
-private extension ExportRetryRegistration {
-    init?(staged: StagedExportJob, plugin: InstalledExportPlugin,
-          folder: FolderLease?, snapshot: IngestDirectorySnapshot?) {
-        guard plugin.descriptor.supportsRetry == true, plugin.identity.hasRetryProof else { return nil }
-        if plugin.descriptor.effectiveDestinationKind == .folder {
-            guard let folder, let snapshot, let bookmark = try? folder.bookmarkData(readOnly: true) else { return nil }
-            destination = ExportRetryDestination(snapshot: snapshot, bookmark: bookmark, volumeUUID: folder.currentVolumeUUID)
-        } else {
-            destination = nil
-        }
-        staging = staged.retryProof
-        self.plugin = plugin.identity
-    }
 }
 
 @MainActor @Observable
@@ -170,12 +122,11 @@ final class ExportWorkflow {
 
     enum Activity: Equatable {
         case preparing(UUID, completed: Int, total: Int)
-        case checkingRetry(UUID)
         case sending(UUID, stopRequested: Bool)
 
         var jobID: UUID {
             switch self {
-            case let .preparing(id, _, _), let .checkingRetry(id), let .sending(id, _): id
+            case let .preparing(id, _, _), let .sending(id, _): id
             }
         }
     }
@@ -303,6 +254,9 @@ final class ExportWorkflow {
                 try await prepareMetadata()
                 try Task.checkCancellation()
                 let captures = draft.captures
+                guard draft.plugin?.descriptor == plugin.descriptor else {
+                    throw HandoffAdmissionError(reason: "The exporter changed. Check the export setup and start again.")
+                }
                 draft.updateScope()
                 let staged: StagedExportJob
                 do {
@@ -316,17 +270,17 @@ final class ExportWorkflow {
                         try await Self.validateDestination(destinationFolder, snapshot: destinationSnapshot)
                     }
                     try Task.checkCancellation()
-                    let retry = await Task.detached(priority: .utility) {
-                        ExportRetryRegistration(staged: staged, plugin: plugin, folder: destinationFolder, snapshot: destinationSnapshot)
-                    }.value
-                    try Task.checkCancellation()
                     guard draft.captures == captures else {
                         throw HandoffAdmissionError(reason: "Metadata changed while preparing this export. Start the export again.")
+                    }
+                    guard draft.plugin?.descriptor == plugin.descriptor else {
+                        throw HandoffAdmissionError(reason: "The exporter changed. Check the export setup and start again.")
                     }
                     let releaseAdmission = try admitRegistration()
                     defer { releaseAdmission() }
                     record = try await store.register(staged.manifest, exporterName: plugin.descriptor.displayName,
-                                                      expectedStagingIdentity: staged.directoryIdentity, retry: retry)
+                                                      expectedStagingIdentity: staged.directoryIdentity,
+                                                      preparedCopies: staged.preparedCopies)
                 } catch {
                     await Task.detached(priority: .utility) { staged.discardBeforeLaunch() }.value
                     throw error
@@ -366,67 +320,13 @@ final class ExportWorkflow {
         }
     }
 
-    func retry(_ id: UUID, onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
-               onSettled: @escaping @MainActor () -> Void) {
-        guard canPerformJobAction, let record = record(for: id), record.canRetry, let retry = record.retry else { return }
-        resetIssues(for: id)
-        activity = .checkingRetry(id)
-        task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                activity = nil
-                task = nil
-                if !windowVisible { draft = nil }
-                onSettled()
-            }
-            do {
-                let identifier = record.manifest.extensionIdentifier
-                let (plugin, destination) = try await Task.detached(priority: .utility) {
-                    let discovered = try ExportPluginRunner.discover(in: ExportPluginRunner.scriptsDirectory())
-                    guard let plugin = discovered.plugins.first(where: { $0.id == identifier }),
-                          plugin.descriptor.supportsRetry == true, plugin.identity == retry.plugin else {
-                        throw ExportProtocolError.invalidDescriptor("The original exporter changed or is unavailable.")
-                    }
-                    return (plugin, try retry.destination?.open())
-                }.value
-                defer { withExtendedLifetime(destination) {} }
-                try Task.checkCancellation()
-                upsert(try await store.beginRetry(id, plugin: plugin.identity))
-                if Task.isCancelled {
-                    let message = "Retry stopped before the exporter started."
-                    upsert(try await store.finishRetryBeforeLaunch(id, message: message))
-                    jobIssues[id]?.message = message
-                    return
-                }
-                activity = .sending(id, stopRequested: false)
-                let store = self.store
-                do {
-                    try await launch(plugin, jobID: id) {
-                        try retry.staging.revalidate(jobsRoot: store.jobsRoot, jobID: id)
-                        try store.validateRetryReceipt(id)
-                        try destination?.validate()
-                    }
-                    publishOutcome(id: id, handler: onOutcome)
-                } catch let error as ExportPluginRunner.BeforeLaunch {
-                    upsert(try await store.finishRetryBeforeLaunch(id, message: error.localizedDescription))
-                    jobIssues[id]?.message = logFailure(error, step: "Retry Export", jobID: id)
-                }
-            } catch is CancellationError {
-                jobIssues[id]?.message = "Retry stopped before the exporter started."
-            } catch {
-                if let current = try? await store.record(id) { upsert(current) }
-                jobIssues[id]?.message = logFailure(error, step: "Retry Export", jobID: id)
-            }
-        }
-    }
-
     private func publishOutcome(id: UUID, handler: (ExportJobRecord) -> Void) {
         guard let record = record(for: id) else { return }
         handler(record)
     }
 
     private func launch(
-        _ plugin: InstalledExportPlugin, jobID: UUID, runPlugin: PluginLauncher = ExportPluginRunner.launch,
+        _ plugin: InstalledExportPlugin, jobID: UUID, runPlugin: PluginLauncher,
         verifyStage: @escaping @Sendable () throws -> Void
     ) async throws {
         let directory = store.jobDirectory(jobID)
@@ -462,7 +362,7 @@ final class ExportWorkflow {
     func stop(jobID: UUID? = nil) async {
         if let jobID, activity?.jobID != jobID { return }
         switch activity {
-        case .preparing, .checkingRetry:
+        case .preparing:
             task?.cancel()
             await task?.value
         case let .sending(id, false):
@@ -550,7 +450,7 @@ extension Workspace {
 
     func startExport(_ draft: ExportDraft, runPlugin: @escaping ExportWorkflow.PluginLauncher = ExportPluginRunner.launch) {
         guard exports.draft === draft, exports.canPerformJobAction else { return }
-        guard canRetryExport else {
+        guard canStartExport else {
             draft.error = "Finish the current operation before starting the export."
             return
         }
@@ -622,15 +522,9 @@ extension Workspace {
         showJobOutcome(.exportOutcome(record))
     }
 
-    var canRetryExport: Bool {
+    var canStartExport: Bool {
         !isQuitting && !hasReviewModal && dialog == nil && !runningTransfer && transferCommitTask == nil
             && captureOneCatalogStatus == nil
     }
 
-    func retryExport(_ id: UUID) {
-        guard canRetryExport else { return }
-        exports.retry(id, onOutcome: { [weak self] record in
-            self?.finishExportJob(record)
-        }) { [weak self] in self?.startQueuedAutoIngest() }
-    }
 }

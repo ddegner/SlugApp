@@ -972,100 +972,10 @@ extension Workspace {
         saveWorkspace()
     }
 
-    @discardableResult
-    func applyTemplate(
-        expectedTabID: UUID? = nil, expectedCaptureIDs: Set<String>? = nil, stagedTemplate: CaptionTemplate? = nil,
-        updateCurrentTemplate: Bool = true
-    ) -> Bool {
-        guard let tab = activeTab else { return false }
-        let template = stagedTemplate ?? saved.template
-        let captures = currentSelection
-        if (expectedTabID.map { $0 != tab.id } ?? false)
-            || (expectedCaptureIDs.map { $0 != Set(captures.map(\.id)) } ?? false) {
-            notice = "The selected frames in view changed. Review the selection and apply the template again."
-            return false
-        }
-        guard tab.canWrite else { return false }
-        if let invalid = template.validationError {
-            notice = invalid.localizedDescription
-            return false
-        }
-        if let block = captures.lazy.compactMap({ self.transferBlock(for: $0) }).first {
-            notice = block
-            return false
-        }
-        guard !captures.isEmpty, template.hasContent, captures.allSatisfy({
-            !metadataPending.contains($0.id) && drafts[$0.id]?.isDirty != true
-                && editorialPastes[$0.id] == nil && !$0.hasAmbiguousCompanions
-        }) else {
-            notice = "Save unfinished captions and select unambiguous frames before applying the template."
-            return false
-        }
-        let fixedDateTimeZone = TimeZone.current
-        let patch = template.xmpPatch.resolvingToday(in: fixedDateTimeZone)
-        let lease = tab.lease
-        guard let taskID = captures.first?.id else { return false }
-        let captureIDs = Set(captures.map(\.id))
-        let policy = preferences.metadataWriteMode
-        metadataPending.formUnion(captureIDs)
-        beginReviewMetadataWrite()
-        for capture in captures { metadataWriteGeneration[capture.id, default: 0] += 1 }
-        if updateCurrentTemplate, let stagedTemplate { saved.template = stagedTemplate }
+    func saveCurrentCaptionTemplate(_ template: CaptionTemplate) -> Bool {
+        guard template.validationError == nil else { return false }
+        saved.template = template
         saveWorkspace()
-        focusedMetadataWrites[taskID] = Task {
-            defer {
-                focusedMetadataWrites.removeValue(forKey: taskID)
-                metadataBatchSidecarsReady.subtract(captureIDs)
-                metadataPending.subtract(captureIDs)
-                loadFocusedMetadata()
-                endReviewMetadataWrite()
-            }
-            var written = 0
-            var failures: [String] = []
-            var effects = BatchTemplateMetadataEffects()
-            var embeddings: [(capture: PhotoCapture, jobID: UUID, write: MetadataImageWrite<MetadataProjectionOutcome>)] = []
-            @MainActor func finishNextEmbedding() async {
-                let (capture, jobID, write) = embeddings.removeFirst()
-                let outcome = await metadataEmbeddingResult(write, for: capture)
-                if let problem = outcome.problem { reportMetadataSaveIssue(problem, at: capture.sidecar, jobID: jobID) }
-            }
-            for (index, capture) in captures.enumerated() {
-                if embeddings.count == MetadataImageWriteQueue.batchWindow { await finishNextEmbedding() }
-                do {
-                    let plan = try await metadata.planCaptureWrite(
-                        patch, to: capture, policy: policy, fixedDateTimeZone: fixedDateTimeZone
-                    )
-                    let (write, pending) = try await commitCaptureMetadata(plan, for: capture, lease: lease)
-                    let result = write.snapshot
-                    if result.version != plan.expectedVersion { written += 1 }
-                    await recordBatchTemplateMetadata(result, applying: patch, to: capture, effects: &effects)
-                    let jobID = pending?.id ?? UUID()
-                    logUnsupportedMetadataTargets(for: capture, policy: policy, jobID: jobID, workflow: .batchMetadata)
-                    if let pending {
-                        let embedding = enqueueMetadataEmbedding(pending, for: capture, in: tab, lease: lease,
-                                                                jobID: jobID, workflow: .batchMetadata, priority: .batch)
-                        embeddings.append((capture, jobID, embedding))
-                    }
-                } catch {
-                    let errorMessage = error.localizedDescription
-                    metadataErrors[capture.id] = errorMessage
-                    failures.append("\(capture.filename) — \(errorMessage)")
-                }
-                if (index + 1).isMultiple(of: MetadataImageWriteQueue.batchWindow) || index == captures.count - 1 {
-                    finishBatchTemplateMetadata(effects, in: tab)
-                    effects = BatchTemplateMetadataEffects()
-                }
-            }
-            while !embeddings.isEmpty { await finishNextEmbedding() }
-            withExtendedLifetime(lease) {}
-            let unchanged = captures.count - written - failures.count
-            let unchangedSummary = unchanged > 0 ? " \(unchanged) unchanged." : ""
-            if failures.isEmpty {
-                notice = "Template saved to \(written) \(written == 1 ? "sidecar" : "sidecars")." + unchangedSummary
-            } else {
-                notice = "\(written) saved, \(failures.count) failed." + unchangedSummary + "\n\n" + failures.prefix(8).joined(separator: "\n")
-            }
-        }
         return true
     }
 

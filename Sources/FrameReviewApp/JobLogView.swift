@@ -254,10 +254,13 @@ struct JobLogView: View {
             Divider()
             JobLogExportDetails(workspace: workspace, jobID: job.id) { isSelected(job.id, focus: focus) }
                 .id(job.id)
-        case .ingest, .copyPhotos, .rename:
-            Divider()
-            JobLogTransferActions(workspace: workspace, jobID: job.id) { isSelected(job.id, focus: focus) }
-                .id(job.id)
+        case .ingest, .copyPhotos, .rename, .autoIngest:
+            if job.workflow != .autoIngest || catalog.transfers.contains(where: { $0.id == job.id })
+                || workspace.currentJobSummary?.id == job.id {
+                Divider()
+                JobLogTransferActions(workspace: workspace, jobID: job.id) { isSelected(job.id, focus: focus) }
+                    .id(job.id)
+            }
         case .captureOneCatalog:
             if let receipt = workspace.captureOneCatalogReceipts[job.id], receipt.phase != .verified {
                 Divider()
@@ -272,7 +275,7 @@ struct JobLogView: View {
                 }
                 .padding(10)
             }
-        case .application, .autoIngest, .saveMetadata, .batchMetadata, .embedMetadata:
+        case .application, .saveMetadata, .batchMetadata, .embedMetadata:
             EmptyView()
         }
     }

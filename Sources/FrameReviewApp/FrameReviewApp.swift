@@ -122,11 +122,11 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         let preparation = workspace.prepareToQuit(
             confirmExport: { includesTransfer in
                 Self.confirmInterruptingExport(includesTransfer: includesTransfer,
-                                                isPhotoCopy: workspace.currentJob?.isPhotoCopy == true)
+                                                isRename: workspace.currentJob?.kind == .rename)
             },
             confirmCaptureOne: Self.confirmLeavingCaptureOne,
             confirmUnsavedReviewState: Self.confirmQuittingWithUnsavedReviewState,
-            confirmStop: { Self.confirmStoppingTransfer(isPhotoCopy: workspace.currentJob?.isPhotoCopy == true) }
+            confirmStop: { Self.confirmStoppingTransfer(isRename: workspace.currentJob?.kind == .rename) }
         )
         Task { @MainActor in
             let finished = await preparation.value
@@ -136,17 +136,15 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    private static func confirmInterruptingExport(includesTransfer: Bool, isPhotoCopy: Bool) -> Bool {
+    private static func confirmInterruptingExport(includesTransfer: Bool, isRename: Bool) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = includesTransfer ? "An export and a transfer are in progress." : "An export is in progress."
         alert.informativeText = "The export may be incomplete. Start a new export after reopening Frame Review."
         if includesTransfer {
-            let transferMessage = if isPhotoCopy {
-                " Verified copies stay where they are. Repeat Copy Photos to finish."
-            } else {
-                " Verified files stay where they are. Resume the transfer from the Log."
-            }
+            let transferMessage = isRename
+                ? " An interrupted rename can be finished from Log."
+                : " Verified copies stay where they are. Start a new transfer from the original files."
             alert.informativeText += transferMessage
         }
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
@@ -154,12 +152,12 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         return alert.runModal() == .alertSecondButtonReturn
     }
 
-    private static func confirmStoppingTransfer(isPhotoCopy: Bool) -> Bool {
+    private static func confirmStoppingTransfer(isRename: Bool) -> Bool {
         let alert = NSAlert()
         alert.messageText = "A transfer is in progress."
-        alert.informativeText = isPhotoCopy
-            ? "Verified copies stay where they are. Repeat Copy Photos with the same selection and destination to finish."
-            : "Stop safely and keep the verified files. Resume unfinished work from the Log."
+        alert.informativeText = isRename
+            ? "Finish the interrupted rename from Log after reopening Frame Review."
+            : "Verified copies stay where they are. Start a new transfer from the original files after reopening Frame Review."
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn

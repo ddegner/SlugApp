@@ -2054,21 +2054,22 @@ final class ReviewTab: Identifiable {
         focus = id
     }
 
-    func navigationTarget(by delta: Int, surfaceMode: ReviewMode) -> PhotoCapture? {
+    func navigationTarget(by delta: Int, surfaceMode: ReviewMode, allowsCurrent: Bool = false) -> PhotoCapture? {
         guard !visible.isEmpty else { return nil }
         let index = focus.flatMap { position[$0] }
         var target = index.map { min(max($0 + delta, 0), visible.count - 1) } ?? (delta < 0 ? visible.count - 1 : 0)
-        if surfaceMode == .compare, visible[target].id == reference {
+        if !isCandidate(visible[target], in: surfaceMode) {
             let next = target + (delta < 0 ? -1 : 1)
             guard visible.indices.contains(next) else { return nil }
             target = next
         }
-        return visible[target]
+        let capture = visible[target]
+        return allowsCurrent || capture.id != focus ? capture : nil
     }
 
     func advance(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
         let mode = surfaceMode ?? self.mode
-        guard let target = navigationTarget(by: delta, surfaceMode: mode) else { return }
+        guard let target = navigationTarget(by: delta, surfaceMode: mode, allowsCurrent: true) else { return }
         cancelPendingReviewPosition()
         if mode == .grid {
             choose(target.id, extending: extend, toggling: false)

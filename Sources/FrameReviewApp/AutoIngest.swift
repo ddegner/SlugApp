@@ -127,26 +127,10 @@ extension Workspace {
         guard canStartAutomaticTransfer else { return false }
         let attemptID = UUID()
         let writePolicy = preferences.metadataWriteMode
-        let pending = unfinishedTransferJobs.last { $0.autoIngestRuleID == rule.id }
         do {
             let leases = try autoIngestDependencies?.openRule(rule, mount) ?? access.openAutoIngestRule(rule, on: mount)
-            if let pending {
-                try validateAutomaticIngest(leases: leases, rule: rule, mount: mount)
-                guard leases.covers(pending) else { throw AutoIngestError.changedRecoveryPaths }
-                jobLeases[pending.id] = [leases.source, leases.primary] + [leases.backup].compactMap { $0 }
-                retry(pending) { reason in
-                    guard let reason else { return }
-                    self.showAutoIngestError(reason, card: rule.cardName, mount: mount, attemptID: attemptID, job: pending)
-                }
-                if transferTask != nil { autoIngestStatus = "Resuming Auto Ingest for \(rule.cardName)." }
-                return true
-            }
-
             autoIngestStatus = "Reading \(rule.cardName) for Auto Ingest…"
-            var source = IngestSourceEntry(lease: leases.source)
-            for try await scan in PhotoLibrary.scan(leases.source.url, recursive: true) where scan.isComplete {
-                source.captures = scan.captures
-            }
+            let source = try await Self.scanIngestSource(leases.source)
             try Task.checkCancellation()
             guard !source.captures.isEmpty else {
                 autoIngestStatus = "\(rule.cardName) contains no photos to ingest."
@@ -159,40 +143,35 @@ extension Workspace {
             )
             try Task.checkCancellation()
             guard saved.autoIngestRules?.contains(rule) == true else { return true }
-            guard canStartAutomaticTransfer,
-                  !unfinishedTransferJobs.contains(where: { $0.autoIngestRuleID == rule.id }) else { return false }
-            try validateAutomaticIngest(leases: leases, rule: rule, mount: mount)
-            if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
-                throw AutoIngestError.reserved(block)
-            }
+            guard canStartAutomaticTransfer else { return false }
             guard !preview.items.isEmpty else {
+                try validateAutomaticIngest(leases: leases, rule: rule, mount: mount)
                 autoIngestStatus = "All captures from \(rule.cardName) already have verified copies at the approved destinations."
                 return true
             }
-            let draft = TransferDraft(purpose: .ingest, prefix: "")
-            draft.ingestSources = [IngestSourceEntry(lease: leases.source)]
-            draft.primary = leases.primary
-            draft.backup = leases.backup
-            draft.ingestOptions = rule.options
             isConfirmingAutoIngest = true
             let commit = Task {
+                var persisted: FileJob?
                 defer {
                     isConfirmingAutoIngest = false
                     if transferTask == nil { refreshHistory() }
                     transferCommitTask = nil
                 }
                 do {
-                    let job = try await operations.confirmIngest(preview, after: rule.options.finishAction, autoIngestRuleID: rule.id)
-                    guard startConfirmedTransfer(draft, job: job, alreadyPersisted: true) != nil else {
-                        let reason = draft.error ?? "Resume the transfer from Log."
-                        showAutoIngestError(reason, card: rule.cardName, mount: mount, attemptID: attemptID, job: job)
-                        return
+                    let job = try await confirmPreparedIngest(preview, sources: [source], finish: rule.options.finishAction,
+                                                             operations: operations, autoIngestRuleID: rule.id) {
+                        guard self.saved.autoIngestRules?.contains(rule) == true else { throw CancellationError() }
+                        try self.validateAutomaticIngest(leases: leases, rule: rule, mount: mount)
                     }
+                    persisted = job
+                    try launchConfirmedIngest(job, sources: [leases.source], primary: leases.primary, backup: leases.backup,
+                                              ejectWhenComplete: rule.options.ejectWhenComplete)
                     autoIngestStatus = "Auto Ingest started for \(rule.cardName)."
                 } catch is CancellationError {
                     return
                 } catch {
-                    showAutoIngestError(error.localizedDescription, card: rule.cardName, mount: mount, attemptID: attemptID)
+                    showAutoIngestError(error.localizedDescription, card: rule.cardName, mount: mount,
+                                        attemptID: attemptID, job: persisted)
                 }
             }
             transferCommitTask = commit
@@ -203,7 +182,7 @@ extension Workspace {
         } catch {
             if !Task.isCancelled, saved.autoIngestRules?.contains(rule) == true {
                 showAutoIngestError(error.localizedDescription, card: rule.cardName, mount: mount, attemptID: attemptID,
-                                    job: pending, affectedPath: (error as? AutoIngestFolderOpenError)?.path)
+                                    affectedPath: (error as? AutoIngestFolderOpenError)?.path)
             }
             return true
         }
@@ -223,8 +202,8 @@ extension Workspace {
     ) {
         let message = "Auto Ingest did not start for \(card). \(reason)"
         autoIngestStatus = message
-        var outcome = job.map { JobStatus.transfer($0.summary, progress: nil, phase: .needsAttention, message: message) }
-            ?? JobStatus(id: attemptID, workflow: .autoIngest, phase: .needsAttention,
+        var outcome = job.map { JobStatus.transfer($0.summary, progress: nil, phase: .failed, message: message) }
+            ?? JobStatus(id: attemptID, workflow: .autoIngest, phase: .failed,
                          destination: mount.url.path, message: message)
         if let affectedPath { outcome.destination = affectedPath }
         showJobOutcome(outcome)
@@ -233,39 +212,18 @@ extension Workspace {
     func reportAutomaticIngestCompletion(_ job: FileJob) {
         guard let id = job.autoIngestRuleID, let rule = saved.autoIngestRules?.first(where: { $0.id == id }) else { return }
         autoIngestStatus = job.isComplete ? "Auto Ingest verified all copies from \(rule.cardName)."
-            : "Auto Ingest for \(rule.cardName) has unfinished files. Continue from Log."
-    }
-}
-
-private extension AutoIngestLeases {
-    func covers(_ job: FileJob) -> Bool {
-        func isWithin(_ url: URL, directory: [String]) -> Bool {
-            let path = url.pathComponents
-            return path.count > directory.count && path.starts(with: directory)
-        }
-        let source = source.url.resolvingSymlinksInPath().pathComponents
-        let primary = primary.url.resolvingSymlinksInPath().pathComponents
-        let backup = backup?.url.resolvingSymlinksInPath().pathComponents
-        return job.items.allSatisfy { item in
-            let root = item.role == .primary ? primary : backup
-            return isWithin(item.source, directory: source)
-                && root.map { isWithin(item.destination, directory: $0) } == true
-        }
+            : "Auto Ingest for \(rule.cardName) failed. See Log for details."
     }
 }
 
 private enum AutoIngestError: LocalizedError {
     case emptyTemplate
     case alreadyRegistered(String)
-    case changedRecoveryPaths
-    case reserved(String)
 
     var errorDescription: String? {
         switch self {
         case .emptyTemplate: "The selected preset needs a caption template."
         case .alreadyRegistered(let name): "Remove the existing Auto Ingest rule for \(name) before adding a new one."
-        case .changedRecoveryPaths: "An unfinished ingest uses different paths. Reconnect its original folders and resume it in Log."
-        case .reserved(let message): message
         }
     }
 }

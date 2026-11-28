@@ -135,7 +135,7 @@ struct CopyPhotosTests {
         #expect(try Data(contentsOf: fixture.photos.appending(path: "Frame.JPG")) == original)
     }
 
-    @Test func stoppedIngestReservesAnIncompletePairAgainstManualCopy() async throws {
+    @Test func stoppedIngestReleasesItsReservationSoAFreshCopyCanVerifyAndDeliverThePair() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let rawBytes = Data("original RAW".utf8)
@@ -146,8 +146,9 @@ struct CopyPhotosTests {
         let output = fixture.root.appending(path: "Ingested", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
 
+        let stopsIngest = OSAllocatedUnfairLock(initialState: true)
         let (workspace, _) = try await fixture.open { item, checkpoint in
-            if item.source.pathExtension == "JPG", case .beforePublish = checkpoint {
+            if stopsIngest.withLock({ $0 }), item.source.pathExtension == "JPG", case .beforePublish = checkpoint {
                 throw FileOperationError.journal("Stop before publishing the JPEG companion")
             }
         }
@@ -158,6 +159,7 @@ struct CopyPhotosTests {
         await #expect(throws: FileOperationError.self) {
             _ = try await operations.run(jobID: planned.id)
         }
+        stopsIngest.withLock { $0 = false }
         let stopped = try #require(try await operations.job(id: planned.id))
         let outputRAW = output.appending(path: "Frame.ARW")
         let outputJPEG = output.appending(path: "Frame.JPG")
@@ -167,10 +169,10 @@ struct CopyPhotosTests {
         #expect(try Data(contentsOf: outputRAW) == rawBytes)
         #expect(!FileManager.default.fileExists(atPath: outputJPEG.path))
         let canonicalOutput = output.resolvingSymlinksInPath()
-        let outputID = CopyDestinations.captureID(for: canonicalOutput.appending(path: "Frame.ARW"))
+        let priorIdentity = try fileIdentity(outputRAW)
         workspace.refreshHistory()
         await workspace.historyTask?.value
-        #expect(workspace.transferReservations?[stopped.id]?.captureIDs.contains(outputID) == true)
+        #expect(workspace.transferReservations?[stopped.id] == nil)
 
         workspace.selectAll()
         try #require(workspace.canHandoff)
@@ -186,25 +188,15 @@ struct CopyPhotosTests {
             canonicalOutput.appending(path: "Frame.JPG").path
         ])
 
-        let attempt = workspace.commitTransfer(draft)
-        await attempt?.value
+        await (try #require(workspace.commitTransfer(draft))).value
         await workspace.transferTask?.value
-        #expect(attempt == nil)
-        #expect(draft.error?.contains("companion files") == true)
-        #expect(try await operations.jobs().map(\.id) == [stopped.id])
-        #expect(!FileManager.default.fileExists(atPath: outputJPEG.path))
-        workspace.cancelTransferDraft(draft)
-
-        workspace.addTab(FolderLease(output))
-        let outputTab = try #require(workspace.activeTab)
-        await outputTab.scanTask?.value
-        workspace.selectAll()
-        #expect(outputTab.withheldIngestCaptureIDs == [outputID])
-        #expect(outputTab.visible.isEmpty)
-        #expect(workspace.currentSelection.isEmpty)
-        #expect(!workspace.canHandoff)
-        workspace.beginCopyPhotos()
-        #expect(workspace.dialog == nil)
+        let fresh = try #require(workspace.currentJob)
+        #expect(fresh.id != stopped.id && fresh.isComplete && fresh.isPhotoCopy)
+        #expect(try await operations.job(id: stopped.id)?.completedCount == 1)
+        #expect(try fileIdentity(outputRAW) == priorIdentity)
+        #expect(try Data(contentsOf: outputJPEG) == jpegBytes)
+        #expect(try Data(contentsOf: raw) == rawBytes)
+        #expect(try Data(contentsOf: sourceJPEG) == jpegBytes)
     }
 
     @Test func copyKeepsItsOriginalBatchWhileReviewSelectionChanges() async throws {
@@ -557,7 +549,7 @@ struct CopyPhotosTests {
         #expect(try visibleFiles(in: output) == originals)
     }
 
-    @Test func resumingCopyToAnOpenAuthorizedRootKeepsItsExactDestinationLease() async throws {
+    @Test func startingCopyOverUsesTheAuthorizedDestinationAndCreatesANewJob() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let bytes = Data("original frame".utf8)
@@ -573,16 +565,24 @@ struct CopyPhotosTests {
             groups: [PhotoCopyGroup(files: [source])], destination: folder, subfolder: nil, conflicts: .fail
         )
         let job = try await operations.confirmPhotoCopy(preview, after: .open)
-        workspace.jobLeases[job.id] = [tab.lease, authorized]
 
         workspace.retry(job)
-        let resumed = try #require(workspace.transferTask)
-        await resumed.value
+        #expect(workspace.transferTask == nil)
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        workspace.setCopyPhotoOptions(.init(destination: .chosenFolder, chosenFolderPath: folder.path, completion: .open), for: draft)
+        await (try #require(workspace.previewTransfer(draft))).value
+        await (try #require(workspace.commitTransfer(draft))).value
+        await workspace.transferTask?.value
 
         let output = try #require(workspace.activeTab)
-        #expect(output.lease === authorized)
+        #expect(output.lease.url.resolvingSymlinksInPath() == authorized.url.resolvingSymlinksInPath())
+        #expect(output.id != tab.id)
         #expect(workspace.currentJob?.isComplete == true)
-        #expect(workspace.currentJob?.id == job.id)
+        #expect(workspace.currentJob?.id != job.id)
+        #expect(try await operations.job(id: job.id)?.isComplete == false)
+        #expect(try Data(contentsOf: source) == bytes)
         #expect(try fixture.contents(of: folder) == ["Frame.JPG": bytes])
         #expect(workspace.access.recent.first?.path == authorized.url.path)
     }
@@ -754,7 +754,7 @@ struct CopyPhotosTests {
         #expect(try await operations.jobs().isEmpty)
     }
 
-    @Test func quitWaitsForAcceptedCopyCommitAndLeavesItsExactJobForRecovery() async throws {
+    @Test func quitWaitsForAcceptedCopyCommitAndLeavesItsUnfinishedRecordInLog() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let image = try #require(NSBitmapImageRep(
@@ -824,10 +824,11 @@ struct CopyPhotosTests {
         #expect(try await holding.value.isComplete)
         #expect(workspace.transferCommitTask == nil)
         #expect(workspace.transferTask == nil)
-        #expect(workspace.operationMessage?.contains("Copy stopped. Repeat Copy Photos") == true)
+        #expect(workspace.operationMessage?.contains("Start a new Copy Photos job") == true)
         #expect(!FileManager.default.fileExists(atPath: published.path))
 
-        let reopened = Workspace(supportDirectory: fixture.support)
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
         #expect(reopened.saved.copyPhotoOptions == options)
         let reopenedOperations = try #require(reopened.operations)
         let jobs = try await reopenedOperations.jobs()
@@ -836,9 +837,17 @@ struct CopyPhotosTests {
         #expect(workspace.currentJob?.id == unfinished.id)
         #expect(unfinished.completedCount == 0)
         #expect(unfinished.items.map(\.destination) == [published])
-        let resumed = try await reopenedOperations.run(jobID: unfinished.id)
-        #expect(resumed.isComplete)
-        #expect(resumed.id == unfinished.id)
+        let logged = try #require(try await reopened.readTransferRecovery(jobID: unfinished.id))
+        #expect(!logged.canResume)
+        reopened.selectAll()
+        reopened.beginCopyPhotos()
+        let freshDraft = try #require(reopened.dialog)
+        await (try #require(reopened.previewTransfer(freshDraft))).value
+        await (try #require(reopened.commitTransfer(freshDraft))).value
+        await reopened.transferTask?.value
+        #expect(reopened.currentJob?.isComplete == true)
+        #expect(reopened.currentJob?.id != unfinished.id)
+        #expect(try await reopenedOperations.job(id: unfinished.id)?.completedCount == 0)
         #expect(try Data(contentsOf: published) == sourceBytes)
         #expect(try Data(contentsOf: fixture.photos.appending(path: "Frame.JPG")) == sourceBytes)
     }

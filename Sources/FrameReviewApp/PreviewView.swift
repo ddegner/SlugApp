@@ -296,7 +296,7 @@ private struct PreviewContent {
                 acceptsKeys: true, panLink: session.panLink,
                 onInspectionChange: { session.candidateInspection = $0 }, emptyMessage: emptyMessage,
                 eyeZoom: session.eyeZoomRequest, onEyeZoomComplete: completeEyeZoom,
-                comparisonTab: mode == .compare ? tab : nil, marks: marks
+                navigation: (tab, mode), marks: marks
             )
         }
         .background {
@@ -384,16 +384,12 @@ private struct PreviewContent {
 
     private var frameNavigation: some View {
         let index = tab.focus.flatMap { tab.position[$0] }
-        let referenceIndex = mode == .compare ? tab.reference.flatMap { tab.position[$0] } : nil
-        let firstCandidate = referenceIndex == 0 ? 1 : 0
-        let lastIndex = tab.visible.count - 1
-        let lastCandidate = referenceIndex == lastIndex ? lastIndex - 1 : lastIndex
 
         return HStack(spacing: 6) {
             Button("Previous Frame", systemImage: "chevron.left") {
                 workspace.moveFocus(by: -1, surfaceMode: mode)
             }
-            .disabled(index.map { $0 <= firstCandidate } ?? tab.visible.isEmpty)
+            .disabled(tab.navigationTarget(by: -1, surfaceMode: mode) == nil)
             .help(workspace.shortcutHelp("Previous frame", for: .previousFrame))
 
             let frameNumber = index.map { $0 + 1 } ?? 0
@@ -405,7 +401,7 @@ private struct PreviewContent {
             Button("Next Frame", systemImage: "chevron.right") {
                 workspace.moveFocus(by: 1, surfaceMode: mode)
             }
-            .disabled(index.map { $0 >= lastCandidate } ?? tab.visible.isEmpty)
+            .disabled(tab.navigationTarget(by: 1, surfaceMode: mode) == nil)
             .help(workspace.shortcutHelp("Next frame", for: .nextFrame))
         }
         .labelStyle(.iconOnly)
@@ -666,6 +662,11 @@ private struct PreviewPane: View {
         let preview: ReviewImageRequest
     }
 
+    private struct FitPrefetch: Equatable {
+        let current: ReviewImageRequest
+        let neighbors: [ReviewImageRequest]
+    }
+
     private struct RenderedFrame {
         let captureID: String
         let request: ReviewImageRequest
@@ -691,7 +692,7 @@ private struct PreviewPane: View {
     var emptyMessage: String? = nil
     var eyeZoom: EyeZoomRequest? = nil
     var onEyeZoomComplete: ((EyeZoomRequest, EyeZoomResult) -> Void)? = nil
-    var comparisonTab: ReviewTab? = nil
+    var navigation: (tab: ReviewTab, mode: ReviewMode)? = nil
     var marks: PreviewMarkOverlay? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var backingScale
@@ -788,10 +789,10 @@ private struct PreviewPane: View {
                 : nil
             let display = exact ?? fullFallback ?? retained?.image ?? fitFallback ?? draft
             let fullRendition = (!inspecting || prepared != nil) && (exact != nil || fullFallback != nil)
-            let comparisonPrefetch = ScopedWork(
-                request: comparisonTab != nil && fullRendition && !inspecting && !workspace.runningTransfer
-                    ? adjacentComparisonFitRequests(pixels: fitBucket, pairedJPEG: pairedJPEG) : nil,
-                lease: ObjectIdentifier(lease)
+            let prefetchWork = ScopedWork(
+                request: navigation != nil && fullRendition && !inspecting && !workspace.runningTransfer
+                    ? fitRequest.flatMap { fitPrefetch(current: $0, pairedJPEG: pairedJPEG) } : nil,
+                lease: detailWork.lease
             )
             let pixelStatus: PixelInspectionStatus = if !inspecting {
                 .ready
@@ -909,10 +910,7 @@ private struct PreviewPane: View {
                 if failure?.request == request { failure = nil }
                 defer { withExtendedLifetime(lease) {} }
                 let signpost = workspace.signposter.beginInterval("PreviewDecodeTask", id: workspace.signposter.makeSignpostID())
-                var finishedDecode = false
-                defer {
-                    if !finishedDecode { workspace.signposter.endInterval("PreviewDecodeTask", signpost) }
-                }
+                defer { workspace.signposter.endInterval("PreviewDecodeTask", signpost) }
                 do {
                     let image = try await workspace.media.image(for: request, priority: acceptsKeys ? .preview : .visible)
                     guard !Task.isCancelled else { return }
@@ -920,21 +918,17 @@ private struct PreviewPane: View {
                     if acceptsKeys { ReviewLatencyProfile.record("preview_task_ready", index: profileIndex, key: request.hashValue) }
                     #endif
                     rendered = RenderedFrame(captureID: capture.id, request: request, image: image)
-                    workspace.signposter.endInterval("PreviewDecodeTask", signpost)
-                    finishedDecode = true
-                    if acceptsKeys, comparisonTab == nil, !inspecting, !workspace.runningTransfer {
-                        await prefetchNeighbors(of: capture, pixels: request.maximumPixelSize)
-                    }
                 } catch is CancellationError {
                     return
                 } catch {
                     if !Task.isCancelled { failure = (request, error.localizedDescription) }
                 }
             }
-            .task(id: comparisonPrefetch, priority: .utility) {
-                guard let requests = comparisonPrefetch.request, !Task.isCancelled else { return }
+            .task(id: prefetchWork, priority: .utility) {
+                guard let work = prefetchWork.request, currentNavigation != nil, !Task.isCancelled,
+                      !magnification.inspectsPixels, !workspace.runningTransfer else { return }
                 defer { withExtendedLifetime(lease) {} }
-                await prefetch(requests)
+                await prefetch(work.neighbors)
             }
             .task(id: ScopedWork(request: fallback, lease: ObjectIdentifier(lease))) {
                 guard let capture, let fallback, !Task.isCancelled else { return }
@@ -977,25 +971,20 @@ private struct PreviewPane: View {
         return magnification == .pixels && isOriginal ? description + ", 100 percent" : description
     }
 
-    private func adjacentComparisonFitRequests(pixels: Int, pairedJPEG: Bool) -> [ReviewImageRequest] {
-        guard let capture, let tab = comparisonTab, workspace.activeTab === tab,
-              tab.lease === lease, tab.focus == capture.id else { return [] }
-        return [1, -1].compactMap { delta in
-            guard let neighbor = tab.navigationTarget(by: delta, surfaceMode: .compare), neighbor.id != capture.id else {
-                return nil
-            }
-            return reviewRequest(neighbor, representation: .fit, pixels: pixels, pairedJPEG: pairedJPEG)
-        }
+    private var currentNavigation: (tab: ReviewTab, mode: ReviewMode)? {
+        guard let capture, let navigation, workspace.activeTab === navigation.tab,
+              navigation.tab.lease === lease, navigation.tab.focused == capture,
+              navigation.mode == (navigation.tab.mode == .compare ? .compare : .preview) else { return nil }
+        return navigation
     }
 
-    private func prefetchNeighbors(of capture: PhotoCapture, pixels: Int) async {
-        guard let tab = workspace.activeTab, let center = tab.position[capture.id] else { return }
-        let indexes = [center + 1, center - 1].filter(tab.visible.indices.contains)
-        let requests = indexes.map { index in
-            reviewRequest(tab.visible[index], representation: .fit, pixels: pixels,
-                          pairedJPEG: workspace.preferences.preferPairedJPEG)
+    private func fitPrefetch(current: ReviewImageRequest, pairedJPEG: Bool) -> FitPrefetch? {
+        guard let (tab, mode) = currentNavigation else { return nil }
+        let neighbors = [1, -1].compactMap { delta -> ReviewImageRequest? in
+            guard let neighbor = tab.navigationTarget(by: delta, surfaceMode: mode) else { return nil }
+            return reviewRequest(neighbor, representation: .fit, pixels: current.maximumPixelSize, pairedJPEG: pairedJPEG)
         }
-        await prefetch(requests)
+        return neighbors.isEmpty ? nil : FitPrefetch(current: current, neighbors: neighbors)
     }
 
     private func prefetch(_ requests: [ReviewImageRequest]) async {

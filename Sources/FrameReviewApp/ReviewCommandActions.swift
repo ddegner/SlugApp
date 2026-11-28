@@ -310,14 +310,11 @@ extension Workspace {
             guard let tab, canReview else { return .unavailable }
             return action { self.reviewSetting(\.reverse, in: tab).wrappedValue.toggle() }
         case .previousFrame, .nextFrame:
-            guard let tab, canReview, !tab.visible.isEmpty else { return .unavailable }
+            guard let tab, canReview else { return .unavailable }
             let delta = command == .previousFrame ? -1 : 1
-            let reference = surfaceMode == .compare ? tab.reference.flatMap { tab.position[$0] } : nil
-            let first = reference == 0 ? 1 : 0
-            let last = tab.visible.count - (reference == tab.visible.count - 1 ? 2 : 1)
-            let index = tab.focus.flatMap { tab.position[$0] }
-            let canStep = index.map { delta < 0 ? $0 > first : $0 < last } ?? (first <= last)
-            return action(canStep) { self.moveFocus(by: delta, surfaceMode: surfaceMode) }
+            return action(tab.navigationTarget(by: delta, surfaceMode: surfaceMode) != nil) {
+                self.moveFocus(by: delta, surfaceMode: surfaceMode)
+            }
         case .toggleTag:
             return action(canToggleReviewTag(surfaceMode: surfaceMode)) { self.toggleReviewTag(surfaceMode: surfaceMode) }
         case .tag, .untag:

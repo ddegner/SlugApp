@@ -17,7 +17,7 @@ extension Workspace {
 
     func revealTransferFolder(_ folder: URL) -> String? {
         guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
-            return "Reconnect “\(folder.lastPathComponent)” to reveal it in Finder."
+            return "“\(folder.lastPathComponent)” is unavailable. Mount its drive to show it in Finder."
         }
         NSWorkspace.shared.activateFileViewerSelecting([folder])
         return nil
@@ -57,7 +57,7 @@ extension Workspace {
         _ chosen: URL, covering folder: URL, for job: FileJob, isSelected: @MainActor () -> Bool
     ) -> String? {
         // Recording access does not start the transfer and can proceed while another workflow is open.
-        guard !isQuitting, isSelected(),
+        guard !isQuitting, isSelected(), job.canReconnectTransferFolder(folder),
               currentJob?.id != job.id || currentJob?.isComplete == false else { return nil }
         return reconnectTransferGrant(chosen, covering: folder, jobID: job.id)
     }
@@ -81,7 +81,7 @@ extension Workspace {
         access.remember(lease, asRecent: false)
         jobLeases[jobID, default: []].removeAll { $0.url == lease.url }
         jobLeases[jobID, default: []].append(lease)
-        let nextStep = canResumeTransfers ? "Resume when ready." : "Resume after the other setup or job finishes."
+        let nextStep = canResumeTransfers ? "Finish the rename when ready." : "Finish the rename after the other setup or job finishes."
         return "Folder access updated. \(nextStep)"
     }
 }

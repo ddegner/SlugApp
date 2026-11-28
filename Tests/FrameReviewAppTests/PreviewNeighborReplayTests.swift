@@ -9,8 +9,8 @@ import UniformTypeIdentifiers
 @MainActor
 @Suite(.serialized)
 struct PreviewNeighborReplayTests {
-    @Test(arguments: [1, -1])
-    func compareWarmsTheArrowTargetBeyondThePinnedFrame(_ direction: Int) async throws {
+    @Test(arguments: [ReviewMode.preview, .compare], [1, -1])
+    func warmsTheSameArrowTargetThatNavigationSelects(_ mode: ReviewMode, _ direction: Int) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "preview-neighbors-" + UUID().uuidString)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
@@ -36,7 +36,7 @@ struct PreviewNeighborReplayTests {
         workspace.tabs = [tab]
         workspace.activeID = tab.id
         tab.isLoading = false
-        tab.mode = .compare
+        tab.mode = mode
         defer { workspace.close(tab) }
         for try await batch in PhotoLibrary.scan(photos) where batch.isComplete {
             tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
@@ -44,9 +44,9 @@ struct PreviewNeighborReplayTests {
         try #require(tab.visible.count == 3)
         let current = tab.visible[direction > 0 ? 0 : 2]
         let pin = tab.visible[1]
-        let target = tab.visible[direction > 0 ? 2 : 0]
+        let target = mode == .compare ? tab.visible[direction > 0 ? 2 : 0] : pin
         tab.reference = pin.id
-        workspace.select(current.id, surfaceMode: .compare)
+        workspace.select(current.id, surfaceMode: mode)
         await workspace.focusedMetadataTask?.value
 
         let frame = NSRect(x: 0, y: 0, width: 900, height: 640)
@@ -92,10 +92,15 @@ struct PreviewNeighborReplayTests {
         }
         let (viewer, bucket) = try #require(ready)
         let prefetched = try await waitFor { cachedFit(for: target, at: bucket) }
-        #expect(prefetched != nil, "Expected the actual Compare arrow target in the Fit cache before stepping.")
+        #expect(prefetched != nil, "Expected the actual arrow target in the Fit cache before stepping.")
         #expect(tab.focus == current.id)
         #expect(tab.pinned?.id == pin.id)
-        workspace.moveFocus(by: direction, surfaceMode: .compare)
+        let command: ShortcutCommand = direction > 0 ? .nextFrame : .previousFrame
+        let opposite: ShortcutCommand = direction > 0 ? .previousFrame : .nextFrame
+        #expect(!workspace.reviewCommandAction(opposite, surfaceMode: mode).isEnabled)
+        let action = workspace.reviewCommandAction(command, surfaceMode: mode)
+        try #require(action.isEnabled)
+        action.perform()
         #expect(tab.focus == target.id)
         let displayed = try await waitFor { () -> CGImage? in
             let contents = viewer.documentView?.subviews.first?.layer?.contents as AnyObject?

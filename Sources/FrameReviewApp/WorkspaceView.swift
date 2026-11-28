@@ -817,7 +817,7 @@ struct WorkspaceOperationStatus: View {
                     if !showsOnlyProgress { Text(status.headline).lineLimit(1) }
                     if !showsOnlyProgress, status.phase.active, let label = status.progressLabel {
                         Text(label).monospacedDigit().lineLimit(1)
-                    } else if status.phase == .needsAttention,
+                    } else if status.phase.showsError,
                               let reason = status.message?.split(whereSeparator: \.isNewline).first {
                         Text(String(reason)).lineLimit(1)
                     }
@@ -825,13 +825,13 @@ struct WorkspaceOperationStatus: View {
                         Text("+\(additional.count)")
                             .monospacedDigit()
                             .foregroundStyle(additional.contains {
-                                $0.phase == .needsAttention || $0.phase == .awaitingResult || $0.phase == .awaitingVerification
+                                $0.phase.showsError || $0.phase == .awaitingResult || $0.phase == .awaitingVerification
                             }
                                              ? Color.orange : Color.secondary)
                             .accessibilityLabel(additional.count == 1 ? "1 more job" : "\(additional.count) more jobs")
                     }
                 }
-                .foregroundStyle(status.phase == .needsAttention ? Color.orange : Color.secondary)
+                .foregroundStyle(status.phase.showsError ? Color.orange : Color.secondary)
             }
             .buttonStyle(.plain)
             .help(status.message ?? status.progressLabel ?? status.headline)

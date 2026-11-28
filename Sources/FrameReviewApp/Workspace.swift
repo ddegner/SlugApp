@@ -180,7 +180,6 @@ final class Workspace {
         didSet { if pairedJPEGImport == nil { startQueuedAutoIngest() } }
     }
     var filenameFindRequest = UUID()
-    var unfinishedTransferJobs: [FileJob] = []
     var transferReservations: [UUID: TransferReservation]? {
         didSet {
             guard oldValue == nil, transferReservations != nil else { return }

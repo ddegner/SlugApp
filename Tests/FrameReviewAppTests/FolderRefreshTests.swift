@@ -685,7 +685,7 @@ struct FolderRefreshTests {
         try #require(tab.lease.url.path != item.source.deletingLastPathComponent().path)
         workspace.refreshHistory()
         await workspace.historyTask?.value
-        let persisted = try #require(workspace.unfinishedTransferJobs.first { $0.id == job.id })
+        let persisted = try #require(try await service.job(id: job.id))
 
         workspace.refresh()
         let initial = try #require(tab.scanTask)

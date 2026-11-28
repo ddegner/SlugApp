@@ -363,17 +363,17 @@ struct CaptionAdvanceTests {
     }
 
     @Test func namedBatchDoesNotReplaceTheCurrentTemplate() async throws {
-        try await withShortlist(mode: .preview) { workspace, tab, captures in
+        try await withShortlist(mode: .preview) { workspace, _, captures in
             let current = CaptionTemplate(caption: "Current caption")
             let named = CaptionTemplate(caption: "Named job caption")
-            workspace.saved.template = current
+            #expect(workspace.saveCurrentCaptionTemplate(current))
             let preset = try workspace.saveNamedCaptionTemplate(named, named: "Concert")
             let approved = Set(workspace.currentSelection.map(\.id))
             try #require(approved == [captures[0].id, captures[2].id])
 
-            #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved,
-                                            stagedTemplate: preset.template, updateCurrentTemplate: false))
-            try await waitUntil { workspace.metadataPending.isEmpty }
+            let execution = try await workspace.startBatchTemplate(preset.template)
+            await workspace.focusedMetadataWrites[execution.jobID.uuidString]?.value
+            #expect(execution.result?.isSuccessful == true)
             #expect(workspace.saved.template == current)
             #expect(try workspace.saved.resolveCaptionTemplate(id: preset.id) == named)
             for capture in captures {
@@ -393,7 +393,8 @@ struct CaptionAdvanceTests {
             let approved = Set(workspace.currentSelection.map(\.id))
             try #require(approved == [first.id, next.id])
             let previousTemplate = CaptionTemplate(caption: "Previously saved template")
-            workspace.saved.template = previousTemplate
+            #expect(workspace.saveCurrentCaptionTemplate(previousTemplate))
+            await workspace.writeTask?.value
             let words = ["Washington, D.C.", "music; performance"]
             let people = ["Person, with comma", "Another person"]
             let stagedTemplate = try CaptionTemplate(importing: XMPPatch(
@@ -406,17 +407,19 @@ struct CaptionAdvanceTests {
                 iptcAppends: [.personsShown: .list(people)]
             ))
 
-            #expect(!workspace.applyTemplate(expectedTabID: UUID(), expectedCaptureIDs: approved, stagedTemplate: stagedTemplate))
-            #expect(workspace.notice?.contains("selected frames in view changed") == true)
+            let review = try await workspace.prepareBatchTemplate(stagedTemplate)
+            let otherTab = ReviewTab(lease: tab.lease)
+            workspace.tabs.append(otherTab)
+            workspace.activeID = otherTab.id
+            #expect(throws: BatchTemplateReviewError.self) { try workspace.applyBatchTemplate(review) }
             #expect(workspace.metadataPending.isEmpty)
             #expect(workspace.writeTask == nil)
             #expect(workspace.saved.template == previousTemplate)
-            workspace.notice = nil
 
+            workspace.activeID = tab.id
             tab.selection = [first.id, intervening.id, hidden.id]
             try #require(workspace.currentSelection.count == approved.count)
-            #expect(!workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: stagedTemplate))
-            #expect(workspace.notice?.contains("selected frames in view changed") == true)
+            #expect(throws: BatchTemplateReviewError.self) { try workspace.applyBatchTemplate(review) }
             #expect(workspace.metadataPending.isEmpty)
             #expect(workspace.writeTask == nil)
             #expect(workspace.saved.template == previousTemplate)
@@ -430,10 +433,16 @@ struct CaptionAdvanceTests {
                 ), to: capture.sidecar, expected: prior.version)
             }
             tab.selection = selection
-            #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: stagedTemplate))
+            for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete {
+                tab.replaceCaptures(batch.captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+            }
+            let execution = try await workspace.startBatchTemplate(stagedTemplate)
             try #require(workspace.metadataPending == approved)
+            #expect(workspace.saved.template == previousTemplate)
+            await workspace.focusedMetadataWrites[execution.jobID.uuidString]?.value
+            #expect(execution.result?.isSuccessful == true)
+            #expect(workspace.saveCurrentCaptionTemplate(stagedTemplate))
             #expect(workspace.saved.template == stagedTemplate)
-            try await waitUntil { workspace.metadataPending.isEmpty }
             await workspace.writeTask?.value
             await workspace.focusedMetadataTask?.value
             for capture in [first, next] {
@@ -528,10 +537,11 @@ struct CaptionAdvanceTests {
                 let first = captures[0]
                 let next = captures[2]
                 let selection = tab.selection
-                workspace.saved.template.caption = "Caption from shortlist template"
-                workspace.applyTemplate()
+                let template = CaptionTemplate(caption: "Caption from shortlist template")
+                let execution = try await workspace.startBatchTemplate(template)
                 try #require(workspace.metadataPending == [first.id, next.id])
-                try await waitUntil { workspace.metadataPending.isEmpty }
+                await workspace.focusedMetadataWrites[execution.jobID.uuidString]?.value
+                #expect(execution.result?.isSuccessful == true)
                 await workspace.focusedMetadataTask?.value
                 let firstPacket = try await workspace.metadata.read(first.sidecar)
                 let nextPacket = try await workspace.metadata.read(next.sidecar)

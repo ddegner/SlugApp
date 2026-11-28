@@ -57,20 +57,19 @@ struct JPEGEmbeddingTests {
         let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         workspace.selectAll()
-        let approved = Set(workspace.currentSelection.map(\.id))
         let firstSidecar = fixture.sidecar(for: first)
         let originalSidecar = try Data(contentsOf: firstSidecar)
 
         var invalid = template
         invalid.caption = "{unsupportedVariable}"
-        #expect(!workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: invalid))
+        await #expect(throws: CaptionTemplate.ValidationError.self) {
+            try await workspace.startBatchTemplate(invalid)
+        }
+        #expect(!workspace.saveCurrentCaptionTemplate(invalid))
         #expect(try Data(contentsOf: firstSidecar) == originalSidecar)
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: second).path))
 
-        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
-        let capture = try #require(tab.captures.first)
-        let write = try #require(workspace.focusedMetadataWrites[capture.id])
-        await write.value
+        let result = try await finishBatch(workspace.startBatchTemplate(template), in: workspace)
 
         let savedFirst = try await workspace.metadata.read(firstSidecar)
         let savedSecond = try await workspace.metadata.read(fixture.sidecar(for: second))
@@ -80,8 +79,10 @@ struct JPEGEmbeddingTests {
         #expect(savedSecond.metadata.headline == "Filed 20261221")
         #expect(savedFirst.metadata.copyright == "© 2025 Newsroom")
         #expect(savedSecond.metadata.copyright == "© 2026 Newsroom")
+        #expect(workspace.saved.template == CaptionTemplate())
+        #expect(workspace.saveCurrentCaptionTemplate(template))
         #expect(workspace.saved.template.xmpPatch == patch)
-        #expect(workspace.notice == "Template saved to 2 sidecars.")
+        #expect(result.outcomes.map(\.status) == [.saved, .saved])
         #expect(try images.map { try Data(contentsOf: $0) } == originals)
     }
 
@@ -95,19 +96,17 @@ struct JPEGEmbeddingTests {
         let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         workspace.selectAll()
-        workspace.saved.template = try CaptionTemplate(importing: XMPPatch(
+        let template = try CaptionTemplate(importing: XMPPatch(
             keywords: .append(["Assignment, Assignment", "Cambridge, MA"])
         ))
-        workspace.applyTemplate()
-        let first = try #require(tab.focused)
-        let write = try #require(workspace.focusedMetadataWrites[first.id])
-        await write.value
+        #expect(workspace.saveCurrentCaptionTemplate(template))
+        let result = try await finishBatch(workspace.startBatchTemplate(workspace.saved.template), in: workspace)
 
         let merged = try await workspace.metadata.read(fixture.sidecar(for: inherited))
         let replaced = try await workspace.metadata.read(fixture.sidecar(for: cleared))
         #expect(merged.metadata.keywords == ["Embedded keyword", "Assignment", "Cambridge", "MA"])
         #expect(replaced.metadata.keywords == ["Assignment", "Cambridge", "MA"])
-        #expect(workspace.notice == "Template saved to 2 sidecars.")
+        #expect(result.outcomes.map(\.status) == [.saved, .saved])
         #expect(try [inherited, cleared].map { try Data(contentsOf: $0) } == before)
     }
 
@@ -154,11 +153,8 @@ struct JPEGEmbeddingTests {
         let template = try CaptionTemplate(importing: imported)
         let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
-        let capture = try #require(tab.captures.first)
         workspace.selectAll()
-        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: [capture.id], stagedTemplate: template))
-        let write = try #require(workspace.focusedMetadataWrites[capture.id])
-        await write.value
+        let result = try await finishBatch(workspace.startBatchTemplate(template), in: workspace)
 
         let saved = try await workspace.metadata.read(sidecar)
         #expect(saved.metadata.iptc[.contactCity] == .text("Contact City"))
@@ -173,8 +169,8 @@ struct JPEGEmbeddingTests {
         #expect(try document.nodes(forXPath: "//*[local-name()='UsageTerms']//*[@xml:lang='fr']").first?.stringValue == "Conditions conservées")
         #expect(try document.nodes(forXPath: "//@*[local-name()='OfficeHours']").first?.stringValue == "Weekdays")
         #expect(try document.nodes(forXPath: "//@*[local-name()='Marked']").first?.stringValue == "True")
-        #expect(workspace.saved.template.xmpPatch == imported)
-        #expect(workspace.notice == "Template saved to 1 sidecar.")
+        #expect(result.review.template?.xmpPatch == imported)
+        #expect(result.outcomes.map(\.status) == [.saved])
         #expect(try Data(contentsOf: image) == original)
     }
 
@@ -190,23 +186,19 @@ struct JPEGEmbeddingTests {
         let originals = try preservedFiles.map { try Data(contentsOf: $0) }
         let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
-        let first = try #require(tab.captures.first)
         workspace.selectAll()
-        let approved = Set(workspace.currentSelection.map(\.id))
         var template = CaptionTemplate()
         template.setIPTCAction(.captureTime, for: .dateCreated)
 
-        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
-        let write = try #require(workspace.focusedMetadataWrites[first.id])
-        await write.value
+        let result = try await finishBatch(workspace.startBatchTemplate(template), in: workspace)
         #expect(workspace.metadataPending.isEmpty)
-        #expect(workspace.saved.template.xmpPatch.dateCreatedSource == .captureTime)
+        #expect(result.review.template?.xmpPatch.dateCreatedSource == .captureTime)
         let saved = try await workspace.metadata.read(fixture.sidecar(for: dated))
         let preserved = try await workspace.metadata.read(missingSidecar)
         #expect(saved.metadata.iptc[.dateCreated] == .text("2026-11-25T06:28:17-05:00"))
         #expect(preserved.metadata.iptc[.dateCreated] == originalDate)
         #expect(try preservedFiles.map { try Data(contentsOf: $0) } == originals)
-        #expect(workspace.notice == "Template saved to 1 sidecar. 1 unchanged.")
+        #expect(result.outcomes.map(\.status) == [.saved, .unchanged])
     }
 
     @Test func batchFixedDateRejectsAnInvalidDayAndPreservesEachPhotoClock() async throws {
@@ -223,31 +215,29 @@ struct JPEGEmbeddingTests {
         let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         workspace.selectAll()
-        let approved = Set(workspace.currentSelection.map(\.id))
         var template = CaptionTemplate()
         template.setIPTCAction(.fixedDay, for: .dateCreated)
         template.editIPTC(.dateCreated, value: .text("2030-02-30"))
         template.editIPTC(.city, value: .text("Cambridge"))
 
-        #expect(!workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
-        #expect(workspace.notice == "Enter a valid Fixed Date in YYYY-MM-DD format.")
+        await #expect(throws: CaptionTemplate.ValidationError.invalidFixedDay) {
+            try await workspace.startBatchTemplate(template)
+        }
+        #expect(!workspace.saveCurrentCaptionTemplate(template))
         #expect(workspace.metadataPending.isEmpty)
         #expect(workspace.saved.template == CaptionTemplate())
         #expect(try Data(contentsOf: firstSidecar) == originalSidecar)
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: second).path))
 
         template.editIPTC(.dateCreated, value: .text("2032-02-29"))
-        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
-        let focus = try #require(tab.focused)
-        let write = try #require(workspace.focusedMetadataWrites[focus.id])
-        await write.value
+        let result = try await finishBatch(workspace.startBatchTemplate(template), in: workspace)
         let savedFirst = try await workspace.metadata.read(firstSidecar)
         let savedSecond = try await workspace.metadata.read(fixture.sidecar(for: second))
         #expect(savedFirst.metadata.iptc[.dateCreated] == .text("2032-02-29T14:06:09.004+05:45"))
         #expect(savedSecond.metadata.iptc[.dateCreated] == .text("2032-02-29T20:41:04-04:00"))
         #expect(savedSecond.metadata.iptc[.city] == .text("Cambridge"))
-        #expect(workspace.saved.template.xmpPatch.dateCreatedSource == .fixedDay("2032-02-29"))
-        #expect(workspace.notice == "Template saved to 2 sidecars.")
+        #expect(result.review.template?.xmpPatch.dateCreatedSource == .fixedDay("2032-02-29"))
+        #expect(result.outcomes.map(\.status) == [.saved, .saved])
         #expect(try images.map { try Data(contentsOf: $0) } == originalImages)
     }
 
@@ -342,16 +332,13 @@ struct JPEGEmbeddingTests {
         let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
         defer { workspace.close(tab) }
         workspace.selectAll()
-        let approved = Set(workspace.currentSelection.map(\.id))
         var template = CaptionTemplate()
         template.setIPTCAction(.today, for: .dateCreated)
         let timeZone = TimeZone.current
         let beforeApply = template.xmpPatch.resolvingToday(in: timeZone)
-        #expect(workspace.applyTemplate(expectedTabID: tab.id, expectedCaptureIDs: approved, stagedTemplate: template))
+        let execution = try await workspace.startBatchTemplate(template)
         let afterApply = template.xmpPatch.resolvingToday(in: timeZone)
-        let firstCapture = try #require(tab.captures.first)
-        let write = try #require(workspace.focusedMetadataWrites[firstCapture.id])
-        await write.value
+        let result = try await finishBatch(execution, in: workspace)
 
         let savedFirst = try await workspace.metadata.read(fixture.sidecar(for: first))
         let savedSecond = try await workspace.metadata.read(fixture.sidecar(for: second))
@@ -360,9 +347,15 @@ struct JPEGEmbeddingTests {
             return savedFirst.metadata.iptc[.dateCreated] == .text(day + "T14:06:09.004+05:45")
                 && savedSecond.metadata.iptc[.dateCreated] == .text(day + "T20:41:04-04:00")
         })
+        #expect(workspace.saveCurrentCaptionTemplate(template))
         #expect(workspace.saved.template.xmpPatch.dateCreatedSource == .today)
-        #expect(workspace.notice == "Template saved to 2 sidecars.")
+        #expect(result.outcomes.map(\.status) == [.saved, .saved])
         #expect(try [first, second].map { try Data(contentsOf: $0) } == originals)
+    }
+
+    private func finishBatch(_ execution: BatchTemplateExecution, in workspace: Workspace) async throws -> BatchTemplateResult {
+        await workspace.focusedMetadataWrites[execution.jobID.uuidString]?.value
+        return try #require(execution.result)
     }
 
     @Test func viewportReadsMoreThanOneBatchAndUsesPortableMarks() async throws {

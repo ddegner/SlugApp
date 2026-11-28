@@ -34,8 +34,9 @@ struct ExportQuitTests {
         try await Self.waitUntil { !fixture.workflow.isWorking }
         let settled = try await fixture.reopened.record(id)
         #expect(settled.runnerReturned)
-        #expect(settled.canRetry)
+        #expect(settled.retry == nil)
         #expect(settled.accepted == 1)
+        #expect(settled.pending == 1)
         #expect(fixture.hasStaging(id))
 
         let settledQuit = await fixture.workspace.prepareToQuit(confirmExport: { _ in
@@ -43,16 +44,17 @@ struct ExportQuitTests {
             return false
         }, confirmStop: unexpectedTransferWarning).value
         #expect(settledQuit)
-        #expect(try await fixture.reopened.record(id).canRetry)
+        #expect(try await fixture.reopened.record(id).outcomes == settled.outcomes)
     }
 
     @Test(arguments: [false, true])
-    func quitAnywayDisablesRetryOnlyForTheActiveExport(_ includesTransfer: Bool) async throws {
+    func quitAnywayRecordsTheActiveExportAndRetainsUnresolvedStaging(_ includesTransfer: Bool) async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         let earlierID = try await fixture.start(hold: false)
         try await Self.waitUntil { !fixture.workflow.isWorking }
-        try #require(try await fixture.reopened.record(earlierID).canRetry)
+        let earlier = try await fixture.reopened.record(earlierID)
+        try #require(earlier.runnerReturned && earlier.pending == 1)
 
         let activeID = try await fixture.start(hold: true)
         let transfer = fixture.startTransfer(if: includesTransfer)
@@ -72,22 +74,21 @@ struct ExportQuitTests {
         let interrupted = try await fixture.reopened.reconcile(activeID)
         #expect(interrupted.interruptedOnQuit == true)
         #expect(!interrupted.runnerReturned)
-        #expect(!interrupted.canRetry)
+        #expect(interrupted.retry == nil)
         #expect(interrupted.accepted == 1)
         #expect(interrupted.pending == 1)
         #expect(fixture.hasStopMarker(activeID))
         #expect(fixture.hasStaging(activeID))
-        #expect(try await fixture.reopened.record(earlierID).canRetry)
+        #expect(try await fixture.reopened.record(earlierID).interruptedOnQuit != true)
 
         try fixture.releaseHelper()
         try await Self.waitUntil { !fixture.workflow.isWorking }
         let returned = try await fixture.reopened.record(activeID)
         #expect(returned.interruptedOnQuit == true)
         #expect(returned.runnerReturned)
-        #expect(!returned.canRetry)
         #expect(returned.outcomes == interrupted.outcomes)
-        #expect(!fixture.hasStaging(activeID))
-        #expect(try await fixture.reopened.record(earlierID).canRetry)
+        #expect(fixture.hasStaging(activeID))
+        #expect(try await fixture.reopened.record(earlierID).outcomes == earlier.outcomes)
         #expect(fixture.hasStaging(earlierID))
     }
 

@@ -14,7 +14,8 @@ struct TransferLogWorkflowTests {
         let complete = try await operations.planCopy(groups: [[fixture.photo("Completed.JPG")]], primary: fixture.output)
         _ = try await operations.run(jobID: complete.id)
         let first = try await operations.planCopy(groups: [[fixture.photo("First.JPG")]], primary: fixture.output)
-        let second = try await operations.planCopy(groups: [[fixture.photo("Second.JPG")]], primary: fixture.output)
+        let second = try await operations.planRename(groups: [[fixture.photo("Second.JPG")]],
+                                                    recipe: RenameRecipe(prefix: "Renamed_"))
         let summaries = try await operations.historyReader.jobSummaries()
         let catalog = JobLogCatalog(transfers: summaries.map(JobLogCatalog.transfer))
 
@@ -79,7 +80,7 @@ struct TransferLogWorkflowTests {
 
         let result = try #require(workspace.displayedJobStatus)
         #expect(result.id == plan.id)
-        #expect(result.phase == .needsAttention)
+        #expect(result.phase == .failed)
         #expect(result.message?.contains("Fixture rejected initial journal write") == true)
         #expect(!result.canStop)
         #expect(!workspace.runningTransfer)
@@ -130,8 +131,7 @@ struct TransferLogWorkflowTests {
         let workspace = fixture.workspace
         let operations = try #require(workspace.operations)
         let photo = try fixture.photo("Pending.JPG")
-        let preview = try await operations.previewIngest(groups: [IngestGroup(files: [photo])], primary: fixture.output)
-        let job = try await operations.confirmIngest(preview)
+        let job = try await operations.planRename(groups: [[photo]], recipe: RenameRecipe(prefix: "Renamed_"))
         try #require(job.canReconnectTransferFolder(fixture.source))
 
         switch setupPurpose {
@@ -168,78 +168,72 @@ struct TransferLogWorkflowTests {
         #expect(workspace.canResumeTransfers)
     }
 
-    @Test func logReadsOneCommittedIngestAndUsesGuardedResume() async throws {
-        let fixture = try HistoryFixture()
+    @Test func failedIngestKeepsItsLogAndCanStartFreshFromTheOriginals() async throws {
+        let fixture = try HistoryFixture(transferFault: { item, checkpoint in
+            guard item.source.lastPathComponent == "Pending.JPG", item.destination.pathComponents.contains("First Run"),
+                  case .beforePublish = checkpoint else { return }
+            throw NSError(domain: "TransferLogWorkflowTests", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Simulated card removal before publication."
+            ])
+        })
         defer { fixture.remove() }
         let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close) }
         let operations = try #require(workspace.operations)
         let first = try fixture.photo("Done.JPG")
-        let secondSource = fixture.root.appending(path: "Secondary Source", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: secondSource, withIntermediateDirectories: false)
-        let second = secondSource.appending(path: "Pending.JPG")
-        try Data("pending bytes".utf8).write(to: second)
-        let preview = try await operations.previewIngest(groups: [
-            IngestGroup(files: [first], relativeDirectory: ["Done"]),
-            IngestGroup(files: [second], relativeDirectory: ["Pending"])
-        ], primary: fixture.output)
-        let ingest = try await operations.confirmIngest(preview)
-        let firstOutput = try #require(ingest.items.first?.destination)
-        let secondOutput = try #require(ingest.items.last?.destination)
-        // Leave the second capture pending after verifying the first one.
-        let blocker = try FileOperations(journalURL: fixture.root.appending(path: "Support/Transfers.sqlite")) { item, checkpoint in
-            guard item.source.lastPathComponent == second.lastPathComponent, case .beforePublish = checkpoint else { return }
-            throw FileOperationError.changed(item.destination)
+        let second = try fixture.photo("Pending.JPG")
+
+        func ingest(into subfolder: String) async throws -> FileJob {
+            workspace.beginIngest()
+            let draft = try #require(workspace.dialog)
+            draft.primary = FolderLease(fixture.output)
+            draft.ingestOptions = IngestOptions(jobFolderPattern: subfolder)
+            workspace.addIngestFolders([FolderLease(fixture.source)], to: draft)
+            for scan in draft.ingestScans.values { await scan.value }
+            await (try #require(workspace.previewTransfer(draft))).value
+            await (try #require(workspace.commitTransfer(draft))).value
+            await workspace.transferTask?.value
+            await workspace.historyTask?.value
+            return try #require(workspace.currentJob)
         }
-        let interrupted = try await blocker.run(jobID: ingest.id)
-        try #require(interrupted.completedCount == 1)
 
         workspace.refreshHistory()
         await workspace.historyTask?.value
-        workspace.openJobLog(jobID: ingest.id)
-        let scope = workspace.jobLogRequest
+        let interrupted = try await ingest(into: "First Run")
+        try #require(interrupted.completedCount == 1 && interrupted.failedCount == 1)
+        let firstOutput = try #require(interrupted.items.first?.destination)
+        let secondOutput = try #require(interrupted.items.last?.destination)
+        let failure = try #require(workspace.displayedJobStatus)
+        #expect(failure.id == interrupted.id && failure.phase == .failed)
+        #expect(failure.message?.contains("Simulated card removal") == true)
+        #expect(failure.message?.contains("Start a new Ingest") == true)
+        workspace.openJobLog(jobID: interrupted.id)
         let unavailable = try await workspace.readTransferRecovery(jobID: UUID())
         #expect(unavailable == nil)
-        let recovery = try #require(try await workspace.readTransferRecovery(jobID: ingest.id))
-        #expect(recovery.job.id == ingest.id)
-        #expect(recovery.canResume)
-        #expect(!recovery.repeatCopy)
+        let recovery = try #require(try await workspace.readTransferRecovery(jobID: interrupted.id))
+        #expect(!recovery.canResume)
+        #expect(recovery.restartMessage?.contains("original card or folder") == true)
         #expect(recovery.primary.verified == 1 && recovery.primary.total == 2)
         #expect(recovery.unfinishedFiles.map(\.destination) == [secondOutput])
-        #expect(Set(recovery.destinations.map(\.path)) == [
-            firstOutput.deletingLastPathComponent().path, secondOutput.deletingLastPathComponent().path
-        ])
-        #expect(Set(recovery.reconnectFolders.map(\.path)) == [
-            secondSource.resolvingSymlinksInPath().path, secondOutput.deletingLastPathComponent().path
-        ])
-        #expect(!recovery.job.canReconnectTransferFolder(firstOutput.deletingLastPathComponent()))
-        #expect(recovery.job.canReconnectTransferFolder(secondOutput.deletingLastPathComponent()))
-        #expect(!recovery.job.canReconnectTransferFolder(fixture.root))
-
-        let grant = workspace.reconnectTransferGrant(fixture.output, covering: secondOutput.deletingLastPathComponent(),
-                                                      jobID: recovery.job.id)
-        #expect(grant.contains("Folder access updated"))
-        #expect(workspace.jobLeases[recovery.job.id]?.map(\.url.path) == [fixture.output.path])
-
-        var logMessage: String?
-        workspace.metadataPending.insert("metadata in flight")
-        workspace.resumeLoggedTransfer(recovery.job) { logMessage = $0 }
-        #expect(logMessage?.contains("metadata saves") == true)
-        #expect(workspace.transferTask == nil)
-
-        workspace.metadataPending.removeAll()
-        workspace.resumeLoggedTransfer(recovery.job) { logMessage = $0 }
-        let transfer = try #require(workspace.transferTask)
-        await transfer.value
-        await workspace.historyTask?.value
-        #expect(logMessage == nil)
-        #expect(workspace.jobLogRequest == scope)
-        #expect(try Data(contentsOf: secondOutput) == Data(contentsOf: second))
-        let completed = try #require(try await workspace.readTransferRecovery(jobID: ingest.id))
-        #expect(completed.job.isComplete)
-        #expect(!completed.canResume)
-        #expect(completed.reconnectFolders.isEmpty)
+        #expect(recovery.unfinishedFiles.first?.error?.contains("Simulated card removal") == true)
+        #expect(recovery.reconnectFolders.isEmpty)
+        #expect(workspace.transferReservations?[interrupted.id] == nil)
+        #expect(workspace.jobLeases[interrupted.id] == nil)
         workspace.resumeLoggedTransfer(recovery.job)
         #expect(workspace.transferTask == nil)
+
+        let fresh = try await ingest(into: "Fresh Run")
+        #expect(fresh.id != interrupted.id && fresh.isComplete && fresh.completedCount == 2)
+        #expect(try await operations.job(id: interrupted.id)?.failedCount == 1)
+        #expect(workspace.jobLogRequest.jobID == interrupted.id)
+        #expect(try Data(contentsOf: first) == Data("Done.JPG".utf8))
+        #expect(try Data(contentsOf: second) == Data("Pending.JPG".utf8))
+        #expect(try Data(contentsOf: firstOutput) == Data(contentsOf: first))
+        #expect(!FileManager.default.fileExists(atPath: secondOutput.path))
+        for item in fresh.items { #expect(try Data(contentsOf: item.destination) == Data(contentsOf: item.source)) }
+        await workspace.jobLog.flush()
+        let savedLog = await workspace.jobLog.snapshot(matching: .init(jobID: interrupted.id, errorsOnly: true))
+        #expect(savedLog.entries.contains { $0.message.contains("Simulated card removal") })
     }
 
     @Test func logOffersRepeatCopyWithoutResumeAndCanLoadRenameRecovery() async throws {
@@ -256,7 +250,7 @@ struct TransferLogWorkflowTests {
         await workspace.historyTask?.value
 
         let copyRecovery = try #require(try await workspace.readTransferRecovery(jobID: copy.id))
-        #expect(copyRecovery.repeatCopy)
+        #expect(copyRecovery.restartMessage?.contains("Start a new Copy Photos") == true)
         #expect(!copyRecovery.canResume)
         #expect(copyRecovery.reconnectFolders.isEmpty)
         #expect(!copyRecovery.job.canReconnectTransferFolder(fixture.output.resolvingSymlinksInPath()))
@@ -266,7 +260,7 @@ struct TransferLogWorkflowTests {
 
         let renameRecovery = try #require(try await workspace.readTransferRecovery(jobID: rename.id))
         #expect(renameRecovery.canResume)
-        #expect(!renameRecovery.repeatCopy)
+        #expect(renameRecovery.restartMessage == nil)
         #expect(renameRecovery.reconnectFolders.map(\.path) == [fixture.source.resolvingSymlinksInPath().path])
         #expect(renameRecovery.job.canReconnectTransferFolder(fixture.source.resolvingSymlinksInPath()))
     }
@@ -297,7 +291,7 @@ struct TransferLogWorkflowTests {
         let defaultsDomain: String
         let workspace: Workspace
 
-        init() throws {
+        init(transferFault: @escaping FileOperations.FaultInjection = { _, _ in }) throws {
             root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
             source = root.appending(path: "Source", directoryHint: .isDirectory)
             output = root.appending(path: "Output", directoryHint: .isDirectory)
@@ -305,7 +299,8 @@ struct TransferLogWorkflowTests {
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             defaultsDomain = "FrameReviewTransferHistoryTests.\(root.lastPathComponent)"
             defaults = try #require(UserDefaults(suiteName: defaultsDomain))
-            workspace = Workspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
+            workspace = Workspace(supportDirectory: root.appending(path: "Support"), transferFault: transferFault,
+                                  folderAccess: FolderAccess(defaults: defaults))
         }
 
         func photo(_ name: String) throws -> URL {

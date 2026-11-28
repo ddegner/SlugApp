@@ -29,9 +29,9 @@ struct TransferReservation: Sendable {
     let kind: FileJobKind
     let ingestReviewDirectories: Set<Substring>
 
-    init?(job: FileJob, copyDestinations: CopyDestinations? = nil) {
+    init?(job: FileJob) {
         let ids = switch job.kind {
-        case .copy: (copyDestinations ?? job.copyDestinations).waitingCaptureIDs
+        case .copy: job.copyDestinations.waitingCaptureIDs
         case .rename: job.renameReservations
         }
         self.init(captureIDs: ids, kind: job.kind, holdsIngestReview: job.isIngest)
@@ -411,60 +411,63 @@ extension Workspace {
     @discardableResult
     func startConfirmedTransfer(
         _ draft: TransferDraft, job: FileJob, copyDestination: FolderLease? = nil,
-        alreadyPersisted: Bool = false, manualIngestFolder: URL? = nil
+        alreadyPersisted: Bool = false
     ) -> Task<Void, Never>? {
         if let block = transferPlanBlock(for: job) {
             draft.error = block
             return nil
         }
-        let sourceLeases = draft.ingestSources.map(\.lease)
-        let roots = [draft.primary, draft.backup].compactMap { $0 }
-        let leases = [draft.source].compactMap { $0 } + sourceLeases + roots
-        jobLeases[job.id] = leases
+        let leases = [draft.source, draft.primary, draft.backup].compactMap { $0 } + draft.ingestSources.map(\.lease)
+        if draft.rename { jobLeases[job.id] = leases }
         if draft.rename {
             saved.renamePrefix = draft.prefix
             saveWorkspace()
         }
-        let purpose = draft.purpose
         let primary = draft.primary
-        let configuredIngest = purpose == .ingest && alreadyPersisted
-        let sourcesToEject: Set<IngestEjectVolume>
-        if configuredIngest, draft.ingestOptions.ejectWhenComplete {
-            let ids = roots.compactMap { try? $0.url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString }
-            sourcesToEject = ids.count == roots.count
-                ? Set(sourceLeases.compactMap { IngestEjectVolume.mounted(containing: $0.url) }.filter { !ids.contains($0.uuid) })
-                : []
-        } else {
-            sourcesToEject = []
-        }
-        let legacyIngestPrimary = purpose == .ingest && !configuredIngest ? primary : nil
         let renameOrigin = draft.rename ? tabs.first { $0.lease === draft.source } : nil
         transferTask = start(job: job, leases: leases, firstRun: !alreadyPersisted && copyDestination == nil,
                              renameOrigin: renameOrigin) { [weak self] folder in
-            guard let self, manualIngestFolder == nil else { return }
-            if let legacyIngestPrimary, !tabs.contains(where: { $0.lease.url == legacyIngestPrimary.url }) {
-                addTab(legacyIngestPrimary)
+            guard let self else { return }
+            if draft.purpose == .ingest, let primary, !tabs.contains(where: { $0.lease.url == primary.url }) {
+                addTab(primary)
             }
             openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: primary)
         } onCompletion: { [weak self] latest, destinations in
             guard let self else { return }
-            if manualIngestFolder == nil, latest.isComplete, let folder = destinations.verifiedPrimaryDirectory {
+            if latest.isComplete, let folder = destinations.verifiedPrimaryDirectory {
                 openVerifiedIngestFolder(latest.ingestFinishAction, folder: folder, atCompletion: true, root: primary)
             }
             if latest.isComplete, let copyDestination, let action = latest.copyFinishAction {
                 finishCopyPhotos(at: copyDestination, action: action)
             }
-            reportAutomaticIngestCompletion(latest)
-            if latest.isComplete {
-                jobLeases.removeValue(forKey: latest.id)
-                ejectCompletedIngestVolumes(sourcesToEject)
-            }
         }
-        if transferTask != nil {
-            finishTransferDraft(draft)
-            if let manualIngestFolder { openIngestFolder(manualIngestFolder, inBackground: false, root: primary) }
-        }
+        if transferTask != nil { finishTransferDraft(draft) }
         return transferTask
+    }
+
+    func launchConfirmedIngest(
+        _ job: FileJob, sources: [FolderLease], primary: FolderLease, backup: FolderLease?,
+        ejectWhenComplete: Bool, manualFolder: URL? = nil
+    ) throws {
+        if let block = transferPlanBlock(for: job) { throw HandoffAdmissionError(reason: block) }
+        let roots = [primary, backup].compactMap { $0 }
+        let destinationIDs = ejectWhenComplete ? roots.compactMap(\.currentVolumeUUID) : []
+        let ejectVolumes = if ejectWhenComplete, destinationIDs.count == roots.count {
+            Set(sources.compactMap { IngestEjectVolume.mounted(containing: $0.url) }.filter { !destinationIDs.contains($0.uuid) })
+        } else {
+            Set<IngestEjectVolume>()
+        }
+        transferTask = start(job: job, leases: sources + roots, firstRun: false) { [weak self] folder in
+            guard manualFolder == nil else { return }
+            self?.openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: primary)
+        } onCompletion: { [weak self] latest, destinations in
+            guard let self, latest.isComplete else { return }
+            if manualFolder == nil, let folder = destinations.verifiedPrimaryDirectory {
+                openVerifiedIngestFolder(latest.ingestFinishAction, folder: folder, atCompletion: true, root: primary)
+            }
+            ejectCompletedIngestVolumes(ejectVolumes)
+        }
+        guard transferTask != nil else { throw FileOperationError.noFiles }
     }
 
     private func updateMarksAfterRename(_ job: FileJob, tabs: [ReviewTab], selectionTab: ReviewTab?) {
@@ -554,16 +557,15 @@ extension Workspace {
                 }
             }
             do {
-                let jobs = try await operations.unfinishedJobs()
+                let jobs = try await operations.unfinishedJobs(kind: .rename)
                 let reservations = await Task.detached(priority: .utility) {
                     var reservations: [UUID: TransferReservation] = [:]
-                    for job in jobs where !job.isPhotoCopy {
+                    for job in jobs {
                         reservations[job.id] = TransferReservation(job: job)
                     }
                     return reservations
                 }.value
                 guard !Task.isCancelled else { return }
-                unfinishedTransferJobs = jobs
                 transferReservations = reservations
             }
             catch {
@@ -601,9 +603,8 @@ extension Workspace {
         }
         let otherReservations = transferReservations.filter { $0.key != job.id }
         guard !otherReservations.isEmpty else { return nil }
-        // An unfinished copy can read a verified sibling's destination when its source changes.
-        let incompleteGroups = Set(job.items.lazy.filter { $0.status != .complete }.map(\.group))
-        for item in job.items where incompleteGroups.contains(item.group) {
+        let items = job.kind == .rename ? job.unfinishedRenameItems : job.items
+        for item in items {
             for path in [item.source, item.destination] {
                 if let message = transferBlock(for: path, in: otherReservations) {
                     return "\(path.lastPathComponent): \(message)"
@@ -637,10 +638,10 @@ extension Workspace {
     }
 
     func retry(_ job: FileJob, report: (String?) -> Void = { _ in }) {
-        guard canResumeTransfers, !job.isComplete,
+        guard canResumeTransfers, job.canResumeTransfer,
               currentJob?.id != job.id || currentJob?.isComplete == false else { return }
         guard metadataPending.isEmpty else {
-            let message = "Wait for the current metadata saves to finish, then resume the transfer."
+            let message = "Wait for the current metadata saves to finish, then finish the rename."
             operationMessage = message
             report(message)
             return
@@ -650,30 +651,14 @@ extension Workspace {
             report(block)
             return
         }
-        let incompleteGroups = Set(job.items.lazy.filter { $0.status != .complete }.map(\.group))
-        let folders = Set(job.items.lazy.filter { incompleteGroups.contains($0.group) }.flatMap {
+        let folders = Set(job.unfinishedRenameItems.flatMap {
             [$0.source.deletingLastPathComponent(), $0.destination.deletingLastPathComponent()]
         })
         let leases = access.authorizations(for: folders, retaining: jobLeases[job.id] ?? [])
         report(nil)
-        transferTask = start(job: job, leases: leases, firstRun: false) { [weak self] folder in
-            self?.openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: nil)
-        } onCompletion: { [weak self] latest, destinations in
-            guard let self else { return }
-            reportAutomaticIngestCompletion(latest)
-            if latest.isComplete {
-                if let folder = destinations.verifiedPrimaryDirectory {
-                    openVerifiedIngestFolder(latest.ingestFinishAction, folder: folder, atCompletion: true, root: nil)
-                }
-                if let action = latest.copyFinishAction, let folder = latest.items.first?.destination.deletingLastPathComponent() {
-                    let path = folder.resolvingSymlinksInPath().path
-                    let exact = leases.first { $0.url.resolvingSymlinksInPath().path == path }
-                    let authorized = exact ?? (try? access.authorization(for: folder))
-                    finishCopyPhotos(at: FolderLease.reusing(authorized, for: folder), action: action)
-                }
-                jobLeases.removeValue(forKey: latest.id)
-            }
-            recheckAfterActivation()
+        transferTask = start(job: job, leases: leases, firstRun: false) { _ in
+        } onCompletion: { [weak self] _, _ in
+            self?.recheckAfterActivation()
         }
     }
 
@@ -778,23 +763,18 @@ extension Workspace {
                 continuation.finish()
                 await listener.value
                 currentJob = latest
-                reconcileTransferReservation(for: latest, copyDestinations: destinations)
+                reconcileTransferReservation(for: latest)
                 if job.kind == .rename {
                     updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                 }
                 onCompletion(latest, destinations)
-                if latest.isComplete {
-                    operationMessage = "Operation verified."
-                } else if latest.isPhotoCopy {
-                    let failed = latest.items.first { $0.error != nil }
-                    let reason = failed.flatMap { item in item.error.map { "\(item.destination.lastPathComponent). \($0)" } }
-                    operationMessage = [reason, "Repeat Copy Photos to finish."].compactMap { $0 }.joined(separator: " ")
-                } else {
-                    operationMessage = "Some files need attention. Review the results in the Log."
-                }
+                reportAutomaticIngestCompletion(latest)
                 let issue = latest.items.first { $0.error != nil }.flatMap { item in
                     item.error.map { "\(item.destination.lastPathComponent). \($0)" }
                 }
+                let failure = [issue ?? "Some files could not be verified.", latest.freshStartMessage]
+                    .compactMap { $0 }.joined(separator: " ")
+                operationMessage = latest.isComplete ? "Operation verified." : failure
                 let skippedEmbeddings = latest.items.filter { $0.status == .complete && $0.metadataIssue?.isSkipped == true }
                 var embeddingSummary: String?
                 if let first = skippedEmbeddings.first, let reason = first.metadataIssue?.reason {
@@ -807,34 +787,26 @@ extension Workspace {
                                  affectedPath: first.destination.path)
                 }
                 showJobOutcome(.transfer(currentJobSummary ?? latest.summary, progress: liveTransferProgress,
-                                         phase: latest.isComplete ? .done : .needsAttention,
-                                         message: issue ?? (latest.isComplete ? embeddingSummary : operationMessage)))
+                                         phase: latest.isComplete ? .done : .failed,
+                                         message: latest.isComplete ? embeddingSummary : failure))
             } catch {
                 continuation.finish()
                 await listener.value
-                if job.isPhotoCopy { transferReservations?[job.id] = nil }
-                if let latest = try? await operations.job(id: job.id) {
+                let latestJob = try? await operations.job(id: job.id)
+                if let latest = latestJob {
                     currentJob = latest
-                    reconcileTransferReservation(for: latest)
                     if job.kind == .rename {
                         updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                     }
-                } else if firstRun, currentJob == nil {
-                    let reservation = transferReservations?.removeValue(forKey: job.id)
-                    jobLeases.removeValue(forKey: job.id)
-                    if isIngest, let reservation { refreshReleasedIngestCaptures(reservation.captureIDs) }
                 }
-                if job.isPhotoCopy {
-                    let reason = error is CancellationError ? "Copy stopped." : error.localizedDescription
-                    operationMessage = "\(reason) Repeat Copy Photos to finish."
-                } else {
-                    operationMessage = error is CancellationError
-                        ? "Stopped. Verified files have been kept. Continue from the Log."
-                        : error.localizedDescription
-                }
+                reconcileTransferReservation(for: latestJob ?? job,
+                                              keepRenameReservation: latestJob != nil || !firstRun || currentJob?.id == job.id)
+                let stopped = error is CancellationError
+                let reason = stopped ? "Stopped. Verified files have been kept." : error.localizedDescription
+                operationMessage = [reason, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
                 let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? jobSummary
                 showJobOutcome(.transfer(latest, progress: liveTransferProgress,
-                                         phase: error is CancellationError ? .stopped : .needsAttention,
+                                         phase: stopped ? .stopped : .failed,
                                          message: operationMessage))
                 if job.autoIngestRuleID != nil { autoIngestStatus = operationMessage }
             }
@@ -843,10 +815,11 @@ extension Workspace {
         return task
     }
 
-    private func reconcileTransferReservation(for job: FileJob, copyDestinations: CopyDestinations? = nil) {
+    private func reconcileTransferReservation(for job: FileJob, keepRenameReservation: Bool = true) {
         let previous = transferReservations?[job.id]
-        let remaining = job.isPhotoCopy ? nil : TransferReservation(job: job, copyDestinations: copyDestinations)
+        let remaining = job.kind == .rename && keepRenameReservation ? TransferReservation(job: job) : nil
         transferReservations?[job.id] = remaining
+        if remaining == nil { jobLeases.removeValue(forKey: job.id) }
         if job.isIngest, let previous {
             refreshReleasedIngestCaptures(previous.captureIDs.subtracting(remaining?.captureIDs ?? []))
         }

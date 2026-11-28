@@ -741,18 +741,15 @@ public enum PhotoLibrary {
             }
         }
 
-        try validateDirectories()
-        var captures: [PhotoCapture] = []
-        captures.reserveCapacity(groups.count)
-        var nextPublication = 64
-
         func ordered(_ lhs: RecursiveCaptureKey, _ rhs: RecursiveCaptureKey) -> Bool {
             if reviewOrder, lhs.stem != rhs.stem { return naturalOrder(lhs.stem, rhs.stem) }
             return naturalOrder(lhs.path, rhs.path)
         }
 
-        func appendGroup(_ key: RecursiveCaptureKey, _ members: [Member]) throws {
-            try Task.checkCancellation()
+        try publishCaptureGroups(
+            &groups, progressive: progressive, ordered: ordered, isImage: { $0.kind.isImage },
+            rootIdentity: rootState.flatMap(FolderScanRootIdentity.init), validate: validateDirectories, publish: publish
+        ) { key, members in
             let files = try members.sorted { $0.url.path < $1.url.path }.compactMap { member in
                 guard let rootState else { return PhotoFile(url: member.url, kind: member.kind) }
                 var state = stat()
@@ -761,26 +758,8 @@ public enum PhotoLibrary {
                       state.st_flags & UInt32(UF_HIDDEN) == 0 else { return nil }
                 return PhotoFile(url: member.url, kind: member.kind, fileState: state)
             }
-            captures.append(contentsOf: groupFiles(key: key.path, files: files))
-            if progressive, captures.count >= nextPublication {
-                try validateDirectories()
-                publish(FolderScan(captures: captures, isComplete: false))
-                nextPublication *= 4
-            }
+            return groupFiles(key: key.path, files: files)
         }
-
-        if progressive, groups.count > 256 {
-            let leading = try earliestStems(groups.lazy.filter { $0.value.contains { $0.kind.isImage } }.map(\.key),
-                                            limit: nextPublication, ordered: ordered)
-            for key in leading {
-                if let members = groups.removeValue(forKey: key) { try appendGroup(key, members) }
-            }
-        }
-        for key in groups.keys.sorted(by: ordered) {
-            if let members = groups[key] { try appendGroup(key, members) }
-        }
-        try validateDirectories()
-        publish(FolderScan(captures: captures, isComplete: true, rootIdentity: rootState.flatMap(FolderScanRootIdentity.init)))
     }
 
     private static func readScanDirectory(_ url: URL) throws -> stat {
@@ -822,18 +801,29 @@ public enum PhotoLibrary {
             pairs[stem, default: []].append((url, name, kind))
         }
 
-        typealias Member = (url: URL, name: String, kind: PhotoFile.Kind)
+        try publishCaptureGroups(
+            &pairs, progressive: progressive, ordered: naturalOrder, isImage: { $0.kind.isImage }, publish: publish
+        ) { stem, members in
+            let files = members.sorted { $0.name < $1.name }.compactMap { PhotoFile(url: $0.url, kind: $0.kind) }
+            return groupFiles(key: prefix + stem, files: files)
+        }
+    }
+
+    private static func publishCaptureGroups<Key: Hashable, Member>(
+        _ groups: inout [Key: [Member]], progressive: Bool, ordered: (Key, Key) -> Bool, isImage: @escaping (Member) -> Bool,
+        rootIdentity: FolderScanRootIdentity? = nil, validate: () throws -> Void = {}, publish: (FolderScan) -> Void,
+        assemble: (Key, [Member]) throws -> [PhotoCapture]
+    ) throws {
+        try validate()
         var captures: [PhotoCapture] = []
-        captures.reserveCapacity(pairs.count)
+        captures.reserveCapacity(groups.count)
         var nextPublication = 64
 
-        func appendGroup(_ stem: String, _ members: [Member]) throws {
+        func appendGroup(_ key: Key, _ members: [Member]) throws {
             try Task.checkCancellation()
-            let files = members.sorted { $0.name < $1.name }.compactMap {
-                PhotoFile(url: $0.url, kind: $0.kind)
-            }
-            captures.append(contentsOf: groupFiles(key: prefix + stem, files: files))
+            captures.append(contentsOf: try assemble(key, members))
             if progressive, captures.count >= nextPublication {
+                try validate()
                 publish(FolderScan(captures: captures, isComplete: false))
                 nextPublication *= 4
             }
@@ -841,26 +831,27 @@ public enum PhotoLibrary {
 
         // Group every entry before selecting the first stems. A widely separated
         // RAW, JPEG, or XMP can still belong to the same first visible capture.
-        if progressive, pairs.count > 256 {
+        if progressive, groups.count > 256 {
             let leading = try earliestStems(
-                pairs.lazy.filter { $0.value.contains { $0.kind.isImage } }.map(\.key),
-                limit: nextPublication, ordered: naturalOrder
+                groups.lazy.filter { $0.value.contains(where: isImage) }.map(\.key),
+                limit: nextPublication, ordered: ordered
             )
-            for stem in leading {
-                if let members = pairs.removeValue(forKey: stem) {
-                    try appendGroup(stem, members)
+            for key in leading {
+                if let members = groups.removeValue(forKey: key) {
+                    try appendGroup(key, members)
                 }
             }
         }
 
         // Invalid image entries such as symlinks can leave fewer than 64 captures
         // in the first stems. Continue the same ordering and publication thresholds.
-        for stem in pairs.keys.sorted(by: naturalOrder) {
-            if let members = pairs[stem] {
-                try appendGroup(stem, members)
+        for key in groups.keys.sorted(by: ordered) {
+            if let members = groups[key] {
+                try appendGroup(key, members)
             }
         }
-        publish(FolderScan(captures: captures, isComplete: true))
+        try validate()
+        publish(FolderScan(captures: captures, isComplete: true, rootIdentity: rootIdentity))
     }
 
     /// Selects the first natural-order stems with a bounded max heap.

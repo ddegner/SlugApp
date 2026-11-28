@@ -114,7 +114,6 @@ struct ExportWorkflowTests {
         let reopened = ExportJobStore(root: fixture.root)
         let loaded = try #require(try await reopened.recent().first)
         #expect(loaded.outcomes == partial.captures)
-        #expect(!loaded.canRetry)
         let completed = fixture.result([
             .init(id: third, status: .accepted, outputIdentifier: "output/third"),
             .init(id: first, status: .pending),
@@ -140,263 +139,18 @@ struct ExportWorkflowTests {
         #expect(durable.runnerReturned)
     }
 
-    @Test func retryRequiresAReturnedRunnerAndSurvivesReopen() async throws {
-        let (fixture, registration) = try await Fixture.retryable()
+    @Test func aLegacyRetryRecordStillPreservesAcceptedOutcomes() async throws {
+        let (fixture, registration) = try await Fixture.legacyRetry()
         defer { fixture.remove() }
         let jobID = fixture.manifest.jobID
-        _ = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
-        let first = fixture.manifest.captures[0].id
-        let second = fixture.manifest.captures[1].id
-        let accepted = ExportCaptureResult(id: first, status: .accepted, outputIdentifier: "out/frame1")
-        try fixture.writeResult(fixture.result([accepted, .init(id: second, status: .failed, message: "Conflict")]))
-        let running = try await fixture.store.reconcile(jobID)
-        #expect(!running.canRetry)
-        try await fixture.store.requestStop(jobID)
-
-        let returned = try await fixture.store.reconcile(jobID, runnerReturned: true, runnerIssue: "First attempt stopped.")
-        #expect(returned.canRetry)
-        #expect(JobStatus.exportOutcome(returned).phase == .needsAttention)
-        let reopened = ExportJobStore(root: fixture.root)
-        let recent = try #require(try await reopened.recent().first)
-        #expect(recent.canRetry)
-        #expect(recent.runnerIssue == "First attempt stopped.")
-
-        let retry = try await reopened.beginRetry(jobID, plugin: registration.plugin)
-        #expect(!retry.runnerReturned)
-        #expect(!retry.canRetry)
-        #expect(retry.cooperativeStopRequested == nil)
-        #expect(retry.outcomes.first == accepted)
-        #expect(retry.runnerIssue == nil)
-        #expect(retry.message == nil)
-        #expect(!FileManager.default.fileExists(atPath: fixture.workingDirectory.appending(path: "stop").path))
-        #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-        try fixture.store.validateRetryReceipt(jobID)
-        await #expect(throws: (any Error).self) {
-            _ = try await fixture.store.beginRetry(jobID, plugin: registration.plugin)
-        }
-        let reopenedDuringRetry = try #require(try await fixture.store.recent().first)
-        #expect(!reopenedDuringRetry.runnerReturned)
-
-        let updated = fixture.manifest.captures.dropFirst().map {
-            ExportCaptureResult(id: $0.id, status: .accepted, outputIdentifier: "out/\($0.id)")
-        }
-        try fixture.writeResult(fixture.result([accepted] + updated))
-        let completed = try await fixture.store.reconcile(jobID, runnerReturned: true)
-        #expect(completed.outcomes == [accepted] + updated)
-        #expect(JobStatus.exportOutcome(completed).phase == .done)
-        #expect(!completed.canRetry)
-        #expect(!FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-    }
-
-    @Test func failedRetryReportsRunnerIssueWhenEveryFrameAlreadyHasAnOutcome() async throws {
-        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
-        defer { fixture.remove() }
-        let jobID = fixture.manifest.jobID
-        _ = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
-        let accepted = ExportCaptureResult(id: fixture.manifest.captures[0].id, status: .accepted,
-                                           outputIdentifier: "out/frame1")
-        let failed = ExportCaptureResult(id: fixture.manifest.captures[1].id, status: .failed, message: "Conflict")
-        try fixture.writeResult(fixture.result([accepted, failed]))
-        let initial = try await fixture.store.reconcile(jobID, runnerReturned: true, runnerIssue: "First attempt stopped.")
-        try #require(initial.canRetry)
-        #expect(initial.pending == 0)
-        #expect(initial.message == nil)
-
-        let receipt = try Data(contentsOf: fixture.resultFile)
-        _ = try await fixture.store.beginRetry(jobID, plugin: registration.plugin)
-        try fixture.store.validateRetryReceipt(jobID)
-        let issue = "The exporter exited before it could update the receipt."
-        let returned = try await fixture.store.reconcile(jobID, runnerReturned: true, runnerIssue: issue)
-        #expect(try Data(contentsOf: fixture.resultFile) == receipt)
-        #expect(returned.outcomes == [accepted, failed])
-        #expect(returned.runnerReturned)
-        #expect(returned.canRetry)
-        #expect(returned.runnerIssue == issue)
-        #expect(returned.message == issue)
-        #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-
-        let reopened = ExportJobStore(root: fixture.root)
-        let saved = try await reopened.record(jobID)
-        #expect(saved.message == issue)
-        let checked = try await reopened.reconcile(jobID)
-        #expect(checked.message == issue)
-
-        _ = try await reopened.beginRetry(jobID, plugin: registration.plugin)
-        let finished = ExportCaptureResult(id: failed.id, status: .accepted, outputIdentifier: "out/frame2")
-        try fixture.writeResult(fixture.result([accepted, finished]))
-        let complete = try await reopened.reconcile(jobID, runnerReturned: true, runnerIssue: "Exporter cleanup failed.")
-        #expect(complete.outcomes == [accepted, finished])
-        #expect(complete.message == nil)
-        #expect(!complete.canRetry)
-        #expect(!FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-    }
-
-    @Test func receiptChangesAfterRetryBeginsCanBeDetectedAndRestoredWithoutRemovingPreparation() async throws {
-        let (fixture, registration) = try await Fixture.retryable()
-        defer { fixture.remove() }
-        let jobID = fixture.manifest.jobID
-        _ = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
-        let accepted = ExportCaptureResult(id: fixture.manifest.captures[0].id, status: .accepted,
-                                           outputIdentifier: "out/frame1")
-        try fixture.writeResult(fixture.result([accepted]))
-        _ = try await fixture.store.reconcile(jobID, runnerReturned: true)
-        _ = try await fixture.store.beginRetry(jobID, plugin: registration.plugin)
-        let restored = try await fixture.store.finishRetryBeforeLaunch(jobID, message: "Stopped before launch.")
-        #expect(restored.runnerReturned)
-        #expect(restored.canRetry)
-
-        _ = try await fixture.store.beginRetry(jobID, plugin: registration.plugin)
-        let original = try Data(contentsOf: fixture.resultFile)
-        try (original + Data("\n".utf8)).write(to: fixture.resultFile, options: .atomic)
-        #expect(throws: (any Error).self) { try fixture.store.validateRetryReceipt(jobID) }
-
-        let stopped = try await fixture.store.finishRetryBeforeLaunch(jobID, message: "Result changed before launch.")
-        #expect(stopped.runnerReturned)
-        #expect(!stopped.canRetry)
-        #expect(stopped.outcomes == [accepted])
-        #expect(stopped.message == "Result changed before launch.")
-        #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-
-        let rechecked = try await fixture.store.reconcile(jobID)
-        #expect(rechecked.canRetry)
-        _ = try await fixture.store.beginRetry(jobID, plugin: registration.plugin)
-        try FileManager.default.removeItem(at: fixture.resultFile)
-        #expect(throws: (any Error).self) { try fixture.store.validateRetryReceipt(jobID) }
-        let missing = try await fixture.store.finishRetryBeforeLaunch(jobID, message: "Result missing before launch.")
-        #expect(missing.runnerReturned)
-        #expect(!missing.canRetry)
-        #expect(missing.outcomes == [accepted])
-        #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-    }
-
-    @Test(arguments: [true, false])
-    func retryRejectsAllEntriesWhenItsReceiptChangesOrOmitsAnAcceptedCapture(_ changesAcceptance: Bool) async throws {
-        let (fixture, registration) = try await Fixture.retryable()
-        defer { fixture.remove() }
-        let jobID = fixture.manifest.jobID
-        _ = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
-        let accepted = ExportCaptureResult(id: fixture.manifest.captures[0].id, status: .accepted,
-                                           outputIdentifier: "out/frame1", message: "Original receipt")
-        let failed = ExportCaptureResult(id: fixture.manifest.captures[1].id, status: .failed, message: "Conflict")
-        try fixture.writeResult(fixture.result([accepted, failed]))
-        let initial = try await fixture.store.reconcile(jobID, runnerReturned: true)
-        try #require(initial.canRetry)
-        _ = try await fixture.store.beginRetry(jobID, plugin: registration.plugin)
-        try fixture.store.validateRetryReceipt(jobID)
-
-        let newAcceptances = fixture.manifest.captures.dropFirst().map {
-            ExportCaptureResult(id: $0.id, status: .accepted, outputIdentifier: "out/\($0.id)")
-        }
-        let changed = ExportCaptureResult(id: accepted.id, status: .accepted, outputIdentifier: "out/rewritten",
-                                          message: accepted.message)
-        let inconsistentReceipt = (changesAcceptance ? [changed] : []) + newAcceptances
-        try fixture.writeResult(fixture.result(inconsistentReceipt))
-        let returned = try await fixture.store.reconcile(jobID, runnerReturned: true)
-        #expect(returned.runnerReturned)
-        #expect(returned.outcomes == initial.outcomes)
-        #expect(returned.accepted == 1)
-        #expect(!returned.canRetry)
-        #expect(returned.message?.contains("Check Result") == true)
-        #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-
-        let reopened = ExportJobStore(root: fixture.root)
-        let checked = try await reopened.reconcile(jobID)
-        #expect(checked.outcomes == initial.outcomes)
-        #expect(!checked.canRetry)
-        #expect(checked.message == returned.message)
-        #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-
-        try fixture.writeResult(fixture.result([accepted] + newAcceptances))
-        let recovered = try await reopened.reconcile(jobID)
-        #expect(recovered.outcomes == [accepted] + newAcceptances)
-        #expect(recovered.message == nil)
-        #expect(!FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-    }
-
-    @Test(arguments: ["missing", "malformed", "omitted", "changedOutput", "changedMessage"])
-    func retryRequiresTheOnDiskReceiptToPreservePreviouslyAcceptedOutcomes(_ change: String) async throws {
-        let (fixture, registration) = try await Fixture.retryable()
-        defer { fixture.remove() }
-        let jobID = fixture.manifest.jobID
-        _ = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
-        let accepted = ExportCaptureResult(id: fixture.manifest.captures[0].id, status: .accepted,
-                                           outputIdentifier: "out/frame1", message: "Original")
-        try fixture.writeResult(fixture.result([accepted]))
-        let checked = try await fixture.store.reconcile(jobID, runnerReturned: true)
-        #expect(checked.canRetry)
-        let lateStop = try await fixture.store.requestStop(jobID)
-        #expect(lateStop.cooperativeStopRequested == nil)
-        #expect(JobStatus.exportOutcome(lateStop).phase == .awaitingResult)
-        switch change {
-        case "missing":
-            try FileManager.default.removeItem(at: fixture.resultFile)
-        case "malformed":
-            try Data("{\"captures\":".utf8).write(to: fixture.resultFile, options: .atomic)
-        case "omitted":
-            try fixture.writeResult(fixture.result([]))
-        case "changedOutput":
-            try fixture.writeResult(fixture.result([
-                .init(id: accepted.id, status: .accepted, outputIdentifier: "out/other", message: accepted.message)
-            ]))
-        default:
-            try fixture.writeResult(fixture.result([
-                .init(id: accepted.id, status: .accepted, outputIdentifier: accepted.outputIdentifier, message: "Changed")
-            ]))
-        }
-
-        await #expect(throws: (any Error).self) {
-            _ = try await fixture.store.beginRetry(jobID, plugin: registration.plugin)
-        }
-        let durable = try #require(try await fixture.store.recent().first)
-        #expect(durable.runnerReturned)
-        #expect(!durable.canRetry)
-        #expect(durable.outcomes == [accepted])
-        #expect(FileManager.default.fileExists(atPath: fixture.workingDirectory.appending(path: "stop").path))
-        #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
-        let rechecked = try await fixture.store.reconcile(jobID)
-        #expect(!rechecked.canRetry)
-        #expect(rechecked.outcomes == [accepted])
-    }
-
-    @Test func lockedJobAndChangedExporterCannotBeginRetry() async throws {
-        let (fixture, registration) = try await Fixture.retryable()
-        defer { fixture.remove() }
-        let (other, otherRegistration) = try await Fixture.retryable()
-        defer { other.remove() }
-        let jobID = fixture.manifest.jobID
-        _ = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
-        let first = fixture.manifest.captures[0].id
-        try fixture.writeResult(fixture.result([.init(id: first, status: .accepted, outputIdentifier: "out/frame1")]))
-        _ = try await fixture.store.reconcile(jobID, runnerReturned: true)
-        try await fixture.store.requestStop(jobID)
-
-        await #expect(throws: (any Error).self) {
-            _ = try await fixture.store.beginRetry(jobID, plugin: otherRegistration.plugin)
-        }
-        let descriptor = open(fixture.workingDirectory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        try #require(descriptor >= 0)
-        defer { close(descriptor) }
-        try #require(flock(descriptor, LOCK_EX | LOCK_NB) == 0)
-        await #expect(throws: (any Error).self) {
-            _ = try await fixture.store.beginRetry(jobID, plugin: registration.plugin)
-        }
-        let durable = try #require(try await fixture.store.recent().first)
-        #expect(durable.canRetry)
-        #expect(FileManager.default.fileExists(atPath: fixture.workingDirectory.appending(path: "stop").path))
-    }
-
-    @Test func oldRetryRegistrationCanBeReadWithoutEnablingRetry() async throws {
-        let (fixture, registration) = try await Fixture.retryable()
-        defer { fixture.remove() }
-        let jobID = fixture.manifest.jobID
-        _ = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
+        var legacy = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder")
+        legacy.retry = registration
         let accepted = ExportCaptureResult(id: fixture.manifest.captures[0].id, status: .accepted)
-        try fixture.writeResult(fixture.result([accepted]))
-        let current = try await fixture.store.reconcile(jobID, runnerReturned: true)
-        try #require(current.canRetry)
+        legacy.outcomes = [accepted]
+        legacy.runnerReturned = true
 
         let recordFile = fixture.root.appending(path: "Records/\(jobID.uuidString).json")
-        var fields = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: recordFile)) as? [String: Any])
+        var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
         var retry = try #require(fields["retry"] as? [String: Any])
         var plugin = try #require(retry["plugin"] as? [String: Any])
         let previousProof = plugin.removeValue(forKey: "packageMembers")
@@ -408,10 +162,14 @@ struct ExportWorkflowTests {
         let reopened = ExportJobStore(root: fixture.root)
         let saved = try await reopened.record(jobID)
         #expect(saved.outcomes == [accepted])
-        #expect(!saved.canRetry)
+        #expect(saved.retry?.plugin.hasRetryProof == false)
+        let failed = ExportCaptureResult(id: fixture.manifest.captures[1].id, status: .failed, message: "Conflict")
+        try fixture.writeResult(fixture.result([failed]))
         let checked = try await reopened.reconcile(jobID)
         #expect(checked.outcomes == [accepted])
-        #expect(!checked.canRetry)
+        #expect(checked.message?.contains("previously accepted") == true)
+        try fixture.writeResult(fixture.result([accepted, failed]))
+        #expect(try await reopened.reconcile(jobID).outcomes == [accepted, failed])
         #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
     }
 
@@ -547,6 +305,7 @@ struct ExportWorkflowTests {
         draft.destinationText = "/chosen/output"
         draft.embedSavedXMP = embed
         workspace.exports.windowVisible = true
+        #expect(draft.scope.includedFiles == 1)
 
         let caption = "Caption corrected immediately before export"
         workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = caption }
@@ -573,6 +332,8 @@ struct ExportWorkflowTests {
 
         #expect(draft.error == nil)
         #expect(workspace.exports.records.first?.accepted == 1)
+        #expect(draft.scope.includedFiles == (embed ? 1 : 2))
+        #expect(draft.scope.omittedFiles == (embed ? 1 : 0))
         #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == caption)
         #expect(try Data(contentsOf: first.primary.url) == jpeg)
         #expect(!FileManager.default.fileExists(atPath: second.sidecar.path))
@@ -713,7 +474,7 @@ struct ExportWorkflowTests {
         await workspace.focusedMetadataTask?.value
     }
 
-    @Test func aRefusedExporterShowsNeedsAttentionInTheFooter() async throws {
+    @Test func aRefusedExporterShowsFailureInTheFooter() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
@@ -731,10 +492,63 @@ struct ExportWorkflowTests {
         let record = try #require(workspace.exports.records.first)
         #expect(record.refusedBeforeLaunch == true)
         #expect(record.accepted == 0)
-        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
         await workspace.jobLog.flush()
         let errors = await workspace.jobLog.snapshot(matching: .init(jobID: record.id, errorsOnly: true))
         #expect(errors.entries.contains { $0.message == "The exporter changed before launch." })
+    }
+
+    @Test func startingOverAfterFailureExportsTheWholeSelectionAsANewJob() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        let sources = tab.captures.map(\.primary)
+        let original = try sources.map { try Data(contentsOf: $0.url) }
+        let plugin = try makeSetupPlugin(in: fixture, folderDestination: false, supportsRetry: true)
+
+        for fails in [true, false] {
+            workspace.beginExport()
+            let draft = try #require(workspace.exports.draft)
+            draft.plugins = [plugin]
+            draft.select(plugin.id)
+            draft.destinationText = "/chosen/\(fails ? "first" : "second")-output"
+            workspace.startExport(draft, runPlugin: { _, manifestURL, resultURL, verifyStage in
+                try verifyStage()
+                let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+                let members = manifest.captures.flatMap(\.files)
+                #expect(members.count == original.count)
+                let staged = try members.map { try Data(contentsOf: manifestURL.deletingLastPathComponent().appending(path: $0.path)) }
+                #expect(staged == original)
+                let outcomes = manifest.captures.enumerated().map { index, capture -> ExportCaptureResult in
+                    if fails, index == 0 { return .init(id: capture.id, status: .failed, message: "Output folder is full.") }
+                    return .init(id: capture.id, status: .accepted)
+                }
+                let result = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier, captures: outcomes)
+                try JSONEncoder().encode(result).write(to: resultURL, options: .atomic)
+            })
+            try await waitForExport(workspace)
+        }
+
+        let records = try await workspace.exports.store.recent()
+        try #require(records.count == 2)
+        let first = records[1], second = records[0]
+        #expect(first.id != second.id)
+        #expect(first.failed == 1 && first.accepted == 1 && first.pending == 0)
+        #expect(second.failed == 0 && second.accepted == 2 && second.pending == 0)
+        for record in records {
+            #expect(record.retry == nil)
+            let stage = workspace.exports.store.jobDirectory(record.id)
+            #expect(!FileManager.default.fileExists(atPath: stage.appending(path: "files").path))
+            #expect(FileManager.default.fileExists(atPath: stage.appending(path: "result.json").path))
+        }
+        let checked = try await workspace.exports.store.reconcile(first.id)
+        #expect(checked.outcomes == first.outcomes)
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: first.id, errorsOnly: true))
+        #expect(log.entries.contains { $0.message == "Output folder is full." })
+        #expect(try sources.map { try Data(contentsOf: $0.url) } == original)
     }
 
     @Test func exportWithoutReceiptAwaitsResultAndCanCheckTheSameJobAfterRelaunch() async throws {
@@ -885,38 +699,6 @@ struct ExportWorkflowTests {
         #expect(log.entries.isEmpty)
     }
 
-    @Test func retryTargetsTheRequestedEligibleRecordAfterLoadingAnotherJob() async throws {
-        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
-        defer { fixture.remove() }
-        let jobLog = JobLog(fileURL: fixture.root.appending(path: "log.ndjson"))
-        let workflow = ExportWorkflow(root: fixture.root, jobLog: jobLog)
-        let eligibleID = fixture.manifest.jobID
-        _ = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
-        let delivered = fixture.manifest.captures[0].id
-        try fixture.writeResult(fixture.result([.init(id: delivered, status: .accepted, outputIdentifier: "first.JPG")]))
-        let eligible = try await workflow.store.reconcile(eligibleID, runnerReturned: true)
-        try #require(eligible.canRetry)
-
-        let otherID = UUID()
-        let otherManifest = ExportJobManifest(jobID: otherID, extensionIdentifier: fixture.manifest.extensionIdentifier,
-                                              destination: "/other", captures: fixture.manifest.captures)
-        try FileManager.default.createDirectory(at: workflow.store.jobDirectory(otherID), withIntermediateDirectories: false)
-        _ = try await workflow.store.register(otherManifest, exporterName: "Local Folder")
-        let interrupted = try await workflow.store.requestStop(otherID, interruptingForQuit: true)
-        try #require(interrupted.interruptedOnQuit == true)
-        try await workflow.loadRecord(eligibleID)
-        try await workflow.loadRecord(otherID)
-
-        workflow.retry(otherID) {}
-        #expect(workflow.activity == nil)
-        workflow.retry(eligibleID) {}
-        #expect(workflow.activity == .checkingRetry(eligibleID))
-        await workflow.stop(jobID: eligibleID)
-        #expect(!workflow.isWorking)
-        #expect(try await workflow.store.record(otherID).revision == interrupted.revision)
-        await jobLog.flush()
-    }
-
     @Test func aFailedResultCheckDoesNotAppearOnTheNextExport() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -1015,7 +797,7 @@ struct ExportWorkflowTests {
     }
 
     private func makeSetupPlugin(
-        in fixture: Fixture, folderDestination: Bool, acceptedFileKinds: [ExportFileKind] = [.raster]
+        in fixture: Fixture, folderDestination: Bool, acceptedFileKinds: [ExportFileKind] = [.raster], supportsRetry: Bool? = nil
     ) throws -> InstalledExportPlugin {
         let directory = fixture.root.appending(path: "Extensions", directoryHint: .isDirectory)
         let package = directory.appending(path: "Fixture", directoryHint: .isDirectory)
@@ -1023,7 +805,7 @@ struct ExportWorkflowTests {
         let descriptor = ExportPluginDescriptor(identifier: "example.review-fixture", displayName: "Review Fixture",
                                                 destinationLabel: "Destination",
                                                 destinationKind: folderDestination ? .folder : nil,
-                                                acceptedFileKinds: acceptedFileKinds)
+                                                acceptedFileKinds: acceptedFileKinds, supportsRetry: supportsRetry)
         try JSONEncoder().encode(descriptor).write(to: package.appending(path: "extension.json"))
         let program = package.appending(path: "export")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: program)
@@ -1094,7 +876,7 @@ struct ExportWorkflowTests {
             try JSONEncoder().encode(manifest).write(to: manifestFile)
         }
 
-        static func retryable(captureCount: Int = 3) async throws -> (Self, ExportRetryRegistration) {
+        static func legacyRetry() async throws -> (Self, ExportRetryRegistration) {
             let manager = FileManager.default
             let root = manager.temporaryDirectory.resolvingSymlinksInPath()
                 .appending(path: "frame-review-export-test-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -1105,7 +887,7 @@ struct ExportWorkflowTests {
             let package = extensions.appending(path: "Local Folder", directoryHint: .isDirectory)
             try manager.createDirectory(at: source, withIntermediateDirectories: true)
             try manager.createDirectory(at: package, withIntermediateDirectories: true)
-            for sequence in 1...captureCount {
+            for sequence in 1...3 {
                 try Data("frame \(sequence)".utf8).write(to: source.appending(path: "Frame\(sequence).JPG"))
             }
             let descriptor = ExportPluginDescriptor(identifier: "org.framereview.local-folder", displayName: "Local Folder",
@@ -1139,13 +921,13 @@ struct ExportWorkflowTests {
 
 extension ExportWorkflowTests {
     @Test func logRetainsOldActionableExportAfterRotation() async throws {
-        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
+        let fixture = try Fixture()
         defer { fixture.remove() }
-        let original = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
+        let original = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder")
         let capture = fixture.manifest.captures[0]
         try fixture.writeResult(fixture.result([.init(id: capture.id, status: .accepted)]))
         let old = try await fixture.store.reconcile(original.id, runnerReturned: true)
-        try #require(old.canRetry)
+        try #require(old.pending > 0)
         let reopened = ExportJobStore(root: fixture.root)
         func registerExport(finished: Bool) async throws -> UUID {
             let id = UUID()
@@ -1179,7 +961,7 @@ extension ExportWorkflowTests {
         let reopenedLog = JobLog(fileURL: logURL, limits: limits)
         let snapshot = await reopenedLog.snapshot()
         try #require(!snapshot.jobs.contains { $0.id == old.id })
-        try #require(try await reopened.record(old.id).canRetry)
+        try #require(try await reopened.record(old.id).pending > 0)
         let jobs = try await reopened.jobsForLog()
         let catalog = JobLogCatalog(exports: jobs)
         let ids = catalog.jobs(in: snapshot, currentTransfer: nil, currentExports: []).map(\.id)
@@ -1190,15 +972,15 @@ extension ExportWorkflowTests {
     }
 
     @Test func checkingAnExportResultReservesActionsUntilItSettles() async throws {
-        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
+        let fixture = try Fixture()
         defer { fixture.remove() }
         let jobLog = JobLog(fileURL: fixture.root.appending(path: "log.ndjson"))
         let workflow = ExportWorkflow(root: fixture.root, jobLog: jobLog)
         let id = fixture.manifest.jobID
-        _ = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
+        _ = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder")
         try fixture.writeResult(fixture.result([.init(id: fixture.manifest.captures[0].id, status: .accepted)]))
         let previous = try await workflow.store.reconcile(id, runnerReturned: true)
-        try #require(previous.canRetry)
+        try #require(previous.pending > 0)
         try await workflow.loadRecord(id)
 
         let otherID = UUID()
@@ -1207,36 +989,13 @@ extension ExportWorkflowTests {
         #expect(!workflow.isWorking)
         #expect(workflow.checkResult(id) == nil)
         #expect(workflow.checkResult(otherID) == nil)
-        workflow.retry(id) {}
+        #expect(!workflow.canPerformJobAction)
         #expect(workflow.activity == nil)
         await check.value
         #expect(workflow.checkingResultID == nil)
         #expect(workflow.canPerformJobAction)
-        #expect(workflow.record(for: id)?.canRetry == true)
+        #expect(workflow.record(for: id)?.outcomes == previous.outcomes)
         #expect(workflow.record(for: id)?.revision == previous.revision + 1)
         #expect(workflow.jobError(for: otherID) == nil)
-        workflow.retry(id) {}
-        #expect(workflow.activity == .checkingRetry(id))
-        #expect(workflow.checkResult(id) == nil)
-        await workflow.stop(jobID: id)
-    }
-
-    @Test func stoppedRetryDoesNotRepublishPriorPhotoFailures() async throws {
-        let (fixture, registration) = try await Fixture.retryable(captureCount: 2)
-        defer { fixture.remove() }
-        let jobLog = JobLog(fileURL: fixture.root.appending(path: "log.ndjson"))
-        let workflow = ExportWorkflow(root: fixture.root, jobLog: jobLog)
-        let id = fixture.manifest.jobID
-        _ = try await workflow.store.register(fixture.manifest, exporterName: "Local Folder", retry: registration)
-        try fixture.writeResult(fixture.result([.init(id: fixture.manifest.captures[0].id, status: .failed, message: "Prior conflict")]))
-        try #require(try await workflow.store.reconcile(id, runnerReturned: true).canRetry)
-        try await workflow.loadRecord(id)
-
-        var outcomeCount = 0
-        workflow.retry(id, onOutcome: { _ in outcomeCount += 1 }, onSettled: {})
-        try #require(workflow.activity == .checkingRetry(id))
-        await workflow.stop(jobID: id)
-        #expect(outcomeCount == 0)
-        #expect(try await workflow.store.record(id).canRetry)
     }
 }

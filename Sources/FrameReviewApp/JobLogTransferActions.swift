@@ -3,18 +3,19 @@ import FrameReviewCore
 import SwiftUI
 
 extension FileJob {
-    var canResumeTransfer: Bool { !isPhotoCopy && !isComplete }
+    var canResumeTransfer: Bool { kind == .rename && !isComplete }
 
-    fileprivate var unfinishedTransferGroups: Set<Int> {
-        Set(items.lazy.filter { $0.status != .complete }.map(\.group))
+    var freshStartMessage: String? {
+        guard kind == .copy else { return nil }
+        return isPhotoCopy ? "Start a new Copy Photos job from the original selection."
+            : "Start a new Ingest from the original card or folder."
     }
 
     func canReconnectTransferFolder(_ folder: URL) -> Bool {
         guard canResumeTransfer else { return false }
-        let groups = unfinishedTransferGroups
-        return items.contains { item in
-            groups.contains(item.group) && (item.source.deletingLastPathComponent().path == folder.path
-                || item.destination.deletingLastPathComponent().path == folder.path)
+        return unfinishedRenameItems.contains { item in
+            item.source.deletingLastPathComponent().path == folder.path
+                || item.destination.deletingLastPathComponent().path == folder.path
         }
     }
 }
@@ -42,15 +43,15 @@ struct TransferRecoverySnapshot: Sendable {
     let destinations: [URL]
     let reconnectFolders: [URL]
     let canResume: Bool
-    let repeatCopy: Bool
+    let restartMessage: String?
 
     init(_ job: FileJob) {
         self.job = job
         summary = job.summary
-        let unfinished = job.unfinishedTransferGroups
+        let unfinished = Set(job.unfinishedRenameItems.map(\.group))
         unfinishedGroups = unfinished
-        canResume = !job.isPhotoCopy && !unfinished.isEmpty
-        repeatCopy = job.isPhotoCopy && !unfinished.isEmpty
+        canResume = job.canResumeTransfer
+        restartMessage = job.isComplete ? nil : job.freshStartMessage
 
         var primary = Count()
         var backup = Count()
@@ -66,7 +67,7 @@ struct TransferRecoverySnapshot: Sendable {
             else if item.status == .pending { pending.append(item) }
 
             destinations.insert(destination)
-            if canResume, unfinished.contains(item.group) {
+            if unfinished.contains(item.group) {
                 reconnectFolders.insert(item.source.deletingLastPathComponent())
                 reconnectFolders.insert(destination)
             }
@@ -151,9 +152,8 @@ struct JobLogTransferActions: View {
             HStack(spacing: 10) {
                 if displayed == read, let message = message ?? readError {
                     Text(verbatim: message).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(message)
-                } else if latest?.repeatCopy == true && !read.isRunning {
-                    Text("Repeat Copy Photos with the same selection and destination.")
-                        .font(.callout).foregroundStyle(.secondary)
+                } else if let instruction = latest?.restartMessage, !read.isRunning {
+                    Text(verbatim: instruction).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 if let latest {
@@ -165,7 +165,7 @@ struct JobLogTransferActions: View {
                         }
                         .disabled(workspace.transferStopRequested)
                     } else if latest.canResume {
-                        Button("Resume Unfinished Files") {
+                        Button("Finish Rename") {
                             guard isSelected() else { return }
                             workspace.resumeLoggedTransfer(latest.job) { message = $0 }
                         }
@@ -191,6 +191,7 @@ struct JobLogTransferActions: View {
                 let value = try await workspace.readTransferRecovery(jobID: requested.jobID)
                 guard !Task.isCancelled, requested == request else { return }
                 recovery = value
+                if !requested.isRunning, value?.unfinishedFiles.isEmpty == false { showsFiles = true }
                 readError = value == nil ? "The transfer record is unavailable." : nil
                 displayed = requested
             } catch {

@@ -5,6 +5,7 @@ import Foundation
 public struct StagedExportJob: Sendable {
     public let manifest: ExportJobManifest
     public let retryProof: ExportStagingRetryProof
+    public let preparedCopies: ExportPreparedCopiesOwnership
     public var directoryIdentity: String { job.identity }
 
     private let root: ExportStageDirectory
@@ -19,6 +20,10 @@ public struct StagedExportJob: Sendable {
         self.root = root
         self.job = job
         self.files = files
+        preparedCopies = ExportPreparedCopiesOwnership(
+            filesDirectory: files.identity,
+            captureDirectories: Dictionary(uniqueKeysWithValues: captures.map { ($0.directory, $0.identity) })
+        )
         retryProof = ExportStagingRetryProof(
             jobID: manifest.jobID, rootIdentity: root.identity, jobIdentity: job.identity,
             filesIdentity: files.identity, captures: captures, manifestProof: manifestProof
@@ -60,6 +65,11 @@ public struct StagedExportJob: Sendable {
             guard folder.isLinked(in: files) else { throw ExportJobStagingError.invalidStagingFolder }
         }
     }
+}
+
+public struct ExportPreparedCopiesOwnership: Codable, Sendable {
+    public let filesDirectory: String
+    public let captureDirectories: [String: String]
 }
 
 /// The identity and revisions of the private staging approved for one export job.
@@ -410,9 +420,7 @@ private final class ExportStageDirectory: Sendable {
     }
 
     func synchronize() throws {
-        while fsync(descriptor) != 0 {
-            guard errno == EINTR else { throw Self.ioError() }
-        }
+        if let code = syncDirectoryDescriptor(descriptor) { throw Self.ioError(code) }
     }
 
     func isCurrent() -> Bool {
@@ -521,7 +529,7 @@ private final class ExportStageDirectory: Sendable {
         }
     }
 
-    private static func ioError() -> POSIXError {
-        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    private static func ioError(_ code: Int32 = errno) -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
 }

@@ -47,7 +47,7 @@ struct AutoIngestWorkflowTests {
         await settle(workspace)
         let failure = try #require(workspace.displayedJobStatus)
         #expect(failure.workflow == .autoIngest)
-        #expect(failure.phase == .needsAttention)
+        #expect(failure.phase == .failed)
         #expect(failure.message?.contains("Test Card") == true)
         #expect(failure.message?.contains("Couldn’t open the approved folder “Output”.") == true)
         let destinationPath = fixture.destination.path
@@ -88,8 +88,8 @@ struct AutoIngestWorkflowTests {
         #expect(workspace.displayedJobStatus?.id == accepted.id)
         #expect(workspace.displayedJobStatus?.phase == .done)
         let acceptedEntries = await workspace.jobLog.snapshot(matching: .init(jobID: accepted.id)).entries
-        #expect(acceptedEntries.contains { $0.workflow == .ingest && $0.step == "Start" })
-        #expect(acceptedEntries.contains { $0.workflow == .ingest && $0.step == "Done" })
+        #expect(acceptedEntries.contains { $0.workflow == .autoIngest && $0.step == "Start" })
+        #expect(acceptedEntries.contains { $0.workflow == .autoIngest && $0.step == "Done" })
     }
 
     @Test func sourceChangedDuringConfirmationReportsAnUnjournaledFailure() async throws {
@@ -108,7 +108,7 @@ struct AutoIngestWorkflowTests {
         await settle(workspace)
         let failure = try #require(workspace.displayedJobStatus)
         #expect(failure.workflow == .autoIngest)
-        #expect(failure.phase == .needsAttention)
+        #expect(failure.phase == .failed)
         #expect(failure.message?.contains("changed") == true)
         #expect(await workspace.jobLog.snapshot(matching: .init(jobID: failure.id, errorsOnly: true)).entries.count == 1)
         let operations = try #require(workspace.operations)
@@ -230,15 +230,19 @@ struct AutoIngestWorkflowTests {
         try fixture.expectNoOutput()
     }
 
-    @Test func remountAfterRelaunchResumesTheExactIncompleteAutoIngestJob() async throws {
+    @Test func remountAfterRelaunchStartsANewAutoIngestFromTheCurrentCard() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let firstSource = try fixture.write("First.JPG", contents: "already copied")
         let secondSource = try fixture.write("Second.JPG", contents: "waiting to copy")
+        let firstBytes = try Data(contentsOf: firstSource)
+        let secondBytes = try Data(contentsOf: secondSource)
         let rule = try fixture.rule()
         let initial = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: Probe(), transferFault: { item, point in
             guard item.source.lastPathComponent == "Second.JPG", case .beforePublish = point else { return }
-            throw FileOperationError.journal("Simulated card removal before publication.")
+            throw NSError(domain: "AutoIngestWorkflowTests", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Simulated card removal before publication."
+            ])
         })
         initial.saveAutoIngestRule(rule)
         await initial.writeTask?.value
@@ -251,8 +255,18 @@ struct AutoIngestWorkflowTests {
         #expect(!interrupted.isComplete)
         #expect(interrupted.autoIngestRuleID == rule.id)
         #expect(interrupted.completedCount == 1)
-        #expect(try Data(contentsOf: fixture.output("First.JPG")) == Data(contentsOf: firstSource))
+        #expect(try Data(contentsOf: fixture.output("First.JPG")) == firstBytes)
         #expect(!FileManager.default.fileExists(atPath: fixture.output("Second.JPG").path))
+        #expect(initial.displayedJobStatus?.id == interrupted.id)
+        #expect(initial.displayedJobStatus?.workflow == .autoIngest)
+        #expect(initial.displayedJobStatus?.phase == .failed)
+        await initial.jobLog.flush()
+
+        // Move the prior verified output aside so every destination photo is written by the new job.
+        let retainedOutput = fixture.root.appending(path: "Verified First.JPG")
+        try FileManager.default.moveItem(at: fixture.output("First.JPG"), to: retainedOutput)
+        let thirdSource = try fixture.write("Third.JPG", contents: "added after the failed ingest")
+        let thirdBytes = try Data(contentsOf: thirdSource)
 
         let probe = Probe()
         let reopened = try fixture.workspace(observedUUID: rule.sourceVolumeUUID, probe: probe)
@@ -263,14 +277,37 @@ struct AutoIngestWorkflowTests {
 
         let reopenedOperations = try #require(reopened.operations)
         let jobs = try await reopenedOperations.jobs()
-        let resumed = try #require(jobs.first)
-        #expect(jobs.map(\.id) == [interrupted.id])
-        #expect(resumed.isComplete)
-        #expect(resumed.autoIngestRuleID == rule.id)
+        let previous = try #require(jobs.first { $0.id == interrupted.id })
+        let fresh = try #require(jobs.first { $0.id != interrupted.id })
+        #expect(jobs.count == 2)
+        #expect(previous.items.map(\.status) == interrupted.items.map(\.status))
+        #expect(previous.items.map(\.error) == interrupted.items.map(\.error))
+        #expect(!previous.isComplete)
+        #expect(fresh.isComplete)
+        #expect(fresh.autoIngestRuleID == rule.id)
+        #expect(fresh.items.map { $0.source.resolvingSymlinksInPath().path } == [firstSource, secondSource, thirdSource]
+            .map { $0.resolvingSymlinksInPath().path })
         #expect(probe.openedRules == [rule.id])
         #expect(probe.revalidatedRules == [rule.id])
-        #expect(try Data(contentsOf: fixture.output("First.JPG")) == Data(contentsOf: firstSource))
-        #expect(try Data(contentsOf: fixture.output("Second.JPG")) == Data(contentsOf: secondSource))
+        #expect(try Data(contentsOf: retainedOutput) == firstBytes)
+        #expect(try Data(contentsOf: fixture.output("First.JPG")) == firstBytes)
+        #expect(try Data(contentsOf: fixture.output("Second.JPG")) == secondBytes)
+        #expect(try Data(contentsOf: fixture.output("Third.JPG")) == thirdBytes)
+        #expect(try Data(contentsOf: firstSource) == firstBytes)
+        #expect(try Data(contentsOf: secondSource) == secondBytes)
+        #expect(try Data(contentsOf: thirdSource) == thirdBytes)
+
+        let previousResult = try #require(try await reopened.readTransferRecovery(jobID: interrupted.id))
+        #expect(!previousResult.canResume)
+        #expect(previousResult.reconnectFolders.isEmpty)
+        #expect(previousResult.unfinishedFiles.map { $0.source.resolvingSymlinksInPath().path } ==
+            [secondSource.resolvingSymlinksInPath().path])
+        let failedPath = try #require(previousResult.unfinishedFiles.first?.destination.path)
+        let errors = await reopened.jobLog.snapshot(matching: .init(jobID: interrupted.id, errorsOnly: true)).entries
+        #expect(errors.contains {
+            $0.workflow == .autoIngest && $0.affectedPath == failedPath
+                && $0.message.contains("Simulated card removal")
+        })
     }
 
     @Test(arguments: [false, true])
@@ -291,12 +328,12 @@ struct AutoIngestWorkflowTests {
         let previous = try await operations.confirmIngest(preview, autoIngestRuleID: rule.id)
         if previousJobFinished {
             await readyHistory(in: workspace)
-            #expect(workspace.unfinishedTransferJobs.map(\.id) == [previous.id])
+            #expect(workspace.transferReservations?[previous.id] == nil)
             workspace.currentJob = try await operations.run(jobID: previous.id)
             #expect(workspace.currentJob?.isComplete == true)
             _ = try fixture.write("Next.JPG", contents: "a new photo on the queued card")
         } else {
-            #expect(workspace.unfinishedTransferJobs.isEmpty)
+            #expect(workspace.transferReservations?.isEmpty == true)
             workspace.currentJob = previous
             workspace.transferReservations?[previous.id] = TransferReservation(job: previous)
         }
@@ -318,9 +355,12 @@ struct AutoIngestWorkflowTests {
         await settle(workspace)
 
         let jobs = try await operations.jobs()
-        #expect(jobs.count == (previousJobFinished ? 2 : 1))
-        #expect(jobs.filter { !$0.isComplete }.isEmpty)
-        #expect(jobs.contains { $0.id == previous.id })
+        let original = try #require(jobs.first { $0.id == previous.id })
+        let newJob = try #require(jobs.first { $0.id != previous.id })
+        #expect(jobs.count == 2)
+        #expect(original.isComplete == previousJobFinished)
+        #expect(newJob.isComplete)
+        #expect(newJob.items.map(\.source.lastPathComponent) == [previousJobFinished ? "Next.JPG" : "First.JPG"])
         #expect(try Data(contentsOf: fixture.output("First.JPG")) == Data(contentsOf: first))
         if previousJobFinished {
             #expect(try Data(contentsOf: fixture.output("Next.JPG")) == Data("a new photo on the queued card".utf8))
@@ -428,10 +468,11 @@ struct AutoIngestWorkflowTests {
         #expect(!FileManager.default.fileExists(atPath: source.deletingPathExtension().appendingPathExtension("xmp").path))
     }
 
-    @Test func anIncompleteJobOutsideTheApprovedDestinationIsLeftForManualRecovery() async throws {
+    @Test func anIncompleteJobOutsideTheApprovedDestinationDoesNotBlockANewAutoIngest() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let source = try fixture.write("Frame.JPG", contents: "source")
+        let sourceBytes = try Data(contentsOf: source)
         let otherDestination = fixture.root.appending(path: "Other Output", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: otherDestination, withIntermediateDirectories: true)
         let rule = try fixture.rule()
@@ -450,18 +491,20 @@ struct AutoIngestWorkflowTests {
         await settle(workspace)
 
         let jobs = try await operations.jobs()
-        #expect(jobs.map(\.id) == [pending.id])
-        #expect(jobs.first?.completedCount == 0)
-        #expect(workspace.autoIngestStatus?.contains("different paths") == true)
-        #expect(workspace.displayedJobStatus?.id == pending.id)
-        #expect(workspace.displayedJobStatus?.workflow == .ingest)
-        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
-        let events = await workspace.jobLog.snapshot(matching: .init(jobID: pending.id, errorsOnly: true)).entries
-        #expect(events.count == 1)
-        #expect(events.first?.message.contains("different paths") == true)
-        #expect(try await workspace.readTransferRecovery(jobID: pending.id)?.canResume == true)
+        let previous = try #require(jobs.first { $0.id == pending.id })
+        let fresh = try #require(jobs.first { $0.id != pending.id })
+        #expect(jobs.count == 2)
+        #expect(previous.items.map(\.status) == pending.items.map(\.status))
+        #expect(previous.completedCount == 0)
+        #expect(fresh.isComplete)
+        #expect(workspace.displayedJobStatus?.id == fresh.id)
+        #expect(workspace.displayedJobStatus?.workflow == .autoIngest)
+        #expect(workspace.displayedJobStatus?.phase == .done)
+        #expect(try await workspace.readTransferRecovery(jobID: pending.id)?.canResume == false)
+        #expect(await workspace.jobLog.snapshot(matching: .init(errorsOnly: true)).entries.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: otherDestination.appending(path: "Frame.JPG").path))
-        try fixture.expectNoOutput()
+        #expect(try Data(contentsOf: fixture.output("Frame.JPG")) == sourceBytes)
+        #expect(try Data(contentsOf: source) == sourceBytes)
     }
 
     private func readyHistory(in workspace: Workspace) async {

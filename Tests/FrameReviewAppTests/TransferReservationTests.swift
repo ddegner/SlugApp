@@ -158,7 +158,7 @@ struct TransferReservationTests {
         await workspace.historyTask?.value
         await workspace.writeTask?.value
 
-        let savedJob = try #require(workspace.unfinishedTransferJobs.first { $0.id == plan.id })
+        let savedJob = try #require(try await workspace.operations?.job(id: plan.id))
         if let transfer { #expect(transfer.isCancelled == (interruption != .journalFailure)) }
         let message = interruption == .journalFailure ? "Injected journal error" : "Stopped."
         #expect(workspace.operationMessage?.contains(message) == true)
@@ -271,12 +271,13 @@ struct TransferReservationTests {
         #expect(workspace.transferTask == nil)
         let historyRefresh = try #require(workspace.historyTask)
         await historyRefresh.value
-        let persisted = try #require(workspace.unfinishedTransferJobs.first { $0.id == plan.id })
-        let copyToResume = try #require(workspace.unfinishedTransferJobs.first { $0.id == olderCopy.id })
+        let service = try #require(workspace.operations)
+        let persisted = try #require(try await service.job(id: plan.id))
+        let copyToResume = try #require(try await service.job(id: olderCopy.id))
 
         workspace.retry(copyToResume)
-        #expect(workspace.operationMessage?.contains("Finish renaming the companion files") == true)
         #expect(workspace.transferTask == nil)
+        #expect(workspace.transferReservations?[copyToResume.id] == nil)
         #expect(olderCopy.items.allSatisfy { !manager.fileExists(atPath: $0.destination.path) })
 
         let tab = ReviewTab(lease: FolderLease(source))
@@ -309,7 +310,6 @@ struct TransferReservationTests {
         #expect(workspace.canWriteMetadata(for: completed, in: tab))
         #expect(workspace.canHandoff)
 
-        let service = try #require(workspace.operations)
         let copy = TransferDraft(purpose: .ingest, prefix: "")
         copy.plan = try await service.previewCopy(groups: [[movedRAW.primary.url]], primary: destination)
         workspace.commitTransfer(copy)
@@ -333,8 +333,7 @@ struct TransferReservationTests {
         #expect(workspace.saved.marks[oldJPEG.id] == nil)
         #expect(workspace.saved.marks[renamed.id]?.picked == true)
         #expect(try await service.job(id: plan.id)?.isComplete == true)
-        #expect(!workspace.unfinishedTransferJobs.contains { $0.id == plan.id })
-        #expect(workspace.transferReservations?.keys.sorted() == [olderCopy.id])
+        #expect(workspace.transferReservations?.isEmpty == true)
         #expect(try Data(contentsOf: movedRAW.sidecar) == originalSidecar)
         #expect(!manager.fileExists(atPath: sidecar.path))
         #expect(workspace.canWriteMetadata(for: movedRAW, in: tab))

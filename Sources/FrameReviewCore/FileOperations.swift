@@ -385,12 +385,15 @@ public struct FileJob: Identifiable, Sendable {
                                 backup: TransferFileProgress(completed: completed[.backup, default: 0], total: total[.backup, default: 0]))
     }
 
-    public var renameReservations: Set<String> {
+    public var unfinishedRenameItems: [FileJobItem] {
         guard kind == .rename else { return [] }
         let incompleteGroups = Set(items.lazy.filter { $0.status != .complete }.map(\.group))
-        guard !incompleteGroups.isEmpty else { return [] }
+        return items.filter { incompleteGroups.contains($0.group) }
+    }
+
+    public var renameReservations: Set<String> {
         var captureIDs: Set<String> = []
-        for item in items where incompleteGroups.contains(item.group) {
+        for item in unfinishedRenameItems {
             captureIDs.insert(CopyDestinations.captureID(for: item.source))
             captureIDs.insert(CopyDestinations.captureID(for: item.destination))
         }
@@ -777,14 +780,8 @@ public actor FileOperations {
         if let changed = try PhotoLibrary.firstChangedReviewedCapture(preview.reviewedCaptures) {
             throw FileOperationError.changedCopySelection(changed.primary.url)
         }
-        for item in job.items {
-            try Task.checkCancellation()
-            try item.checkPhotoCopySourceVersion()
-        }
-        for sidecar in preview.absentSidecars {
-            try Task.checkCancellation()
-            try requireMissingCopySidecar(sidecar)
-        }
+        try checkReviewedSourceVersions(job.items)
+        try checkAbsentSidecars(preview.absentSidecars)
         try Task.checkCancellation()
         let output: JobDirectory
         if let subfolder = preview.subfolder {
@@ -924,15 +921,9 @@ public actor FileOperations {
     ) throws -> FileJob {
         var job = preview.job
         for proof in preview.proofs { try proof.revalidate() }
-        for sidecar in preview.absentSidecars {
-            try Task.checkCancellation()
-            try requireMissingCopySidecar(sidecar)
-        }
+        try checkAbsentSidecars(preview.absentSidecars)
         guard !job.items.isEmpty else { throw FileOperationError.noFiles }
-        for item in job.items {
-            try Task.checkCancellation()
-            try item.checkPhotoCopySourceVersion()
-        }
+        try checkReviewedSourceVersions(job.items)
         // Validate both trees first so a stale source or destination cannot create any folders.
         for target in preview.targets { try target.revalidate() }
         try checkIngestDestinations(items: job.items, targets: preview.targets)
@@ -955,6 +946,20 @@ public actor FileOperations {
         } catch {
             for folder in created.reversed() { folder.removeIfEmpty() }
             throw error
+        }
+    }
+
+    private func checkAbsentSidecars(_ sidecars: [URL]) throws {
+        for sidecar in sidecars {
+            try Task.checkCancellation()
+            try requireMissingCopySidecar(sidecar)
+        }
+    }
+
+    private func checkReviewedSourceVersions(_ items: [FileJobItem]) throws {
+        for item in items {
+            try Task.checkCancellation()
+            try item.checkPhotoCopySourceVersion()
         }
     }
 
@@ -1082,7 +1087,9 @@ public actor FileOperations {
     public func jobSummaries() throws -> [FileJobSummary] { try journal.summaries(migrating: true) }
 
     /// Loads only unfinished jobs. Verified siblings within those jobs remain available for recovery.
-    public func unfinishedJobs() throws -> [FileJob] { try journal.unfinished() }
+    public func unfinishedJobs(kind: FileJobKind? = nil) throws -> [FileJob] {
+        try journal.unfinished(kind: kind)
+    }
 
     public func job(id: UUID) throws -> FileJob? { try journal.load(id) }
 
@@ -2921,7 +2928,7 @@ private final class JobDirectory {
     }
 
     func sync() throws {
-        guard fsync(descriptor) == 0 else { throw ioError(url) }
+        if let code = syncDirectoryDescriptor(descriptor) { throw ioError(url, code) }
     }
 
     func checkCaptureOne() throws {
@@ -3158,11 +3165,12 @@ private final class OperationJournal {
         return try list("SELECT id, kind, created, \(marker) FROM file_jobs ORDER BY created DESC, rowid")
     }
 
-    func unfinished() throws -> [FileJob] {
+    func unfinished(kind: FileJobKind?) throws -> [FileJob] {
         try ensureSummaryProjection()
+        let kindFilter = kind.map { " AND j.kind = '\($0.rawValue)'" } ?? ""
         return try list("""
             SELECT j.id, j.kind, j.created, s.manual_ingest FROM file_job_summaries AS s JOIN file_jobs AS j ON j.id = s.job_id
-            WHERE s.completed_count < s.total_count ORDER BY j.created DESC, j.rowid
+            WHERE s.completed_count < s.total_count\(kindFilter) ORDER BY j.created DESC, j.rowid
             """)
     }
 

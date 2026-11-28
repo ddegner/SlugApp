@@ -1213,12 +1213,11 @@ struct TemplateEditor: View {
     }
 
     private func saveCurrentTemplate() {
-        guard editing.differs(from: workspace.saved.template), editing.draft.validationError == nil else { return }
-        workspace.saved.template = editing.draft
+        guard editing.differs(from: workspace.saved.template),
+              workspace.saveCurrentCaptionTemplate(editing.draft) else { return }
         editing.didSave()
         draftOrigin = .current
         fileStatus = "Saved as Current Template"
-        workspace.saveWorkspace()
     }
 
     private func saveNamedTemplate() {

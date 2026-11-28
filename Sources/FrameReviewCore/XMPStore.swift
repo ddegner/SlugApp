@@ -1059,6 +1059,31 @@ public actor XMPStore {
         return packet
     }
 
+    private static func readJPEGEditorialHeader(
+        _ image: URL, version: ImageMetadataReaderVersion = .current,
+        preservesSupplementalCategoryPositions: Bool = false, requiresUnambiguousMetadata: Bool = false
+    ) throws -> JPEGXMPLayout.HeaderMetadata? {
+        try JPEGXMPLayout.readHeaderMetadata(
+            image, version: version.jpegHeaders, includesAllLegacyFields: version.readsAllLegacyJPEGFields,
+            usesAuthoritativeLegacyFields: version.usesAuthoritativeJPEGFields,
+            preservesSupplementalCategoryPositions: preservesSupplementalCategoryPositions,
+            requiresUnambiguousMetadata: requiresUnambiguousMetadata
+        )
+    }
+
+    private static func readStoredJPEGEditorial(
+        _ image: URL
+    ) throws -> (header: JPEGXMPLayout.HeaderMetadata, packet: XMPPacket?) {
+        guard let header = try readJPEGEditorialHeader(
+            image, preservesSupplementalCategoryPositions: true, requiresUnambiguousMetadata: true
+        ), !header.hasUnreadableLegacyMetadata, header.legacyUnreadableDatasets.isEmpty else {
+            throw XMPStoreError.unsupportedJPEG
+        }
+        let packet = try standardJPEGPacket(header.packet)
+        if header.packet != nil, packet == nil { throw XMPStoreError.unsupportedJPEG }
+        return (header, packet)
+    }
+
     private static func embeddedMarks(
         in metadata: CGImageMetadata, needsRating: Bool, needsLabel: Bool, needsColorClass: Bool = false
     ) -> (rating: XMPPacket.ImageRating?, label: String?, classLabel: String?) {
@@ -1105,25 +1130,36 @@ public actor XMPStore {
     }
 
     private static func readEditorialEmbeddedSnapshot(_ image: URL) throws -> EditorialMetadataSnapshot {
-        let embedded = try readEmbeddedReviewProjection(image, requiresReadableMetadata: true)
-        var values = embedded.values
-        let packet: XMPPacket?
-        let iptc = embedded.nativeImage.properties?[kCGImagePropertyIPTCDictionary as String] as? [String: Any] ?? [:]
+        try Task.checkCancellation()
+        let nativeImage: NativeReviewImage
+        var values: XMPMetadata
+        let jpeg: (header: JPEGXMPLayout.HeaderMetadata, packet: XMPPacket?)?
+
+        if JPEGXMPLayout.hasJPEGExtension(image) {
+            nativeImage = NativeReviewImage(image)
+            guard nativeImage.source != nil else { throw XMPStoreError.invalidLocation }
+            let stored = try readStoredJPEGEditorial(image)
+            jpeg = stored
+            values = try readAuthoritativeJPEGValues(
+                stored.header, packet: stored.packet, nativeImage: nativeImage, metadataReaderVersion: .current, inheriting: nil
+            )
+        } else {
+            let embedded = try readEmbeddedReviewProjection(image, requiresReadableMetadata: true)
+            nativeImage = embedded.nativeImage
+            values = embedded.values
+            jpeg = nil
+        }
+
+        let iptc = nativeImage.properties?[kCGImagePropertyIPTCDictionary as String] as? [String: Any] ?? [:]
         var creators = values.creator.map { [$0] } ?? []
         let nativeCreators = imageIOStrings(iptc[kCGImagePropertyIPTCByline as String])
         if nativeCreators.first == values.creator && !nativeCreators.isEmpty { creators = nativeCreators }
 
-        if JPEGXMPLayout.hasJPEGExtension(image) {
-            guard let header = try JPEGXMPLayout.readHeaderMetadata(
-                image, includesAllLegacyFields: true, usesAuthoritativeLegacyFields: true,
-                preservesSupplementalCategoryPositions: true, requiresUnambiguousMetadata: true
-            ), !header.hasUnreadableLegacyMetadata, header.legacyUnreadableDatasets.isEmpty else {
-                throw XMPStoreError.unsupportedJPEG
-            }
-            packet = try standardJPEGPacket(header.packet)
-            if header.packet != nil, packet == nil { throw XMPStoreError.unsupportedJPEG }
-            if !header.legacyCreators.isEmpty { creators = header.legacyCreators }
-            if let categories = header.legacyEditorial[.supplementalCategories] {
+        let packet: XMPPacket?
+        if let jpeg {
+            packet = jpeg.packet
+            if !jpeg.header.legacyCreators.isEmpty { creators = jpeg.header.legacyCreators }
+            if let categories = jpeg.header.legacyEditorial[.supplementalCategories] {
                 values.iptc[.supplementalCategories] = categories
             }
         } else if let container = BMFFCaptureMetadata(image: image) {
@@ -1132,7 +1168,7 @@ public actor XMPStore {
             ).packet
         } else if let data = try TIFFCaptureMetadata.readEditorialPacketForInheritance(from: image) {
             packet = try XMPPacket(data)
-        } else if let metadata = embedded.nativeImage.metadata, let data = CGImageMetadataCreateXMPData(metadata, nil) {
+        } else if let metadata = nativeImage.metadata, let data = CGImageMetadataCreateXMPData(metadata, nil) {
             packet = try XMPPacket(data as Data)
         } else {
             packet = nil
@@ -1283,24 +1319,21 @@ public actor XMPStore {
         var hasStoredKeywords = false
         var hasDecodedMetadata = false
         let readsAllLegacyJPEGFields = metadataReaderVersion.readsAllLegacyJPEGFields
-        let usesAuthoritativeJPEGFields = metadataReaderVersion.usesAuthoritativeJPEGFields
-        let jpegHeader = try? JPEGXMPLayout.readHeaderMetadata(
-            image, version: metadataReaderVersion.jpegHeaders, includesAllLegacyFields: readsAllLegacyJPEGFields,
-            usesAuthoritativeLegacyFields: usesAuthoritativeJPEGFields, preservesSupplementalCategoryPositions: inheritsSupplemental,
+        let jpegHeader = try? readJPEGEditorialHeader(
+            image, version: metadataReaderVersion, preservesSupplementalCategoryPositions: inheritsSupplemental,
             requiresUnambiguousMetadata: !protectedAppends.isEmpty
         )
         try Task.checkCancellation()
         if requiresReadablePacket, JPEGXMPLayout.hasJPEGExtension(image), jpegHeader == nil {
             throw XMPStoreError.unsupportedJPEG
         }
-        if usesAuthoritativeJPEGFields, let jpegHeader {
-            return try readAuthoritativeJPEGValues(jpegHeader, nativeImage: native,
+        let packet = try? standardJPEGPacket(jpegHeader?.packet, metadataReaderVersion: metadataReaderVersion)
+        if metadataReaderVersion.usesAuthoritativeJPEGFields, let jpegHeader {
+            return try readAuthoritativeJPEGValues(jpegHeader, packet: packet, nativeImage: native,
                                                    metadataReaderVersion: metadataReaderVersion, inheriting: inheriting)
         }
         // Prefer stored Nikon XMP because ImageIO can substitute the camera's EXIF Artist.
-        let rawPacket = storedNikonPacket ?? (try? Self.standardJPEGPacket(
-            jpegHeader?.packet, metadataReaderVersion: metadataReaderVersion
-        ))
+        let rawPacket = storedNikonPacket ?? packet
         let rawMetadata = storedNikonMetadata ?? (try? rawPacket?.metadata(normalizesEmptyLabel: false))
         let rawEditorial = rawMetadata?.iptc ?? [:]
         if let rawPacket, let values = rawMetadata {
@@ -1449,11 +1482,10 @@ public actor XMPStore {
     }
 
     private static func readAuthoritativeJPEGValues(
-        _ header: JPEGXMPLayout.HeaderMetadata, nativeImage: NativeReviewImage,
+        _ header: JPEGXMPLayout.HeaderMetadata, packet: XMPPacket?, nativeImage: NativeReviewImage,
         metadataReaderVersion: ImageMetadataReaderVersion, inheriting: EmbeddedTemplateInheritance?,
         physicallyStoredOnly: Bool = false
     ) throws -> XMPMetadata {
-        let packet = try? standardJPEGPacket(header.packet, metadataReaderVersion: metadataReaderVersion)
         let inheritsSupplemental = inheriting?.supplementalCategoryPositions == true
         let protectedAppends = inheriting?.protectedAppends ?? [:]
         if inheriting?.requiresReadablePacket == true, header.packet != nil, packet == nil {
@@ -2125,18 +2157,12 @@ public actor XMPStore {
             rawPacket = nil
         }
 
-        guard let header = try JPEGXMPLayout.readHeaderMetadata(
-            jpeg.url, includesAllLegacyFields: true, usesAuthoritativeLegacyFields: true,
-            preservesSupplementalCategoryPositions: true, requiresUnambiguousMetadata: true
-        ), !header.hasUnreadableLegacyMetadata, header.legacyUnreadableDatasets.isEmpty else {
-            throw XMPStoreError.unsupportedJPEG
-        }
-        let source = try Self.standardJPEGPacket(header.packet)
-        if header.packet != nil, source == nil { throw XMPStoreError.unsupportedJPEG }
+        let (header, source) = try Self.readStoredJPEGEditorial(jpeg.url)
         let stored = try source?.metadata(normalizesEmptyLabel: false, forEmbedding: true) ?? XMPMetadata()
         let jpegImage = NativeReviewImage(jpeg.url)
         let legacy = try Self.readAuthoritativeJPEGValues(
-            header, nativeImage: jpegImage, metadataReaderVersion: .current, inheriting: nil, physicallyStoredOnly: true
+            header, packet: source, nativeImage: jpegImage, metadataReaderVersion: .current, inheriting: nil,
+            physicallyStoredOnly: true
         )
         let storedCreators = try source?.creatorSequenceForEmbedding()
         var legacyCreators = header.legacyCreators
@@ -4856,7 +4882,7 @@ private final class MetadataFileDirectory: Sendable {
                     throw XMPStoreError.conflict
                 }
             }
-            guard fsync(descriptor) == 0 else { throw XMPStoreError.io("Sync XMP folder", errno) }
+            if let code = syncDirectoryDescriptor(descriptor) { throw XMPStoreError.io("Sync XMP folder", code) }
         } catch {
             if current.version.exists { throw recoveryError(temporary) }
             throw error
@@ -4874,7 +4900,7 @@ private final class MetadataFileDirectory: Sendable {
         guard renameatx_np(descriptor, temporary, descriptor, name, UInt32(RENAME_SWAP)) == 0 else {
             throw XMPStoreError.io("Restore displaced metadata file", errno)
         }
-        guard fsync(descriptor) == 0 else { throw XMPStoreError.io("Sync XMP folder", errno) }
+        if let code = syncDirectoryDescriptor(descriptor) { throw XMPStoreError.io("Sync XMP folder", code) }
         guard try read(temporary, keepingData: false).version == published,
               try read(keepingData: false).version == displaced else {
             throw XMPStoreError.conflict

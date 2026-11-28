@@ -5,12 +5,13 @@ extension JobLogWorkflow {
     init(_ summary: FileJobSummary) {
         if summary.kind == .rename { self = .rename }
         else if summary.isPhotoCopy { self = .copyPhotos }
+        else if summary.autoIngestRuleID != nil { self = .autoIngest }
         else { self = .ingest }
     }
 
     var runningTitle: String {
         switch self {
-        case .ingest: "Ingesting"
+        case .ingest, .autoIngest: "Ingesting"
         case .copyPhotos: "Copying photos"
         case .rename: "Renaming"
         case .export: "Exporting"
@@ -25,7 +26,7 @@ extension JobLogWorkflow {
 
 struct JobStatus: Equatable, Identifiable {
     enum Phase: Equatable {
-        case preparing, checking, running, stopping, done, stopped, awaitingResult, awaitingVerification, needsAttention
+        case preparing, checking, running, stopping, done, stopped, failed, awaitingResult, awaitingVerification, needsAttention
 
         var title: String {
             switch self {
@@ -35,6 +36,7 @@ struct JobStatus: Equatable, Identifiable {
             case .stopping: "Stop requested"
             case .done: "Done"
             case .stopped: "Stopped"
+            case .failed: "Failed"
             case .awaitingResult: "Awaiting export result"
             case .awaitingVerification: "Awaiting verification"
             case .needsAttention: "Needs attention"
@@ -44,9 +46,11 @@ struct JobStatus: Equatable, Identifiable {
         var active: Bool {
             switch self {
             case .preparing, .checking, .running, .stopping: true
-            case .done, .stopped, .awaitingResult, .awaitingVerification, .needsAttention: false
+            case .done, .stopped, .failed, .awaitingResult, .awaitingVerification, .needsAttention: false
             }
         }
+
+        var showsError: Bool { self == .failed || self == .needsAttention }
     }
 
     struct Count: Equatable {
@@ -100,11 +104,11 @@ struct JobStatus: Equatable, Identifiable {
         if record.accepted == record.manifest.captures.count, record.runnerReturned, record.message == nil {
             phase = .done
         } else if record.refusedBeforeLaunch == true {
-            phase = .needsAttention
+            phase = .failed
         } else if record.stoppedBeforeLaunch || record.interruptedOnQuit == true {
             phase = .stopped
         } else if record.failed > 0 || record.message != nil {
-            phase = .needsAttention
+            phase = .failed
         } else if record.cooperativeStopRequested == true, record.runnerReturned {
             phase = .stopped
         } else {
@@ -136,11 +140,6 @@ extension Workspace {
                 statuses.append(JobStatus(id: id, workflow: .export, phase: .preparing,
                                           progress: .init(completed: completed, total: total),
                                           destination: exports.draft?.destination, canStop: true))
-            case let .checkingRetry(id):
-                if let record = exports.records.first(where: { $0.id == id }) {
-                    statuses.append(JobStatus(id: record.id, workflow: .export, phase: .checking,
-                                              destination: record.manifest.destination, canStop: true))
-                }
             case let .sending(id, stopRequested):
                 statuses.append(JobStatus(id: id, workflow: .export, phase: stopRequested ? .stopping : .running,
                                           destination: exports.records.first { $0.id == id }?.manifest.destination,
@@ -203,7 +202,7 @@ extension Workspace {
 
     func showJobOutcome(_ status: JobStatus) {
         let severity: JobLogSeverity = switch status.phase {
-        case .needsAttention: .error
+        case .failed, .needsAttention: .error
         case .stopped, .awaitingResult, .awaitingVerification: .warning
         default: .info
         }

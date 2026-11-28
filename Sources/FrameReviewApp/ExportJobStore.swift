@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 import FrameReviewCore
@@ -8,6 +7,7 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
     let exporterName: String
     let createdAt: Date
     let stagingIdentity: String
+    var preparedCopies: ExportPreparedCopiesOwnership? = nil
     var revision = 0
     var outcomes: [ExportCaptureResult] = []
     var runnerReturned = false
@@ -26,19 +26,12 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
     var accepted: Int { outcomes.count { $0.status == .accepted } }
     var failed: Int { outcomes.count { $0.status == .failed } }
     var pending: Int { manifest.captures.count - accepted - failed }
-    var canRetry: Bool {
-        retry?.plugin.hasRetryProof == true && runnerReturned && !stoppedBeforeLaunch && interruptedOnQuit != true &&
-            accepted < manifest.captures.count && retryReceiptValid == true
-    }
-
     var logJob: JobLogSnapshot.Job {
         .init(id: id, workflow: .export, date: createdAt, destination: exporterName)
     }
 
-    fileprivate var hasPendingLogAction: Bool {
-        guard !stoppedBeforeLaunch, interruptedOnQuit != true else { return false }
-        if !runnerReturned { return true }
-        return pending > 0 || (retry?.plugin.hasRetryProof == true && accepted < manifest.captures.count)
+    fileprivate var needsLogAttention: Bool {
+        !stoppedBeforeLaunch && (!runnerReturned || pending > 0 || failed > 0)
     }
 
     func hasUnconfirmedExporterExit(activeJobID: UUID?) -> Bool {
@@ -74,14 +67,14 @@ actor ExportJobStore {
 
     func register(
         _ manifest: ExportJobManifest, exporterName: String, expectedStagingIdentity: String? = nil,
-        retry: ExportRetryRegistration? = nil
+        preparedCopies: ExportPreparedCopiesOwnership? = nil
     ) throws -> ExportJobRecord {
         try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         return try withRecordsLock { lock in
             let identity = try withJob(manifest.jobID, matching: expectedStagingIdentity) { _, identity in identity }
             let record = ExportJobRecord(manifest: manifest, exporterName: exporterName, createdAt: Date(),
-                                         stagingIdentity: identity, retry: retry)
+                                         stagingIdentity: identity, preparedCopies: preparedCopies)
             guard !FileManager.default.fileExists(atPath: recordURL(record.id).path) else { throw CocoaError(.fileWriteFileExists) }
             do { try save(record, in: lock) }
             catch {
@@ -122,7 +115,7 @@ actor ExportJobStore {
         let candidates = includingActionable ? sorted[...] : sorted.prefix(recentLimit)
         return try candidates.enumerated().compactMap { index, entry in
             try Task.checkCancellation()
-            guard let record = try? load(entry.0), index < recentLimit || record.hasPendingLogAction else { return nil }
+            guard let record = try? load(entry.0), index < recentLimit || record.needsLogAttention else { return nil }
             return entryFor(record)
         }
     }
@@ -144,11 +137,11 @@ actor ExportJobStore {
                 let receipt = try withJob(id, matching: record.stagingIdentity) { directory, _ in
                     try Self.readReceipt(in: directory, for: record.manifest)
                 }
-                if record.retry != nil, !record.receiptPreservesAccepted(receipt.result) {
+                if record.retry != nil, !record.receiptPreservesAccepted(receipt) {
                     record.message = "The receipt changed or omitted previously accepted entries. Restore them, then choose Check Result."
                 } else {
                     if record.retry != nil { record.retryReceiptValid = true }
-                    record.merge(receipt.result)
+                    record.merge(receipt)
                     let showRunnerIssue = record.runnerIssueFromRetry == true
                         ? record.accepted < record.manifest.captures.count
                         : record.pending > 0
@@ -161,109 +154,29 @@ actor ExportJobStore {
             }
             record.revision += 1
             try save(record, in: lock)
-            let fullyAccepted = record.accepted == record.manifest.captures.count &&
-                (record.retry == nil || record.retryReceiptValid == true)
-            if record.runnerReturned, record.interruptedOnQuit == true || fullyAccepted {
+            let receiptAllowsCleanup = record.retry == nil || record.retryReceiptValid == true
+            if record.runnerReturned, record.pending == 0, receiptAllowsCleanup {
                 try? withJob(id, matching: record.stagingIdentity) { directory, _ in
-                    Self.removePreparedFiles(record.manifest.captures, from: directory)
+                    Self.removePreparedFiles(record, from: directory)
                 }
             }
             return record
         }
-    }
-
-    func beginRetry(_ id: UUID, plugin: ExportPluginIdentity) throws -> ExportJobRecord {
-        try withRecordsLock { lock in
-            var record = try load(id)
-            guard record.canRetry, record.retry?.plugin == plugin else { throw RetryError.unavailable }
-            return try withJob(id, matching: record.stagingIdentity) { directory, _ in
-                try Self.lock(directory, nonblocking: true)
-                let receipt: Receipt
-                do {
-                    receipt = try Self.retryReceipt(in: directory, record: record)
-                } catch {
-                    record.retryReceiptValid = false
-                    record.revision += 1
-                    try save(record, in: lock)
-                    throw error
-                }
-                record.merge(receipt.result)
-                guard record.accepted < record.manifest.captures.count else { throw RetryError.alreadyComplete }
-
-                let wasStopped = record.cooperativeStopRequested
-                record.runnerReturned = false
-                record.cooperativeStopRequested = nil
-                record.retryReceiptDigest = receipt.digest
-                record.runnerIssue = nil
-                record.runnerIssueFromRetry = nil
-                record.message = nil
-                record.revision += 1
-                try save(record, in: lock)
-                do {
-                    try Self.removeStop(in: directory)
-                } catch {
-                    // This attempt could not have launched, so leave its staging available.
-                    record.cooperativeStopRequested = wasStopped
-                    try restoreRetry(&record, message: error.localizedDescription, in: lock)
-                    throw error
-                }
-                return record
-            }
-        }
-    }
-
-    // ExportPluginRunner calls this off the main actor immediately before invoking the helper.
-    nonisolated func validateRetryReceipt(_ id: UUID) throws {
-        try withRecordsLock { _ in
-            let record = try load(id)
-            guard let digest = record.retryReceiptDigest, record.retry != nil,
-                  !record.runnerReturned, !record.stoppedBeforeLaunch else { throw RetryError.unavailable }
-            try withJob(id, matching: record.stagingIdentity) { directory, _ in
-                try Self.lock(directory, nonblocking: true)
-                guard try Self.retryReceipt(in: directory, record: record).digest == digest else {
-                    throw RetryError.receiptChanged
-                }
-            }
-        }
-    }
-
-    func finishRetryBeforeLaunch(_ id: UUID, message: String) throws -> ExportJobRecord {
-        try withRecordsLock { lock in
-            var record = try load(id)
-            guard record.retryReceiptDigest != nil, !record.runnerReturned else { return record }
-            try restoreRetry(&record, message: message, in: lock)
-            return record
-        }
-    }
-
-    private func restoreRetry(_ record: inout ExportJobRecord, message: String, in lock: Int32) throws {
-        let receipt = try? withJob(record.id, matching: record.stagingIdentity) { directory, _ in
-            try Self.retryReceipt(in: directory, record: record)
-        }
-        record.retryReceiptValid = if let receipt, let digest = record.retryReceiptDigest {
-            receipt.digest == digest
-        } else {
-            false
-        }
-        record.runnerReturned = true
-        record.retryReceiptDigest = nil
-        record.runnerIssue = message
-        record.message = message
-        record.revision += 1
-        try save(record, in: lock)
     }
 
     func finishBeforeLaunch(_ id: UUID, message: String, refused: Bool = false) throws -> ExportJobRecord {
         try withRecordsLock { lock in
             var record = try load(id)
-            guard !record.runnerReturned, record.retryReceiptDigest == nil else { throw RetryError.unavailable }
+            guard !record.runnerReturned, record.retryReceiptDigest == nil else {
+                throw ExportProtocolError.invalidResult("The export already started.")
+            }
             record.stoppedBeforeLaunch = true
             record.refusedBeforeLaunch = refused ? true : nil
             record.message = message
             record.revision += 1
             try save(record, in: lock)
             try? withJob(id, matching: record.stagingIdentity) { directory, _ in
-                Self.removePreparedFiles(record.manifest.captures, from: directory)
+                Self.removePreparedFiles(record, from: directory)
             }
             return record
         }
@@ -281,10 +194,7 @@ actor ExportJobStore {
                         record.revision += 1
                         try save(record, in: lock)
                     }
-                    if record.runnerReturned {
-                        Self.removePreparedFiles(record.manifest.captures, from: directory)
-                        return
-                    }
+                    if record.runnerReturned { return }
                 }
                 let marker = openat(directory, "stop", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
                 if marker >= 0 {
@@ -313,9 +223,7 @@ actor ExportJobStore {
         let job = openat(root, id.uuidString, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard job >= 0 else { throw Self.posixError() }
         defer { close(job) }
-        var state = stat()
-        guard fstat(job, &state) == 0 else { throw Self.posixError() }
-        let identity = "\(state.st_dev):\(state.st_ino):\(state.st_birthtimespec.tv_sec):\(state.st_birthtimespec.tv_nsec)"
+        let identity = try Self.directoryIdentity(job)
         guard expected == nil || expected == identity else { throw POSIXError(.ESTALE) }
         return try action(job, identity)
     }
@@ -328,69 +236,42 @@ actor ExportJobStore {
         return try action(lock)
     }
 
-    private static func lock(_ descriptor: Int32, nonblocking: Bool = false) throws {
-        while flock(descriptor, LOCK_EX | (nonblocking ? LOCK_NB : 0)) != 0 {
+    private static func lock(_ descriptor: Int32) throws {
+        while flock(descriptor, LOCK_EX) != 0 {
             if errno == EINTR { continue }
-            if nonblocking, errno == EWOULDBLOCK { throw RetryError.alreadyRunning }
             throw posixError()
         }
     }
 
-    private static func removeStop(in directory: Int32) throws {
-        var state = stat()
-        if fstatat(directory, "stop", &state, AT_SYMLINK_NOFOLLOW) != 0 {
-            if errno == ENOENT { return }
-            throw posixError()
-        }
-        guard state.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.ESTALE) }
-        guard unlinkat(directory, "stop", 0) == 0 else { throw posixError() }
-        try synchronize(directory)
-    }
-
-    private struct Receipt {
-        let result: ExportJobResult
-        let data: Data
-        var digest: Data { Data(SHA256.hash(data: data)) }
-    }
-
-    private static func readReceipt(in directory: Int32, for manifest: ExportJobManifest) throws -> Receipt {
+    private static func readReceipt(in directory: Int32, for manifest: ExportJobManifest) throws -> ExportJobResult {
         let data = try readFile(openat(directory, "result.json", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC),
                                 maximum: ExportProtocol.maximumEncodedBytes)
         let result = try JSONDecoder().decode(ExportJobResult.self, from: data)
         try result.validate(against: manifest)
-        return Receipt(result: result, data: data)
+        return result
     }
 
-    private static func retryReceipt(in directory: Int32, record: ExportJobRecord) throws -> Receipt {
-        guard let receipt = try? readReceipt(in: directory, for: record.manifest),
-              record.receiptPreservesAccepted(receipt.result) else { throw RetryError.receiptChanged }
-        return receipt
+    private static func directoryIdentity(_ descriptor: Int32) throws -> String {
+        var state = stat()
+        guard fstat(descriptor, &state) == 0 else { throw posixError() }
+        return "\(state.st_dev):\(state.st_ino):\(state.st_birthtimespec.tv_sec):\(state.st_birthtimespec.tv_nsec)"
     }
 
-    private enum RetryError: LocalizedError {
-        case unavailable
-        case receiptChanged
-        case alreadyRunning
-        case alreadyComplete
-
-        var errorDescription: String? {
-            switch self {
-            case .unavailable: "This export can’t retry with the current exporter."
-            case .receiptChanged: "The export result changed. Check the result before retrying."
-            case .alreadyRunning: "This export is already running."
-            case .alreadyComplete: "This export is already complete. Check the result."
-            }
-        }
-    }
-
-    private static func removePreparedFiles(_ captures: [ExportPreparedCapture], from directory: Int32) {
+    private static func removePreparedFiles(_ record: ExportJobRecord, from directory: Int32) {
         let files = openat(directory, "files", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard files >= 0 else { return }
         defer { close(files) }
-        for capture in captures {
+        if let ownership = record.preparedCopies, (try? directoryIdentity(files)) != ownership.filesDirectory { return }
+        for capture in record.manifest.captures {
             let name = capture.id.uuidString
             let folder = openat(files, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard folder >= 0 else { continue }
+            if let ownership = record.preparedCopies {
+                guard let expected = ownership.captureDirectories[name], (try? directoryIdentity(folder)) == expected else {
+                    close(folder)
+                    continue
+                }
+            }
             for file in capture.files {
                 let components = file.path.utf8.split(separator: 47, omittingEmptySubsequences: false)
                 guard components.count == 3, components[0].elementsEqual("files".utf8),
@@ -419,7 +300,7 @@ actor ExportJobStore {
 
     private nonisolated func recordURL(_ id: UUID) -> URL { records.appending(path: "\(id.uuidString).json") }
 
-    // A record contains the manifest, reconciled outcomes, and (for retryable jobs) staging proofs.
+    // A record contains the manifest, reconciled outcomes, and staging ownership.
     private static let recordLimit = ExportProtocol.maximumEncodedBytes * 4 + 1024 * 1024
 
     private func save(_ record: ExportJobRecord, in lock: Int32) throws {
