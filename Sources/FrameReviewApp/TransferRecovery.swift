@@ -4,7 +4,7 @@ import FrameReviewCore
 extension Workspace {
     var canResumeTransfers: Bool {
         dialog == nil && transferReconnectPanel == nil && !isQuitting && !runningTransfer
-            && !exports.isWorking && transferCommitTask == nil
+            && !exports.isWorking && transferCommitTask == nil && captureOneCatalogStatus == nil
     }
 
     var transferReconnectIsKey: Bool {

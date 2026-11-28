@@ -224,6 +224,8 @@ struct SavedWorkspace: Codable {
     var ingestPresets: [IngestPreset]?
     var autoIngestRules: [AutoIngestRule]?
     var externalEditorPath: String?
+    var externalEditorBookmark: Data?
+    var externalEditorPreferences: ExternalEditorPreferences?
     var customSortPresets: [ReviewCustomSortPreset]?
 
     var reviewSortPresets: [ReviewCustomSortPreset] {

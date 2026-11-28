@@ -46,10 +46,10 @@ struct MarkNavigationTests {
             workspace.saved.externalEditorPath = editor.path
 
             var opened: [URL] = []
-            workspace.openInEditor { file, application, lease in
+            workspace.openInEditor { files, application, lease in
                 #expect(application == editor)
                 #expect(lease === tab.lease)
-                opened.append(file)
+                opened.append(contentsOf: files)
             }
             #expect(opened.map(\.lastPathComponent) == ["A.ARW"])
             #expect(workspace.dialog == nil)

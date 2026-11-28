@@ -36,13 +36,14 @@ struct JobLogCatalog: Sendable {
     }
 
     func jobs(in snapshot: JobLogSnapshot?, currentTransfer: FileJobSummary?,
-              currentExports: [ExportJobRecord]) -> [JobLogSnapshot.Job] {
+              currentExports: [ExportJobRecord], captureOne: [JobLogSnapshot.Job] = []) -> [JobLogSnapshot.Job] {
         var byID: [UUID: JobLogSnapshot.Job] = [:]
         for job in snapshot?.jobs ?? [] { byID[job.id] = job }
         for job in transfers { byID[job.id] = job }
         for job in exports { byID[job.id] = job }
         if let currentTransfer { byID[currentTransfer.id] = Self.transfer(currentTransfer) }
         for record in currentExports { byID[record.id] = record.logJob }
+        for receipt in captureOne { byID[receipt.id] = receipt }
         return byID.values.sorted {
             if $0.date != $1.date { return $0.date > $1.date }
             return $0.id.uuidString < $1.id.uuidString
@@ -83,7 +84,8 @@ struct JobLogView: View {
     var body: some View {
         VStack(spacing: 0) {
             let jobs = catalog.jobs(in: snapshot, currentTransfer: workspace.currentJobSummary,
-                                    currentExports: workspace.exports.records)
+                                    currentExports: workspace.exports.records,
+                                    captureOne: workspace.captureOneCatalogReceipts.values.map(\.logJob))
             let entriesInScope = displayedRequest?.sharesScope(with: request) == true ? snapshot?.entries ?? [] : []
             let selectedJob = activeJob(in: jobs, entries: entriesInScope)
             filters(jobs)
@@ -255,6 +257,20 @@ struct JobLogView: View {
             Divider()
             JobLogTransferActions(workspace: workspace, jobID: job.id) { isSelected(job.id, focus: focus) }
                 .id(job.id)
+        case .captureOneCatalog:
+            if let receipt = workspace.captureOneCatalogReceipts[job.id], receipt.phase != .verified {
+                Divider()
+                HStack {
+                    Text(verbatim: receipt.catalog.path).lineLimit(1).truncationMode(.middle).help(receipt.catalog.path)
+                    Spacer()
+                    Button("Check Result") {
+                        guard isSelected(job.id, focus: focus) else { return }
+                        workspace.checkCaptureOneResult(job.id)
+                    }
+                    .disabled(!workspace.canCheckCaptureOneResult)
+                }
+                .padding(10)
+            }
         case .application, .autoIngest, .batchMetadata, .embedMetadata:
             EmptyView()
         }

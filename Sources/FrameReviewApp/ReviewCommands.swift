@@ -39,6 +39,8 @@ struct ReviewCommands: Commands {
             item(.rename)
             item(.copyPhotos)
             item(.exportPhotos)
+            Button("Open Selects in Capture One…", action: workspace.beginCaptureOneCatalog)
+                .disabled(!canUseReviewCommands || !workspace.canBeginCaptureOneCatalog)
             item(.openInEditor)
             item(.revealInFinder)
         }

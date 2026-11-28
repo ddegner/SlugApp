@@ -68,6 +68,8 @@ final class Workspace {
     @ObservationIgnored let store: WorkspaceStore
     @ObservationIgnored let arrangementStore: ReviewArrangementStore
     @ObservationIgnored let jobLog: JobLog
+    @ObservationIgnored let captureOneReceiptStore: CaptureOneCatalogReceiptStore
+    @ObservationIgnored let captureOneReceiptReadError: String?
     let shortcutLibrary: ShortcutLibrary
     @ObservationIgnored let reviewShortcutSurfaces = ReviewShortcutSurfaces()
     @ObservationIgnored var presentShortcutHelp: (() -> Void)?
@@ -122,6 +124,13 @@ final class Workspace {
         didSet { if metadataEmbeddingRequest == nil { startQueuedAutoIngest() } }
     }
     var metadataEmbeddingProgress: MetadataEmbeddingProgress?
+    var captureOneCatalogRequest: CaptureOneCatalogRequest? {
+        didSet { if captureOneCatalogRequest == nil { startQueuedAutoIngest() } }
+    }
+    var captureOneCatalogStatus: JobStatus?
+    var captureOneCatalogReceipts: [UUID: CaptureOneCatalogReceipt]
+    @ObservationIgnored var captureOneCatalogTask: Task<Void, Never>?
+    @ObservationIgnored var captureOneCatalogSubmitted = false
     var batchTemplateExecutions: [BatchTemplateExecution] = []
     let selectionMetadataState = SelectionMetadataState()
     private(set) var noticeWindow: ReviewWindow?
@@ -238,7 +247,7 @@ final class Workspace {
         let hasWorkflowPicker = transferPickerDraftID != nil && transferPickerDraftID == dialog?.id
         let hasReviewPicker = lastPicker != nil && !hasWorkflowPicker
         return dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker || showTemplateEditor
-            || metadataEmbeddingRequest != nil
+            || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil
     }
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
@@ -323,7 +332,8 @@ final class Workspace {
         return tab.selection.compactMap { tab.position[$0] }.sorted().map { visible[$0] }
     }
     var canHandoff: Bool {
-        guard dialog == nil, let tab = activeTab, !tab.isLoading, !runningTransfer, !exports.isWorking else { return false }
+        guard dialog == nil, let tab = activeTab, !tab.isLoading, !runningTransfer, !exports.isWorking,
+              captureOneCatalogStatus == nil else { return false }
         let selection = currentSelection
         return !selection.isEmpty && selection.allSatisfy { handoffBlock(for: $0) == nil }
     }
@@ -383,6 +393,20 @@ final class Workspace {
         shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"))
         arrangementStore = ReviewArrangementStore(support: support)
         jobLog = JobLog(fileURL: support.appending(path: "Jobs.log"))
+        let receiptStore = CaptureOneCatalogReceiptStore(url: support.appending(path: "CaptureOneCatalogs.json"))
+        captureOneReceiptStore = receiptStore
+        let captureOneSources: Set<URL>?
+        do {
+            let receipts = try receiptStore.load()
+            captureOneCatalogReceipts = receipts
+            captureOneReceiptReadError = nil
+            captureOneSources = Set(receipts.values.flatMap(\.originals))
+            jobOutcomes = receipts.values.sorted { $0.startedAt > $1.startedAt }.compactMap(\.unverifiedStatus)
+        } catch {
+            captureOneCatalogReceipts = [:]
+            captureOneReceiptReadError = error.localizedDescription
+            captureOneSources = nil
+        }
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory), jobLog: jobLog)
         media = MediaPipeline(cacheDirectory: cache)
         saved = (try? JSONDecoder().decode(SavedWorkspace.self, from: Data(contentsOf: stateURL))) ?? SavedWorkspace()
@@ -397,7 +421,8 @@ final class Workspace {
         }
         do {
             try manager.createDirectory(at: support, withIntermediateDirectories: true)
-            operations = try FileOperations(journalURL: support.appendingPathComponent("Transfers.sqlite"), fault: transferFault)
+            operations = try FileOperations(journalURL: support.appendingPathComponent("Transfers.sqlite"),
+                                            captureOneProtectedSources: captureOneSources, fault: transferFault)
             operationsError = nil
         } catch {
             operations = nil
@@ -451,6 +476,7 @@ final class Workspace {
 
     func prepareToQuit(
         confirmExport: @escaping @MainActor (_ includesTransfer: Bool) -> Bool = { _ in true },
+        confirmCaptureOne: @escaping @MainActor () -> Bool = { true },
         confirmStop: @escaping @MainActor () -> Bool
     ) -> Task<Bool, Never> {
         quitPhase = .confirming
@@ -465,11 +491,12 @@ final class Workspace {
             } else {
                 !hasTransfer || confirmStop()
             }
-            guard confirmed else {
+            guard confirmed, captureOneCatalogTask == nil || confirmCaptureOne() else {
                 resumeAfterCancelledQuit()
                 return false
             }
             quitPhase = .stopping
+            await endCaptureOneWaitForQuit()
             stopTransfer()
             await exports.stopForQuit()
             // An accepted job may still be committing. Its worker starts cancelled while quitting.

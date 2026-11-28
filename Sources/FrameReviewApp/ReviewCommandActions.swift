@@ -274,7 +274,7 @@ extension Workspace {
             guard let url = tab?.lease.url else { return .unavailable }
             return action { self.setFolderIncludesSubfolders(!self.folderIncludesSubfolders(at: url), at: url) }
         case .favoriteFolder: return action(tab != nil) { self.toggleFavorite() }
-        case .ingest: return action(!exports.isWorking) { self.beginIngest() }
+        case .ingest: return action(!exports.isWorking && captureOneCatalogStatus == nil) { self.beginIngest() }
         case .rename: return action(canRename) { self.beginRename() }
         case .copyPhotos: return action(canBeginCopyPhotos) { self.beginCopyPhotos() }
         case .exportPhotos: return action(canBeginExport) { self.beginExport() }

@@ -499,7 +499,8 @@ final class ExportWorkflow {
 
 extension Workspace {
     var canBeginExport: Bool {
-        !isQuitting && !hasReviewModal && (exports.draft != nil || exports.isWorking || canHandoff)
+        !isQuitting && !hasReviewModal && captureOneCatalogStatus == nil
+            && (exports.draft != nil || exports.isWorking || canHandoff)
     }
 
     func beginExport() {
@@ -517,7 +518,7 @@ extension Workspace {
 
     func startExport(_ draft: ExportDraft, runPlugin: @escaping ExportWorkflow.PluginLauncher = ExportPluginRunner.launch) {
         guard exports.draft === draft, exports.canPerformJobAction else { return }
-        guard !isQuitting, !hasReviewModal, dialog == nil, !runningTransfer, transferCommitTask == nil else {
+        guard canRetryExport else {
             draft.error = "Finish the current operation before starting the export."
             return
         }
@@ -577,6 +578,7 @@ extension Workspace {
 
     var canRetryExport: Bool {
         !isQuitting && !hasReviewModal && dialog == nil && !runningTransfer && transferCommitTask == nil
+            && captureOneCatalogStatus == nil
     }
 
     func retryExport(_ id: UUID) {

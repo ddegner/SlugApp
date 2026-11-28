@@ -143,7 +143,8 @@ struct WorkspaceView: View {
         }
         ToolbarItem(id: "contact-sheet.ingest", placement: .secondaryAction) {
             ReviewToolbarButton("Ingest", systemImage: "sdcard", help: workspace.shortcutHelp("Ingest", for: .ingest), action: workspace.beginIngest)
-                .disabled(commandsBlocked || workspace.runningTransfer || workspace.exports.isWorking)
+                .disabled(commandsBlocked || workspace.runningTransfer || workspace.exports.isWorking
+                          || workspace.captureOneCatalogStatus != nil)
         }
     }
 
@@ -800,7 +801,9 @@ struct WorkspaceOperationStatus: View {
                     if !additional.isEmpty {
                         Text("+\(additional.count)")
                             .monospacedDigit()
-                            .foregroundStyle(additional.contains { $0.phase == .needsAttention || $0.phase == .awaitingResult }
+                            .foregroundStyle(additional.contains {
+                                $0.phase == .needsAttention || $0.phase == .awaitingResult || $0.phase == .awaitingVerification
+                            }
                                              ? Color.orange : Color.secondary)
                             .accessibilityLabel(additional.count == 1 ? "1 more job" : "\(additional.count) more jobs")
                     }
@@ -863,6 +866,11 @@ private struct JobStatusDetails: View {
             }
             if let message = status.message { Text(verbatim: message).fixedSize(horizontal: false, vertical: true) }
             HStack {
+                if status.workflow == .captureOneCatalog, !status.phase.active,
+                   let receipt = workspace.captureOneCatalogReceipts[status.id], receipt.phase != .verified {
+                    Button("Check Result") { workspace.checkCaptureOneResult(status.id) }
+                        .disabled(!workspace.canCheckCaptureOneResult)
+                }
                 if status.canStop {
                     Button("Stop") { workspace.stopJob(status) }
                         .accessibilityLabel("Stop \(status.workflow.rawValue)")
@@ -886,6 +894,14 @@ private struct JobStatusDetails: View {
 struct SettingsView: View {
     private enum Pane {
         case review, autoIngest, shortcuts
+
+        var height: CGFloat {
+            switch self {
+            case .review: 530
+            case .autoIngest: 350
+            case .shortcuts: 520
+            }
+        }
     }
 
     @Bindable var workspace: Workspace
@@ -915,7 +931,7 @@ struct SettingsView: View {
                 ShortcutSettingsView(library: workspace.shortcutLibrary)
             }
         }
-        .frame(width: pane == .shortcuts ? 720 : 535, height: pane == .shortcuts ? 520 : 350)
+        .frame(width: pane == .shortcuts ? 720 : 535, height: pane.height)
     }
 
     private var reviewSettings: some View {
@@ -937,27 +953,57 @@ struct SettingsView: View {
     }
 
     private var externalEditorSetting: some View {
+        let target = workspace.externalEditorTarget
         let editor = workspace.externalEditor
-        return LabeledContent {
-            HStack(spacing: 10) {
-                if let editor {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(verbatim: editor.displayName).lineLimit(1).truncationMode(.middle)
-                        if editor.availableURL == nil {
-                            Text("Unavailable").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .help(editor.url.path)
-                } else {
-                    Text("None").foregroundStyle(.secondary)
+        return Section("External Editor") {
+            Picker("App", selection: $workspace.externalEditorTarget) {
+                ForEach(ExternalEditorTarget.allCases) { target in
+                    Text(target.title).tag(target)
                 }
-                Button(editor == nil ? "Choose…" : "Change…", action: workspace.chooseExternalEditor)
-                    .fixedSize()
-                    .accessibilityLabel(editor == nil ? "Choose External Editor" : "Change External Editor")
-                    .disabled(!workspace.canChooseExternalEditor)
             }
-        } label: {
-            Label("External Editor", systemImage: "arrow.up.right.square")
+            .accessibilityIdentifier("externalEditorApp")
+
+            if target == .other {
+                LabeledContent("Other Application") {
+                    HStack(spacing: 10) {
+                        if let editor {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(verbatim: editor.displayName).lineLimit(1).truncationMode(.middle)
+                                if editor.availableURL == nil {
+                                    Text("Unavailable").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .help(editor.url.path)
+                        }
+                        Button(editor == nil ? "Choose…" : "Change…", action: workspace.chooseExternalEditor)
+                            .fixedSize()
+                            .accessibilityLabel(editor == nil ? "Choose External Editor" : "Change External Editor")
+                            .disabled(!workspace.canChooseExternalEditor)
+                    }
+                }
+            } else if editor?.availableURL == nil {
+                Text("\(target.title) is unavailable.").foregroundStyle(.secondary)
+            }
+
+            Picker("Files to Send", selection: $workspace.externalEditorFiles) {
+                ForEach(ExternalEditorFiles.allCases) { files in
+                    Text(files.title).tag(files)
+                }
+            }
+            .accessibilityIdentifier("externalEditorFiles")
+            .help("Primary Original uses the RAW from a pair. RAW Only and JPEG Only skip photos without a matching file.")
+
+            if target == .captureOne {
+                Text("Selected photos open in a new catalog in the photo folder.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Picker("Photos to Open", selection: $workspace.externalEditorScope) {
+                    ForEach(ExternalEditorScope.allCases) { scope in
+                        Text(scope.title).tag(scope)
+                    }
+                }
+                .accessibilityIdentifier("externalEditorScope")
+            }
         }
     }
 }

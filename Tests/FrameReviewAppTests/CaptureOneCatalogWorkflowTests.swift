@@ -1,0 +1,252 @@
+import Foundation
+import FrameReviewCore
+import Testing
+@testable import FrameReviewApp
+
+@MainActor
+struct CaptureOneCatalogWorkflowTests {
+    @Test func handsOffOnlyTheSelectedPrimaryOriginalsInReviewOrder() async throws {
+        let fixture = try Fixture(names: ["01 RAW pair.ARW", "01 RAW pair.JPG", "02 Unselected.JPG", "03 Single.JPG"])
+        defer { fixture.remove() }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let raw = try #require(tab.visible.first { $0.filename == "01 RAW pair.ARW" })
+        let single = try #require(tab.visible.first { $0.filename == "03 Single.JPG" })
+        let unselected = try #require(tab.visible.first { $0.filename == "02 Unselected.JPG" })
+        try #require(raw.isPair)
+        tab.selection = [single.id, raw.id]
+        try #require(workspace.canBeginCaptureOneCatalog)
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        #expect(request.name == "Shoot Files Selects")
+        #expect(request.selectionLabel == "2 selected photos")
+        request.name = "  Final Selects.cocatalog  "
+        // The request retains the selected files even if the review selection changes.
+        tab.selection = [unselected.id]
+
+        let catalog = fixture.photos.appending(path: "Final Selects.cocatalog", directoryHint: .isDirectory)
+        let handoff = workspace.createCaptureOneCatalog(request) { name, folder, originals in
+            #expect(name == "Final Selects")
+            #expect(folder.path == fixture.photos.path)
+            #expect(originals == [raw.primary.url, single.primary.url])
+            return catalog
+        }
+        let task = try #require(handoff)
+        #expect(workspace.captureOneCatalogRequest == nil)
+        #expect(workspace.displayedJobStatus?.phase == .running)
+        #expect(workspace.handoffAdmissionCaptureIDs == [raw.id, single.id])
+        #expect(!workspace.canBeginCaptureOneCatalog)
+        await task.value
+
+        let outcome = try #require(workspace.displayedJobStatus)
+        #expect(outcome.workflow == .captureOneCatalog)
+        #expect(outcome.phase == .done)
+        #expect(outcome.destination == catalog.path)
+        #expect(outcome.message == "2 photos added by reference.")
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: outcome.id))
+        #expect(Set(log.entries.map(\.step)) == ["Started", "Done"])
+        #expect(log.entries.allSatisfy { $0.affectedPath == catalog.path })
+    }
+
+    @Test func reportsAnUnverifiedImportAndReleasesTheSelection() async throws {
+        let fixture = try Fixture(names: ["Selected.JPG"])
+        defer { fixture.remove() }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+
+        let handoff = workspace.createCaptureOneCatalog(request) { _, _, _ in
+            throw VerificationFailure()
+        }
+        let task = try #require(handoff)
+        await task.value
+
+        let outcome = try #require(workspace.displayedJobStatus)
+        #expect(outcome.workflow == .captureOneCatalog)
+        #expect(outcome.phase == .needsAttention)
+        #expect(outcome.message == VerificationFailure.message)
+        #expect(workspace.captureOneCatalogStatus == nil)
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
+        #expect(workspace.canBeginCaptureOneCatalog)
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: outcome.id, errorsOnly: true))
+        #expect(log.entries.map(\.message) == [VerificationFailure.message])
+    }
+
+    @Test func refusesAnImportWhenASkippedCaptureGainsARawOriginal() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF", "Skipped.JPG"])
+        defer { fixture.remove() }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.externalEditorTarget = .captureOne
+        workspace.externalEditorFiles = .rawOnly
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        #expect(request.unmatchedCount == 1)
+        try Data([1]).write(to: fixture.photos.appending(path: "Skipped.NEF"))
+
+        let task = try #require(workspace.createCaptureOneCatalog(request) { _, folder, _ in
+            Issue.record("The catalog backend received a request with a stale capture group.")
+            return folder
+        })
+        await task.value
+        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+        #expect(workspace.displayedJobStatus?.message?.contains("Skipped.JPG") == true)
+        #expect(workspace.captureOneCatalogReceipts.isEmpty)
+    }
+
+    @Test func restoresPendingVerificationAndRechecksItsOriginalPaths() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let catalog = fixture.photos.appending(path: "Shoot Files Selects.cocatalog", directoryHint: .isDirectory)
+        let task = try #require(workspace.createCaptureOneCatalog(request) { _, _, _ in
+            throw CaptureOneVerificationPending(message: "Capture One has not yet confirmed the selection.")
+        })
+        await task.value
+        let pending = try #require(workspace.displayedJobStatus)
+        #expect(pending.phase == .awaitingVerification)
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
+
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        #expect(reopened.displayedJobStatus?.id == pending.id)
+        #expect(reopened.displayedJobStatus?.phase == .awaitingVerification)
+        let operations = try #require(reopened.operations)
+        let original = try #require(reopenedTab.visible.first?.primary.url)
+        do {
+            _ = try await operations.previewRename(groups: [[original]], recipe: RenameRecipe(prefix: "Renamed-"))
+            Issue.record("A recorded original was eligible for rename after restarting Frame Review.")
+        } catch FileOperationError.captureOneReferencedOriginal(let protectedURL) {
+            #expect(protectedURL.resolvingSymlinksInPath() == original.resolvingSymlinksInPath())
+        }
+        reopened.selectAll()
+        reopened.beginCaptureOneCatalog()
+        let repeated = try #require(reopened.captureOneCatalogRequest)
+        #expect(reopened.createCaptureOneCatalog(repeated) { _, folder, _ in
+            Issue.record("A pending catalog must not be created again.")
+            return folder
+        } == nil)
+        reopened.notice = nil
+
+        let recheck = try #require(reopened.checkCaptureOneResult(pending.id) { actualCatalog, originals in
+            #expect(actualCatalog == catalog)
+            #expect(originals.map(\.lastPathComponent) == ["Selected.NEF"])
+            return actualCatalog
+        })
+        await recheck.value
+        #expect(reopened.captureOneCatalogReceipts[pending.id]?.phase == .verified)
+        #expect(reopened.displayedJobStatus?.phase == .done)
+        #expect(reopened.checkCaptureOneResult(pending.id) == nil)
+    }
+
+    @Test func quitLeavesARecoverableRecordWithoutWaitingForTheNativeImport() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let gate = NativeGate()
+        let task = try #require(workspace.createCaptureOneCatalog(request) { _, folder, _ in
+            await gate.wait()
+            return folder
+        })
+        defer { gate.release() }
+        for _ in 0..<200 where !gate.entered { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(gate.entered)
+        let active = try #require(workspace.displayedJobStatus)
+
+        let keepWorking = await workspace.prepareToQuit(confirmCaptureOne: { false }, confirmStop: { true }).value
+        #expect(!keepWorking)
+        #expect(workspace.captureOneCatalogTask != nil)
+
+        let watchdog = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { gate.release() }
+        }
+        defer { watchdog.cancel() }
+        let quit = await workspace.prepareToQuit(confirmCaptureOne: { true }, confirmStop: { true }).value
+        #expect(quit)
+        #expect(!gate.released)
+        #expect(workspace.captureOneCatalogTask == nil)
+        #expect(workspace.captureOneCatalogReceipts[active.id]?.phase == .awaitingVerification)
+        #expect(workspace.displayedJobStatus?.message?.contains("may continue importing") == true)
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
+        gate.release()
+        await task.value
+        #expect(workspace.displayedJobStatus?.phase == .awaitingVerification)
+    }
+
+    @MainActor private final class NativeGate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        var entered: Bool { continuation != nil }
+        private(set) var released = false
+
+        func wait() async {
+            if released { return }
+            await withCheckedContinuation { continuation = $0 }
+        }
+
+        func release() {
+            released = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    private struct Fixture {
+        let root: URL
+        let photos: URL
+        let defaultsSuite: String
+
+        init(names: [String]) throws {
+            root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+                .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            photos = root.appending(path: "Shoot Files", directoryHint: .isDirectory)
+            defaultsSuite = "FrameReviewCaptureOneTests." + root.lastPathComponent
+            try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+            for name in names {
+                try Data(name.utf8).write(to: photos.appending(path: name))
+            }
+        }
+
+        @MainActor func open() async throws -> (Workspace, ReviewTab) {
+            let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
+            let workspace = Workspace(
+                supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
+                folderAccess: FolderAccess(defaults: defaults)
+            )
+            let tab = ReviewTab(lease: FolderLease(photos))
+            workspace.tabs = [tab]
+            workspace.activeID = tab.id
+            workspace.refreshHistory()
+            await workspace.historyTask?.value
+            workspace.scan(tab)
+            await tab.scanTask?.value
+            try #require(tab.completedOnce)
+            return (workspace, tab)
+        }
+
+        func remove() {
+            UserDefaults(suiteName: defaultsSuite)?.removePersistentDomain(forName: defaultsSuite)
+            try? FileManager.default.removeItem(at: root)
+        }
+    }
+
+    private struct VerificationFailure: LocalizedError {
+        static let message = "Capture One could not verify all selected originals."
+
+        var errorDescription: String? { Self.message }
+    }
+}

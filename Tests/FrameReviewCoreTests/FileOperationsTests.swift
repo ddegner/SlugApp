@@ -814,6 +814,96 @@ struct FileOperationsTests {
         #expect(try await service.jobs().isEmpty)
     }
 
+    @Test func adjacentCaptureOneCatalogBlocksRenamePreviewConfirmationAndResumeButAllowsNamedCopy() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let image = Data("original raw".utf8)
+        let source = try fixture.makeFile("Frame.ARW", bytes: image)
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let recipe = RenameRecipe(prefix: "New_")
+        let accepted = try await operations.planRename(groups: [[source]], recipe: recipe)
+        let preview = try await operations.previewRename(groups: [[source]], recipe: recipe)
+        let catalog = fixture.source.appendingPathComponent("Selects.COCATALOG", isDirectory: true)
+        try FileManager.default.createDirectory(at: catalog, withIntermediateDirectories: false)
+
+        await #expect(throws: FileOperationError.self) {
+            _ = try await operations.previewRename(groups: [[source]], recipe: recipe)
+        }
+        await #expect(throws: FileOperationError.self) {
+            try await operations.confirmRename(preview)
+        }
+        let relaunched = try FileOperations(journalURL: fixture.journal)
+        let held = try await relaunched.run(jobID: accepted.id)
+        #expect(held.items.first?.error == FileOperationError.dirtyCaptureOneFolder(fixture.source).localizedDescription)
+        #expect(try Data(contentsOf: source) == image)
+        #expect(!FileManager.default.fileExists(atPath: accepted.items[0].destination.path))
+
+        let copyPreview = try await relaunched.previewPhotoCopy(
+            groups: [PhotoCopyGroup(files: [source], outputStem: "Renamed Copy")], destination: fixture.output, conflicts: .fail
+        )
+        let copy = try await relaunched.confirmPhotoCopy(copyPreview, after: nil)
+        #expect(try await relaunched.run(jobID: copy.id).isComplete)
+        #expect(try Data(contentsOf: fixture.output.appendingPathComponent("Renamed Copy.ARW")) == image)
+        #expect(try Data(contentsOf: source) == image)
+    }
+
+    @Test func captureOneProtectionCoversExactNestedOriginalsAcrossRestart() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let nested = fixture.source.appendingPathComponent("Day 1", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+        let source = try fixture.makeFile("Day 1/Selected.NEF", bytes: Data("selected".utf8))
+        let unrelated = try fixture.makeFile("Day 1/Unselected.NEF", bytes: Data("unselected".utf8))
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let recipe = RenameRecipe(prefix: "New_")
+        let accepted = try await operations.planRename(groups: [[source]], recipe: recipe)
+        let preview = try await operations.previewRename(groups: [[source]], recipe: recipe)
+        let catalog = fixture.source.appendingPathComponent("Selects.cocatalog", isDirectory: true)
+        try FileManager.default.createDirectory(at: catalog, withIntermediateDirectories: false)
+
+        await operations.setCaptureOneProtectedSources([source])
+        await #expect(throws: FileOperationError.self) {
+            _ = try await operations.previewRename(groups: [[source]], recipe: recipe)
+        }
+        await #expect(throws: FileOperationError.self) {
+            try await operations.confirmRename(preview)
+        }
+        let relaunched = try FileOperations(journalURL: fixture.journal, captureOneProtectedSources: [source])
+        let held = try await relaunched.run(jobID: accepted.id)
+        #expect(held.items.first?.error == FileOperationError.captureOneReferencedOriginal(source).localizedDescription)
+        #expect(FileManager.default.fileExists(atPath: source.path))
+        #expect(!FileManager.default.fileExists(atPath: accepted.items[0].destination.path))
+
+        let unrelatedRename = try await relaunched.planRename(
+            groups: [[unrelated]], recipe: RenameRecipe(prefix: "Unselected_")
+        )
+        #expect(try await relaunched.run(jobID: unrelatedRename.id).isComplete)
+        #expect(try Data(contentsOf: unrelatedRename.items[0].destination) == Data("unselected".utf8))
+    }
+
+    @Test func missingCaptureOneProtectionBlocksRenameButDoesNotBlockCopy() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let source = try fixture.makeFile("Frame.ARW", bytes: Data("original".utf8))
+        let recipe = RenameRecipe(prefix: "Renamed_")
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let accepted = try await operations.planRename(groups: [[source]], recipe: recipe)
+        let relaunched = try FileOperations(journalURL: fixture.journal, captureOneProtectedSources: nil)
+
+        do {
+            _ = try await relaunched.previewRename(groups: [[source]], recipe: recipe)
+            Issue.record("Expected an unavailable Capture One protection error.")
+        } catch FileOperationError.captureOneProtectionUnavailable {}
+        let held = try await relaunched.run(jobID: accepted.id)
+        #expect(held.items.first?.error == FileOperationError.captureOneProtectionUnavailable.localizedDescription)
+        #expect(FileManager.default.fileExists(atPath: source.path))
+        let copy = try await relaunched.planCopy(groups: [[source]], primary: fixture.output, rename: recipe)
+        #expect(try await relaunched.run(jobID: copy.id).isComplete)
+
+        await relaunched.setCaptureOneProtectedSources([])
+        #expect(try await relaunched.run(jobID: accepted.id).isComplete)
+    }
+
     private func expectCompanionConflict(
         between names: Set<String>, _ operation: () async throws -> FileJob
     ) async {

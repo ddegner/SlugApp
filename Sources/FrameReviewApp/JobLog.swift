@@ -7,6 +7,7 @@ enum JobLogWorkflow: String, Codable, CaseIterable, Identifiable, Sendable {
     case copyPhotos = "Copy Photos"
     case rename = "Rename"
     case export = "Export"
+    case captureOneCatalog = "Capture One Catalog"
     case batchMetadata = "Batch Metadata"
     case embedMetadata = "Embed Metadata"
     case application = "Application"

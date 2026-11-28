@@ -472,6 +472,8 @@ public enum FileOperationError: LocalizedError, Sendable {
     case unavailable(URL, String)
     case requiresAPFS(URL)
     case dirtyCaptureOneFolder(URL)
+    case captureOneReferencedOriginal(URL)
+    case captureOneProtectionUnavailable
     case duplicateDestination(URL)
     case companionDestinationConflict(destination: URL, existing: URL)
     case unplannedSourceCompanion(source: URL, existing: URL)
@@ -492,7 +494,9 @@ public enum FileOperationError: LocalizedError, Sendable {
         case .invalidRecipe: "The naming prefix, sequence or resulting filename is invalid."
         case let .unavailable(url, why): "\(url.lastPathComponent): \(why)"
         case let .requiresAPFS(url): "Choose a writable APFS folder. \(url.lastPathComponent) cannot publish files safely."
-        case let .dirtyCaptureOneFolder(url): "Capture One adjustments may depend on names in \(url.lastPathComponent). Copy the files to a new folder to rename them."
+        case let .dirtyCaptureOneFolder(url): "Capture One may depend on the original filenames in \(url.lastPathComponent). Use Copy Photos to create renamed copies."
+        case let .captureOneReferencedOriginal(url): "A Capture One catalog may reference “\(url.lastPathComponent)”. Use Copy Photos to create a renamed copy."
+        case .captureOneProtectionUnavailable: "Frame Review couldn’t read its Capture One catalog protections. Rename the files in Capture One or use Copy Photos to create renamed copies."
         case let .duplicateDestination(url): "A destination named \(url.lastPathComponent) already exists or was planned twice."
         case let .companionDestinationConflict(destination, existing): "\(destination.lastPathComponent) would share a capture name with \(existing.lastPathComponent). Choose a different name or destination, or move the conflicting file before resuming."
         case let .unplannedSourceCompanion(source, existing): "\(existing.lastPathComponent) is outside the rename plan for \(source.deletingPathExtension().lastPathComponent). Move it to a safe location before continuing."
@@ -521,19 +525,51 @@ public actor FileOperations {
     public nonisolated let historyReader: FileTransferHistoryReader
     private let fault: FaultInjection
     private let templateClock: @Sendable () -> (Date, TimeZone)
+    private var captureOneProtectedPaths: (exact: Set<String>, folded: Set<String>)?
 
-    public init(journalURL: URL, fault: @escaping FaultInjection = { _, _ in }) throws {
-        try self.init(journalURL: journalURL, templateClock: { (Date(), .current) }, fault: fault)
+    public init(
+        journalURL: URL, captureOneProtectedSources: Set<URL>? = [], fault: @escaping FaultInjection = { _, _ in }
+    ) throws {
+        try self.init(journalURL: journalURL, templateClock: { (Date(), .current) },
+                      captureOneProtectedSources: captureOneProtectedSources, fault: fault)
     }
 
     init(
         journalURL: URL, templateClock: @escaping @Sendable () -> (Date, TimeZone),
+        captureOneProtectedSources: Set<URL>? = [],
         fault: @escaping FaultInjection = { _, _ in }
     ) throws {
         journal = try OperationJournal(url: journalURL)
         historyReader = FileTransferHistoryReader(journalURL: journalURL)
         self.fault = fault
         self.templateClock = templateClock
+        captureOneProtectedPaths = captureOneProtectedSources.map(Self.captureOnePaths)
+    }
+
+    public func setCaptureOneProtectedSources(_ sources: Set<URL>) {
+        captureOneProtectedPaths = Self.captureOnePaths(sources)
+    }
+
+    private static func captureOnePaths(_ sources: Set<URL>) -> (exact: Set<String>, folded: Set<String>) {
+        let exact = Set(sources.lazy.filter(\.isFileURL).map { source in
+            let directory = source.deletingLastPathComponent().resolvingSymlinksInPath()
+            let path = directory.appendingPathComponent(source.lastPathComponent, isDirectory: false).path
+            return PhotoLibrary.identifierComponent(path, caseSensitive: true)
+        })
+        return (exact, Set(exact.lazy.map { PhotoLibrary.identifierComponent($0, caseSensitive: false) }))
+    }
+
+    private func checkCaptureOneProtectionAvailable() throws {
+        guard captureOneProtectedPaths != nil else { throw FileOperationError.captureOneProtectionUnavailable }
+    }
+
+    private func checkCaptureOneSource(_ source: URL, in folder: JobDirectory) throws {
+        guard let protected = captureOneProtectedPaths else { throw FileOperationError.captureOneProtectionUnavailable }
+        let paths = folder.caseSensitive ? protected.exact : protected.folded
+        guard !paths.isEmpty else { return }
+        let url = folder.url.appendingPathComponent(source.lastPathComponent, isDirectory: false)
+        let key = PhotoLibrary.identifierComponent(url.path, caseSensitive: folder.caseSensitive)
+        if paths.contains(key) { throw FileOperationError.captureOneReferencedOriginal(source) }
     }
 
     public func previewCopy(
@@ -856,6 +892,7 @@ public actor FileOperations {
     public func confirmRename(_ plan: FileJob) throws {
         guard plan.kind == .rename, !plan.items.isEmpty else { throw FileOperationError.invalidRecipe }
         try Task.checkCancellation()
+        try checkCaptureOneProtectionAvailable()
         let directories = Dictionary(grouping: plan.items) { $0.source.deletingLastPathComponent() }
         var captures = DestinationCaptureIndex(items: plan.items)
         for items in directories.values {
@@ -869,8 +906,11 @@ public actor FileOperations {
                 guard try folder.version(item.source.lastPathComponent) == item.sourceVersion else {
                     throw FileOperationError.changed(item.source)
                 }
-                if item.source.path != item.destination.path, try folder.contains(item.destination.lastPathComponent) {
-                    throw FileOperationError.duplicateDestination(item.destination)
+                if item.source.path != item.destination.path {
+                    try checkCaptureOneSource(item.source, in: folder)
+                    if try folder.contains(item.destination.lastPathComponent) {
+                        throw FileOperationError.duplicateDestination(item.destination)
+                    }
                 }
             }
             try captures.checkPlan(in: folder, kind: .rename, items: plan.items)
@@ -971,10 +1011,12 @@ public actor FileOperations {
             try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
         case .rename:
             let groups = Dictionary(grouping: job.items.indices, by: { job.items[$0].group })
+            var captureOneCatalogs: [URL: Bool] = [:]
             for key in groups.keys.sorted() {
                 try Task.checkCancellation()
                 guard let indexes = groups[key] else { continue }
-                try runRenames(indexes, in: &job, captures: &captures, reporter: &reporter)
+                try runRenames(indexes, in: &job, captures: &captures, reporter: &reporter,
+                               captureOneCatalogs: &captureOneCatalogs)
             }
         }
         return (job, reporter.finish(job))
@@ -984,6 +1026,7 @@ public actor FileOperations {
         groups: [[URL]], kind: FileJobKind, destinationFolders: [(FileJobRole, JobDirectory)], recipe: RenameRecipe?,
         reviewedFiles: [URL: PhotoFile] = [:]
     ) throws -> FileJob {
+        if kind == .rename { try checkCaptureOneProtectionAvailable() }
         var items: [FileJobItem] = []
         var sources = Set<URL>()
         var destinationNames = Set<DestinationName>()
@@ -1019,6 +1062,7 @@ public actor FileOperations {
                         throw FileOperationError.duplicateDestination(destination)
                     }
                     let unchanged = kind == .rename && source.path == destination.path
+                    if kind == .rename && !unchanged { try checkCaptureOneSource(source, in: folder) }
                     if !unchanged, try folder.contains(name) {
                         throw FileOperationError.duplicateDestination(destination)
                     }
@@ -1573,7 +1617,7 @@ public actor FileOperations {
 
     private func runRenames(
         _ indexes: [Int], in job: inout FileJob, captures: inout DestinationCaptureIndex,
-        reporter: inout ProgressReporter
+        reporter: inout ProgressReporter, captureOneCatalogs: inout [URL: Bool]
     ) throws {
         // Validate every remaining companion before moving any member of its group.
         let pending = indexes.filter { job.items[$0].status != .complete }
@@ -1581,10 +1625,11 @@ public actor FileOperations {
         var checkedSourceStems: Set<String> = []
         var checkedStems: Set<String> = []
         do {
+            try checkCaptureOneProtectionAvailable()
             for index in pending {
                 let item = job.items[index]
                 let folder = try validatedDirectory(for: item)
-                try folder.checkCaptureOne()
+                try folder.checkCaptureOneSettings()
                 let from = item.source.lastPathComponent
                 let to = item.destination.lastPathComponent
                 let stem = PhotoLibrary.captureID(for: item.destination, caseSensitive: folder.caseSensitive)
@@ -1613,6 +1658,15 @@ public actor FileOperations {
                     continue
                 }
                 guard new == nil else { throw FileOperationError.duplicateDestination(item.destination) }
+                try checkCaptureOneSource(item.source, in: folder)
+                let hasCatalog: Bool
+                if let checked = captureOneCatalogs[folder.url] {
+                    hasCatalog = checked
+                } else {
+                    hasCatalog = try folder.containsCaptureOneCatalog()
+                    captureOneCatalogs[folder.url] = hasCatalog
+                }
+                if hasCatalog { throw FileOperationError.dirtyCaptureOneFolder(folder.url) }
                 work.append((index, folder))
             }
         } catch {
@@ -2619,9 +2673,24 @@ private final class JobDirectory {
     }
 
     func checkCaptureOne() throws {
+        try checkCaptureOneSettings()
+        if try containsCaptureOneCatalog() {
+            throw FileOperationError.dirtyCaptureOneFolder(url)
+        }
+    }
+
+    func checkCaptureOneSettings() throws {
         if try contains("CaptureOne") {
             throw FileOperationError.dirtyCaptureOneFolder(url)
         }
+    }
+
+    func containsCaptureOneCatalog() throws -> Bool {
+        var found = false
+        try forEachLeaf { leaf in
+            if !found, leaf.lowercased().hasSuffix(".cocatalog") { found = true }
+        }
+        return found
     }
 }
 

@@ -14,6 +14,7 @@ extension JobLogWorkflow {
         case .copyPhotos: "Copying photos"
         case .rename: "Renaming"
         case .export: "Exporting"
+        case .captureOneCatalog: "Creating Capture One catalog"
         case .batchMetadata: "Applying metadata"
         case .embedMetadata: "Embedding metadata"
         default: rawValue
@@ -23,7 +24,7 @@ extension JobLogWorkflow {
 
 struct JobStatus: Equatable, Identifiable {
     enum Phase: Equatable {
-        case preparing, checking, running, stopping, done, stopped, awaitingResult, needsAttention
+        case preparing, checking, running, stopping, done, stopped, awaitingResult, awaitingVerification, needsAttention
 
         var title: String {
             switch self {
@@ -34,6 +35,7 @@ struct JobStatus: Equatable, Identifiable {
             case .done: "Done"
             case .stopped: "Stopped"
             case .awaitingResult: "Awaiting export result"
+            case .awaitingVerification: "Awaiting verification"
             case .needsAttention: "Needs attention"
             }
         }
@@ -41,7 +43,7 @@ struct JobStatus: Equatable, Identifiable {
         var active: Bool {
             switch self {
             case .preparing, .checking, .running, .stopping: true
-            case .done, .stopped, .awaitingResult, .needsAttention: false
+            case .done, .stopped, .awaitingResult, .awaitingVerification, .needsAttention: false
             }
         }
     }
@@ -143,6 +145,7 @@ extension Workspace {
                                           message: exports.jobError(for: id), canStop: !stopRequested))
             }
         }
+        if let catalog = captureOneCatalogStatus { statuses.append(catalog) }
         if let embedding = metadataEmbeddingProgress { statuses.append(embedding.jobStatus) }
         statuses.append(contentsOf: batchTemplateExecutions.reversed().map(\.jobStatus))
         return statuses
@@ -151,7 +154,7 @@ extension Workspace {
     func showJobOutcome(_ status: JobStatus) {
         let severity: JobLogSeverity = switch status.phase {
         case .needsAttention: .error
-        case .stopped, .awaitingResult: .warning
+        case .stopped, .awaitingResult, .awaitingVerification: .warning
         default: .info
         }
         recordJobLog(jobID: status.id, workflow: status.workflow, severity: severity, step: status.phase.title,

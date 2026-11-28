@@ -251,7 +251,7 @@ extension Workspace {
             else { presentTransferWindow?(.ingest) }
             return
         }
-        guard dialog == nil, !runningTransfer, !hasReviewModal, !exports.isWorking else { return }
+        guard dialog == nil, !runningTransfer, !hasReviewModal, !exports.isWorking, captureOneCatalogStatus == nil else { return }
         let draft = TransferDraft(purpose: .ingest, prefix: saved.renamePrefix)
         draft.ingestOptions = manualIngestDefaults
         restoreIngestDestinations(in: draft)
@@ -329,7 +329,7 @@ extension Workspace {
     @discardableResult
     func commitTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
         guard let operations, !isQuitting, !runningTransfer, !exports.isWorking, !draft.committing, !hasTransferPicker(for: draft),
-              transferCommitTask == nil else { return nil }
+              transferCommitTask == nil, captureOneCatalogStatus == nil else { return nil }
         guard metadataPending.isEmpty else {
             draft.error = "Wait for the current metadata saves to finish, then start the transfer."
             return nil
@@ -561,7 +561,8 @@ extension Workspace {
 
     func transferBlock(for capture: PhotoCapture) -> String? {
         if handoffAdmissionCaptureIDs.contains(capture.id) {
-            return "Wait for Copy or Export to finish preparing this photo."
+            return captureOneCatalogStatus == nil ? "Wait for Copy or Export to finish preparing this photo."
+                : "Wait for the Capture One catalog handoff to finish."
         }
         guard let transferReservations else { return transferHistoryBlock }
         guard !transferReservations.isEmpty else { return nil }

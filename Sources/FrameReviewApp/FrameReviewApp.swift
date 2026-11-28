@@ -125,6 +125,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
                 Self.confirmInterruptingExport(includesTransfer: includesTransfer,
                                                 isPhotoCopy: workspace.currentJob?.isPhotoCopy == true)
             },
+            confirmCaptureOne: Self.confirmLeavingCaptureOne,
             confirmStop: { Self.confirmStoppingTransfer(isPhotoCopy: workspace.currentJob?.isPhotoCopy == true) }
         )
         Task { @MainActor in
@@ -161,6 +162,16 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
             : "Stop safely and keep the verified files. Resume unfinished work from the Log."
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func confirmLeavingCaptureOne() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Frame Review is waiting for Capture One."
+        alert.informativeText = "Capture One may continue importing after you quit. Check the catalog from the Log when you reopen Frame Review."
+        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Quit Anyway")
         return alert.runModal() == .alertSecondButtonReturn
     }
 }
@@ -270,6 +281,7 @@ private struct ReviewScene: ViewModifier {
             }
             .onDisappear {
                 if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
+                if workspace.captureOneCatalogRequest?.window == role { workspace.captureOneCatalogRequest = nil }
                 workspace.reviewWindowDidClose(role)
             }
             .alert("Frame Review", isPresented: Binding(
@@ -279,6 +291,17 @@ private struct ReviewScene: ViewModifier {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(workspace.notice ?? "")
+            }
+            .alert("New Capture One Catalog", isPresented: Binding(
+                get: { workspace.captureOneCatalogRequest?.window == role },
+                set: { if !$0, workspace.captureOneCatalogRequest?.window == role { workspace.captureOneCatalogRequest = nil } }
+            ), presenting: workspace.captureOneCatalogRequest) { request in
+                TextField("Catalog Name", text: Binding(get: { request.name }, set: { request.name = $0 }))
+                Button("Create Catalog") { workspace.createCaptureOneCatalog(request) }
+                    .disabled(request.catalogName == nil)
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                Text("Add \(request.selectionLabel) and keep the originals in place. The catalog will be saved in “\(request.source.url.lastPathComponent)”.\(request.unmatchedMessage)")
             }
             .alert(workspace.metadataEmbeddingRequest?.format.confirmationTitle ?? "Embed Saved Metadata?", isPresented: Binding(
                 get: { workspace.metadataEmbeddingRequest?.window == role },
