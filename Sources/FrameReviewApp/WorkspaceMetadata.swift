@@ -471,7 +471,11 @@ extension Workspace {
     func updateMetadata(_ capture: PhotoCapture, edit: (inout XMPMetadata) -> Void) {
         guard !capture.hasAmbiguousCompanions, !handoffAdmissionCaptureIDs.contains(capture.id),
               var draft = inspectorDraft(for: capture) else { return }
+        let previousCaption = draft.value.caption
         edit(&draft.value)
+        if draft.value.caption != previousCaption, let caption = draft.value.caption {
+            draft.value.caption = normalizeCaptionLineEndings(caption)
+        }
         if draft.value.label == "" { draft.value.label = nil }
         draft.value.iptc = draft.value.iptc.filter { !$0.value.isEmptyForEditing }
         setMetadataDraft(draft, for: capture.id)

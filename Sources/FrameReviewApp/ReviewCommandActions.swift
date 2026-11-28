@@ -213,6 +213,7 @@ extension Workspace {
     func handleMetadataEditorShortcut(_ event: NSEvent, in window: NSWindow, role: ReviewWindow, owner: UUID) -> Bool {
         let owningWindow = role == .contactSheet ? contactSheetWindow : previewWindow
         guard window === owningWindow, permitsReviewInteraction(in: window),
+              (window.firstResponder as? NSTextView)?.hasMarkedText() != true,
               reviewShortcutSurfaces.acceptsMetadataTextShortcuts(in: role, owner: owner),
               let chord = ShortcutChord(event: event),
               let command = shortcutLibrary.metadataEditorCommand(for: chord)

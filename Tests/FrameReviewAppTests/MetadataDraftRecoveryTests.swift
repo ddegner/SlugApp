@@ -409,6 +409,26 @@ struct MetadataDraftRecoveryTests {
         #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Final with credit line")
     }
 
+    @Test func pastedCaptionLineEndingsSaveToSidecarAndJPEG() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+
+        let pasted = "القاهرة & 東京\r\nCafe\u{0301}\r서울 📷\nไทย\u{2028}ท้าย"
+        let expected = "القاهرة & 東京\nCafe\u{0301}\n서울 📷\nไทย\u{2028}ท้าย"
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = pasted }
+        try await workspace.flushMetadataAutosaves(for: [capture])
+
+        let sidecar = try await workspace.metadata.read(capture.sidecar).metadata.caption
+        let jpeg = try await workspace.metadata.readEmbedded(capture.primary.url).caption
+        #expect(sidecar.map { Array($0.utf8) } == Array(expected.utf8))
+        #expect(jpeg.map { Array($0.utf8) } == Array(expected.utf8))
+        #expect(workspace.drafts[capture.id]?.isDirty == false)
+    }
+
     @Test func saveAndNextDuringAutosaveKeepsNewTypingOnTheOriginalFrame() async throws {
         let fixture = try Fixture(includeNextFrame: true)
         defer { fixture.remove() }

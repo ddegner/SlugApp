@@ -441,6 +441,10 @@ extension IPTCFieldKind {
     }
 }
 
+func normalizeCaptionLineEndings(_ text: String) -> String {
+    text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+}
+
 enum FlatKeywordInput {
     static func split(_ text: String) -> [String] {
         text.split(separator: ",")
@@ -823,10 +827,11 @@ struct CaptionTemplate: Codable, Equatable {
             editTemplateKeywords(FlatKeywordInput.split(value))
             return
         }
+        let text = field == .caption ? normalizeCaptionLineEndings(value) : value
         let wasChecked = isApplied(.common(field))
         markAuthored(.common(field))
-        self[keyPath: field.text] = value
-        setAction(wasChecked && !Self.hasIPTCText(value) ? .clear : .replace, for: field)
+        self[keyPath: field.text] = text
+        setAction(wasChecked && !Self.hasIPTCText(text) ? .clear : .replace, for: field)
     }
 
     mutating func editTemplateKeywords(_ values: [String]) {

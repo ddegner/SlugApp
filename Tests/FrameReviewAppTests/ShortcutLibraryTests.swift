@@ -194,6 +194,36 @@ struct ShortcutLibraryTests {
         }
     }
 
+    @Test func metadataAdvanceShortcutYieldsUntilCompositionIsCommitted() throws {
+        try withLibrary { _, url in
+            let workspace = Workspace(supportDirectory: url.deletingLastPathComponent())
+            let window = NSWindow()
+            let editor = NSTextView(frame: .zero)
+            window.contentView = editor
+            workspace.contactSheetWindow = window
+            try #require(window.makeFirstResponder(editor))
+            let owner = UUID()
+            var advances = 0
+            workspace.reviewShortcutSurfaces.update(window: .contactSheet, kind: .metadata, owner: owner, actions: [
+                .saveAndNext: ReviewCommandAction(isEnabled: true) { advances += 1 },
+            ], acceptsTextEditingShortcuts: true)
+
+            let enter = try event("\r", flags: [], keyCode: 36)
+            let saveAndNext = try event("\r", flags: .command, keyCode: 36)
+            editor.setMarkedText("にほんご", selectedRange: NSRange(location: 4, length: 0),
+                                 replacementRange: NSRange(location: NSNotFound, length: 0))
+            try #require(editor.hasMarkedText())
+            #expect(!workspace.handleMetadataEditorShortcut(enter, in: window, role: .contactSheet, owner: owner))
+            #expect(!workspace.handleMetadataEditorShortcut(saveAndNext, in: window, role: .contactSheet, owner: owner))
+            #expect(advances == 0)
+
+            editor.insertText("日本語", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try #require(!editor.hasMarkedText() && editor.string == "日本語")
+            #expect(workspace.handleMetadataEditorShortcut(saveAndNext, in: window, role: .contactSheet, owner: owner))
+            #expect(advances == 1)
+        }
+    }
+
     @Test func disjointScopesCanReuseKeysAndExplicitReassignmentClearsAllOverlaps() throws {
         try withLibrary { library, _ in
             let original = library.activePreset

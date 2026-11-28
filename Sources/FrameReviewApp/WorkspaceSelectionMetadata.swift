@@ -233,7 +233,12 @@ extension Workspace {
             resetSelectionMetadataField(field, in: session.scope)
             return
         }
-        let value = value.flatMap { field.normalizedSelectionValue($0) }
+        let value = value.flatMap { value in
+            if field == .metadata(.caption), case .text(let text) = value {
+                return field.normalizedSelectionValue(.text(normalizeCaptionLineEndings(text)))
+            }
+            return field.normalizedSelectionValue(value)
+        }
         let updated = value.map(SelectionMetadataFieldState.shared) ?? .empty
         session.edits[field] = updated == baseline ? nil : value.map(SelectionMetadataFieldEdit.set) ?? .clear
         session.saveError = nil
