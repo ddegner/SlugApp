@@ -1502,16 +1502,10 @@ private struct FilenameFindSelection {
     var followsMatches = true
 }
 
-private struct FilenameFindCounts: Equatable {
-    var missing = 0
-    var ambiguous = 0
-    var filtered = 0
-}
-
 @MainActor @Observable
 final class ReviewTab: Identifiable {
-    nonisolated static let allRatings = Set(0...5)
-    nonisolated static let allColors = Set(LocalLabel.allCases)
+    nonisolated static let allRatings = ReviewProjection.allRatings
+    nonisolated static let allColors = ReviewProjection.allColors
 
     let id = UUID()
     private(set) var lease: FolderLease
@@ -1555,7 +1549,7 @@ final class ReviewTab: Identifiable {
             replacesFilenameFindOnEdit = false
         }
     }
-    private var filenameFindCounts = FilenameFindCounts()
+    private var filenameFindCounts = ReviewProjection.FindCounts()
     var mode: ReviewMode = .grid
     var comparisonIsVertical = false
     var previewLayout: ReviewPreviewLayout {
@@ -1606,7 +1600,7 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored private(set) var resolvedFolderPath: [String]
     @ObservationIgnored private var authorizedVolumeUUID: String?
     @ObservationIgnored private var disconnectedLease: FolderLease?
-    @ObservationIgnored private var searchableFilenames: [SearchableFilenames]?
+    @ObservationIgnored private var searchableFilenames: [FilenameFindNames]?
     @ObservationIgnored private var exactSearchableFilenames: Set<String>?
     @ObservationIgnored private var hasIndexedFrameNumbers = false
     @ObservationIgnored private var filenameFindSelection: FilenameFindSelection?
@@ -1664,13 +1658,11 @@ final class ReviewTab: Identifiable {
     }
 
     func includesRating(_ rating: Int?) -> Bool {
-        !hasRatingFilter || rating.map(enabledRatings.contains) == true
+        !hasRatingFilter || ReviewProjection.matchesRating(rating, in: enabledRatings)
     }
 
     func includesColor(_ portable: String?, local: LocalLabel, isKnown: Bool) -> Bool {
-        guard hasColorFilter else { return true }
-        if let portable { return LocalLabel.matchingPortableLabel(portable).map(enabledColors.contains) == true }
-        return isKnown && enabledColors.contains(local)
+        !hasColorFilter || ReviewProjection.matchesColor(portable, local: local, isKnown: isKnown, in: enabledColors)
     }
     var focused: PhotoCapture? {
         guard canReviewPhotos else { return nil }
@@ -1807,21 +1799,13 @@ final class ReviewTab: Identifiable {
         return lease.currentVolumeUUID == authorizedVolumeUUID
     }
 
-    private static func orderCaptures(_ captures: [PhotoCapture], by ids: [String]) -> [PhotoCapture] {
-        guard !captures.isEmpty, !ids.isEmpty else { return captures }
-        var remaining = [String: PhotoCapture](minimumCapacity: captures.count)
-        for capture in captures { remaining[capture.id] = capture }
-        let ordered = ids.compactMap { remaining.removeValue(forKey: $0) }
-        return remaining.isEmpty ? ordered : ordered + captures.filter { remaining[$0.id] != nil }
-    }
-
     @discardableResult
     func replaceCaptures(
         _ captures: [PhotoCapture], complete: Bool, marks: [String: LocalMark], ratings: [String: Int],
         labels: [String: String] = [:], knownLabelIDs: Set<String> = []
     ) -> [String: LocalMark]? {
         if let searchableFilenames, !filenameQuery.isEmpty {
-            self.searchableFilenames = SearchableFilenames.retaining(
+            self.searchableFilenames = FilenameFindNames.retaining(
                 searchableFilenames, from: self.captures, in: captures
             )
         } else {
@@ -1909,74 +1893,22 @@ final class ReviewTab: Identifiable {
             filenameFindSelection?.selectedScope = selection
         }
         let selectedScope = filenameFindSelection.flatMap { $0.followsMatches ? $0.selectedScope : nil } ?? selection
-        let filtersRatings = hasRatingFilter
-        let filtersColors = hasColorFilter
-        var counts = FilenameFindCounts()
-        var foundReferences = Set<Int>()
-        var visibleReferenceCounts = Array(repeating: 0, count: query.referenceCount)
-        var filtered = captures
-        if query.isEmpty && (enabledRatings.isEmpty || enabledColors.isEmpty) {
-            filtered = []
-        } else if scope != .all || filtersRatings || filtersColors || !query.isEmpty {
-            if !query.isEmpty, searchableFilenames == nil {
-                searchableFilenames = captures.map(SearchableFilenames.init)
-            }
+        if !query.isEmpty {
+            if searchableFilenames == nil { searchableFilenames = captures.map(FilenameFindNames.init) }
             if query.usesFrameNumbers, !hasIndexedFrameNumbers, let indices = searchableFilenames?.indices {
-                for index in indices { searchableFilenames?[index].names.indexFrameNumbers() }
+                for index in indices { searchableFilenames?[index].indexFrameNumbers() }
                 hasIndexedFrameNumbers = true
             }
-            let filenames = query.isEmpty ? nil : searchableFilenames
-            filtered = captures.enumerated().compactMap { index, capture in
-                let id = capture.id
-                let inScope = (!scope.filtersByTag || (marks[id]?.picked == true) == (scope == .picks))
-                    && (scope != .selected || selectedScope.contains(id))
-                    && (!filtersRatings || includesRating(ratings[id]))
-                    && (!filtersColors || includesColor(labels[id], local: marks[id]?.label ?? .none,
-                                                         isKnown: knownLabelIDs.contains(id)))
-                guard let filenames else { return inScope ? capture : nil }
-                let names = filenames[index].names
-                if query.referenceCount > 0 {
-                    let references = query.matchingReferenceIndices(names)
-                    guard !references.isEmpty else { return nil }
-                    foundReferences.formUnion(references)
-                    if inScope {
-                        for reference in references { visibleReferenceCounts[reference] += 1 }
-                    }
-                } else if !query.matches(names) { return nil }
-                if !inScope { counts.filtered += 1 }
-                return inScope ? capture : nil
-            }
         }
-        counts.missing = query.referenceCount - foundReferences.count
-        counts.ambiguous = visibleReferenceCounts.count { $0 > 1 }
-        if filenameFindCounts != counts { filenameFindCounts = counts }
-        switch sort {
-        case .filename: break
-        case .captured, .modified:
-            filtered.sort { lhs, rhs in
-                let a = sort == .captured ? dates[lhs.id] ?? lhs.primary.created ?? lhs.primary.modified : lhs.primary.modified
-                let b = sort == .captured ? dates[rhs.id] ?? rhs.primary.created ?? rhs.primary.modified : rhs.primary.modified
-                if a == b { return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending }
-                return (a ?? .distantPast) < (b ?? .distantPast)
-            }
-        case .colorClass:
-            filtered = LocalLabel.capturesByClass(filtered, labels: labels, marks: marks)
-        case .rating:
-            filtered.sort { lhs, rhs in
-                let a = ratings[lhs.id] ?? 0
-                let b = ratings[rhs.id] ?? 0
-                if a == b { return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending }
-                return a > b
-            }
-        case .arrangement:
-            filtered = Self.orderCaptures(filtered, by: arrangementIDs)
-        case .custom:
-            if let result = customSortResult, let preset = customSortPreset, preset.slot == customSortSlot,
-               result.preset.hasSameOrdering(as: preset) {
-                filtered = Self.orderCaptures(filtered, by: result.orderedIDs)
-            }
-        }
-        if reverse { filtered.reverse() }
+        let filters = ReviewProjection.Filters(scope: scope, selectedIDs: selectedScope,
+                                               ratings: enabledRatings, colors: enabledColors)
+        let result = ReviewProjection.calculate(
+            captures, filters: filters, marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs,
+            query: query, names: query.isEmpty ? nil : searchableFilenames,
+            sort: sort, dates: dates, orderedIDs: orderedReviewIDs, reverse: reverse
+        )
+        if filenameFindCounts != result.findCounts { filenameFindCounts = result.findCounts }
+        let filtered = result.captures
         let resultsReturned = visible.isEmpty && !filtered.isEmpty
         if filtered != visible {
             visible = filtered
@@ -2012,11 +1944,20 @@ final class ReviewTab: Identifiable {
         appliesFilenameFindSelection = false
     }
 
+    private var orderedReviewIDs: [String] {
+        if sort == .arrangement { return arrangementIDs }
+        if sort == .custom, let result = customSortResult, let preset = customSortPreset,
+           preset.slot == customSortSlot, result.preset.hasSameOrdering(as: preset) {
+            return result.orderedIDs
+        }
+        return []
+    }
+
     private func makeFilenameFindQuery(_ text: String) -> FilenameFindQuery {
         FilenameFindQuery(text) { name in
             if exactSearchableFilenames == nil {
-                if searchableFilenames == nil { searchableFilenames = captures.map(SearchableFilenames.init) }
-                exactSearchableFilenames = Set((searchableFilenames ?? []).lazy.flatMap(\.names.exactNames))
+                if searchableFilenames == nil { searchableFilenames = captures.map(FilenameFindNames.init) }
+                exactSearchableFilenames = Set((searchableFilenames ?? []).lazy.flatMap(\.exactNames))
             }
             return exactSearchableFilenames?.contains(name) == true
         }
@@ -2131,12 +2072,10 @@ final class ReviewTab: Identifiable {
     }
 }
 
-private struct SearchableFilenames {
-    var names: FilenameFindNames
-
+private extension FilenameFindNames {
     init(_ capture: PhotoCapture) {
         let file = capture.primary
-        names = FilenameFindNames(
+        self.init(
             primary: file.url.lastPathComponent,
             companion: file.kind == .raw ? capture.raster?.url.lastPathComponent : nil
         )
