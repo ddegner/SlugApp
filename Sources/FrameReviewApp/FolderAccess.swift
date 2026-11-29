@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import UniformTypeIdentifiers
+import os
 
 final class DroppedFileURL: NSObject, NSItemProviderReading {
     static let readableTypeIdentifiersForItemProvider = [UTType.fileURL.identifier]
@@ -49,6 +50,7 @@ struct IngestDirectorySnapshot: Codable, Equatable, Sendable {
 
 final class FolderLease: @unchecked Sendable {
     let url: URL
+    private let internalVolume = OSAllocatedUnfairLock(initialState: false)
     private let originalURL: URL
     private let access: Bool
     private let parent: FolderLease?
@@ -58,6 +60,11 @@ final class FolderLease: @unchecked Sendable {
         self.url = url.standardizedFileURL
         access = url.startAccessingSecurityScopedResource()
         self.parent = parent
+        Task.detached(priority: .utility) { [internalVolume] in
+            let values = try? url.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsLocalKey])
+            let isInternal = values?.volumeIsInternal == true && values?.volumeIsLocal == true
+            internalVolume.withLock { $0 = isInternal }
+        }
     }
 
     static func droppedFolder(_ url: URL) -> FolderLease? {
@@ -74,6 +81,8 @@ final class FolderLease: @unchecked Sendable {
     }
 
     var hasSecurityScope: Bool { access }
+
+    var isOnInternalVolume: Bool { internalVolume.withLock { $0 } }
 
     var currentVolumeUUID: String? {
         let fresh = URL(filePath: url.path, directoryHint: .isDirectory)

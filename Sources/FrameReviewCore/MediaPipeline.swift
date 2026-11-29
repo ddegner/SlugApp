@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 import OSLog
@@ -214,6 +215,7 @@ public actor MediaPipeline {
 
     private struct Subscriber {
         let priority: ReviewImagePriority
+        let useLocalGridParallelism: Bool
         let continuation: CheckedContinuation<ReviewImage, any Error>
     }
 
@@ -222,6 +224,7 @@ public actor MediaPipeline {
         var lane: Lane
         var subscribers: [UUID: Subscriber]
         var worker: UUID?
+        var decodeInterest: OSAllocatedUnfairLock<Bool>?
 
         var priority: ReviewImagePriority? {
             subscribers.values.lazy.map(\.priority).max()
@@ -364,6 +367,27 @@ public actor MediaPipeline {
         subsystem: "com.frame-review.media",
         category: "Preview"
     )
+    private static let machineGridWorkerLimit = gridWorkerLimit(
+        activeCores: ProcessInfo.processInfo.activeProcessorCount,
+        physicalCores: cpuCount(named: "hw.physicalcpu"),
+        performanceCores: cpuCount(named: "hw.perflevel0.physicalcpu")
+    )
+
+    static func gridWorkerLimit(activeCores: Int, physicalCores: Int?, performanceCores: Int?) -> Int {
+        let usableCores = min(activeCores, physicalCores ?? activeCores)
+        let availableForGrid = max(1, usableCores - 1)
+        let performanceBudget = performanceCores.map { $0 + 1 } ?? availableForGrid
+        // ImageIO throughput fell above nine concurrent grid decodes on the benchmark Mac.
+        return min(9, availableForGrid, performanceBudget)
+    }
+
+    private static func cpuCount(named name: String) -> Int? {
+        var count: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname(name, &count, &size, nil, 0) == 0, size == MemoryLayout<Int32>.size, count > 0
+        else { return nil }
+        return Int(count)
+    }
 
     private let memoryLimit: Int
     private let disk: ReviewPreviewDiskCache?
@@ -383,6 +407,7 @@ public actor MediaPipeline {
         attributes: .concurrent
     )
     private let rawQueue = DispatchQueue(label: "com.frame-review.preview.raw", qos: .userInitiated)
+    private let embeddedGridQueue = DispatchQueue(label: "com.frame-review.grid.embedded", qos: .userInitiated)
     private let rawRenderer = ReviewRAWRenderer()
 
     private var jobs: [ReviewImageRequest: Job] = [:]
@@ -392,6 +417,7 @@ public actor MediaPipeline {
     private var diskWriteCost = 0
     private var imageIOWorkers = 0
     private var gridWorkers = 0
+    private var localGridWorkers = 0
     private var rawWorkers = 0
 
     public init(
@@ -407,7 +433,8 @@ public actor MediaPipeline {
 
     public func image(
         for request: ReviewImageRequest,
-        priority: ReviewImagePriority
+        priority: ReviewImagePriority,
+        useLocalGridParallelism: Bool = false
     ) async throws -> ReviewImage {
         try Task.checkCancellation()
         #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -424,13 +451,18 @@ public actor MediaPipeline {
         }
 
         let subscriberID = UUID()
+        let localVisibleThumbnail = useLocalGridParallelism && priority == .visible && request.representation == .thumbnail
         let image: ReviewImage = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                let subscriber = Subscriber(priority: priority, continuation: continuation)
+                let subscriber = Subscriber(
+                    priority: priority,
+                    useLocalGridParallelism: localVisibleThumbnail,
+                    continuation: continuation
+                )
                 if var job = jobs[request] {
                     #if FRAME_REVIEW_PROFILE_PREVIEW
                     // 0 is an ordinary join, 1 an in-queue promotion, 2 joins a running worker.
@@ -438,6 +470,7 @@ public actor MediaPipeline {
                     FitDecodeProfile.record(.joined, request, count: transition)
                     #endif
                     job.subscribers[subscriberID] = subscriber
+                    job.decodeInterest?.withLock { $0 = true }
                     jobs[request] = job
                 } else {
                     jobs[request] = Job(
@@ -476,6 +509,28 @@ public actor MediaPipeline {
         memory.withLock { $0.thumbnail(for: request) }
     }
 
+    /// Loads a provisional photo from the JPEG's existing thumbnail, without decoding its primary image.
+    public nonisolated func embeddedGridThumbnail(for request: ReviewImageRequest) async -> ReviewImage? {
+        guard request.representation == .thumbnail, !request.isRAW, request.url.isFileURL,
+              JPEGXMPLayout.hasJPEGExtension(request.url), !Task.isCancelled
+        else { return nil }
+
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let result: ReviewImage? = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                embeddedGridQueue.async {
+                    let image = autoreleasepool {
+                        cancelled.withLock { $0 } ? nil : Self.decodeEmbeddedGridThumbnail(request)
+                    }
+                    continuation.resume(returning: image)
+                }
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
+        return Task.isCancelled ? nil : result
+    }
+
     /// Moves decoded thumbnail and Fit pixels to the current revision of the published metadata edit.
     public nonisolated func promoteCachedRenditions(from staged: StagedMetadataEmbedding, to published: PhotoFile) {
         guard staged.original.revision != published.revision, staged.matches(published), published.isCurrent() else { return }
@@ -503,6 +558,7 @@ public actor MediaPipeline {
         #if FRAME_REVIEW_PROFILE_PREVIEW
         FitDecodeProfile.record(.cancelled, request, count: subscriber.priority.rawValue)
         #endif
+        if job.subscribers.isEmpty { job.decodeInterest?.withLock { $0 = false } }
         if job.subscribers.isEmpty && job.worker == nil {
             jobs.removeValue(forKey: request)
         } else {
@@ -529,14 +585,19 @@ public actor MediaPipeline {
         }
 
         for (request, _, priority) in queued {
-            guard var job = jobs[request], canStart(lane: job.lane, priority: priority),
+            guard var job = jobs[request] else { continue }
+            let useLocalGridParallelism = priority == .visible && job.subscribers.values.contains(where: \.useLocalGridParallelism)
+            guard canStart(lane: job.lane, priority: priority, useLocalGridParallelism: useLocalGridParallelism),
                   request.reservation <= memoryLimit - reservedCost - diskWriteCost
             else { continue }
 
             evictDecodedImages(toFit: request.reservation)
             reservedCost += request.reservation
             let worker = UUID()
+            let decodeInterest = priority == .visible && request.representation == .thumbnail
+                ? OSAllocatedUnfairLock(initialState: true) : nil
             job.worker = worker
+            job.decodeInterest = decodeInterest
             jobs[request] = job
 
             let queue: DispatchQueue
@@ -549,6 +610,7 @@ public actor MediaPipeline {
                 if priority < .preview {
                     gridWorkers += 1
                 }
+                if useLocalGridParallelism { localGridWorkers += 1 }
                 switch priority {
                 case .preview: queue = previewQueue
                 case .visible: queue = gridQueue
@@ -566,46 +628,60 @@ public actor MediaPipeline {
                 let startedAt = FitDecodeProfile.start(request)
                 FitDecodeProfile.record(.workerStarted, request, startedAt: scheduledAt, count: priority.rawValue)
                 #endif
-                let result = autoreleasepool {
-                    Self.decode(request, lane: lane, disk: disk, rawRenderer: rawRenderer)
+                let result: DecodeResult? = if decodeInterest?.withLock({ $0 }) == false {
+                    nil
+                } else {
+                    autoreleasepool { Self.decode(request, lane: lane, disk: disk, rawRenderer: rawRenderer) }
                 }
                 #if FRAME_REVIEW_PROFILE_PREVIEW
                 FitDecodeProfile.record(.workerReturned, request, startedAt: startedAt, count: priority.rawValue)
                 #endif
                 Task {
                     await self.finish(
-                        result, for: request, worker: worker, lane: lane, priority: priority
+                        result, for: request, worker: worker, lane: lane, priority: priority,
+                        usedLocalGridParallelism: useLocalGridParallelism
                     )
                 }
             }
         }
     }
 
-    private func canStart(lane: Lane, priority: ReviewImagePriority) -> Bool {
+    private func canStart(lane: Lane, priority: ReviewImagePriority, useLocalGridParallelism: Bool) -> Bool {
         switch lane {
         case .raw:
             rawWorkers < 1
         case .imageIO:
-            Self.canStartImageIO(priority, activeWorkers: imageIOWorkers, gridWorkers: gridWorkers)
+            Self.canStartImageIO(
+                priority, activeWorkers: imageIOWorkers, gridWorkers: gridWorkers,
+                gridWorkerLimit: Self.machineGridWorkerLimit, useLocalGridParallelism: useLocalGridParallelism,
+                hasActiveLocalGridWork: localGridWorkers > 0
+            )
         }
     }
 
-    static func canStartImageIO(_ priority: ReviewImagePriority, activeWorkers: Int, gridWorkers: Int) -> Bool {
-        guard activeWorkers < 4 else { return false }
-        // Three grid jobs leave an ImageIO slot available for Preview.
+    static func canStartImageIO(
+        _ priority: ReviewImagePriority, activeWorkers: Int, gridWorkers: Int, gridWorkerLimit: Int,
+        useLocalGridParallelism: Bool = false, hasActiveLocalGridWork: Bool = false
+    ) -> Bool {
+        let useMachineLimit = (priority == .visible && useLocalGridParallelism) ||
+            (priority == .preview && hasActiveLocalGridWork)
+        let limit = useMachineLimit ? gridWorkerLimit : min(3, gridWorkerLimit)
+        // Keep one more ImageIO slot than the grid can occupy so Preview can start.
+        guard activeWorkers < limit + 1 else { return false }
         switch priority {
         case .preview: return activeWorkers - gridWorkers < 3
-        case .visible: return gridWorkers < 3
+        case .visible: return gridWorkers < limit
         case .prefetch, .previewLookahead: return gridWorkers < 1
         }
     }
 
     private func finish(
-        _ result: DecodeResult,
+        _ result: DecodeResult?,
         for request: ReviewImageRequest,
         worker: UUID,
         lane: Lane,
-        priority: ReviewImagePriority
+        priority: ReviewImagePriority,
+        usedLocalGridParallelism: Bool
     ) {
         #if FRAME_REVIEW_PROFILE_PREVIEW
         FitDecodeProfile.record(.actorFinished, request, count: jobs[request]?.subscribers.count ?? 0)
@@ -619,12 +695,20 @@ public actor MediaPipeline {
             if priority < .preview {
                 gridWorkers -= 1
             }
+            if usedLocalGridParallelism { localGridWorkers -= 1 }
         }
         defer { schedule() }
 
         guard var job = jobs.removeValue(forKey: request), job.worker == worker,
               !job.subscribers.isEmpty
         else { return }
+        guard let result else {
+            // A subscriber rejoined after the worker skipped the abandoned decode.
+            job.worker = nil
+            job.decodeInterest = nil
+            jobs[request] = job
+            return
+        }
 
         switch result {
         case .needsRawRender:
@@ -676,6 +760,38 @@ public actor MediaPipeline {
     private func didPersist() {
         diskWriteCost = 0
         schedule()
+    }
+
+    private static func decodeEmbeddedGridThumbnail(_ request: ReviewImageRequest) -> ReviewImage? {
+        let readOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(request.url as CFURL, readOptions),
+              let type = CGImageSourceGetType(source), CFEqual(type, UTType.jpeg.identifier as CFString),
+              CGImageSourceGetCount(source) > 0
+        else { return nil }
+
+        let index = CGImageSourceGetPrimaryImageIndex(source)
+        let pixelLimit = min(192, request.maximumPixelSize)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: false,
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixelLimit,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary),
+              image.width > 0, image.height > 0, max(image.width, image.height) <= pixelLimit,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, index, readOptions) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0
+        else { return nil }
+
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        let rotates = (5...8).contains(orientation)
+        let expectedAspect = rotates ? Double(height) / Double(width) : Double(width) / Double(height)
+        let embeddedAspect = Double(image.width) / Double(image.height)
+        // Some embedded thumbnails describe a different crop than the primary image.
+        guard abs(embeddedAspect / expectedAspect - 1) <= 0.05 else { return nil }
+        return ReviewImage(image: image, source: .raster)
     }
 
     private static func decode(

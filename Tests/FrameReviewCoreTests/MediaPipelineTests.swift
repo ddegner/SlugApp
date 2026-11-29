@@ -8,6 +8,26 @@ import UniformTypeIdentifiers
 
 struct MediaPipelineTests {
     @Test
+    func imageIOGridWorkerLimitScalesToUsableCPUCores() {
+        let cases: [(active: Int, physical: Int?, performance: Int?, expected: Int)] = [
+            (1, 1, nil, 1),
+            (4, 4, 2, 3),
+            (8, 8, 4, 5),
+            (8, 8, 6, 7),
+            (10, 10, 8, 9),
+            (16, 16, 12, 9),
+            (8, 4, nil, 3),
+            (8, nil, nil, 7),
+            (4, 10, 8, 3),
+        ]
+        for machine in cases {
+            #expect(MediaPipeline.gridWorkerLimit(
+                activeCores: machine.active, physicalCores: machine.physical, performanceCores: machine.performance
+            ) == machine.expected)
+        }
+    }
+
+    @Test
     func imageIOAdmissionPreservesGridAndPreviewCaps() {
         let priorities: [ReviewImagePriority] = [.preview, .previewLookahead, .visible, .prefetch]
         let cases: [(grid: Int, preview: Int, allowed: [ReviewImagePriority])] = [
@@ -25,12 +45,59 @@ struct MediaPipelineTests {
         for state in cases {
             let admitted = priorities.filter {
                 MediaPipeline.canStartImageIO(
-                    $0, activeWorkers: state.grid + state.preview, gridWorkers: state.grid
+                    $0, activeWorkers: state.grid + state.preview, gridWorkers: state.grid, gridWorkerLimit: 3
                 )
             }
             #expect(admitted == state.allowed, "Grid: \(state.grid), preview: \(state.preview)")
         }
         #expect(priorities == priorities.sorted(by: >))
+    }
+
+    @Test
+    func imageIOGridWorkerLimitsReserveOneSlotForPreview() {
+        for limit in [1, 5, 7, 9] {
+            #expect(MediaPipeline.canStartImageIO(
+                .visible, activeWorkers: limit - 1, gridWorkers: limit - 1, gridWorkerLimit: limit,
+                useLocalGridParallelism: true
+            ))
+            #expect(MediaPipeline.canStartImageIO(
+                .preview, activeWorkers: limit, gridWorkers: limit, gridWorkerLimit: limit,
+                hasActiveLocalGridWork: true
+            ))
+            #expect(!MediaPipeline.canStartImageIO(
+                .visible, activeWorkers: limit, gridWorkers: limit, gridWorkerLimit: limit,
+                useLocalGridParallelism: true
+            ))
+            #expect(!MediaPipeline.canStartImageIO(
+                .preview, activeWorkers: limit + 1, gridWorkers: limit, gridWorkerLimit: limit,
+                hasActiveLocalGridWork: true
+            ))
+            #expect(!MediaPipeline.canStartImageIO(
+                .prefetch, activeWorkers: 1, gridWorkers: 1, gridWorkerLimit: limit
+            ))
+        }
+    }
+
+    @Test
+    func imageIOBackgroundAndNonlocalRequestsKeepBaselineAdmission() {
+        #expect(MediaPipeline.canStartImageIO(
+            .visible, activeWorkers: 2, gridWorkers: 2, gridWorkerLimit: 9,
+            hasActiveLocalGridWork: true
+        ))
+        #expect(!MediaPipeline.canStartImageIO(
+            .visible, activeWorkers: 3, gridWorkers: 3, gridWorkerLimit: 9,
+            hasActiveLocalGridWork: true
+        ))
+        #expect(MediaPipeline.canStartImageIO(
+            .preview, activeWorkers: 3, gridWorkers: 3, gridWorkerLimit: 9
+        ))
+        #expect(!MediaPipeline.canStartImageIO(
+            .preview, activeWorkers: 4, gridWorkers: 3, gridWorkerLimit: 9
+        ))
+        #expect(!MediaPipeline.canStartImageIO(
+            .previewLookahead, activeWorkers: 4, gridWorkers: 1, gridWorkerLimit: 9,
+            hasActiveLocalGridWork: true
+        ))
     }
 
     @Test

@@ -469,6 +469,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var prefetchRendition: ThumbnailRendition?
     private var viewportPrefetch: Task<Void, Never>?
     private var lastPrefetchViewport: CGRect?
+    private var lastScrollSample: (y: CGFloat, time: TimeInterval)?
+    private var lastSweepTime: TimeInterval?
     private var visibleThumbnailRendition: ThumbnailRendition?
     private var viewportRatingBatch: Task<Void, Never>?
     private var layoutGeneration = -1
@@ -610,7 +612,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private var isFocusedFilmstripTileVisible: Bool {
         guard isViewLoaded, let id = tab.focus, let index = data.indexPath(for: id),
-              let frame = layout.layoutAttributesForItem(at: index)?.frame else { return false }
+              let frame = layout.frame(at: index) else { return false }
         return scroll.documentVisibleRect.intersects(frame)
     }
 
@@ -924,7 +926,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             return false
         }
         if let focus = tab.focus, focus != previous, pendingLayoutSnapshot == nil,
-           let index = data.indexPath(for: focus), let frame = layout.layoutAttributesForItem(at: index)?.frame {
+           let index = data.indexPath(for: focus), let frame = layout.frame(at: index) {
             scroll.closeFolderShelf()
             previousFocus = focus
             pendingFocusReveal = nil
@@ -998,14 +1000,14 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private func thumbnailAnchor(at point: CGPoint) -> ThumbnailResizeAnchor? {
         let viewport = scroll.documentVisibleRect
-        let attributes = sheet.indexPathForItem(at: point).flatMap { layout.layoutAttributesForItem(at: $0) }
-            ?? layout.layoutAttributesForElements(in: viewport).min {
-                (abs($0.frame.midY - point.y), abs($0.frame.midX - point.x))
-                    < (abs($1.frame.midY - point.y), abs($1.frame.midX - point.x))
-            }
-        guard let attributes, attributes.frame.height > 0, let index = attributes.indexPath,
-              let id = data.itemIdentifier(for: index) else { return nil }
-        let frame = attributes.frame
+        let tile = sheet.indexPathForItem(at: point).flatMap { indexPath in
+            layout.frame(at: indexPath).map { (indexPath: indexPath, frame: $0) }
+        } ?? layout.itemFrames(in: viewport).min {
+            (abs($0.frame.midY - point.y), abs($0.frame.midX - point.x))
+                < (abs($1.frame.midY - point.y), abs($1.frame.midX - point.x))
+        }
+        guard let tile, tile.frame.height > 0, let id = data.itemIdentifier(for: tile.indexPath) else { return nil }
+        let frame = tile.frame
         let y = min(max(point.y, frame.minY), frame.maxY)
         return ThumbnailResizeAnchor(id: id, verticalFraction: (y - frame.minY) / frame.height,
                                      viewportOffset: y - viewport.minY)
@@ -1014,7 +1016,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private func restoreThumbnailAnchor(_ anchor: ThumbnailResizeAnchor) {
         scroll.layoutSubtreeIfNeeded()
         guard let index = data.indexPath(for: anchor.id),
-              let frame = layout.layoutAttributesForItem(at: index)?.frame else { return }
+              let frame = layout.frame(at: index) else { return }
         let y = frame.minY + anchor.verticalFraction * frame.height - anchor.viewportOffset
         moveViewport(to: CGPoint(x: scroll.contentView.bounds.minX, y: y))
     }
@@ -1110,14 +1112,14 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private func repackMeasuredAspects() {
         let viewport = scroll.documentVisibleRect
         let followsFocus = tab.focus.flatMap { data.indexPath(for: $0) }
-            .flatMap { layout.layoutAttributesForItem(at: $0)?.frame }.map { frame in
+            .flatMap { layout.frame(at: $0) }.map { frame in
                 let ideal = centeredFilmstripOrigin(for: frame, in: viewport)
                 let constrained = scroll.contentView.constrainBoundsRect(CGRect(origin: ideal, size: viewport.size)).origin
                 return abs(constrained.x - viewport.minX) <= 1 && abs(constrained.y - viewport.minY) <= 1
             } == true
         let anchor = sheet.indexPathsForVisibleItems().sorted { $0.item < $1.item }.lazy.compactMap { index in
-            self.layout.layoutAttributesForItem(at: index).flatMap { attributes in
-                attributes.frame.intersects(viewport) ? (index, attributes.frame.origin) : nil
+            self.layout.frame(at: index).flatMap { frame in
+                frame.intersects(viewport) ? (index, frame.origin) : nil
             }
         }.first
         let shouldKeepAnchor = pendingFocusReveal == nil
@@ -1130,7 +1132,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         guard shouldKeepAnchor, let (index, oldOrigin) = anchor else { return }
         scroll.layoutSubtreeIfNeeded()
-        guard let newOrigin = layout.layoutAttributesForItem(at: index)?.frame.origin else { return }
+        guard let newOrigin = layout.frame(at: index)?.origin else { return }
         moveViewport(to: CGPoint(x: viewport.minX + newOrigin.x - oldOrigin.x,
                                  y: viewport.minY + newOrigin.y - oldOrigin.y))
     }
@@ -1261,7 +1263,11 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         item.show(
             capture: capture, request: request, mark: workspace.saved.marks[id] ?? LocalMark(),
             rating: workspace.ratings[id], selected: tab.selection.contains(id) && (!filmstrip || tab.focus == id),
-            focused: tab.focus == id, workspace: workspace, lease: lease
+            focused: tab.focus == id, workspace: workspace, lease: lease,
+            deferThumbnailUpgrade: { [weak self] in
+                guard let time = self?.lastSweepTime else { return false }
+                return ProcessInfo.processInfo.systemUptime - time < 0.12
+            }
         )
         #if FRAME_REVIEW_PROFILE_PREVIEW
         if item.profileLoads != loads { profileThumbnail("load", capture) }
@@ -1379,8 +1385,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     fileprivate func arrangementTarget(at point: NSPoint) -> ArrangementDropTarget? {
         let viewport = scroll.documentVisibleRect
         guard viewport.contains(point) else { return nil }
-        let nearbyTiles = layout.layoutAttributesForElements(in: viewport.insetBy(dx: 0, dy: -OriginalAspectGeometry.spacing))
-            .compactMap { attributes in attributes.indexPath.map { ($0.item, attributes.frame) } }
+        let nearbyTiles = layout.itemFrames(in: viewport.insetBy(dx: 0, dy: -OriginalAspectGeometry.spacing))
+            .map { ($0.indexPath.item, $0.frame) }
         return ArrangementDropTarget(point: point, tiles: nearbyTiles)
     }
 
@@ -1454,6 +1460,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         viewportPrefetch?.cancel()
         viewportPrefetch = nil
         lastPrefetchViewport = nil
+        lastScrollSample = nil
+        lastSweepTime = nil
         cancelImagePrefetch()
         cancelViewportRatings()
         cancelFilmstripRenditionUpdate()
@@ -1494,33 +1502,50 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         let below = viewport.height * (movingUp ? 0.6 : 1.7)
         let nearby = CGRect(x: viewport.minX, y: viewport.minY - above, width: viewport.width,
                             height: viewport.height + above + below)
-        let candidates = layout.layoutAttributesForElements(in: nearby)
-        let retained = Set(candidates.compactMap { $0.indexPath.flatMap { data.itemIdentifier(for: $0) } })
+        let candidates = layout.itemFrames(in: nearby)
+        let retained = Set(candidates.compactMap { data.itemIdentifier(for: $0.indexPath) })
         for id in prefetch.keys.filter({ !retained.contains($0) }) {
             prefetch.removeValue(forKey: id)?.cancel()
         }
-        let queued = candidates.filter { !$0.frame.intersects(viewport) }.sorted { left, right in
-            func distance(_ frame: CGRect) -> CGFloat {
-                if frame.maxY <= viewport.minY { return (viewport.minY - frame.maxY) * (movingUp ? 1 : 2) }
-                return (frame.minY - viewport.maxY) * (movingUp ? 2 : 1)
-            }
-            let lhs = distance(left.frame)
-            let rhs = distance(right.frame)
-            return lhs == rhs ? left.frame.minX < right.frame.minX : lhs < rhs
-        }
+        let queued = candidates.compactMap { candidate -> (indexPath: IndexPath, distance: CGFloat, x: CGFloat)? in
+            let frame = candidate.frame
+            guard !frame.intersects(viewport) else { return nil }
+            let distance = frame.maxY <= viewport.minY ? (viewport.minY - frame.maxY) * (movingUp ? 1 : 2)
+                : (frame.minY - viewport.maxY) * (movingUp ? 2 : 1)
+            return (candidate.indexPath, distance, frame.minX)
+        }.sorted { ($0.distance, $0.x) < ($1.distance, $1.x) }
         let pixels = thumbnailRendition().pixels
         let limit = min(120, max(24, 6_000_000 / (pixels * pixels)))
-        prefetchThumbnails(at: queued.compactMap(\.indexPath), limit: limit)
+        prefetchThumbnails(at: queued.map(\.indexPath), limit: limit)
     }
 
     @objc private func viewportDidChange(_ notification: Notification) {
         layout.updateViewportSize(scroll.contentSize)
         if notification.name == NSView.frameDidChangeNotification { queueFilmstripRenditionUpdate() }
         if !filmstrip, contactSheetViewportIsReady, pendingLayoutSnapshot == nil {
-            tab.contactSheetViewportY = max(0, scroll.documentVisibleRect.minY)
+            let viewport = scroll.documentVisibleRect
+            let y = max(0, viewport.minY)
+            tab.contactSheetViewportY = y
+            if notification.name == NSView.boundsDidChangeNotification, viewport.height > 0 {
+                noteVerticalScroll(to: y, viewportHeight: viewport.height)
+            }
         }
         scheduleViewportRatings()
         scheduleViewportPrefetch()
+    }
+
+    private func noteVerticalScroll(to y: CGFloat, viewportHeight: CGFloat) {
+        guard lastScrollSample?.y != y else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let previous = lastScrollSample {
+            let distance = abs(y - previous.y)
+            let elapsed = now - previous.time
+            if distance >= viewportHeight / 2 ||
+                (elapsed < 0.15 && distance > max(24, viewportHeight * 4 * elapsed)) {
+                lastSweepTime = now
+            }
+        }
+        lastScrollSample = (y, now)
     }
 
     private func cancelViewportRatings() {
@@ -1532,7 +1557,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         guard allowsThumbnailWork, isViewLoaded, view.window != nil else { return [] }
         let viewport = sheet.visibleRect
         return sheet.indexPathsForVisibleItems().sorted { $0.item < $1.item }.compactMap { index in
-            guard let frame = layout.layoutAttributesForItem(at: index)?.frame, frame.intersects(viewport),
+            guard let frame = layout.frame(at: index), frame.intersects(viewport),
                   let id = data.itemIdentifier(for: index) else { return nil }
             return tab.byID[id]
         }
@@ -1858,7 +1883,7 @@ final class PhotoTile: NSCollectionViewItem {
 
     func show(
         capture: PhotoCapture, request: ReviewImageRequest?, mark: LocalMark, rating: Int?, selected: Bool, focused: Bool,
-        workspace: Workspace, lease: FolderLease
+        workspace: Workspace, lease: FolderLease, deferThumbnailUpgrade: @escaping () -> Bool = { false }
     ) {
         _ = view
         captureID = capture.id
@@ -1895,7 +1920,23 @@ final class PhotoTile: NSCollectionViewItem {
         load = Task(priority: isFilmstrip ? .utility : .userInitiated) { [weak self] in
             defer { withExtendedLifetime(lease) {} }
             do {
-                let result = try await workspace.media.image(for: request, priority: priority)
+                let useLocalGridParallelism = priority == .visible && lease.isOnInternalVolume
+                if useLocalGridParallelism, self?.pixelsView.layer?.contents == nil,
+                   let embedded = await workspace.media.embeddedGridThumbnail(for: request),
+                   !Task.isCancelled, let self, self.request == request {
+                    pixelsView.layer?.contents = embedded.image
+                    updateThumbnailPresentation()
+                    imageReady?()
+                }
+                if useLocalGridParallelism, self?.pixelsView.layer?.contents != nil {
+                    // While sweeping, sharpen only tiles that are still visible after the motion slows.
+                    while deferThumbnailUpgrade() {
+                        try await Task.sleep(for: .milliseconds(60))
+                    }
+                }
+                let result = try await workspace.media.image(
+                    for: request, priority: priority, useLocalGridParallelism: useLocalGridParallelism
+                )
                 guard !Task.isCancelled, let self, self.request == request else { return }
                 display(result)
                 load = nil

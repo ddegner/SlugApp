@@ -11,9 +11,19 @@ enum FilmstripPosition: String, CaseIterable {
 }
 
 struct OriginalAspectGeometry {
-    private struct Row {
-        let items: Range<Int>
-        let maxY: CGFloat
+    private struct ContactSheet {
+        let columns: [CGFloat]
+        let rows: [CGFloat]
+        let side: CGFloat
+
+        func frame(at index: Int) -> CGRect {
+            CGRect(x: columns[index % columns.count], y: rows[index / columns.count], width: side, height: side)
+        }
+
+        func items(inRow index: Int, itemCount: Int) -> Range<Int> {
+            let start = index * columns.count
+            return start..<(start + min(columns.count, itemCount - start))
+        }
     }
 
     static let spacing: CGFloat = 6
@@ -21,18 +31,25 @@ struct OriginalAspectGeometry {
     static let fallbackRatio: CGFloat = 1.5
     private static let minimumTileWidth: CGFloat = 44
 
-    private(set) var frames: [CGRect] = []
     private(set) var contentSize: CGSize = .zero
-    private var rows: [Row] = []
+    private var filmstripFrames: [CGRect] = []
+    private var contactSheet: ContactSheet?
     private let filmstripPosition: FilmstripPosition?
+    private let itemCount: Int
+
+    var frames: [CGRect] {
+        guard let contactSheet else { return filmstripFrames }
+        return (0..<itemCount).map { contactSheet.frame(at: $0) }
+    }
 
     init(itemCount: Int, viewportExtent: CGFloat, preferredWidth: CGFloat, filmstrip: Bool,
          filmstripPosition: FilmstripPosition = .bottom,
          aspectRatioAtIndex: (Int) -> CGFloat?) {
         self.filmstripPosition = filmstrip ? filmstripPosition : nil
-        guard itemCount > 0, viewportExtent.isFinite, viewportExtent > 0 else { return }
-        frames.reserveCapacity(itemCount)
+        self.itemCount = viewportExtent.isFinite && viewportExtent > 0 ? max(0, itemCount) : 0
+        guard self.itemCount > 0 else { return }
         if filmstrip {
+            filmstripFrames.reserveCapacity(itemCount)
             buildFilmstrip(itemCount, crossAxisExtent: viewportExtent, position: filmstripPosition,
                            aspectRatioAtIndex: aspectRatioAtIndex)
         } else {
@@ -58,7 +75,7 @@ struct OriginalAspectGeometry {
             let frame = horizontal
                 ? CGRect(x: origin, y: crossInset, width: length, height: tileExtent)
                 : CGRect(x: crossInset, y: origin, width: tileExtent, height: length)
-            frames.append(frame)
+            filmstripFrames.append(frame)
             origin += length + Self.spacing
         }
         let length = origin - Self.spacing + Self.inset
@@ -99,36 +116,49 @@ struct OriginalAspectGeometry {
         // Density depends on the viewport so arrivals keep their places, including in incomplete rows.
         let (capacity, side, leading) = Self.contactSheetColumns(width: width, preferredWidth: preferredWidth)
         let step = side + Self.spacing
-        let columns = Int(min(CGFloat(count), capacity))
+        let columnCount = Int(min(CGFloat(count), capacity))
+        let columns = (0..<columnCount).map { leading + CGFloat($0) * step }
+        var rows: [CGFloat] = []
+        rows.reserveCapacity((count - 1) / columnCount + 1)
         var y = Self.inset
 
-        for start in stride(from: 0, to: count, by: columns) {
-            let rowCount = min(columns, count - start)
-            for column in 0..<rowCount {
-                let x = leading + CGFloat(column) * step
-                frames.append(CGRect(x: x, y: y, width: side, height: side))
-            }
-            rows.append(Row(items: start..<(start + rowCount), maxY: y + side))
+        // Keep the same cumulative row positions at fractional widths.
+        for _ in stride(from: 0, to: count, by: columnCount) {
+            rows.append(y)
             y += step
         }
+        contactSheet = ContactSheet(columns: columns, rows: rows, side: side)
         contentSize = CGSize(width: width, height: y - Self.spacing + Self.inset)
     }
 
+    func frame(at index: Int) -> CGRect? {
+        guard (0..<itemCount).contains(index) else { return nil }
+        if let contactSheet { return contactSheet.frame(at: index) }
+        return filmstripFrames[index]
+    }
+
     func items(in rect: CGRect) -> [Int] {
-        guard !frames.isEmpty, !rect.isEmpty else { return [] }
+        guard itemCount > 0, !rect.isEmpty else { return [] }
         var indices: [Int] = []
-        if filmstripPosition == .left {
-            appendMatches(in: frames.indices, rect: rect, minimum: \.minY, maximum: \.maxY, to: &indices)
-        } else if filmstripPosition != nil {
-            appendMatches(in: frames.indices, rect: rect, minimum: \.minX, maximum: \.maxX, to: &indices)
-        } else {
-            var rowIndex = firstIndex(in: rows.indices) { rows[$0].maxY > rect.minY }
-            while rowIndex < rows.endIndex {
-                let row = rows[rowIndex]
-                guard frames[row.items.lowerBound].minY < rect.maxY else { break }
-                appendMatches(in: row.items, rect: rect, minimum: \.minX, maximum: \.maxX, to: &indices)
+        if let contactSheet {
+            let columns = contactSheet.columns
+            let firstColumn = firstIndex(in: columns.indices) { columns[$0] + contactSheet.side > rect.minX }
+            let lastColumn = firstIndex(in: firstColumn..<columns.endIndex) { columns[$0] >= rect.maxX }
+            guard firstColumn < lastColumn else { return [] }
+            var rowIndex = firstIndex(in: contactSheet.rows.indices) {
+                contactSheet.rows[$0] + contactSheet.side > rect.minY
+            }
+            while rowIndex < contactSheet.rows.endIndex, contactSheet.rows[rowIndex] < rect.maxY {
+                let row = contactSheet.items(inRow: rowIndex, itemCount: itemCount)
+                let start = row.lowerBound + firstColumn
+                let end = min(row.lowerBound + lastColumn, row.upperBound)
+                if start < end { indices.append(contentsOf: start..<end) }
                 rowIndex += 1
             }
+        } else {
+            let vertical = filmstripPosition == .left
+            appendMatches(in: filmstripFrames.indices, rect: rect, minimum: vertical ? \.minY : \.minX,
+                          maximum: vertical ? \.maxY : \.maxX, to: &indices)
         }
         return indices
     }
@@ -137,25 +167,23 @@ struct OriginalAspectGeometry {
                                maximum: KeyPath<CGRect, CGFloat>, to indices: inout [Int]) {
         let start = rect[keyPath: minimum]
         let end = rect[keyPath: maximum]
-        var index = firstIndex(in: items) { frames[$0][keyPath: maximum] > start }
-        while index < items.upperBound, frames[index][keyPath: minimum] < end {
-            if frames[index].intersects(rect) { indices.append(index) }
+        var index = firstIndex(in: items) { filmstripFrames[$0][keyPath: maximum] > start }
+        while index < items.upperBound {
+            let frame = filmstripFrames[index]
+            guard frame[keyPath: minimum] < end else { break }
+            if frame.intersects(rect) { indices.append(index) }
             index += 1
         }
     }
 
     func verticalDestination(from index: Int, step: Int) -> Int? {
-        guard filmstripPosition == nil, frames.indices.contains(index), step != 0 else { return nil }
-        let current = firstIndex(in: rows.indices) { rows[$0].items.upperBound > index }
+        guard let contactSheet, (0..<itemCount).contains(index), step != 0 else { return nil }
+        let columns = contactSheet.columns.count
+        let current = index / columns
         let (destination, overflow) = current.addingReportingOverflow(step)
-        guard !overflow, rows.indices.contains(destination) else { return nil }
-        let candidates = rows[destination].items
-        let x = frames[index].midX
-        let right = firstIndex(in: candidates) { frames[$0].midX >= x }
-        if right == candidates.lowerBound { return right }
-        let left = right - 1
-        if right == candidates.upperBound { return left }
-        return x - frames[left].midX <= frames[right].midX - x ? left : right
+        guard !overflow, contactSheet.rows.indices.contains(destination) else { return nil }
+        let candidates = contactSheet.items(inRow: destination, itemCount: itemCount)
+        return candidates.lowerBound + min(index % columns, candidates.count - 1)
     }
 
     private func firstIndex(in range: Range<Int>, matching predicate: (Int) -> Bool) -> Int {
@@ -233,15 +261,30 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
     override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
         rebuildIfNeeded()
         guard let geometry else { return [] }
-        return geometry.items(in: rect).map { index in
-            attributes(at: IndexPath(item: index, section: 0), frame: geometry.frames[index])
+        return geometry.items(in: rect).compactMap { index in
+            guard let frame = geometry.frame(at: index) else { return nil }
+            return attributes(at: IndexPath(item: index, section: 0), frame: frame)
         }
     }
 
     override func layoutAttributesForItem(at indexPath: IndexPath) -> NSCollectionViewLayoutAttributes? {
+        guard let frame = frame(at: indexPath) else { return nil }
+        return attributes(at: indexPath, frame: frame)
+    }
+
+    func frame(at indexPath: IndexPath) -> CGRect? {
         rebuildIfNeeded()
-        guard let frames = geometry?.frames, indexPath.section == 0, frames.indices.contains(indexPath.item) else { return nil }
-        return attributes(at: indexPath, frame: frames[indexPath.item])
+        guard indexPath.section == 0 else { return nil }
+        return geometry?.frame(at: indexPath.item)
+    }
+
+    func itemFrames(in rect: CGRect) -> [(indexPath: IndexPath, frame: CGRect)] {
+        rebuildIfNeeded()
+        guard let geometry else { return [] }
+        return geometry.items(in: rect).compactMap { index in
+            guard let frame = geometry.frame(at: index) else { return nil }
+            return (IndexPath(item: index, section: 0), frame)
+        }
     }
 
     func verticalDestination(from index: Int, step: Int) -> Int? {

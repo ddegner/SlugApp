@@ -164,12 +164,13 @@ struct OriginalAspectLayoutTests {
             let geometry = OriginalAspectGeometry(itemCount: 10_000, viewportExtent: width, preferredWidth: 174, filmstrip: false) {
                 ratios[$0 % ratios.count]
             }
-            #expect(geometry.frames.count == 10_000)
+            let frames = geometry.frames
+            #expect(frames.count == 10_000)
             #expect(geometry.contentSize.width == width)
             for item in [0, 125, 5115, 9999] {
-                let viewport = CGRect(x: 13, y: geometry.frames[item].midY, width: width / 2, height: 650)
-                let expected = geometry.frames.indices.filter {
-                    let overlap = geometry.frames[$0].intersection(viewport)
+                let viewport = CGRect(x: 13, y: frames[item].midY, width: width / 2, height: 650)
+                let expected = frames.indices.filter {
+                    let overlap = frames[$0].intersection(viewport)
                     return !overlap.isEmpty
                 }
                 #expect(geometry.items(in: viewport) == expected)
