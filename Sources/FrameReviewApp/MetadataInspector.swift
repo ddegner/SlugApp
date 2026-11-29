@@ -472,6 +472,9 @@ struct MetadataInspector: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
                 HStack {
+                    if let interrupted = workspace.interruptedSidecarWrites[capture.id] {
+                        Button("Check Result") { workspace.checkInterruptedSidecar(interrupted) }
+                    }
                     Button(draft?.isDirty == true ? "Discard Draft & Reload" : "Reload") {
                         guard permitsEditing(capture) else { return }
                         workspace.reloadMetadata(capture)
@@ -568,16 +571,16 @@ struct MetadataInspector: View {
     ) -> some View {
         HStack(spacing: 6) {
             ReviewMarkTagButton(picked: mark.picked) {
-                guard permitsEditing(capture) else { return }
+                guard permitsEditing(capture), workspace.permitsPreviewMark(in: surfaceMode, for: capture) else { return }
                 workspace.togglePick(surfaceMode: surfaceMode)
             }
             InspectorLabelPicker(current: label) {
-                guard permitsEditing(capture) else { return }
+                guard permitsEditing(capture), workspace.permitsPreviewMark(in: surfaceMode, for: capture) else { return }
                 workspace.setLabel($0, surfaceMode: surfaceMode)
             }
                 .disabled(!writable || (pending && !reviewMarkWritePending))
             ReviewMarkRatingButtons(workspace: workspace, rating: rating) { number in
-                guard permitsEditing(capture) else { return }
+                guard permitsEditing(capture), workspace.permitsPreviewMark(in: surfaceMode, for: capture) else { return }
                 workspace.toggleRating(number, surfaceMode: surfaceMode)
             }
             .disabled(!writable || (pending && !reviewMarkWritePending))

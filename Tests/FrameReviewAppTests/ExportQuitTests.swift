@@ -159,7 +159,8 @@ struct ExportQuitTests {
             draft.select(plugin.id)
             draft.destinationText = "/chosen/output"
             workflow.draft = draft
-            workflow.start(draft, runPlugin: { _, manifestURL, resultURL, verifyStage in
+            let confirmation = try await workflow.store.resendWarning(exporterID: plugin.id, destination: draft.destination)
+            workflow.start(draft, confirmingResend: confirmation, runPlugin: { _, manifestURL, resultURL, verifyStage in
                 try verifyStage()
                 let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
                 let outcome = ExportCaptureResult(id: manifest.captures[0].id, status: .accepted, outputIdentifier: "out/first")

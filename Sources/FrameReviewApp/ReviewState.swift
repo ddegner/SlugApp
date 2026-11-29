@@ -1598,7 +1598,6 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var dateTask: Task<Void, Never>?
     @ObservationIgnored var allRatingsTask: Task<Void, Never>?
     @ObservationIgnored var needsReviewMarkRefresh = false
-    @ObservationIgnored var labelMigration: Task<Void, Never>?
     @ObservationIgnored var watcher: FolderEvents?
     @ObservationIgnored var folderOpenProfile: FolderOpenProfile?
     @ObservationIgnored var dates: [String: Date] = [:]

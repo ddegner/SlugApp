@@ -565,6 +565,7 @@ public struct XMPSidecarWriteFailure: LocalizedError, Sendable {
 
     public let publication: Publication
     public let underlyingError: any Error
+    public let intendedVersion: XMPVersion?
     public var errorDescription: String? { underlyingError.localizedDescription }
 }
 
@@ -738,6 +739,25 @@ public actor XMPStore {
             snapshot: snapshot, values: values, portableLabel: marks.portableLabel,
             sidecarWriteError: sidecarWriteError, blockedSidecarRevision: blockedSidecarRevision
         )
+    }
+
+    public struct VerifiedInterruptedSidecar: Sendable {
+        public let review: XMPReviewMetadata
+        public let sidecar: PhotoFile
+    }
+
+    public func verifyInterruptedSidecar(for capture: PhotoCapture, intended: XMPVersion) throws -> VerifiedInterruptedSidecar {
+        guard intended.exists else { throw XMPStoreError.conflict }
+        guard try !PhotoLibrary.captureGroupHasChanged(capture) else { throw XMPStoreError.sourceChanged }
+        let review = try readReviewMetadata(for: capture, requiresExistingSidecar: false)
+        guard review.snapshot.version == intended, review.sidecarWriteError == nil else { throw XMPStoreError.conflict }
+        let directory = try MetadataFileDirectory(capture.sidecar)
+        let contents = try directory.checked(intended, keepingData: false)
+        guard let state = contents.state, try !PhotoLibrary.captureGroupHasChanged(capture) else {
+            throw XMPStoreError.sourceChanged
+        }
+        _ = try MetadataFileDirectory(capture.sidecar).checked(intended, keepingData: false)
+        return VerifiedInterruptedSidecar(review: review, sidecar: PhotoFile(url: capture.sidecar, kind: .xmp, fileState: state))
     }
 
     /// Reads editable editorial fields and the sidecar version for selection editing.
@@ -2351,7 +2371,7 @@ public actor XMPStore {
                 throw XMPStoreError.sourceChanged
             }
         } catch {
-            throw XMPSidecarWriteFailure(publication: .notPublished, underlyingError: error)
+            throw XMPSidecarWriteFailure(publication: .notPublished, underlyingError: error, intendedVersion: nil)
         }
         func projections(for recipe: MetadataProjectionRecipe?, version: XMPVersion) -> [CaptureMetadataProjection] {
             guard let recipe, !recipe.isEmpty else { return [] }
@@ -2463,6 +2483,7 @@ public actor XMPStore {
     ) throws -> (snapshot: XMPSnapshot, previousSidecar: PhotoFile?, sidecarFile: PhotoFile?,
                  projection: MetadataProjectionRecipe?) {
         var publication = XMPSidecarWriteFailure.Publication.notPublished
+        var intendedVersion: XMPVersion?
         do {
             try Task.checkCancellation()
             let directory = try Self.reviewedDirectory(for: plan)
@@ -2493,17 +2514,14 @@ public actor XMPStore {
                 }
                 return (prepared.before, previous, previous, prepared.projection)
             }
-            let beforeExchange: ((XMPVersion) throws -> Void)?
-            if let projection = prepared.projection, let beforePublishProjection {
-                beforeExchange = { try beforePublishProjection(projection, $0) }
-            } else {
-                beforeExchange = nil
-            }
             let saved = try directory.publish(
                 replacement.data, replacing: current, keepingData: false,
                 didPublish: { publication = .uncertain },
                 didRestoreDisplacedVersion: { publication = .notPublished }, afterExchange: afterExchange,
-                beforeExchange: beforeExchange
+                beforeExchange: { version in
+                    intendedVersion = version
+                    if let projection = prepared.projection { try beforePublishProjection?(projection, version) }
+                }
             ) { [beforePublish] in
                 try beforePublish?()
                 _ = try Self.reviewedDirectory(for: plan)
@@ -2522,7 +2540,7 @@ public actor XMPStore {
             let published = saved.state.map { PhotoFile(url: plan.sidecar, kind: .xmp, fileState: $0) }
             return (snapshot, previous, published, prepared.projection)
         } catch {
-            throw XMPSidecarWriteFailure(publication: publication, underlyingError: error)
+            throw XMPSidecarWriteFailure(publication: publication, underlyingError: error, intendedVersion: intendedVersion)
         }
     }
 
@@ -2674,6 +2692,29 @@ public actor XMPStore {
         from sidecar: URL, in image: PhotoFile, sourceFiles: [PhotoFile] = [],
         willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)? = nil
     ) throws -> PhotoFile {
+        try embedSavedMetadata(from: sidecar, in: image, sourceFiles: sourceFiles, willExchange: willExchange,
+                               validatingCapture: nil, didPublish: nil, didRestoreDisplacedVersion: nil)
+    }
+
+    public func embedSavedMetadata(
+        to image: PhotoFile, capture: PhotoCapture, willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)? = nil
+    ) throws -> PhotoFile {
+        var publication = XMPSidecarWriteFailure.Publication.notPublished
+        do {
+            let sources = capture.files.filter { $0.kind.isImage && $0 != image }
+            return try embedSavedMetadata(from: capture.sidecar, in: image, sourceFiles: sources, willExchange: willExchange,
+                                          validatingCapture: capture, didPublish: { publication = .uncertain },
+                                          didRestoreDisplacedVersion: { publication = .notPublished })
+        } catch {
+            throw MetadataProjectionWriteFailure(publication: publication, underlyingError: error)
+        }
+    }
+
+    private func embedSavedMetadata(
+        from sidecar: URL, in image: PhotoFile, sourceFiles: [PhotoFile],
+        willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)?, validatingCapture: PhotoCapture?,
+        didPublish: (() -> Void)?, didRestoreDisplacedVersion: (() -> Void)?
+    ) throws -> PhotoFile {
         guard let format = MetadataEmbeddingFormat(image: image) else { throw XMPStoreError.invalidLocation }
         let kind = MetadataFileDirectory.Kind(format)
         try Task.checkCancellation()
@@ -2682,7 +2723,8 @@ public actor XMPStore {
         guard let (patch, fields) = try Self.savedEmbedding(sidecarContents.data) else { return image }
         return try embedImageXMP(patch, in: image, kind: kind, expected: nil, sourceFiles: sourceFiles,
                                  expectedSidecar: (sidecar, sidecarContents.version), savedFields: fields,
-                                 willExchange: willExchange).image
+                                 willExchange: willExchange, validatingCapture: validatingCapture,
+                                 didPublish: didPublish, didRestoreDisplacedVersion: didRestoreDisplacedVersion).image
     }
 
     /// Renders a reviewed saved sidecar into a deliverable without exchanging the source JPEG.

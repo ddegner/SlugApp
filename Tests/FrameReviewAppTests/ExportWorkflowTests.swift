@@ -498,7 +498,8 @@ struct ExportWorkflowTests {
         #expect(errors.entries.contains { $0.message == "The exporter changed before launch." })
     }
 
-    @Test func startingOverAfterFailureExportsTheWholeSelectionAsANewJob() async throws {
+    @Test(arguments: [false, true])
+    func startingOverAfterFailureExportsTheWholeSelectionAsANewJob(sameDestination: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
@@ -507,14 +508,15 @@ struct ExportWorkflowTests {
         let sources = tab.captures.map(\.primary)
         let original = try sources.map { try Data(contentsOf: $0.url) }
         let plugin = try makeSetupPlugin(in: fixture, folderDestination: false, supportsRetry: true)
+        workspace.exports.windowVisible = true
 
         for fails in [true, false] {
             workspace.beginExport()
             let draft = try #require(workspace.exports.draft)
             draft.plugins = [plugin]
             draft.select(plugin.id)
-            draft.destinationText = "/chosen/\(fails ? "first" : "second")-output"
-            workspace.startExport(draft, runPlugin: { _, manifestURL, resultURL, verifyStage in
+            draft.destinationText = "/chosen/\(fails || sameDestination ? "first" : "second")-output"
+            let launch: ExportWorkflow.PluginLauncher = { _, manifestURL, resultURL, verifyStage in
                 try verifyStage()
                 let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
                 let members = manifest.captures.flatMap(\.files)
@@ -527,7 +529,20 @@ struct ExportWorkflowTests {
                 }
                 let result = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier, captures: outcomes)
                 try JSONEncoder().encode(result).write(to: resultURL, options: .atomic)
-            })
+            }
+            if sameDestination, !fails {
+                workspace.startExport(draft, runPlugin: { _, _, _, _ in
+                    Issue.record("An export was launched before its resend was confirmed.")
+                })
+                try await waitForExport(workspace)
+                let warning = try #require(draft.resendWarning)
+                #expect(warning.destination == draft.destination)
+                #expect(warning.accepted == 1 && warning.failed == 1)
+                #expect(try await workspace.exports.store.recent().map(\.id) == [warning.jobID])
+                workspace.startExport(draft, confirmingResend: warning, runPlugin: launch)
+            } else {
+                workspace.startExport(draft, runPlugin: launch)
+            }
             try await waitForExport(workspace)
         }
 
@@ -570,6 +585,7 @@ struct ExportWorkflowTests {
         #expect(record.accepted == 0)
         #expect(workspace.displayedJobStatus?.id == record.id)
         #expect(workspace.displayedJobStatus?.phase == .awaitingResult)
+        #expect(workspace.displayedJobStatus?.message?.hasPrefix("Delivery unknown.") == true)
         await workspace.jobLog.flush()
 
         let relaunched = Workspace(supportDirectory: fixture.root.appending(path: "Support", directoryHint: .isDirectory))
@@ -932,7 +948,7 @@ extension ExportWorkflowTests {
         func registerExport(finished: Bool) async throws -> UUID {
             let id = UUID()
             let manifest = ExportJobManifest(jobID: id, extensionIdentifier: fixture.manifest.extensionIdentifier,
-                                              destination: "/other", captures: fixture.manifest.captures)
+                                              destination: "/other/\(id)", captures: fixture.manifest.captures)
             let directory = reopened.jobDirectory(id)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             _ = try await reopened.register(manifest, exporterName: "Local Folder")

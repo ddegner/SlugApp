@@ -219,14 +219,19 @@ def verify_existing(source, destination, name, byte_count, job_directory):
 def temporary_file(directory):
     name = f".frame-review-{uuid.uuid4()}.partial"
     descriptor = os.open(name, WRITE_FLAGS, mode=0o600, dir_fd=directory)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            yield name, stream
-    finally:
+    with os.fdopen(descriptor, "wb") as stream:
+        opened = os.fstat(stream.fileno())
         try:
-            os.unlink(name, dir_fd=directory)
-        except FileNotFoundError:
-            pass
+            yield name, stream
+        finally:
+            try:
+                current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
+                    raise ValueError(f"Temporary file changed during export: {name}")
+                os.unlink(name, dir_fd=directory)
 
 
 def copy_file(prepared, destination, file, job_directory):
@@ -258,7 +263,8 @@ def copy_file(prepared, destination, file, job_directory):
                     # A new link publishes the finished copy and fails if its name is occupied.
                     os.link(temporary, name, src_dir_fd=destination, dst_dir_fd=destination, follow_symlinks=False)
                 except FileExistsError:
-                    verify_existing(source, destination, name, byte_count, job_directory)
+                    pass
+                verify_existing(source, destination, name, byte_count, job_directory)
         check_revision(prepared, name, info)
 
 
@@ -268,6 +274,7 @@ def perform_capture(capture, prepared_root, destination_job, job_name, job_direc
         with create_directory(destination_job, capture_name) as destination:
             for file in capture.files:
                 copy_file(prepared, destination, file, job_directory)
+            os.fsync(destination)
             check_directory(destination_job, capture_name, destination)
         check_directory(prepared_root, capture.identifier, prepared)
     return {"id": capture.identifier, "status": "accepted", "outputIdentifier": f"{job_name}/{capture_name}"}
@@ -293,19 +300,23 @@ def perform(manifest, job_directory, already_accepted):
                         check_stop(job_directory)
                         try:
                             outcome = perform_capture(capture, prepared, destination_job, job_name, job_directory)
+                            os.fsync(destination_job)
+                            os.fsync(destination)
                             check_directory(destination, job_name, destination_job)
                             check_directory(None, manifest.destination, destination)
                         except (OSError, ValueError) as error:
-                            outcome = failure(capture, error)
+                            outcomes[capture.identifier] = failure(capture, error)
+                            break
                         outcomes[capture.identifier] = outcome
     except (ExportStopped, KeyboardInterrupt):
-        for capture in remaining:
-            if capture.identifier not in outcomes:
-                outcomes[capture.identifier] = {"id": capture.identifier, "status": "pending"}
+        pass
     except (OSError, ValueError) as error:
         for capture in remaining:
             if capture.identifier not in outcomes:
                 outcomes[capture.identifier] = failure(capture, error)
+                break
+    for capture in remaining:
+        outcomes.setdefault(capture.identifier, {"id": capture.identifier, "status": "pending"})
     return manifest.receipt([outcomes[capture.identifier] for capture in manifest.captures])
 
 

@@ -1,9 +1,17 @@
 import Darwin
 import Foundation
 
+struct AutoIngestPause: Codable, Equatable {
+    let attemptID: UUID
+    var jobID: UUID?
+    var reason: String?
+}
+
 struct AutoIngestRule: Codable, Equatable, Identifiable {
     var id = UUID()
     var enabled = true
+    var pause: AutoIngestPause?
+    var hasCheckedPriorTransfers: Bool?
     let cardName: String
     let presetName: String
     var options: IngestOptions
@@ -79,7 +87,7 @@ struct AutoIngestMount: Equatable, Sendable {
         return mount
     }
 
-    fileprivate static func containing(_ url: URL) -> Self? {
+    static func containing(_ url: URL) -> Self? {
         let keys: Set<URLResourceKey> = [
             .volumeURLKey, .volumeUUIDStringKey, .volumeIsInternalKey, .volumeIsLocalKey,
             .volumeIsRemovableKey, .volumeIsEjectableKey

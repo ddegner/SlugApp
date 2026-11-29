@@ -24,6 +24,7 @@ struct FrameReviewApp: App {
             .defaultSize(width: 1380, height: 880)
             .windowResizability(.contentMinSize)
             .windowToolbarLabelStyle($contactSheetToolbarLabels)
+            .defaultLaunchBehavior(.presented)
 
             Window("Preview", id: ReviewWindow.preview.rawValue) {
                 PreviewWindowView(workspace: workspace)
@@ -203,7 +204,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = includesTransfer ? "An export and a transfer are in progress." : "An export is in progress."
-        alert.informativeText = "The export may be incomplete. Start a new export after reopening Frame Review."
+        alert.informativeText = "The exporter may still deliver photos. After reopening Frame Review, check the result in Log or inspect the destination before resending."
         if includesTransfer {
             let transferMessage = isRename
                 ? " An interrupted rename can be finished from Log."
@@ -336,10 +337,22 @@ private struct ReviewScene: ViewModifier {
         content
             .focusedSceneValue(\.reviewToolbarWindow, role)
             .safeAreaInset(edge: .top, spacing: 0) {
-                if !workspace.workspaceRecoveryNotices.isEmpty {
+                if !workspace.workspaceRecoveryNotices.isEmpty || workspace.tagSaveIssue != nil {
                     VStack(spacing: 0) {
                         ForEach(workspace.workspaceRecoveryNotices) { notice in
                             recoveryNotice(notice)
+                        }
+                        if let issue = workspace.tagSaveIssue {
+                            HStack {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                Text(issue).lineLimit(2).help(issue)
+                                Spacer()
+                                Button("Retry Saving Tags") { workspace.retryTagSave() }
+                            }
+                            .controlSize(.small)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            Divider()
                         }
                     }
                     .background(.bar)
@@ -435,7 +448,7 @@ private struct ReviewScene: ViewModifier {
     }
 }
 
-private struct ReviewWindowRegistration: NSViewRepresentable {
+struct ReviewWindowRegistration: NSViewRepresentable {
     let workspace: Workspace
     let role: ReviewWindow
     let toolbarLayout: ReviewToolbarLayout
@@ -451,6 +464,7 @@ private struct ReviewWindowRegistration: NSViewRepresentable {
     func updateNSView(_ view: RegistrationView, context: Context) {
         view.toolbarLayout = toolbarLayout
         view.applyWindowLayout()
+        if let window = view.window, window.isVisible { view.register(window) }
     }
 
     final class RegistrationView: NSView {
@@ -460,8 +474,23 @@ private struct ReviewWindowRegistration: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            let notifications = NotificationCenter.default
+            notifications.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
             guard let window else { return }
+            notifications.addObserver(self, selector: #selector(refreshKeyWindow(_:)),
+                                      name: NSWindow.didBecomeKeyNotification, object: window)
             applyWindowLayout()
+            register(window)
+        }
+
+        @objc private func refreshKeyWindow(_ notification: Notification) {
+            // SwiftUI can reopen a closed Window with its existing hosting views.
+            guard let window, notification.object as? NSWindow === window else { return }
+            register(window)
+            workspace?.claimPendingNotice(in: role)
+        }
+
+        fileprivate func register(_ window: NSWindow) {
             switch role {
             case .contactSheet: workspace?.contactSheetWindow = window
             case .preview: workspace?.previewWindow = window

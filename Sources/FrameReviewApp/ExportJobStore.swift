@@ -2,6 +2,16 @@ import Darwin
 import Foundation
 import FrameReviewCore
 
+struct ExportResendWarning: Error, Equatable, Sendable {
+    let jobID: UUID
+    let revision: Int
+    let exporterID: String
+    let destination: String
+    let accepted: Int
+    let failed: Int
+    let pending: Int
+}
+
 struct ExportJobRecord: Codable, Identifiable, Sendable {
     let manifest: ExportJobManifest
     let exporterName: String
@@ -34,8 +44,14 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
         !stoppedBeforeLaunch && (!runnerReturned || pending > 0 || failed > 0)
     }
 
-    func hasUnconfirmedExporterExit(activeJobID: UUID?) -> Bool {
-        !runnerReturned && !stoppedBeforeLaunch && activeJobID != id
+    var deliveryUnknown: Bool {
+        !stoppedBeforeLaunch && pending > 0
+    }
+
+    var resendWarning: ExportResendWarning? {
+        guard !stoppedBeforeLaunch, accepted < manifest.captures.count else { return nil }
+        return ExportResendWarning(jobID: id, revision: revision, exporterID: manifest.extensionIdentifier,
+                                   destination: manifest.destination, accepted: accepted, failed: failed, pending: pending)
     }
 
     fileprivate mutating func merge(_ result: ExportJobResult) {
@@ -67,11 +83,13 @@ actor ExportJobStore {
 
     func register(
         _ manifest: ExportJobManifest, exporterName: String, expectedStagingIdentity: String? = nil,
-        preparedCopies: ExportPreparedCopiesOwnership? = nil
+        preparedCopies: ExportPreparedCopiesOwnership? = nil, resendConfirmation: ExportResendWarning? = nil
     ) throws -> ExportJobRecord {
         try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         return try withRecordsLock { lock in
+            try validateResend(exporterID: manifest.extensionIdentifier, destination: manifest.destination,
+                               confirmation: resendConfirmation)
             let identity = try withJob(manifest.jobID, matching: expectedStagingIdentity) { _, identity in identity }
             let record = ExportJobRecord(manifest: manifest, exporterName: exporterName, createdAt: Date(),
                                          stagingIdentity: identity, preparedCopies: preparedCopies)
@@ -98,11 +116,42 @@ actor ExportJobStore {
     private nonisolated func recordIndex<Entry>(
         includingActionable: Bool, entryFor: (ExportJobRecord) -> Entry
     ) throws -> [Entry] {
+        let sorted = try recordIDsNewestFirst()
+        let recentLimit = 20
+        let candidates = includingActionable ? sorted[...] : sorted.prefix(recentLimit)
+        return try candidates.enumerated().compactMap { index, id in
+            try Task.checkCancellation()
+            guard let record = try? load(id), index < recentLimit || record.needsLogAttention else { return nil }
+            return entryFor(record)
+        }
+    }
+
+    func resendWarning(exporterID: String, destination: String) throws -> ExportResendWarning? {
+        var latest: ExportJobRecord?
+        for id in try recordIDsNewestFirst() {
+            try Task.checkCancellation()
+            let record = try load(id)
+            guard !record.stoppedBeforeLaunch, record.manifest.extensionIdentifier == exporterID,
+                  record.manifest.destination == destination else { continue }
+            if let latest, latest.createdAt >= record.createdAt { continue }
+            latest = record
+        }
+        return latest?.resendWarning
+    }
+
+    func validateResend(exporterID: String, destination: String, confirmation: ExportResendWarning?) throws {
+        let current = try resendWarning(exporterID: exporterID, destination: destination)
+        guard current != confirmation else { return }
+        if let current { throw current }
+        throw HandoffAdmissionError(reason: "The previous export result changed. Review it in Log before starting again.")
+    }
+
+    private nonisolated func recordIDsNewestFirst() throws -> [UUID] {
         guard FileManager.default.fileExists(atPath: records.path) else { return [] }
         let dates: Set<URLResourceKey> = [.creationDateKey]
         let entries = try FileManager.default.contentsOfDirectory(at: records, includingPropertiesForKeys: Array(dates),
                                                                   options: [.skipsHiddenFiles])
-        let sorted = entries.compactMap { file -> (UUID, Date)? in
+        return entries.compactMap { file -> (UUID, Date)? in
             guard file.pathExtension == "json", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else {
                 return nil
             }
@@ -110,14 +159,7 @@ actor ExportJobStore {
         }.sorted {
             if $0.1 != $1.1 { return $0.1 > $1.1 }
             return $0.0.uuidString < $1.0.uuidString
-        }
-        let recentLimit = 20
-        let candidates = includingActionable ? sorted[...] : sorted.prefix(recentLimit)
-        return try candidates.enumerated().compactMap { index, entry in
-            try Task.checkCancellation()
-            guard let record = try? load(entry.0), index < recentLimit || record.needsLogAttention else { return nil }
-            return entryFor(record)
-        }
+        }.map(\.0)
     }
 
     func record(_ id: UUID) throws -> ExportJobRecord { try load(id) }

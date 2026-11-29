@@ -64,6 +64,15 @@ struct PreviewNeighborReplayTests {
         // Preview rounds the physical viewport to a 256-pixel bucket, capped at 4,800.
         // Match the candidate's real cache image so a thumbnail or the reference cannot pass.
         let fitBuckets = Array(stride(from: 768, to: 4_800, by: 256)) + [4_800]
+        func displayedFit(_ capture: PhotoCapture, in viewer: PreviewScroll) -> (bucket: Int, image: CGImage)? {
+            let contents = viewer.documentView?.subviews.first?.layer?.contents as AnyObject?
+            for bucket in fitBuckets {
+                if let image = cachedFit(for: capture, at: bucket), contents === image {
+                    return (bucket, image)
+                }
+            }
+            return nil
+        }
         #expect(fitBuckets.allSatisfy { cachedFit(for: target, at: $0) == nil })
         window.contentView = host
         try #require(!window.isVisible)
@@ -78,20 +87,18 @@ struct PreviewNeighborReplayTests {
             return nil
         }
 
-        let ready = try await waitFor { () -> (viewer: PreviewScroll, bucket: Int)? in
-            for viewer in viewers(in: host) {
-                let contents = viewer.documentView?.subviews.first?.layer?.contents as AnyObject?
-                if let bucket = fitBuckets.first(where: {
-                    guard let image = cachedFit(for: current, at: $0) else { return false }
-                    return contents === image
-                }) {
-                    return (viewer, bucket)
-                }
+        let ready = try await waitFor { () -> PreviewScroll? in
+            for viewer in viewers(in: host) where viewer.prefersInitialFocus {
+                if displayedFit(current, in: viewer) != nil { return viewer }
             }
             return nil
         }
-        let (viewer, bucket) = try #require(ready)
-        let prefetched = try await waitFor { cachedFit(for: target, at: bucket) }
+        let viewer = try #require(ready)
+        let prefetched = try await waitFor { () -> CGImage? in
+            // Initial split-pane layout can settle after the first Fit image arrives.
+            guard let current = displayedFit(current, in: viewer) else { return nil }
+            return cachedFit(for: target, at: current.bucket)
+        }
         #expect(prefetched != nil, "Expected the actual arrow target in the Fit cache before stepping.")
         #expect(tab.focus == current.id)
         #expect(tab.pinned?.id == pin.id)
@@ -102,27 +109,25 @@ struct PreviewNeighborReplayTests {
         try #require(action.isEnabled)
         action.perform()
         #expect(tab.focus == target.id)
-        let displayed = try await waitFor { () -> CGImage? in
-            let contents = viewer.documentView?.subviews.first?.layer?.contents as AnyObject?
-            guard let image = cachedFit(for: target, at: bucket), contents === image else { return nil }
-            return image
-        }
+        let displayed = try await waitFor { displayedFit(target, in: viewer) }
         try #require(displayed != nil)
+        workspace.previewWindow = window
+        #expect(workspace.previewCandidateView === viewer)
+        viewer.recordMarkDisplay(at: CACurrentMediaTime())
+        #expect(workspace.permitsPreviewMark(in: mode, for: target))
+        #expect(!workspace.permitsPreviewMark(in: mode, for: current))
         if mode == .compare {
             let referenceViewer = try #require(viewers(in: host).first { !$0.prefersInitialFocus })
-            func shows(_ viewer: PreviewScroll, _ capture: PhotoCapture) -> Bool {
-                guard let contents = viewer.documentView?.subviews.first?.layer?.contents as AnyObject? else { return false }
-                return fitBuckets.contains { cachedFit(for: capture, at: $0) === contents }
-            }
+            #expect(referenceViewer.readyMarkTarget == nil)
             workspace.select(pin.id, surfaceMode: .grid)
             try #require(await waitFor {
                 let other = referenceViewer.documentView?.subviews.first?.layer?.contents
-                return shows(viewer, pin) && other == nil ? true : nil
+                return displayedFit(pin, in: viewer) != nil && other == nil ? true : nil
             } == true)
             #expect(tab.mode == .compare)
             workspace.moveFocus(by: direction, surfaceMode: .compare)
             try #require(await waitFor {
-                shows(viewer, target) && shows(referenceViewer, pin) ? true : nil
+                displayedFit(target, in: viewer) != nil && displayedFit(pin, in: referenceViewer) != nil ? true : nil
             } == true)
         }
         #expect(!window.isVisible)

@@ -1,6 +1,9 @@
+import CoreGraphics
 import Foundation
 import FrameReviewCore
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import FrameReviewApp
 
 @MainActor
@@ -75,6 +78,45 @@ struct CaptureOneCatalogWorkflowTests {
         await workspace.jobLog.flush()
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: outcome.id, errorsOnly: true))
         #expect(log.entries.map(\.message) == [VerificationFailure.message])
+    }
+
+    @Test func rechecksUnappliedMetadataBeforeStartingCaptureOne() async throws {
+        let fixture = try Fixture(names: ["Selected.JPG"])
+        defer { fixture.remove() }
+        let bitmap = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        bitmap.setFillColor(red: 0.2, green: 0.4, blue: 0.7, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let jpeg = fixture.photos.appending(path: "Selected.JPG")
+        let encoder = try #require(CGImageDestinationCreateWithURL(jpeg as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(encoder, try #require(bitmap.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(encoder))
+        let (workspace, tab) = try await fixture.open()
+        defer {
+            workspace.editorialPastes.removeAll()
+            workspace.close(tab)
+        }
+        await workspace.metadataRecoveryTasks[tab.id]?.value
+        workspace.selectAll()
+        let capture = try #require(tab.visible.first)
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: capture)
+        let version = try await workspace.metadata.read(capture.sidecar).version
+        workspace.editorialPastes[capture.id] = SingleEditorialPaste(
+            tabID: tab.id, capture: capture, expectedSidecarVersion: version,
+            clipboard: EditorialClipboard(sourceName: capture.filename, snapshot: snapshot)
+        )
+
+        #expect(!workspace.canBeginCaptureOneCatalog)
+        let task = workspace.createCaptureOneCatalog(request) { _, folder, _ in
+            Issue.record("Capture One started while the metadata paste was still staged.")
+            return folder
+        }
+        #expect(task == nil)
+        #expect(workspace.notice?.contains("Save the metadata paste for Selected.JPG first.") == true)
+        #expect(workspace.editorialPastes[capture.id] != nil)
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
     }
 
     @Test func refusesAnImportWhenASkippedCaptureGainsARawOriginal() async throws {

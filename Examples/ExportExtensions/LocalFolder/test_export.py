@@ -121,20 +121,23 @@ class LocalFolderPerformerTests(unittest.TestCase):
         second, _, second_output = self.prepare(
             ("Frame Two.arw", "raw", b"RAW"), ("Frame Two.xmp", "xmp", b"NEW"),
         )
+        third, _, third_output = self.prepare(("Frame Three.jpg", "raster", b"THIRD"))
         second_output.mkdir(parents=True)
         conflict = second_output / "Frame Two.xmp"
         conflict.write_bytes(b"OLD")  # A same-size mismatch needs a content check.
         outcomes = self.invoke()
         self.assertEqual([(item["id"], item["status"]) for item in outcomes],
-                         [(first, "accepted"), (second, "failed")])
+                         [(first, "accepted"), (second, "failed"), (third, "pending")])
         self.assertIn("Frame Two.xmp", outcomes[1]["message"])
         self.assertEqual(conflict.read_bytes(), b"OLD")
         self.assertEqual((first_output / "Frame One.jpg").read_bytes(), b"FIRST")
         finished_raw = second_output / "Frame Two.arw"
         self.assertEqual(finished_raw.read_bytes(), b"RAW")
+        self.assertFalse(third_output.exists())
+        self.assertEqual({path.name for path in second_output.iterdir()}, {"Frame Two.arw", "Frame Two.xmp"})
         raw_inode = finished_raw.stat().st_ino
         conflict.unlink()
-        self.assertEqual([item["status"] for item in self.invoke()], ["accepted", "accepted"])
+        self.assertEqual([item["status"] for item in self.invoke()], ["accepted", "accepted", "accepted"])
         self.assertEqual(conflict.read_bytes(), b"NEW")
         self.assertEqual(finished_raw.stat().st_ino, raw_inode)
 
@@ -244,7 +247,7 @@ class LocalFolderPerformerTests(unittest.TestCase):
         (prepared / "One.jpg").symlink_to(outside)
         second_output.mkdir(parents=True)
         (second_output / "Two.jpg").symlink_to(outside)
-        self.assertEqual([item["status"] for item in self.invoke()], ["failed", "failed"])
+        self.assertEqual([item["status"] for item in self.invoke()], ["failed", "pending"])
         self.assertFalse((first_output / "One.jpg").exists())
         self.assertTrue((second_output / "Two.jpg").is_symlink())
         self.assertEqual(outside.read_bytes(), b"PRIVATE")

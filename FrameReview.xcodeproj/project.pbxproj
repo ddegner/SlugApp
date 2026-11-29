@@ -27,13 +27,13 @@
     };
     F00000000000000000000003 = {
       isa = PBXGroup;
-      children = (F00000000000000000000005, F00000000000000000000012, F00000000000000000000006);
+      children = (F00000000000000000000005, F00000000000000000000012, F00000000000000000000013, F00000000000000000000006);
       sourceTree = "<group>";
     };
     F00000000000000000000004 = {
       isa = PBXNativeTarget;
       buildConfigurationList = F00000000000000000000007;
-      buildPhases = (F00000000000000000000008, F00000000000000000000009);
+      buildPhases = (F00000000000000000000008, F00000000000000000000009, F00000000000000000000015);
       buildRules = ();
       dependencies = ();
       fileSystemSynchronizedGroups = (F00000000000000000000005);
@@ -126,6 +126,22 @@
       lastKnownFileType = text.xcconfig;
       path = Config/FrameReview.xcconfig;
       sourceTree = "<group>";
+    };
+    F00000000000000000000013 = {
+      isa = PBXFileReference;
+      lastKnownFileType = image.icns;
+      path = Config/FrameReview.icns;
+      sourceTree = "<group>";
+    };
+    F00000000000000000000014 = {
+      isa = PBXBuildFile;
+      fileRef = F00000000000000000000013;
+    };
+    F00000000000000000000015 = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (F00000000000000000000014);
+      runOnlyForDeploymentPostprocessing = 0;
     };
   };
   rootObject = F00000000000000000000001;

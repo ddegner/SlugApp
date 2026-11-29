@@ -62,10 +62,14 @@ struct AutoIngestRuleDetails {
 struct AutoIngestSettings: View {
     let rules: [AutoIngestRule]
     let presets: [IngestPreset]
+    let activeRuleID: UUID?
     let chooseSource: (IngestPreset, @escaping @MainActor (Result<AutoIngestRule, any Error>?) -> Void) -> Void
     let save: (AutoIngestRule) -> Void
     let setEnabled: (UUID, Bool) -> Void
     let remove: (UUID) -> Void
+    let reenable: (UUID) -> Void
+    let startManualIngest: () -> Void
+    let openLog: (UUID?) -> Void
 
     @State private var pendingRule: AutoIngestRule?
     @State private var choosingSource = false
@@ -115,10 +119,26 @@ struct AutoIngestSettings: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
+                .disabled(rule.pause != nil)
+            }
+            if let pause = rule.pause, rule.id != activeRuleID {
+                Text(pause.reason ?? "The previous attempt was interrupted.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                Text("Start a new manual Ingest from the original card. Choose an empty job folder if names are already in use.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Start Manual Ingest…", action: startManualIngest)
+                    Button("Log") { openLog(pause.jobID ?? (pause.reason == nil ? nil : pause.attemptID)) }
+                }
             }
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 8) {
                     approvedDetails(for: rule)
+                    if rule.pause != nil, rule.id != activeRuleID {
+                        Button("Re-enable for Next Mount") { reenable(rule.id) }
+                    }
                     Button("Remove Card", systemImage: "minus.circle", role: .destructive) { remove(rule.id) }
                         .accessibilityLabel("Remove Auto Ingest for \(rule.cardName)")
                 }

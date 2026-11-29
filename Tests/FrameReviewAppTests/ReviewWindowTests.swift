@@ -683,6 +683,8 @@ struct ReviewWindowTests {
                 #expect(workspace.saved.marks[first.id]?.picked == false)
                 #expect(workspace.saved.marks[last.id]?.picked == false)
 
+                let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: first)
+                defer { preview.contentView = nil }
                 #expect(workspace.handleReviewShortcut(tag, surfaceMode: .preview))
                 #expect(workspace.saved.marks[first.id]?.picked == true)
                 #expect(workspace.saved.marks[last.id]?.picked == false)
@@ -861,6 +863,8 @@ struct ReviewWindowTests {
 
             for (frame, mode) in zip(captures, [ReviewMode.grid, .preview]) {
                 tab.choose(frame.id, extending: false, toggling: false)
+                let preview = mode == .preview ? try makePresentedPreviewWindow(workspace, tab: tab, capture: frame) : nil
+                defer { preview?.contentView = nil }
                 #expect(workspace.handleReviewShortcut(commandOne, surfaceMode: mode))
                 await workspace.focusedMetadataWrites[frame.id]?.value
                 #expect(try await workspace.metadata.read(frame.sidecar).metadata.label == color.title)

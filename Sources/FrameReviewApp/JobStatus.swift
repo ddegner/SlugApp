@@ -115,8 +115,11 @@ struct JobStatus: Equatable, Identifiable {
             phase = .awaitingResult
         }
         let count = "\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending"
+        let message = record.deliveryUnknown
+            ? ["Delivery unknown. Check Result or inspect the destination.", count, record.message].compactMap { $0 }.joined(separator: " ")
+            : record.message ?? count
         return JobStatus(id: record.id, workflow: .export, phase: phase,
-                         destination: record.manifest.destination, message: record.message ?? count)
+                         destination: record.manifest.destination, message: message)
     }
 }
 

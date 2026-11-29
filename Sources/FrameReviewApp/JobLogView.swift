@@ -280,7 +280,38 @@ struct JobLogView: View {
                 }
                 .padding(10)
             }
-        case .application, .saveMetadata, .batchMetadata, .embedMetadata:
+        case .saveMetadata:
+            if let write = workspace.interruptedSidecarWrites.values.first(where: { $0.id == job.id }) {
+                Divider()
+                HStack {
+                    Text(verbatim: write.capture.sidecar.path).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Check Result") {
+                        guard isSelected(job.id, focus: focus) else { return }
+                        workspace.checkInterruptedSidecar(write)
+                    }
+                    .disabled(workspace.metadataPending.contains(write.capture.id))
+                }
+                .padding(10)
+            } else if let interrupted = workspace.interruptedMetadataEmbeddings[job.id],
+               let target = interrupted.record.remaining.first {
+                Divider()
+                HStack {
+                    Text(verbatim: target.image.url.path).lineLimit(1).truncationMode(.middle).help(target.image.url.path)
+                    Spacer()
+                    if interrupted.canRetry {
+                        Button("Retry Embedding") {
+                            guard isSelected(job.id, focus: focus) else { return }
+                            workspace.retryMetadataEmbedding(job.id)
+                        }
+                        .disabled(!workspace.canRetryMetadataEmbedding(job.id))
+                    } else {
+                        Text("Verify files manually").foregroundStyle(.secondary)
+                    }
+                }
+                .padding(10)
+            }
+        case .application, .batchMetadata, .embedMetadata:
             EmptyView()
         }
     }

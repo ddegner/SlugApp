@@ -5,6 +5,62 @@ import Testing
 import os
 
 struct FileOperationsTests {
+    @Test(arguments: [false, true])
+    func copyStopsAtFirstFailureAndLeavesPublishedFilesUntouched(_ afterPublish: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Frame.NEF", bytes: Data([1]))
+        let jpeg = try fixture.makeFile("Frame.JPG", bytes: Data([2]))
+        let sidecar = try fixture.makeFile("Frame.xmp", bytes: Data([3]))
+        let later = try fixture.makeFile("Later.JPG", bytes: Data([4]))
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            guard item.source == sidecar else { return }
+            switch checkpoint {
+            case .afterPublish where afterPublish, .beforePublish where !afterPublish:
+                throw InjectedInterruption.stop
+            default: break
+            }
+        }
+
+        let job = try await operations.planCopy(groups: [[raw, jpeg, sidecar], [later]], primary: fixture.output)
+        let result = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true) { _ in }
+        #expect(result.job.items.map(\.status) == [.complete, .complete, .failed, .pending])
+        let recorded = try #require(try await operations.job(id: job.id))
+        #expect(recorded.items.map(\.status) == result.job.items.map(\.status))
+        #expect(recorded.items[2].error != nil)
+        #expect(recorded.items.allSatisfy { $0.residualStage == nil })
+        let names = try FileManager.default.contentsOfDirectory(atPath: fixture.output.path)
+        #expect(Set(names) == Set(afterPublish ? ["Frame.NEF", "Frame.JPG", "Frame.xmp"] : ["Frame.NEF", "Frame.JPG"]))
+        let sources = afterPublish ? [raw, jpeg, sidecar] : [raw, jpeg]
+        for source in sources {
+            let output = fixture.output.appendingPathComponent(source.lastPathComponent)
+            #expect(try Data(contentsOf: output) == Data(contentsOf: source))
+        }
+    }
+
+    @Test func copyKeepsASubstitutedStageAndRecordsItsPath() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let source = try fixture.makeFile("Frame.NEF", bytes: Data([1]))
+        let foreignBytes = Data("unrelated".utf8)
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            guard case .beforePublish = checkpoint else { return }
+            let stage = item.destination.deletingLastPathComponent().appendingPathComponent(".frame-review-\(item.id).partial")
+            try foreignBytes.write(to: stage, options: .atomic)
+            throw InjectedInterruption.stop
+        }
+        let job = try await operations.planCopy(groups: [[source]], primary: fixture.output)
+        let result = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true) { _ in }
+        let item = try #require(result.job.items.first)
+        #expect(item.status == .failed)
+        let residual = try #require(item.residualStage)
+        #expect(try Data(contentsOf: residual) == foreignBytes)
+        #expect(!FileManager.default.fileExists(atPath: item.destination.path))
+        let recorded = try #require(try await operations.job(id: job.id))
+        #expect(recorded.items.first?.residualStage == residual)
+        #expect(recorded.items.first?.stageCleanupIssue != nil)
+    }
+
     @Test func previewThenVerifiedCopyPreservesCompanionNamesAndSources() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }

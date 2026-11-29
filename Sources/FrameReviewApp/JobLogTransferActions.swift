@@ -7,8 +7,16 @@ extension FileJob {
 
     var freshStartMessage: String? {
         guard kind == .copy else { return nil }
-        return isPhotoCopy ? "Start a new Copy Photos job from the original selection."
-            : "Start a new Ingest from the original card or folder."
+        if isPhotoCopy { return "Start a new Copy Photos job from the original selection." }
+        let action = autoIngestRuleID == nil ? "Start a new Ingest" : "Auto Ingest paused. Start a new manual Ingest"
+        return "\(action) from the original card or folder. Choose an empty job folder if names are already in use."
+    }
+
+    var resultCounts: String? {
+        guard kind == .copy else { return nil }
+        let completed = completedCount
+        let failed = failedCount
+        return "\(completed) verified, \(failed) failed, \(items.count - completed - failed) unfinished."
     }
 
     func canReconnectTransferFolder(_ folder: URL) -> Bool {
@@ -276,6 +284,12 @@ struct JobLogTransferActions: View {
                 .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             if let error = item.error {
                 Text(verbatim: error).foregroundStyle(.orange)
+            }
+            if let issue = item.stageCleanupIssue {
+                let message = item.residualStage.map { "\(issue) \($0.path)" } ?? issue
+                Text(verbatim: message).foregroundStyle(.orange).textSelection(.enabled)
+            } else if !running, let stage = item.possibleResidualStage, recovery.job.kind == .copy {
+                Text(verbatim: "A temporary copy may remain at \(stage.path).").foregroundStyle(.orange).textSelection(.enabled)
             }
         }
         .font(.callout)

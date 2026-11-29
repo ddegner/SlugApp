@@ -36,6 +36,7 @@ final class ExportDraft: Identifiable {
     var embedSavedXMP: Bool
     var scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
     var error: String?
+    var pendingResendWarning: ExportResendWarning?
 
     init(source: FolderLease, captures: [PhotoCapture], embedSavedXMP: Bool = false) {
         self.source = source
@@ -57,6 +58,12 @@ final class ExportDraft: Identifiable {
         return destinationText
     }
 
+    var resendWarning: ExportResendWarning? {
+        guard let warning = pendingResendWarning, warning.exporterID == pluginID,
+              warning.destination == destination else { return nil }
+        return warning
+    }
+
     var canStart: Bool {
         guard let descriptor = plugin?.descriptor, !destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               scope.includedFiles > 0, scope.incompatibleCaptures == 0 else { return false }
@@ -69,6 +76,7 @@ final class ExportDraft: Identifiable {
         destinationSnapshot = nil
         destinationText = ""
         error = nil
+        pendingResendWarning = nil
         options = [:]
         scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
         guard let descriptor = plugin?.descriptor else { return }
@@ -211,7 +219,8 @@ final class ExportWorkflow {
     }
 
     func start(
-        _ draft: ExportDraft, runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
+        _ draft: ExportDraft, confirmingResend: ExportResendWarning? = nil,
+        runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
         prepareMetadata: @escaping @MainActor () async throws -> Void = {},
         admitRegistration: @escaping @MainActor () throws -> (@MainActor () -> Void) = { {} },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
@@ -235,6 +244,7 @@ final class ExportWorkflow {
         }
         activity = .preparing(jobID, completed: 0, total: draft.captures.count)
         draft.error = nil
+        draft.pendingResendWarning = nil
         resetIssues(for: jobID)
         task = Task { [weak self] in
             guard let self else { return }
@@ -247,6 +257,7 @@ final class ExportWorkflow {
                 withExtendedLifetime(destinationFolder) {}
             }
             do {
+                try await store.validateResend(exporterID: plugin.id, destination: destination, confirmation: confirmingResend)
                 try await ExportPluginRunner.verifyInstallation(plugin)
                 if let destinationFolder {
                     try await Self.validateDestination(destinationFolder, snapshot: destinationSnapshot)
@@ -280,7 +291,8 @@ final class ExportWorkflow {
                     defer { releaseAdmission() }
                     record = try await store.register(staged.manifest, exporterName: plugin.descriptor.displayName,
                                                       expectedStagingIdentity: staged.directoryIdentity,
-                                                      preparedCopies: staged.preparedCopies)
+                                                      preparedCopies: staged.preparedCopies,
+                                                      resendConfirmation: confirmingResend)
                 } catch {
                     await Task.detached(priority: .utility) { staged.discardBeforeLaunch() }.value
                     throw error
@@ -304,6 +316,8 @@ final class ExportWorkflow {
                     upsert(try await store.finishBeforeLaunch(jobID, message: error.localizedDescription, refused: true))
                     return
                 }
+            } catch let warning as ExportResendWarning {
+                draft.pendingResendWarning = warning
             } catch is CancellationError {
                 self.draft?.error = "Export preparation stopped."
             } catch {
@@ -448,7 +462,10 @@ extension Workspace {
         presentExportWindow?()
     }
 
-    func startExport(_ draft: ExportDraft, runPlugin: @escaping ExportWorkflow.PluginLauncher = ExportPluginRunner.launch) {
+    func startExport(
+        _ draft: ExportDraft, confirmingResend: ExportResendWarning? = nil,
+        runPlugin: @escaping ExportWorkflow.PluginLauncher = ExportPluginRunner.launch
+    ) {
         guard exports.draft === draft, exports.canPerformJobAction else { return }
         guard canStartExport else {
             draft.error = "Finish the current operation before starting the export."
@@ -464,7 +481,7 @@ extension Workspace {
                 throw HandoffAdmissionError(reason: block)
             }
         }
-        exports.start(draft, runPlugin: runPlugin, prepareMetadata: { [weak self] in
+        exports.start(draft, confirmingResend: confirmingResend, runPlugin: runPlugin, prepareMetadata: { [weak self] in
             guard let self else { throw CancellationError() }
             if needsDeliveryMetadataWait(for: draft.captures) {
                 exports.waitingForMetadata = true
@@ -502,6 +519,9 @@ extension Workspace {
     }
 
     private func updateCheckedExport(_ record: ExportJobRecord) {
+        if let draft = exports.draft, draft.pendingResendWarning?.jobID == record.id {
+            draft.pendingResendWarning = record.resendWarning
+        }
         let status = JobStatus.exportOutcome(record)
         recordJobLog(jobID: record.id, workflow: .export, step: "Check Result", message: status.message ?? status.headline,
                      affectedPath: record.manifest.destination)

@@ -949,10 +949,14 @@ struct SettingsView: View {
                 Form {
                     AutoIngestSettings(
                         rules: workspace.saved.autoIngestRules ?? [], presets: workspace.saved.ingestPresets ?? [],
+                        activeRuleID: workspace.activeAutoIngestRuleID,
                         chooseSource: { workspace.prepareAutoIngestRule(from: $0, completion: $1) },
                         save: workspace.saveAutoIngestRule,
                         setEnabled: { workspace.setAutoIngestRuleEnabled($0, enabled: $1) },
-                        remove: workspace.removeAutoIngestRule
+                        remove: workspace.removeAutoIngestRule,
+                        reenable: { _ = workspace.reenablePausedAutoIngestRule($0) },
+                        startManualIngest: workspace.beginIngest,
+                        openLog: { workspace.openJobLog(jobID: $0) }
                     )
                     if let status = workspace.autoIngestStatus {
                         Text(status).foregroundStyle(.secondary)

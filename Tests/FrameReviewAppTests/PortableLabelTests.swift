@@ -63,7 +63,7 @@ struct PortableLabelTests {
         }
     }
 
-    @Test func migrationWritesMissingLabelAndKeepsExistingCustomTextAndClear() async throws {
+    @Test func legacyLabelsStayLocalUntilAnExplicitEditAndPortableValuesWin() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         _ = try fixture.makeJPEG("A")
@@ -83,22 +83,24 @@ struct PortableLabelTests {
             workspace.saved.marks[capture.id] = LocalMark(picked: true, label: .violet, usesStemID: true)
         }
 
-        workspace.migrateLocalLabels(in: tab)
-        let migration = try #require(tab.labelMigration)
-        await migration.value
+        workspace.refresh()
+        await tab.scanTask?.value
+        #expect(!FileManager.default.fileExists(atPath: captures[0].sidecar.path))
+        #expect(workspace.saved.marks[captures[0].id]?.label == .violet)
+        workspace.preferences.metadataWriteMode = .sidecar
+        tab.choose(captures[0].id, extending: false, toggling: false)
+        try await #require(workspace.setLabel(.violet, surfaceMode: .grid)).value
         let new = try await workspace.metadata.read(captures[0].sidecar)
         #expect(new.hasExplicitLabel)
         #expect(new.metadata.label == "Purple")
         #expect(workspace.portableLabels[captures[0].id] == "Purple")
         #expect(try await workspace.metadata.read(captures[1].sidecar) == customSnapshot)
-        #expect(workspace.portableLabels[captures[1].id] == customText)
+        #expect(try await workspace.metadata.readReviewMetadata(for: captures[1]).portableLabel == customText)
         #expect(try await workspace.metadata.read(captures[2].sidecar) == clearSnapshot)
-        #expect(workspace.portableLabels[captures[2].id] == "")
+        #expect(try await workspace.metadata.readReviewMetadata(for: captures[2]).portableLabel == "")
         #expect(!FileManager.default.fileExists(atPath: captures[3].sidecar.path))
-        #expect(workspace.portableLabels[captures[3].id] == "Desk")
-        for capture in captures {
-            #expect(workspace.saved.marks[capture.id] == LocalMark(picked: true, usesStemID: true))
-        }
+        #expect(try await workspace.metadata.readReviewMetadata(for: captures[3]).portableLabel == "Desk")
+        #expect(workspace.saved.marks[captures[0].id] == LocalMark(picked: true, usesStemID: true))
         await workspace.writeTask?.value
     }
 

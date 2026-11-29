@@ -346,45 +346,33 @@ extension Workspace {
         var effects = BatchTemplateMetadataEffects()
         var outcomes: [BatchTemplateResult.Outcome] = []
         outcomes.reserveCapacity(review.targets.count)
-        var processed = 0
-        var verified = 0
-        var embeddings: [(index: Int, write: MetadataImageWrite<MetadataProjectionOutcome>)] = []
-        @MainActor func publishOutcome(_ outcome: BatchTemplateResult.Outcome, at index: Int) {
-            outcomes[index] = outcome
-            if outcome.status.needsAttention {
-                logBatchTemplateIssue(outcome, target: review.targets[index], jobID: execution.jobID)
-            } else {
-                verified += 1
-            }
-            processed += 1
-            if processed.isMultiple(of: MetadataImageWriteQueue.batchWindow) || processed == review.targets.count {
-                execution.verified = verified
-                execution.processed = processed
-            }
-        }
-        @MainActor func finishNextEmbedding() async {
-            let (index, write) = embeddings.removeFirst()
-            let capture = review.targets[index].capture
-            let embedded = await metadataEmbeddingResult(write, for: capture)
-            let outcome = embedded.problem.map { BatchTemplateResult.Outcome(capture, .partial, $0) } ?? outcomes[index]
-            publishOutcome(outcome, at: index)
-        }
         for (index, target) in review.targets.enumerated() {
-            if embeddings.count == MetadataImageWriteQueue.batchWindow { await finishNextEmbedding() }
+            guard !Task.isCancelled else { break }
             let capture = target.capture
             let outcome: BatchTemplateResult.Outcome
-            var embedding: MetadataImageWrite<MetadataProjectionOutcome>?
             do {
                 let (write, pending) = try await commitCaptureMetadata(target.write, for: capture, lease: review.lease)
                 let result = write.snapshot
+                metadataErrors.removeValue(forKey: capture.id)
                 await recordBatchTemplateMetadata(result, applying: target.authoredPatch ?? review.edit.patch,
                                                   to: capture, effects: &effects)
+                if focusedCapture?.id == capture.id { loadFocusedMetadata() }
                 logUnsupportedMetadataTargets(for: capture, policy: review.policy, jobID: execution.jobID, workflow: .batchMetadata)
+                let embedded: MetadataProjectionOutcome?
                 if let pending {
-                    embedding = enqueueMetadataEmbedding(pending, for: capture, in: tab, lease: review.lease,
-                                                        jobID: execution.jobID, workflow: .batchMetadata, priority: .batch)
+                    let current = write.sidecarFile.map { capture.publishingSidecar($0, replacing: write.previousSidecar) } ?? capture
+                    let imageWrite = enqueueMetadataEmbedding(pending, for: current, in: tab, lease: review.lease,
+                                                              jobID: pending.id, workflow: .saveMetadata, priority: .batch)
+                    embedded = await metadataEmbeddingResult(imageWrite, for: current)
+                } else {
+                    embedded = nil
                 }
-                outcome = .init(capture, result.version == target.write.expectedVersion ? .unchanged : .saved)
+                if let issue = embedded?.problem {
+                    if let pending { reportMetadataSaveIssue(issue, at: capture.sidecar, jobID: pending.id) }
+                    outcome = .init(capture, .partial, issue)
+                } else {
+                    outcome = .init(capture, result.version == target.write.expectedVersion ? .unchanged : .saved)
+                }
             } catch let failure as XMPSidecarWriteFailure {
                 metadataErrors[capture.id] = failure.localizedDescription
                 outcome = batchFailure(for: capture, error: failure.underlyingError,
@@ -394,17 +382,19 @@ extension Workspace {
                 outcome = batchFailure(for: capture, error: error, publicationPossible: true)
             }
             outcomes.append(outcome)
-            if let embedding {
-                embeddings.append((index, embedding))
-            } else {
-                publishOutcome(outcome, at: index)
+            execution.processed = outcomes.count
+            if outcome.status.needsAttention {
+                logBatchTemplateIssue(outcome, target: target, jobID: execution.jobID)
+                break
             }
-            if (index + 1).isMultiple(of: MetadataImageWriteQueue.batchWindow) || index == review.targets.count - 1 {
+            execution.verified += 1
+            if (index + 1).isMultiple(of: 16) {
                 finishBatchTemplateMetadata(effects, in: tab)
                 effects = BatchTemplateMetadataEffects()
             }
         }
-        while !embeddings.isEmpty { await finishNextEmbedding() }
+        finishBatchTemplateMetadata(effects, in: tab)
+        outcomes.append(contentsOf: captures.dropFirst(outcomes.count).map { .init($0, .unwritten) })
         return outcomes
     }
 
@@ -440,12 +430,16 @@ extension Workspace {
         guard activeTab === tab, tab.lease === lease, tab.canReviewPhotos, tab.visibleSelectionIDs == Set(selection) else {
             return BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
+        if metadataRecoveryTasks[tab.id] != nil { return BatchTemplateReviewError(Self.metadataInspectionMessage) }
         guard !isQuitting, transferCommitTask == nil, tab.canWrite, !tab.isLoading else {
             return BatchTemplateReviewError("Wait for the folder and file operations to finish, then try again.")
         }
         for capture in captures {
             if tab.byID[capture.id] != capture {
                 return BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
+            }
+            if interruptedSidecarWrites[capture.id] != nil {
+                return BatchTemplateReviewError("\(capture.filename). \(InterruptedSidecarWrite.message)")
             }
             if let block = transferBlock(for: capture) { return BatchTemplateReviewError("\(capture.filename). \(block)") }
             if capture.hasAmbiguousCompanions || drafts[capture.id]?.isDirty == true || editorialPastes[capture.id] != nil

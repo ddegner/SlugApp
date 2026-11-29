@@ -51,6 +51,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     public fileprivate(set) var status: FileJobStatus = .pending
     public fileprivate(set) var error: String?
     public fileprivate(set) var verifiedSHA256: String?
+    public fileprivate(set) var stageCleanupIssue: String?
 
     fileprivate let sourceVersion: FileVersion
     fileprivate var folderIdentity: FileIdentity
@@ -58,6 +59,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     fileprivate var stageIdentity: FileIdentity?
     fileprivate var stageToken: UUID?
     fileprivate var stageVerified: Bool?
+    fileprivate var unpublishedStageCleaned: Bool?
     fileprivate var copyMetadata: PreparedCopyMetadata?
     fileprivate var copyImageMetadata: PreparedCopyImageMetadata?
     public fileprivate(set) var metadataIssue: CopyMetadataIssue?
@@ -71,6 +73,14 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     fileprivate var autoIngestRuleID: UUID?
 
     fileprivate var stageName: String { ".frame-review-\((stageToken ?? id).uuidString).partial" }
+    public var residualStage: URL? {
+        guard stageCleanupIssue != nil, unpublishedStageCleaned != true else { return nil }
+        return destination.deletingLastPathComponent().appendingPathComponent(stageName)
+    }
+    public var possibleResidualStage: URL? {
+        guard status != .complete, stageIdentity != nil, unpublishedStageCleaned != true else { return nil }
+        return destination.deletingLastPathComponent().appendingPathComponent(stageName)
+    }
     fileprivate var plannedCopyBytes: Int64 {
         copyMetadata?.plannedByteCount ?? copyImageMetadata?.savedJPEG?.outputByteCount ?? sourceVersion.byteCount
     }
@@ -1112,13 +1122,14 @@ public actor FileOperations {
     /// Delivers the starting summary, coalesced item changes, and a final summary on successful return.
     /// Reports updates without retaining the full job between callbacks.
     public func runReportingProgress(
-        jobID: UUID, progress: @escaping @Sendable (TransferProgressUpdate) -> Void
+        jobID: UUID, stopOnCopyFailure: Bool = false,
+        progress: @escaping @Sendable (TransferProgressUpdate) -> Void
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
-        try run(jobID: jobID, callback: .updates(progress))
+        try run(jobID: jobID, callback: .updates(progress), stopOnCopyFailure: stopOnCopyFailure)
     }
 
     private func run(
-        jobID: UUID, callback: ProgressReporter.Callback
+        jobID: UUID, callback: ProgressReporter.Callback, stopOnCopyFailure: Bool = false
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
@@ -1149,6 +1160,7 @@ public actor FileOperations {
                     } catch {
                         try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
                         try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                        if stopOnCopyFailure { break }
                         continue
                     }
                     reviewedCompletions.append((index, reviewed.digest))
@@ -1158,7 +1170,9 @@ public actor FileOperations {
                     continue
                 }
                 try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
-                try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter)
+                try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter,
+                              stopOnFailure: stopOnCopyFailure)
+                if stopOnCopyFailure, indexes.contains(where: { job.items[$0].status == .failed }) { break }
             }
             try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
         case .rename:
@@ -1622,10 +1636,34 @@ public actor FileOperations {
 
     private func runCopies(
         _ indexes: [Int], in job: inout FileJob, captures: inout DestinationCaptureIndex,
-        reporter: inout ProgressReporter
+        reporter: inout ProgressReporter, stopOnFailure: Bool
     ) throws {
         var writers: [Int: CopyWriter] = [:]
+        defer {
+            if stopOnFailure {
+                for index in indexes {
+                    guard let writer = writers[index] else { continue }
+                    do {
+                        try writer.removeUnpublishedStage()
+                        job.items[index].unpublishedStageCleaned = true
+                    } catch {
+                        job.items[index].stageCleanupIssue = "Couldn’t remove the temporary copy. \(error.localizedDescription)"
+                    }
+                    do {
+                        try journal.update(job.items[index], jobID: job.id)
+                    } catch {
+                        let message = "Couldn’t save the temporary-copy cleanup in the transfer journal. \(error.localizedDescription)"
+                        let cleanup = job.items[index].stageCleanupIssue
+                        job.items[index].stageCleanupIssue = [cleanup, message].compactMap { $0 }.joined(separator: " ")
+                    }
+                    if job.items[index].stageCleanupIssue != nil {
+                        reporter.reportCleanupIssue(job, at: index)
+                    }
+                }
+            }
+        }
         for index in indexes where job.items[index].status != .complete {
+            try Task.checkCancellation()
             do {
                 let folder = try validatedDirectory(for: job.items[index])
                 if try reconcileCopy(index, in: &job, folder: folder, captures: &captures, reporter: &reporter) { continue }
@@ -1639,17 +1677,20 @@ public actor FileOperations {
                 }
                 let item = job.items[index]
                 let writer = try CopyWriter(folder: folder, item: item)
+                writers[index] = writer
                 job.items[index].stageIdentity = writer.identity
                 job.items[index].stageVerified = false
+                job.items[index].unpublishedStageCleaned = nil
+                job.items[index].stageCleanupIssue = nil
                 job.items[index].status = .pending
                 job.items[index].error = nil
                 try journal.update(job.items[index], jobID: job.id)
                 if item.status == .failed {
                     reporter.record(job, at: index, previousStatus: item.status, reportLegacy: false)
                 }
-                writers[index] = writer
             } catch {
                 try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                if stopOnFailure { return }
             }
         }
         guard let firstIndex = indexes.first, !writers.isEmpty else { return }
@@ -1659,7 +1700,7 @@ public actor FileOperations {
         let revalidatesProjectedImage: Bool
         let metadataIssue: CopyMetadataIssue?
         do {
-            let sibling = indexes.first(where: {
+            let sibling: FileJobItem? = stopOnFailure ? nil : indexes.first(where: {
                 job.items[$0].status == .complete && job.items[$0].verifiedSHA256 != nil
             }).map { job.items[$0] }
             var rendered: RenderedCopyMetadata
@@ -1685,10 +1726,12 @@ public actor FileOperations {
                 revalidatesProjectedImage = sourceItem.copyImageMetadata != nil
                 metadataIssue = rendered.issue
                 for index in indexes {
+                    try Task.checkCancellation()
                     guard let writer = writers[index] else { continue }
                     do {
                         try bytes.withUnsafeBytes { try writer.write($0) }
                     } catch {
+                        if stopOnFailure { throw CopyWriteFailure(index: index, error: error) }
                         writers[index] = nil
                         try recordFailure(error, at: index, in: &job, reporter: &reporter)
                     }
@@ -1697,7 +1740,13 @@ public actor FileOperations {
             } else {
                 let source: ReadFile
                 let requiredDigest: String?
-                if canReadOriginal, let original = try? ReadFile(url: sourceItem.source),
+                if stopOnFailure, canReadOriginal {
+                    source = try ReadFile(url: sourceItem.source)
+                    guard source.version == sourceItem.sourceVersion else { throw FileOperationError.changed(sourceItem.source) }
+                    requiredDigest = indexes.compactMap { job.items[$0].verifiedSHA256 }.first
+                    revalidatesProjectedImage = sourceItem.copyImageMetadata != nil
+                    metadataIssue = rendered.issue
+                } else if canReadOriginal, let original = try? ReadFile(url: sourceItem.source),
                    original.version == sourceItem.sourceVersion {
                     source = original
                     requiredDigest = indexes.compactMap { job.items[$0].verifiedSHA256 }.first
@@ -1712,7 +1761,8 @@ public actor FileOperations {
                     throw FileOperationError.changed(sourceItem.source)
                 }
                 var failures: [Int: FileOperationError] = [:]
-                digest = try source.consume(writers: writers, failures: &failures)
+                let orderedWriters = indexes.compactMap { index in writers[index].map { (index, $0) } }
+                digest = try source.consume(writers: orderedWriters, failures: &failures, stopOnFailure: stopOnFailure)
                 if let plannedDigest = sourceItem.copyMetadata?.plannedDigest, digest != plannedDigest {
                     throw FileOperationError.originalSourceRequired(sourceItem.source)
                 }
@@ -1728,10 +1778,14 @@ public actor FileOperations {
                     try recordFailure(failure, at: index, in: &job, reporter: &reporter)
                 }
             }
+        } catch let failure as CopyWriteFailure {
+            try recordFailure(failure.error, at: failure.index, in: &job, reporter: &reporter)
+            return
         } catch {
             if error is CancellationError { throw error }
-            for index in writers.keys {
+            for index in indexes where writers[index] != nil {
                 try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                if stopOnFailure { return }
             }
             reporter.report(job)
             return
@@ -1758,8 +1812,10 @@ public actor FileOperations {
                 try publishCopy(index, in: &job, folder: writer.folder, verifiedVersion: staged.version,
                                 captures: &captures, reporter: &reporter,
                                 revalidateProjectedImage: revalidatesProjectedImage)
+                writers[index] = nil
             } catch {
                 try recordFailure(error, at: index, in: &job, reporter: &reporter)
+                if stopOnFailure { return }
             }
         }
     }
@@ -1864,7 +1920,7 @@ public actor FileOperations {
             }
         }
         try item.checkExpectedSidecarAbsence()
-        try folder.move(item.stageName, to: outputName)
+        try folder.move(item.stageName, to: outputName, expectedSource: verifiedVersion.identity)
         try folder.sync()
         try fault(item, .afterPublish)
         try captures.check(index, in: folder, job: job)
@@ -2605,6 +2661,11 @@ private struct ProgressReporter {
         }
     }
 
+    mutating func reportCleanupIssue(_ job: FileJob, at index: Int) {
+        updatedItems[index] = job.items[index]
+        report(job, force: true)
+    }
+
     mutating func finish(_ job: FileJob) -> CopyDestinations {
         report(job, force: true)
         if case .updates = callback { return destinationIndex?.destinations ?? .empty }
@@ -2991,10 +3052,13 @@ private final class ReadFile {
 
     func consume() throws -> String {
         var failures: [Int: FileOperationError] = [:]
-        return try consume(writers: [:], failures: &failures)
+        return try consume(writers: [], failures: &failures)
     }
 
-    func consume(writers: [Int: CopyWriter], failures: inout [Int: FileOperationError]) throws -> String {
+    func consume(
+        writers: [(index: Int, writer: CopyWriter)], failures: inout [Int: FileOperationError],
+        stopOnFailure: Bool = false
+    ) throws -> String {
         var buffer = [UInt8](repeating: 0, count: 1_048_576)
         var hash = SHA256()
         var total: Int64 = 0
@@ -3006,13 +3070,14 @@ private final class ReadFile {
                 throw ioError(url)
             }
             if count == 0 { break }
-            buffer.withUnsafeBytes { bytes in
+            try buffer.withUnsafeBytes { bytes in
                 let chunk = UnsafeRawBufferPointer(rebasing: bytes.prefix(count))
                 hash.update(bufferPointer: chunk)
                 for (index, writer) in writers where failures[index] == nil {
                     do throws(FileOperationError) {
                         try writer.write(chunk)
                     } catch {
+                        if stopOnFailure { throw CopyWriteFailure(index: index, error: error) }
                         failures[index] = error
                     }
                 }
@@ -3029,11 +3094,17 @@ private final class ReadFile {
     }
 }
 
+private struct CopyWriteFailure: Error {
+    let index: Int
+    let error: any Error
+}
+
 private final class CopyWriter {
     let folder: JobDirectory
     let identity: FileIdentity
     let url: URL
     let descriptor: Int32
+    private let ownsThisAttempt: Bool
 
     init(folder: JobDirectory, item: FileJobItem) throws {
         self.folder = folder
@@ -3041,6 +3112,7 @@ private final class CopyWriter {
         let flags = O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
         let created = openat(folder.descriptor, item.stageName, flags | O_CREAT | O_EXCL, mode_t(S_IRUSR | S_IWUSR))
         let isNew = created >= 0
+        ownsThisAttempt = isNew
         let descriptor: Int32
         if isNew {
             descriptor = created
@@ -3071,6 +3143,20 @@ private final class CopyWriter {
     }
 
     deinit { _ = close(descriptor) }
+
+    func removeUnpublishedStage() throws {
+        guard ownsThisAttempt else { throw FileOperationError.changed(url) }
+        try folder.checkPathIdentity()
+        let name = url.lastPathComponent
+        guard let current = try folder.state(name) else { return }
+        var opened = stat()
+        guard fstat(descriptor, &opened) == 0 else { throw ioError(url) }
+        guard current.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              current.st_dev == opened.st_dev, FileIdentity(current) == FileIdentity(opened),
+              current.st_nlink == 1, opened.st_nlink == 1 else { throw FileOperationError.changed(url) }
+        guard unlinkat(folder.descriptor, name, 0) == 0 else { throw ioError(url) }
+        try folder.sync()
+    }
 
     func write(_ bytes: UnsafeRawBufferPointer) throws(FileOperationError) {
         guard let start = bytes.baseAddress else { return }

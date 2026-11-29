@@ -354,6 +354,10 @@ extension Workspace {
 
     private func previewRename(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, !isQuitting, let source = draft.source else { return nil }
+        if let block = draft.renameCaptures.lazy.compactMap({ self.renameDraftBlock(for: $0) }).first {
+            draft.error = block
+            return nil
+        }
         let recipe = draft.renameRecipe
         let captures = draft.renameCaptures
         return draft.preparePreview { request in
@@ -384,6 +388,10 @@ extension Workspace {
     private func commitRename(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, !draft.preparing, let recipe = draft.reviewedRenameRecipe,
               draft.matchesRenameRecipe(recipe), let job = draft.plan, let source = draft.source else { return nil }
+        if let block = draft.renameCaptures.lazy.compactMap({ self.renameDraftBlock(for: $0) }).first {
+            draft.error = block
+            return nil
+        }
         if let block = transferPlanBlock(for: job) {
             draft.error = block
             return nil
@@ -497,6 +505,7 @@ extension Workspace {
             tab.selection.isEmpty ? reviewDirectory(for: tab.lease.url).pathComponents : nil
         }
         var directories: [URL: (url: URL, caseSensitive: Bool)] = [:]
+        var remappedMarks = false
         for entries in groups {
             guard let item = entries.first, entries.allSatisfy({ $0.status == .complete }) else { continue }
             let parent = item.source.deletingLastPathComponent()
@@ -520,6 +529,7 @@ extension Workspace {
             if var mark = saved.marks.removeValue(forKey: source) {
                 mark.usesStemID = true
                 saved.marks[id] = mark
+                remappedMarks = true
             }
             let directoryPath = directory.url.pathComponents
             for tab in tabs {
@@ -538,7 +548,7 @@ extension Workspace {
             if let label = portableLabels.removeValue(forKey: source) { portableLabels[id] = label }
             if knownLabelIDs.remove(source) != nil { knownLabelIDs.insert(id) }
         }
-        saveWorkspace()
+        if remappedMarks { saveTagChanges() } else { saveWorkspace() }
     }
 
     private static func includesDirectory(_ directory: [String], under root: [String], includingSubfolders: Bool) -> Bool {
@@ -655,12 +665,18 @@ extension Workspace {
 
     func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab) -> Bool {
         tab.canReviewPhotos && tab.canWrite && !capture.hasAmbiguousCompanions
+            && metadataRecoveryTasks[tab.id] == nil
             && transferBlock(for: capture) == nil && sidecarWriteProblem(for: capture) == nil
     }
 
     func retry(_ job: FileJob, report: (String?) -> Void = { _ in }) {
         guard canResumeTransfers, job.canResumeTransfer,
               currentJob?.id != job.id || currentJob?.isComplete == false else { return }
+        if let tagSaveIssue {
+            operationMessage = tagSaveIssue
+            report(tagSaveIssue)
+            return
+        }
         guard metadataPending.isEmpty else {
             let message = "Wait for the current metadata saves to finish, then finish the rename."
             operationMessage = message
@@ -754,6 +770,11 @@ extension Workspace {
                     if !batch.itemsByID.isEmpty {
                         self.runningTransferItems.merge(batch.itemsByID) { _, latest in latest }
                         for item in batch.itemsByID.values {
+                            if let issue = item.stageCleanupIssue {
+                                self.recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .warning,
+                                                  step: "Temporary copy cleanup", message: issue,
+                                                  affectedPath: (item.residualStage ?? item.destination).path)
+                            }
                             guard let error = item.error, reportedErrors[item.id] != error else { continue }
                             reportedErrors[item.id] = error
                             self.recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .error,
@@ -777,7 +798,7 @@ extension Workspace {
                 recordJobLog(jobID: job.id, workflow: logWorkflow, step: "Start",
                              message: "Working on \(jobSummary.totalCount) file actions.",
                              affectedPath: jobSummary.primaryDirectory?.path)
-                let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id) { update in
+                let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true) { update in
                     mailbox.append(update)
                     continuation.yield(())
                 }
@@ -791,9 +812,9 @@ extension Workspace {
                 onCompletion(latest, destinations)
                 reportAutomaticIngestCompletion(latest)
                 let issue = latest.items.first { $0.error != nil }.flatMap { item in
-                    item.error.map { "\(item.destination.lastPathComponent). \($0)" }
+                    item.error.map { "\(item.role.rawValue.capitalized) · \(item.destination.lastPathComponent). \($0)" }
                 }
-                let failure = [issue ?? "Some files could not be verified.", latest.freshStartMessage]
+                let failure = [issue ?? "Some files could not be verified.", latest.resultCounts, latest.freshStartMessage]
                     .compactMap { $0 }.joined(separator: " ")
                 operationMessage = latest.isComplete ? "Operation verified." : failure
                 let skippedEmbeddings = latest.items.filter { $0.status == .complete && $0.metadataIssue?.isSkipped == true }
@@ -824,12 +845,12 @@ extension Workspace {
                                               keepRenameReservation: latestJob != nil || !firstRun || currentJob?.id == job.id)
                 let stopped = error is CancellationError
                 let reason = stopped ? "Stopped. Verified files have been kept." : error.localizedDescription
-                operationMessage = [reason, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
+                operationMessage = [reason, (latestJob ?? job).resultCounts, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
                 let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? jobSummary
                 showJobOutcome(.transfer(latest, progress: liveTransferProgress,
                                          phase: stopped ? .stopped : .failed,
                                          message: operationMessage))
-                if job.autoIngestRuleID != nil { autoIngestStatus = operationMessage }
+                reportAutomaticIngestCompletion(latestJob ?? job, error: reason)
             }
         }
         if isStoppingTransferForQuit { task.cancel() }

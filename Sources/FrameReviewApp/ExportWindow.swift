@@ -108,6 +108,19 @@ struct ExportWindowView: View {
                 if let error = draft.error {
                     Text(error).foregroundStyle(.orange).font(.callout)
                 }
+                if let warning = draft.resendWarning {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("A previous export may have left files at this destination. Check its result or inspect the destination before sending all \(draft.captures.count) selected photos again.")
+                        Text("\(warning.accepted) reported exported · \(warning.failed) failed · \(warning.pending) pending")
+                            .monospacedDigit()
+                        Button("Check Result") {
+                            workspace.openJobLog(jobID: warning.jobID)
+                            workspace.checkExportResult(warning.jobID)
+                        }
+                        .disabled(!workflow.canPerformJobAction)
+                    }
+                    .foregroundStyle(.orange).font(.callout)
+                }
                 if !draft.pluginIssues.isEmpty {
                     let issues = draft.pluginIssues.joined(separator: "\n")
                     Text(verbatim: issues).foregroundStyle(.orange).font(.caption).lineLimit(2).help(issues)
@@ -199,6 +212,11 @@ struct ExportWindowView: View {
                     .controlSize(.small)
                     .frame(maxWidth: 180)
                 Button("Stop") { Task { await workflow.stop(jobID: id) } }
+            } else if let draft = workflow.draft, let warning = draft.resendWarning {
+                Button("Resend All \(draft.captures.count) \(draft.captures.count == 1 ? "Frame" : "Frames")") {
+                    workspace.startExport(draft, confirmingResend: warning)
+                }
+                .disabled(!workflow.canPerformJobAction || !draft.canStart)
             } else if let draft = workflow.draft {
                 Button("Export \(draft.captures.count) \(draft.captures.count == 1 ? "Frame" : "Frames")") {
                     workspace.startExport(draft)
@@ -268,15 +286,10 @@ struct JobLogExportDetails: View {
     }
 
     @ViewBuilder private func stateNote(_ record: ExportJobRecord) -> some View {
-        if record.accepted < record.manifest.captures.count {
-            if record.interruptedOnQuit == true {
-                Text("Export interrupted. Start a new export.").foregroundStyle(.orange)
-            } else if record.hasUnconfirmedExporterExit(activeJobID: workflow.activity?.jobID) {
-                Text("Export may be incomplete. Start a new export.")
-                    .foregroundStyle(.orange).help("Check Result for a newer receipt.")
-            } else if JobStatus.exportOutcome(record).phase == .stopped {
-                Text(JobStatus.Phase.stopped.title).foregroundStyle(.secondary)
-            }
+        if record.deliveryUnknown, workflow.activity?.jobID != record.id {
+            Text("Delivery unknown. Check Result or inspect the destination.").foregroundStyle(.orange)
+        } else if JobStatus.exportOutcome(record).phase == .stopped {
+            Text(JobStatus.Phase.stopped.title).foregroundStyle(.secondary)
         }
         if let message = record.message { Text(verbatim: message).foregroundStyle(.orange) }
     }

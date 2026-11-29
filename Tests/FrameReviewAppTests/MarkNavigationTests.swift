@@ -214,6 +214,8 @@ struct MarkNavigationTests {
             let other = captures[2]
             tab.choose(other.id, extending: false, toggling: false)
             tab.choose(focused.id, extending: false, toggling: true)
+            let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: focused)
+            defer { preview.contentView = nil }
             let tag = try keyEvent(17, characters: "t")
             let priorShortcut = try keyEvent(35, characters: "p")
             let modifiedTagKeys = try ([.command, .option, .control, .shift] as [NSEvent.ModifierFlags])
@@ -296,6 +298,7 @@ struct MarkNavigationTests {
     @Test func photoMechanicMarkKeysWriteOnlyTheCurrentCaptureAndKeepItsFilterSettings() async throws {
         try await withReview { workspace, tab, captures in
             workspace.preferences.autoAdvance = false
+            workspace.preferences.metadataWriteMode = .sidecar
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             let target = captures[1]
             let fiveStars = try keyEvent(23, characters: "5")
@@ -304,6 +307,8 @@ struct MarkNavigationTests {
             let clearRating = try keyEvent(29, characters: "0")
             for mode in [ReviewMode.grid, .preview] {
                 tab.choose(target.id, extending: false, toggling: false)
+                let preview = mode == .preview ? try makePresentedPreviewWindow(workspace, tab: tab, capture: target) : nil
+                defer { preview?.contentView = nil }
                 #expect(workspace.handleReviewShortcut(fiveStars, surfaceMode: mode))
                 await workspace.focusedMetadataWrites[target.id]?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.rating == 5)
@@ -330,6 +335,8 @@ struct MarkNavigationTests {
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             let target = captures[1]
             tab.choose(target.id, extending: false, toggling: false)
+            let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: target)
+            defer { preview.contentView = nil }
             let untagged = try functionKey(4)
             let tag = try keyEvent(17, characters: "t")
             #expect(workspace.handleReviewShortcut(untagged, surfaceMode: .preview))
@@ -369,6 +376,8 @@ struct MarkNavigationTests {
             showPicks(in: workspace, tab: tab, captures: captures)
             tab.reference = reference.id
             tab.choose(focused.id, extending: false, toggling: false)
+            let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: focused)
+            defer { preview.contentView = nil }
 
             let untag = try keyEvent(17, characters: "t")
             #expect(workspace.handleReviewShortcut(untag, surfaceMode: .compare))
@@ -398,6 +407,133 @@ struct MarkNavigationTests {
             #expect(await flushed.value)
             #expect(try await workspace.metadata.read(captures[0].sidecar).metadata.rating == 2)
             #expect(try await workspace.metadata.read(captures[1].sidecar).metadata.rating == 4)
+        }
+    }
+
+    @Test func previewMarksWaitForTheCurrentPhotoAndNeverQueueAnEarlyKey() async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.preferences.metadataWriteMode = .sidecar
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+            let viewer = PreviewScroll()
+            window.contentView = viewer
+            defer { window.contentView = nil }
+            workspace.previewWindow = window
+            viewer.display(try previewMarkTestImage(), magnification: .fit)
+            let rateTwo = try keyEvent(19, characters: "2")
+            let rateFour = try keyEvent(21, characters: "4")
+            let tag = try keyEvent(17, characters: "t")
+
+            viewer.stageMarkTarget(PreviewMarkTarget(tab: tab, capture: captures[0]), in: workspace)
+            #expect(workspace.handleReviewShortcut(rateTwo, surfaceMode: .preview))
+            #expect(workspace.focusedMetadataWrites.isEmpty)
+            #expect(workspace.previewMarkNotice != nil)
+            #expect(workspace.notice == nil)
+            viewer.recordMarkDisplay(at: CACurrentMediaTime())
+            #expect(workspace.handleReviewShortcut(rateTwo, surfaceMode: .preview))
+            #expect(tab.focus == captures[1].id)
+            #expect(workspace.previewMarkNotice == nil)
+
+            let previousFrame = CACurrentMediaTime()
+            viewer.stageMarkTarget(PreviewMarkTarget(tab: tab, capture: captures[1]), in: workspace)
+            viewer.recordMarkDisplay(at: previousFrame)
+            #expect(workspace.handleReviewShortcut(rateFour, surfaceMode: .preview))
+            #expect(workspace.handleReviewShortcut(tag, surfaceMode: .preview))
+            #expect(!workspace.isRatingWritePending(captures[1].id))
+            #expect(workspace.saved.marks[captures[1].id]?.picked != true)
+            #expect(tab.focus == captures[1].id)
+            viewer.recordMarkDisplay(at: CACurrentMediaTime())
+            #expect(!workspace.isRatingWritePending(captures[1].id))
+            #expect(workspace.handleReviewShortcut(rateFour, surfaceMode: .preview))
+            #expect(tab.focus == captures[2].id)
+
+            let flushed = try #require(workspace.flushPendingSaves())
+            #expect(await flushed.value)
+            #expect(try await workspace.metadata.read(captures[0].sidecar).metadata.rating == 2)
+            #expect(try await workspace.metadata.read(captures[1].sidecar).metadata.rating == 4)
+            #expect(!FileManager.default.fileExists(atPath: captures[2].sidecar.path))
+        }
+    }
+
+    @Test func nativePreviewCloseRevealsTheLastPresentedPhotoWhileTheNextLoads() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            let contactSheet = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+            let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: captures[0])
+            let viewer = try #require(preview.contentView as? PreviewScroll)
+            defer { preview.contentView = nil }
+            workspace.contactSheetWindow = contactSheet
+            workspace.moveFocus(by: 1, surfaceMode: .preview)
+            #expect(tab.focus == captures[1].id)
+            viewer.stageMarkTarget(nil, in: workspace)
+            workspace.reviewWindowDidClose(.preview)
+            #expect(tab.mode == .grid)
+            #expect(tab.focus == captures[0].id)
+            #expect(tab.contactSheetReveal?.captureID == captures[0].id)
+            #expect(workspace.lastPresentedPreviewTarget == nil)
+            withExtendedLifetime(contactSheet) {}
+        }
+    }
+
+    @Test func reusedPreviewWindowRestoresItsShortcutsAndRequiresFreshPresentation() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            let capture = captures[0]
+            let window = NSWindow()
+            let unrelated = NSWindow()
+            let root = NSView()
+            let registration = ReviewWindowRegistration.RegistrationView()
+            registration.workspace = workspace
+            registration.role = .preview
+            let viewer = PreviewScroll()
+            root.addSubview(registration)
+            root.addSubview(viewer)
+            window.contentView = root
+            defer { window.contentView = nil }
+            tab.choose(capture.id, extending: false, toggling: false)
+            viewer.display(try previewMarkTestImage(), magnification: .fit)
+            viewer.stageMarkTarget(PreviewMarkTarget(tab: tab, capture: capture), in: workspace)
+            viewer.recordMarkDisplay(at: CACurrentMediaTime())
+            #expect(workspace.previewWindow === window)
+            #expect(viewer.readyMarkTarget != nil)
+
+            workspace.reviewWindowDidClose(.preview)
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: unrelated)
+            #expect(workspace.previewWindow == nil)
+            #expect(workspace.previewCandidateView == nil)
+
+            tab.mode = .preview
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+            #expect(workspace.previewWindow === window)
+            #expect(workspace.permitsReviewShortcuts(in: window, surfaceMode: .preview))
+            #expect(workspace.previewCandidateView === viewer)
+            #expect(viewer.readyMarkTarget == nil)
+            viewer.recordMarkDisplay(at: CACurrentMediaTime())
+            #expect(workspace.permitsPreviewMark(in: .preview, for: capture))
+            withExtendedLifetime(unrelated) {}
+        }
+    }
+
+    @Test func previewPresentationDoesNotAuthorizeAnImageReplacedAtTheSamePath() async throws {
+        try await withReview { workspace, tab, captures in
+            let original = captures[0]
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(original.id, extending: false, toggling: false)
+            let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: original)
+            defer { preview.contentView = nil }
+            try Data([2, 3]).write(to: original.primary.url, options: .atomic)
+            for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete {
+                tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
+            }
+            let current = try #require(tab.focused)
+            #expect(current.id == original.id)
+            #expect(current.primary.revision != original.primary.revision)
+
+            #expect(workspace.handleReviewShortcut(try keyEvent(17, characters: "t"), surfaceMode: .preview))
+            #expect(workspace.previewMarkNotice != nil)
+            #expect(workspace.saved.marks[current.id]?.picked != true)
         }
     }
 
@@ -507,4 +643,24 @@ struct MarkNavigationTests {
         await workspace.writeTask?.value
         await workspace.focusedMetadataTask?.value
     }
+}
+
+@MainActor
+func makePresentedPreviewWindow(_ workspace: Workspace, tab: ReviewTab, capture: PhotoCapture) throws -> NSWindow {
+    let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+    let viewer = PreviewScroll()
+    window.contentView = viewer
+    workspace.previewWindow = window
+    viewer.display(try previewMarkTestImage(), magnification: .fit)
+    viewer.stageMarkTarget(PreviewMarkTarget(tab: tab, capture: capture), in: workspace)
+    viewer.recordMarkDisplay(at: CACurrentMediaTime())
+    return window
+}
+
+private func previewMarkTestImage() throws -> CGImage {
+    let context = try #require(CGContext(
+        data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    ))
+    return try #require(context.makeImage())
 }

@@ -104,23 +104,22 @@ struct MetadataBackgroundWritesTests {
         }
     }
 
-    @Test func batchesPrepareSixteenSidecarsAndAnInteractiveWriteGoesFirst() async throws {
+    @Test func batchWaitsForTheCurrentCaptureWhileIndependentInteractiveWritesStayResponsive() async throws {
         let gate = EmbeddingGate(pauses: 3)
         try await withFrames(count: 18, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
             defer { gate.resumeAll() }
             let interactive = frames[17]
             tab.selection = Set(frames.prefix(17).map(\.id))
-            tab.focus = frames[15].id
+            tab.focus = frames[0].id
             let batch = try await workspace.startBatchTemplate(CaptionTemplate(caption: "Batch caption"))
             try await waitUntil { gate.calls == 1 }
-            try await waitUntil { FileManager.default.fileExists(atPath: frames[15].sidecar.path) }
-            #expect(!FileManager.default.fileExists(atPath: frames[16].sidecar.path))
-            #expect(workspace.handoffBlock(for: frames[15]) != nil)
+            #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
+            #expect(workspace.handoffBlock(for: frames[0]) != nil)
             #expect(batch.verified == 0)
-            let saved = try await workspace.metadata.read(frames[15].sidecar)
+            let saved = try await workspace.metadata.read(frames[0].sidecar)
             #expect(saved.metadata.caption == "Batch caption")
             try await waitUntil {
-                let current = tab.byID[frames[15].id]
+                let current = tab.byID[frames[0].id]
                 return current.flatMap { workspace.inspectorDraft(for: $0) }?.value.caption == "Batch caption"
             }
 
@@ -144,6 +143,102 @@ struct MetadataBackgroundWritesTests {
             #expect(workspace.metadataPending.isEmpty)
             #expect(gate.calls == 18)
             #expect(try await workspace.metadata.readEmbedded(frames[16].primary.url).caption == "Batch caption")
+        }
+    }
+
+    @Test func batchFailureLeavesTheTailUntouchedAndRetryOnlyProjectsTheSavedSidecar() async throws {
+        let gate = EmbeddingGate(pauses: 0, failingCall: 2)
+        try await withFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            let originalBytes = try frames.map { try Data(contentsOf: $0.primary.url) }
+            tab.selection = Set(frames.map(\.id))
+            let batch = try await workspace.startBatchTemplate(CaptionTemplate(caption: "Batch caption"))
+            await workspace.focusedMetadataWrites[batch.jobID.uuidString]?.value
+            let result = try #require(batch.result)
+            #expect(result.outcomes.map(\.status) == [.saved, .partial, .unwritten])
+            #expect(result.retryableIDs == [frames[2].id])
+            #expect(try await workspace.metadata.readEmbedded(frames[0].primary.url).caption == "Batch caption")
+            #expect(try Data(contentsOf: frames[1].primary.url) == originalBytes[1])
+            #expect(try Data(contentsOf: frames[2].primary.url) == originalBytes[2])
+            #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
+            let checkpoint = try Data(contentsOf: frames[1].sidecar)
+            let record = try #require(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).first)
+            try await #require(workspace.retryMetadataEmbedding(record.id)).value
+            #expect(try await workspace.metadata.readEmbedded(frames[1].primary.url).caption == "Batch caption")
+            #expect(try Data(contentsOf: frames[1].sidecar) == checkpoint)
+            #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
+        }
+    }
+
+    @Test func embeddingFailureStopsTheQueuedMarkAndKeepsTheVerifiedRating() async throws {
+        let gate = EmbeddingGate(pauses: 1, failingCall: 1)
+        try await withFrames(count: 1, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            workspace.rate(3, surfaceMode: .grid)
+            try await waitUntil { gate.calls == 1 }
+            _ = try #require(workspace.setLabel(.red, surfaceMode: .grid))
+            gate.resume()
+            await workspace.focusedMetadataWrites[frame.id]?.value
+            let saved = try await workspace.metadata.read(frame.sidecar)
+            #expect(saved.metadata.rating == 3)
+            #expect(saved.metadata.label == nil)
+            #expect(workspace.ratings[frame.id] == 3)
+            #expect(workspace.metadataErrors[frame.id]?.contains("queued mark was not saved") == true)
+            #expect(gate.calls == 1)
+        }
+    }
+
+    @Test func failedTagCheckpointHoldsTheBatchUntilExplicitRetry() async throws {
+        try await withFrames(count: 2, writer: XMPStore()) { workspace, tab, frames in
+            let support = tab.lease.url.deletingLastPathComponent().appending(path: "Support")
+            let checkpoint = support.appending(path: "Workspace.json")
+            try FileManager.default.createDirectory(at: checkpoint, withIntermediateDirectories: false)
+            tab.selection = Set(frames.map(\.id))
+            workspace.setReviewTag(true, surfaceMode: .grid)
+            await workspace.writeTask?.value
+            #expect(workspace.tagSaveIssue?.contains("Tags were not saved") == true)
+            #expect(frames.allSatisfy { workspace.saved.marks[$0.id]?.picked == true })
+            #expect(!workspace.canToggleReviewTag(surfaceMode: .preview))
+            #expect(!workspace.canRename)
+            workspace.setReviewTag(false, surfaceMode: .preview)
+            #expect(frames.allSatisfy { workspace.saved.marks[$0.id]?.picked == true })
+
+            try FileManager.default.removeItem(at: checkpoint)
+            workspace.saveWorkspace()
+            #expect(workspace.writeTask == nil)
+            #expect(!FileManager.default.fileExists(atPath: checkpoint.path))
+            workspace.retryTagSave()
+            await workspace.writeTask?.value
+            #expect(workspace.tagSaveIssue == nil)
+            let reopened = Workspace(supportDirectory: support)
+            #expect(frames.allSatisfy { reopened.saved.marks[$0.id]?.picked == true })
+        }
+    }
+
+    @Test func inspectingReceiptsHoldsWritesAndHandoffWithoutHidingThePhoto() async throws {
+        try await withFrames(count: 1, writer: XMPStore()) { workspace, tab, frames in
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            let inspection = Task<Void, Never> {
+                try? await Task.sleep(for: .seconds(30))
+            }
+            defer { inspection.cancel() }
+            workspace.metadataRecoveryTasks[tab.id] = inspection
+            #expect(tab.focused?.id == frame.id)
+            #expect(!workspace.canWriteMetadata(for: frame, in: tab))
+            #expect(workspace.handoffBlock(for: frame) == Workspace.metadataInspectionMessage)
+            workspace.rate(3, surfaceMode: .grid)
+            #expect(workspace.focusedMetadataWrites[frame.id] == nil)
+            #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
+
+            inspection.cancel()
+            await inspection.value
+            workspace.metadataRecoveryTasks.removeValue(forKey: tab.id)
+            workspace.notice = nil
+            workspace.rate(3, surfaceMode: .grid)
+            try await #require(workspace.focusedMetadataWrites[frame.id]).value
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.rating == 3)
         }
     }
 
@@ -176,7 +271,7 @@ struct MetadataBackgroundWritesTests {
         }
     }
 
-    @Test func recoverySkipsDisabledProjectionButKeepsUncertainPublication() async throws {
+    @Test func inspectingInterruptedEmbeddingsKeepsReceiptsAndBlocksUncertainWrites() async throws {
         let gate = EmbeddingGate(pauses: 0)
         try await withFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
             for (index, capture) in frames.enumerated() {
@@ -197,8 +292,11 @@ struct MetadataBackgroundWritesTests {
                     && workspace.metadataEmbeddingIssue(for: frames[1], format: .jpeg)?.publicationUncertain == true
             }
             let records = try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url)
-            #expect(records.map(\.captureID) == [frames[1].id])
-            #expect(workspace.metadataEmbeddingIssue(for: frames[0], format: .jpeg) == nil)
+            #expect(Set(records.map(\.captureID)) == Set(frames.map(\.id)))
+            let retryable = try #require(records.first { $0.captureID == frames[0].id })
+            let uncertain = try #require(records.first { $0.captureID == frames[1].id })
+            #expect(workspace.canRetryMetadataEmbedding(retryable.id))
+            #expect(!workspace.canRetryMetadataEmbedding(uncertain.id))
             #expect(gate.calls == 0)
             for capture in frames {
                 #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 3)
@@ -206,15 +304,15 @@ struct MetadataBackgroundWritesTests {
             }
             tab.choose(frames[1].id, extending: false, toggling: false)
             workspace.requestMetadataEmbedding(in: .jpeg)
-            let request = try #require(workspace.metadataEmbeddingRequest)
-            try await #require(workspace.embedMetadata(request)).value
-            #expect(workspace.metadataEmbeddingIssue(for: frames[1], format: .jpeg) == nil)
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
-            #expect(try await workspace.metadata.readEmbedded(frames[1].primary.url).rating == 3)
+            #expect(workspace.metadataEmbeddingRequest == nil)
+            try await #require(workspace.retryMetadataEmbedding(retryable.id)).value
+            #expect(try await workspace.metadata.readEmbedded(frames[0].primary.url).rating == 3)
+            #expect(try await workspace.metadata.readEmbedded(frames[1].primary.url).rating == nil)
+            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).map(\.id) == [uncertain.id])
         }
     }
 
-    @Test func newerAutomaticWriteDoesNotClearAnUncertainReceipt() async throws {
+    @Test func laterSidecarEditKeepsAnUncertainOriginalUntouched() async throws {
         let gate = EmbeddingGate(pauses: 0)
         try await withFrames(count: 1, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
             let capture = frames[0]
@@ -234,9 +332,12 @@ struct MetadataBackgroundWritesTests {
             tab.choose(capture.id, extending: false, toggling: false)
             workspace.rate(5, surfaceMode: .grid)
             await workspace.focusedMetadataWrites[capture.id]?.value
-            #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == 5)
+            #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 5)
+            #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == nil)
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.publicationUncertain == true)
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).map(\.id) == [uncertain.id])
+            let receipts = try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url)
+            #expect(receipts.contains { $0.id == uncertain.id })
+            #expect(receipts.allSatisfy { $0.uncertain.contains(capture.primary.url) })
         }
     }
 
@@ -288,8 +389,12 @@ private final class EmbeddingGate: Sendable {
     private let count = OSAllocatedUnfairLock(initialState: 0)
     private let release = DispatchSemaphore(value: 0)
     let pauses: Int
+    let failingCall: Int?
 
-    init(pauses: Int) { self.pauses = pauses }
+    init(pauses: Int, failingCall: Int? = nil) {
+        self.pauses = pauses
+        self.failingCall = failingCall
+    }
     var calls: Int { count.withLock { $0 } }
 
     func pause() throws {
@@ -297,10 +402,10 @@ private final class EmbeddingGate: Sendable {
             $0 += 1
             return $0
         }
-        guard call <= pauses else { return }
-        guard release.wait(timeout: .now() + .seconds(10)) == .success else {
+        if call <= pauses, release.wait(timeout: .now() + .seconds(10)) != .success {
             throw CocoaError(.userCancelled)
         }
+        if call == failingCall { throw CocoaError(.fileWriteOutOfSpace) }
     }
 
     func resume() { release.signal() }

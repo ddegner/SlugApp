@@ -1,4 +1,5 @@
 import AppKit
+import FrameReviewCore
 import Observation
 import SwiftUI
 
@@ -210,6 +211,20 @@ extension Workspace {
         return "\(title) (\(chord.displayLabel))"
     }
 
+    func permitsPreviewMark(in surfaceMode: ReviewMode?, for capture: PhotoCapture?) -> Bool {
+        guard (surfaceMode ?? activeTab?.mode) != .grid else { return true }
+        if let window = previewWindow, let tab = activeTab, let capture, let current = tab.focused,
+           let viewer = previewCandidateView, viewer.window === window,
+           let target = viewer.readyMarkTarget,
+           target == PreviewMarkTarget(tab: tab, capture: current),
+           target == PreviewMarkTarget(tab: tab, capture: capture) {
+            previewMarkNotice = nil
+            return true
+        }
+        if previewMarkNotice == nil { previewMarkNotice = UUID() }
+        return false
+    }
+
     func handleMetadataEditorShortcut(_ event: NSEvent, in window: NSWindow, role: ReviewWindow, owner: UUID) -> Bool {
         let owningWindow = role == .contactSheet ? contactSheetWindow : previewWindow
         guard window === owningWindow, permitsReviewInteraction(in: window),
@@ -245,10 +260,14 @@ extension Workspace {
             return action(canReview) { self.applyReviewFilter(filter) }
         }
         if let rating = command.rating {
-            return action(canReview && capture != nil) { self.rate(rating, surfaceMode: surfaceMode) }
+            return markAction(canReview && capture != nil, in: surfaceMode, for: capture) {
+                self.rate(rating, surfaceMode: surfaceMode)
+            }
         }
         if let color = command.color {
-            return action(canReview && capture != nil) { self.setLabel(color, surfaceMode: surfaceMode) }
+            return markAction(canReview && capture != nil, in: surfaceMode, for: capture) {
+                self.setLabel(color, surfaceMode: surfaceMode)
+            }
         }
         if let sort = command.sort, let tab, canReview {
             return action { self.reviewSetting(\.sort, in: tab).wrappedValue = sort }
@@ -316,10 +335,12 @@ extension Workspace {
                 self.moveFocus(by: delta, surfaceMode: surfaceMode)
             }
         case .toggleTag:
-            return action(canToggleReviewTag(surfaceMode: surfaceMode)) { self.toggleReviewTag(surfaceMode: surfaceMode) }
+            return markAction(canToggleReviewTag(surfaceMode: surfaceMode), in: surfaceMode, for: capture) {
+                self.toggleReviewTag(surfaceMode: surfaceMode)
+            }
         case .tag, .untag:
             let tagged = command == .tag
-            return action(canSetReviewTag(tagged, surfaceMode: surfaceMode)) {
+            return markAction(canSetReviewTag(tagged, surfaceMode: surfaceMode), in: surfaceMode, for: capture) {
                 self.setReviewTag(tagged, surfaceMode: surfaceMode)
             }
         case .focusCaption:
@@ -353,5 +374,13 @@ extension Workspace {
 
     private func action(_ enabled: Bool = true, _ perform: @escaping () -> Void) -> ReviewCommandAction {
         ReviewCommandAction(isEnabled: enabled, perform: perform)
+    }
+
+    private func markAction(_ enabled: Bool, in surfaceMode: ReviewMode, for capture: PhotoCapture?,
+                            _ perform: @escaping () -> Void) -> ReviewCommandAction {
+        action(enabled) {
+            guard self.permitsPreviewMark(in: surfaceMode, for: capture) else { return }
+            perform()
+        }
     }
 }

@@ -269,6 +269,37 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test func renameRefusesASelectionDraftAndRechecksAStagedPasteAfterPreview() async throws {
+        try await withFrames { workspace, tab, frames in
+            let first = frames[0], second = frames[1], source = frames[2]
+            tab.selection = [first.id, second.id]
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.caption), value: .text("Unsaved caption"), in: session.scope)
+            #expect(!workspace.canRename)
+            workspace.beginRename()
+            #expect(workspace.dialog == nil)
+            workspace.discardSelectionMetadataEdits(in: session.scope)
+
+            workspace.beginRename()
+            let draft = try #require(workspace.dialog)
+            draft.prefix = "Renamed_"
+            try await #require(workspace.previewTransfer(draft)).value
+            _ = try #require(draft.plan)
+            let sourceSnapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: source)
+            let targetVersion = try await workspace.metadata.read(first.sidecar).version
+            workspace.editorialPastes[first.id] = SingleEditorialPaste(
+                tabID: tab.id, capture: first, expectedSidecarVersion: targetVersion,
+                clipboard: EditorialClipboard(sourceName: source.filename, snapshot: sourceSnapshot)
+            )
+            let original = try folderBytes(tab)
+            #expect(workspace.commitTransfer(draft) == nil)
+            #expect(draft.error?.contains("Save the metadata paste") == true)
+            #expect(try folderBytes(tab) == original)
+            workspace.discardEditorialPaste(for: first)
+            workspace.cancelTransferDraft(draft)
+        }
+    }
+
     @Test func singleApplyWritesOnlySelectedSidecarsAndKeepsCurrentTemplate() async throws {
         try await withFrames { workspace, tab, frames in
             let selected = Array(frames.prefix(5))
@@ -346,7 +377,7 @@ struct BatchTemplateReviewTests {
         }
     }
 
-    @Test func retryOnlyRewritesAnUnwrittenTargetFromTheReviewedScope() async throws {
+    @Test func retryWritesOnlyTheUnverifiedTailFromTheReviewedScope() async throws {
         try await withFrames(corruptSidecarAt: 1) { workspace, tab, frames in
             let selected = Array(frames.prefix(5))
             let failed = selected[1]
@@ -357,10 +388,13 @@ struct BatchTemplateReviewTests {
             let firstApply = try await workspace.startBatchTemplate(template)
             let mixed = try await waitForResult(firstApply, in: workspace)
 
-            #expect(mixed.outcomes.map(\.status) == [.saved, .failed, .saved, .saved, .saved])
-            #expect(mixed.retryableIDs == [failed.id])
-            #expect(workspace.displayedJobStatus?.progressLabel == "4 of 5 frames verified")
-            #expect(try Data(contentsOf: failed.sidecar) == original[failed.sidecar.lastPathComponent])
+            #expect(mixed.outcomes.map(\.status) == [.saved, .failed, .unwritten, .unwritten, .unwritten])
+            let tail = selected.dropFirst()
+            #expect(mixed.retryableIDs == Set(tail.map(\.id)))
+            #expect(workspace.displayedJobStatus?.progressLabel == "1 of 5 frames verified")
+            for frame in tail {
+                #expect(try Data(contentsOf: frame.sidecar) == original[frame.sidecar.lastPathComponent])
+            }
             let afterFirstApply = try folderBytes(tab)
             let repair = selected[0].sidecar
             let repairedSource = try #require(original[repair.lastPathComponent])
@@ -374,10 +408,10 @@ struct BatchTemplateReviewTests {
             let retry = try await workspace.startBatchTemplate(template, retrying: mixed)
             let finished = try await waitForResult(retry, in: workspace)
 
-            #expect(retry.total == 1)
+            #expect(retry.total == tail.count)
             #expect(retry.jobID == firstApply.jobID && finished.jobID == firstApply.jobID)
             #expect(workspace.displayedJobStatus == nil)
-            #expect(retry.verified == 1)
+            #expect(retry.verified == tail.count)
             await workspace.jobLog.flush()
             let log = await workspace.jobLog.snapshot(matching: .init(jobID: retry.jobID, order: .oldestFirst))
             #expect(log.entries.map(\.step) == ["Started", "Writing metadata", "Failed", "Needs attention",
@@ -389,8 +423,8 @@ struct BatchTemplateReviewTests {
             let saved = try await workspace.metadata.read(failed.sidecar)
             #expect(saved.metadata.caption == caption(for: selected[0].primary.url) + suffix)
             let afterRetry = try folderBytes(tab)
-            #expect(afterRetry.filter { $0.key != failed.sidecar.lastPathComponent }
-                == afterFirstApply.filter { $0.key != failed.sidecar.lastPathComponent })
+            let touched = Set(tail.map { $0.sidecar.lastPathComponent })
+            #expect(afterRetry.filter { !touched.contains($0.key) } == afterFirstApply.filter { !touched.contains($0.key) })
         }
     }
 

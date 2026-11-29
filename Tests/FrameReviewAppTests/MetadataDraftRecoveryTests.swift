@@ -335,7 +335,7 @@ struct MetadataDraftRecoveryTests {
         #expect(workspace.metadataPending.isEmpty)
     }
 
-    @Test func reopeningARecordedEmbeddingVerifiesAndFinishesThePendingJPEG() async throws {
+    @Test func reopeningLeavesTheJPEGUntouchedUntilExplicitEmbeddingRetry() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         var captures: [PhotoCapture] = []
@@ -346,16 +346,61 @@ struct MetadataDraftRecoveryTests {
                                                      policy: .sidecarRAWAndJPEG)
         let sidecar = try await writer.applyCaptureSidecar(plan)
         #expect(sidecar.projections.count == 1)
+        let sourceBytes = try Data(contentsOf: capture.primary.url)
+        let xmpBytes = try Data(contentsOf: capture.sidecar)
+        let recordID = UUID()
         let journal = MetadataEmbeddingJournal(folder: fixture.support.appending(path: "MetadataWrites"))
-        try journal.save(PendingMetadataEmbedding(id: UUID(), folder: fixture.photos, captureID: capture.id,
+        try journal.save(PendingMetadataEmbedding(id: recordID, folder: fixture.photos, captureID: capture.id,
                                                    expectedImages: [capture.primary], remaining: sidecar.projections))
+        let (firstOpen, _) = try await fixture.open()
+        try await waitUntil { firstOpen.interruptedMetadataEmbeddings[recordID] != nil }
+        #expect(try Data(contentsOf: capture.primary.url) == sourceBytes)
+        let corruptReceipt = fixture.support.appending(path: "MetadataWrites").appending(path: "unreadable.json")
+        try Data("damaged journal record".utf8).write(to: corruptReceipt)
         let (workspace, _) = try await fixture.open()
-        try await waitUntil { workspace.metadataPending.contains(capture.id) ||
-            workspace.activeTab?.byID[capture.id]?.primary != capture.primary }
+        try await waitUntil { workspace.canRetryMetadataEmbedding(recordID) }
+        #expect(try Data(contentsOf: capture.primary.url) == sourceBytes)
+        #expect(try await journal.records(in: fixture.photos).map(\.id) == [recordID])
+        #expect(workspace.jobOutcomes.contains { $0.destination == corruptReceipt.path && $0.phase == .needsAttention })
+        try await #require(workspace.retryMetadataEmbedding(recordID)).value
         try await flush(workspace)
 
         #expect(try await writer.readEmbedded(capture.primary.url).caption == "Recorded caption")
+        #expect(try Data(contentsOf: capture.sidecar) == xmpBytes)
         #expect(try await journal.records(in: fixture.photos).isEmpty)
+        #expect(try Data(contentsOf: corruptReceipt) == Data("damaged journal record".utf8))
+    }
+
+    @Test(arguments: [false, true])
+    func readOnlyCheckRecognizesOnlyTheExactPublishedSidecar(replaceSidecar: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originalFolder = fixture.photos
+        let movedFolder = fixture.root.appending(path: "Temporarily unavailable")
+        let writer = XMPStore(beforePublish: {}, afterExchange: {
+            try? FileManager.default.moveItem(at: originalFolder, to: movedFolder)
+        })
+        let (workspace, capture) = try await fixture.open(metadataWriter: writer)
+        workspace.preferences.metadataWriteMode = .sidecar
+        let originalImage = try Data(contentsOf: capture.primary.url)
+        workspace.updateMetadata(capture) { $0.caption = "A caption saved before verification failed" }
+        workspace.saveMetadata(capture)
+        try await #require(workspace.focusedMetadataWrites[capture.id]).value
+        let interrupted = try #require(workspace.interruptedSidecarWrites[capture.id])
+        #expect(workspace.drafts[capture.id]?.isDirty == true)
+        #expect(workspace.sidecarWriteProblem(for: capture)?.contains("Check Result") == true)
+        try FileManager.default.moveItem(at: movedFolder, to: originalFolder)
+        let published = try Data(contentsOf: capture.sidecar)
+        if replaceSidecar { try published.write(to: capture.sidecar, options: .atomic) }
+        let beforeCheck = try await writer.read(capture.sidecar)
+
+        try await #require(workspace.checkInterruptedSidecar(interrupted)).value
+
+        #expect(try await writer.read(capture.sidecar) == beforeCheck)
+        #expect(try Data(contentsOf: capture.primary.url) == originalImage)
+        #expect(workspace.drafts[capture.id]?.isDirty == replaceSidecar)
+        #expect((workspace.interruptedSidecarWrites[capture.id] != nil) == replaceSidecar)
+        #expect(beforeCheck.metadata.caption == "A caption saved before verification failed")
     }
 
     @Test func textEnteredAfterSaveStartsStaysInTheDraftAndKeepsFocus() async throws {

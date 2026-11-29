@@ -49,6 +49,11 @@ struct PreviewWindowView: View {
                 .accessibilityHidden(true)
         }
         .onChange(of: tab?.id) { _, _ in previewSession = PreviewSession() }
+        .task(id: workspace.previewMarkNotice) {
+            guard let notice = workspace.previewMarkNotice else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            if workspace.previewMarkNotice == notice { workspace.previewMarkNotice = nil }
+        }
         .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: folders, details: details))
         .focusedSceneValue(\.previewFilmstrip, filmstrip)
         .focusedSceneValue(\.previewFilmstripPosition, $filmstripPosition)
@@ -104,9 +109,11 @@ struct PreviewWindowView: View {
             }
             ToolbarSpacer(.fixed, placement: .secondaryAction)
             reviewToolbarItem("preview.tag", in: colorScheme) {
-                let tagged = tab?.focused.flatMap { workspace.saved.marks[$0.id]?.picked } == true
+            let capture = tab?.focused
+            let tagged = capture.flatMap { workspace.saved.marks[$0.id]?.picked } == true
                 ReviewToolbarButton(tagged ? "Untag" : "Tag", systemImage: tagged ? "tag.fill" : "tag",
                                     help: workspace.shortcutHelp(tagged ? "Untag Frame" : "Tag Frame", for: .toggleTag)) {
+                    guard workspace.permitsPreviewMark(in: mode, for: capture) else { return }
                     workspace.toggleReviewTag(surfaceMode: mode)
                 }
                 .disabled(focusCommandsBlocked)
@@ -367,6 +374,16 @@ private struct PreviewContent {
             if !compact { ReviewFilterProgress(tab: tab) }
             WorkspaceOperationStatus(workspace: workspace)
                 .lineLimit(1)
+                .layoutPriority(1)
+            if workspace.previewMarkNotice != nil {
+                let message = "Mark skipped. Wait for the photo, then try again."
+                Text(compact ? "Mark skipped" : message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(message)
+                    .accessibilityLabel(message)
+            }
             if mode == .compare {
                 Toggle("Link Zoom", isOn: Binding(get: { session.linked }, set: setLinked))
                     .toggleStyle(.checkbox)
@@ -557,6 +574,7 @@ private struct PreviewKeyRouter: NSViewRepresentable {
         view.workspace = workspace
         view.tabID = tabID
         view.foldersHaveFocus = foldersHaveFocus
+        view.startMonitoringIfAttached()
     }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
@@ -576,7 +594,11 @@ private struct PreviewKeyRouter: NSViewRepresentable {
                 stopMonitoring()
                 return
             }
-            guard monitor == nil else { return }
+            startMonitoringIfAttached()
+        }
+
+        func startMonitoringIfAttached() {
+            guard window != nil, monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 self?.route(event) == true ? nil : event
             }
@@ -634,11 +656,11 @@ private struct PreviewMarkOverlay: View {
         let label = workspace.portableLabels[capture.id] ?? (mark.label == .none ? "" : mark.label.title)
         return HStack(spacing: 8) {
             ReviewMarkTagButton(picked: mark.picked) {
-                guard canMark else { return }
+                guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }
                 workspace.togglePick(surfaceMode: mode)
             }
             InspectorLabelPicker(current: label) {
-                guard canMark else { return }
+                guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }
                 workspace.setLabel($0, surfaceMode: mode)
             }
             .disabled(!canLabel)
@@ -655,7 +677,7 @@ private struct PreviewMarkOverlay: View {
     private func stars(canRate: Bool) -> some View {
         let rating = workspace.requestedRating(for: capture.id) ?? workspace.ratings[capture.id] ?? 0
         return ReviewMarkRatingButtons(workspace: workspace, rating: rating) { number in
-            guard canMark else { return }
+            guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }
             workspace.toggleRating(number, surfaceMode: mode)
         }
         .disabled(!canRate)
@@ -663,6 +685,32 @@ private struct PreviewMarkOverlay: View {
         .frame(height: 30)
         .background(.black.opacity(0.72), in: Capsule())
         .accessibilityIdentifier("preview-marks-rating")
+    }
+}
+
+struct PreviewMarkTarget: Equatable {
+    private let tabID: UUID
+    private let leaseID: ObjectIdentifier
+    private let captureID: PhotoCapture.ID
+    private let primary: PhotoFile
+    private let raster: PhotoFile?
+
+    @MainActor init(tab: ReviewTab, capture: PhotoCapture) {
+        self.init(tabID: tab.id, lease: tab.lease, capture: capture)
+    }
+
+    init(tabID: UUID, lease: FolderLease, capture: PhotoCapture) {
+        self.tabID = tabID
+        leaseID = ObjectIdentifier(lease)
+        captureID = capture.id
+        primary = capture.primary
+        raster = capture.raster
+    }
+
+    @MainActor func captureIfVisible(in tab: ReviewTab) -> PhotoCapture? {
+        guard let index = tab.position[captureID] else { return nil }
+        let capture = tab.visible[index]
+        return self == PreviewMarkTarget(tab: tab, capture: capture) ? capture : nil
     }
 }
 
@@ -812,6 +860,9 @@ private struct PreviewPane: View {
                     ?? alternate.flatMap { workspace.media.peekCachedThumbnail(for: $0) }
                 : nil
             let display = exact ?? fullFallback ?? retained?.image ?? fitFallback ?? draft
+            let markTarget = display == nil ? nil : capture.flatMap { capture in
+                navigation.map { PreviewMarkTarget(tabID: $0.tab.id, lease: lease, capture: capture) }
+            }
             let fullRendition = (!inspecting || prepared != nil) && (exact != nil || fullFallback != nil)
             let prefetchWork = ScopedWork(
                 request: navigation != nil && fullRendition && !inspecting && !workspace.runningTransfer
@@ -886,7 +937,8 @@ private struct PreviewPane: View {
                     image: display?.image, magnification: $magnification, captureID: capture?.id,
                     sourceRevision: detailWork.request?.revision, estimatedLongSide: estimatedLongSide, isProvisional: !fullRendition,
                     prefersInitialFocus: acceptsKeys, title: title, viewerValue: viewerValue, viewerHelp: viewerHelp, link: panLink,
-                    allowsPinch: allowsPinch, readPinchSize: readPinchSize,
+                    allowsPinch: allowsPinch, readPinchSize: readPinchSize, markWorkspace: acceptsKeys ? workspace : nil,
+                    markTarget: markTarget,
                     profileIndex: profileIndex, profileKey: request?.hashValue ?? 0
                 )
                 #else
@@ -894,7 +946,8 @@ private struct PreviewPane: View {
                     image: display?.image, magnification: $magnification, captureID: capture?.id,
                     sourceRevision: detailWork.request?.revision, estimatedLongSide: estimatedLongSide, isProvisional: !fullRendition,
                     prefersInitialFocus: acceptsKeys, title: title, viewerValue: viewerValue, viewerHelp: viewerHelp, link: panLink,
-                    allowsPinch: allowsPinch, readPinchSize: readPinchSize
+                    allowsPinch: allowsPinch, readPinchSize: readPinchSize, markWorkspace: acceptsKeys ? workspace : nil,
+                    markTarget: markTarget
                 )
                 #endif
                 if display == nil {
@@ -1049,6 +1102,8 @@ private struct NativePreview: NSViewRepresentable {
     let link: PreviewPanLink
     let allowsPinch: (NSWindow?) -> Bool
     let readPinchSize: () async -> Int?
+    let markWorkspace: Workspace?
+    let markTarget: PreviewMarkTarget?
     #if FRAME_REVIEW_PROFILE_PREVIEW
     let profileIndex: Int
     let profileKey: Int
@@ -1076,6 +1131,7 @@ private struct NativePreview: NSViewRepresentable {
             image, magnification: magnification, isProvisional: isProvisional,
             captureID: captureID, sourceRevision: sourceRevision, estimatedLongSide: estimatedLongSide
         )
+        view.stageMarkTarget(markTarget, in: markWorkspace)
         #if FRAME_REVIEW_PROFILE_PREVIEW
         if prefersInitialFocus, didChange {
             let rendition = image == nil ? 0 : (isProvisional ? 1 : 2)
@@ -1190,6 +1246,11 @@ final class PreviewScroll: NSScrollView {
     private(set) var anchor = PreviewAnchor.center
     private var didFocus = false
     private var currentImage: CGImage?
+    private weak var markWorkspace: Workspace?
+    private var stagedMarkTarget: PreviewMarkTarget?
+    private(set) var readyMarkTarget: PreviewMarkTarget?
+    private var markSubmissionTime: CFTimeInterval = 0
+    private var markDisplayLink: CADisplayLink?
     #if FRAME_REVIEW_PROFILE_PREVIEW
     var profileCurrentImage: CGImage? { currentImage }
     #endif
@@ -1235,6 +1296,13 @@ final class PreviewScroll: NSScrollView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        let notifications = NotificationCenter.default
+        notifications.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        if let window {
+            notifications.addObserver(self, selector: #selector(refreshKeyPresentation(_:)),
+                                      name: NSWindow.didBecomeKeyNotification, object: window)
+        }
+        registerMarkPresentation()
         guard let window else {
             drag = nil
             cancelPendingPinch()
@@ -1251,6 +1319,56 @@ final class PreviewScroll: NSScrollView {
             else { return }
             window.makeFirstResponder(self)
         }
+    }
+
+    @objc private func refreshKeyPresentation(_ notification: Notification) {
+        guard let window, notification.object as? NSWindow === window,
+              let workspace = markWorkspace, workspace.previewCandidateView !== self else { return }
+        registerMarkPresentation()
+    }
+
+    func stageMarkTarget(_ target: PreviewMarkTarget?, in workspace: Workspace?) {
+        guard markWorkspace !== workspace || stagedMarkTarget != target else { return }
+        if markWorkspace !== workspace, markWorkspace?.previewCandidateView === self {
+            markWorkspace?.previewCandidateView = nil
+        }
+        markWorkspace = workspace
+        stagedMarkTarget = target
+        registerMarkPresentation()
+    }
+
+    private func registerMarkPresentation() {
+        readyMarkTarget = nil
+        markDisplayLink?.isPaused = true
+        guard let workspace = markWorkspace, window != nil else {
+            if markWorkspace?.previewCandidateView === self { markWorkspace?.previewCandidateView = nil }
+            markDisplayLink?.invalidate()
+            markDisplayLink = nil
+            return
+        }
+        workspace.previewCandidateView = self
+        guard stagedMarkTarget != nil, hasImage else { return }
+        markSubmissionTime = CACurrentMediaTime()
+        if markDisplayLink == nil {
+            let link = displayLink(target: self, selector: #selector(markDisplayUpdated(_:)))
+            link.add(to: .main, forMode: .common)
+            markDisplayLink = link
+        }
+        markDisplayLink?.isPaused = false
+    }
+
+    @objc private func markDisplayUpdated(_ link: CADisplayLink) {
+        guard link === markDisplayLink else { return }
+        recordMarkDisplay(at: link.timestamp)
+    }
+
+    func recordMarkDisplay(at timestamp: CFTimeInterval) {
+        // A callback for a frame preceding the layer assignment cannot authorize this photo.
+        guard timestamp >= markSubmissionTime, hasImage, let workspace = markWorkspace, window != nil,
+              workspace.previewCandidateView === self, let target = stagedMarkTarget else { return }
+        readyMarkTarget = target
+        workspace.lastPresentedPreviewTarget = target
+        markDisplayLink?.isPaused = true
     }
 
     override func viewDidChangeBackingProperties() {

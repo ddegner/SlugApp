@@ -32,8 +32,6 @@ final class MetadataImageWriteQueue {
         case batch
     }
 
-    static let batchWindow = 16
-
     private struct Entry {
         let id: UUID
         let run: @MainActor () async -> Void

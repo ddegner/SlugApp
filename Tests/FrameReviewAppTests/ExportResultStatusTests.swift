@@ -4,7 +4,7 @@ import Testing
 @testable import FrameReviewApp
 
 struct ExportResultStatusTests {
-    @Test func onlyAnInactiveJobWithAnUnknownExitShowsTheUnconfirmedStatus() {
+    @Test func incompleteDeliveryAndResendRiskFollowTheReceipt() {
         let jobID = UUID()
         let captureID = UUID()
         let capture = ExportPreparedCapture(id: captureID, files: [
@@ -14,23 +14,25 @@ struct ExportResultStatusTests {
                                          destination: "/chosen/exports", captures: [capture])
         var record = ExportJobRecord(manifest: manifest, exporterName: "Exporter", createdAt: Date(), stagingIdentity: "staging")
 
-        #expect(record.interruptedOnQuit == nil)
-        #expect(record.hasUnconfirmedExporterExit(activeJobID: nil))
-        #expect(record.hasUnconfirmedExporterExit(activeJobID: UUID()))
-        #expect(!record.hasUnconfirmedExporterExit(activeJobID: jobID))
-
-        record.outcomes = [.init(id: captureID, status: .accepted)]
-        #expect(record.accepted == 1)
-        #expect(record.hasUnconfirmedExporterExit(activeJobID: nil))
-
-        record.interruptedOnQuit = true
-        #expect(record.hasUnconfirmedExporterExit(activeJobID: nil))
+        #expect(record.deliveryUnknown)
+        #expect(record.resendWarning?.pending == 1)
 
         record.runnerReturned = true
-        #expect(!record.hasUnconfirmedExporterExit(activeJobID: nil))
+        #expect(record.deliveryUnknown)
 
+        record.outcomes = [.init(id: captureID, status: .failed)]
+        #expect(!record.deliveryUnknown)
+        #expect(record.resendWarning?.accepted == 0)
+        #expect(record.resendWarning?.failed == 1)
+
+        record.outcomes = [.init(id: captureID, status: .accepted)]
+        #expect(!record.deliveryUnknown)
+        #expect(record.resendWarning == nil)
+
+        record.outcomes = []
         record.runnerReturned = false
         record.stoppedBeforeLaunch = true
-        #expect(!record.hasUnconfirmedExporterExit(activeJobID: nil))
+        #expect(!record.deliveryUnknown)
+        #expect(record.resendWarning == nil)
     }
 }

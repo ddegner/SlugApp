@@ -1189,9 +1189,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     func contextMenu(at index: IndexPath) -> NSMenu? {
         guard !workspace.hasReviewModal, workspace.activeID == tab.id,
-              let id = data.itemIdentifier(for: index), tab.position[id] != nil else {
+              let id = data.itemIdentifier(for: index), let position = tab.position[id] else {
             return nil
         }
+        let clickedFrame = PreviewMarkTarget(tab: tab, capture: tab.visible[position])
         let isReference = tab.mode == .compare && tab.reference == id
         if isReference {
             if !tab.selection.contains(id) {
@@ -1202,10 +1203,11 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             focusMenuFrame(id)
         }
         let menu = NSMenu()
-        func menuItem(_ name: String, _ action: Selector) -> NSMenuItem {
-            let item = NSMenuItem(title: name, action: isReference ? #selector(performReferenceAction(_:)) : action,
+        func menuItem(_ name: String, _ action: Selector, targetsClickedFrame: Bool = false) -> NSMenuItem {
+            let requiresTarget = isReference || targetsClickedFrame
+            let item = NSMenuItem(title: name, action: requiresTarget ? #selector(performMenuFrameAction(_:)) : action,
                                   keyEquivalent: "")
-            if isReference { item.representedObject = (id, action) }
+            if requiresTarget { item.representedObject = (clickedFrame, action) }
             item.target = self
             return item
         }
@@ -1213,14 +1215,16 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         add("Preview Frame", #selector(preview))
         if workspace.canOpenInEditor { add("Open in Editor", #selector(openInEditor)) }
         if workspace.canPinComparisonReference { add("Compare From Here", #selector(compare)) }
-        add(workspace.saved.marks[id]?.picked == true ? "Untag Frame" : "Tag Frame", #selector(pick))
+        menu.addItem(menuItem(workspace.saved.marks[id]?.picked == true ? "Untag Frame" : "Tag Frame",
+                              #selector(pick), targetsClickedFrame: true))
         if !filmstrip {
             if workspace.canSetPickedForSelection(true) { add("Tag Selected in View", #selector(pickSelected)) }
             if workspace.canSetPickedForSelection(false) { add("Untag Selected in View", #selector(unpickSelected)) }
         }
         let ratingMenu = NSMenu()
         for rating in 0...5 {
-            let item = menuItem(rating == 0 ? "Unrated" : "\(rating) Star\(rating == 1 ? "" : "s")", #selector(rate(_:)))
+            let item = menuItem(rating == 0 ? "Unrated" : "\(rating) Star\(rating == 1 ? "" : "s")",
+                                #selector(rate(_:)), targetsClickedFrame: true)
             item.tag = rating
             ratingMenu.addItem(item)
         }
@@ -1241,11 +1245,15 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         return menu
     }
 
-    @objc private func performReferenceAction(_ sender: NSMenuItem) {
-        guard let (id, action) = sender.representedObject as? (String, Selector),
-              !workspace.hasReviewModal, workspace.activeTab === tab, tab.position[id] != nil else { return }
-        showReferenceAloneIfNeeded(id)
-        focusMenuFrame(id)
+    @objc private func performMenuFrameAction(_ sender: NSMenuItem) {
+        guard let (target, action) = sender.representedObject as? (PreviewMarkTarget, Selector),
+              !workspace.hasReviewModal, workspace.activeTab === tab else { return }
+        guard let capture = target.captureIfVisible(in: tab) else {
+            workspace.notice = "The selected photo changed. Open its menu and try again."
+            return
+        }
+        showReferenceAloneIfNeeded(capture.id)
+        focusMenuFrame(capture.id)
         NSApp.sendAction(action, to: self, from: sender)
     }
 

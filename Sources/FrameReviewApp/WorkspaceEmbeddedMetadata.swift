@@ -59,12 +59,19 @@ struct MetadataEmbeddingIssue: Equatable {
     let publicationUncertain: Bool
 }
 
+struct InterruptedMetadataEmbedding {
+    let record: PendingMetadataEmbedding
+    let canRetry: Bool
+}
+
 struct MetadataProjectionOutcome: Sendable {
     let capture: PhotoCapture
     let problem: String?
 }
 
 extension Workspace {
+    static let metadataInspectionMessage = "Checking interrupted metadata writes. Try again in a moment."
+
     func canEmbedMetadata(in format: MetadataEmbeddingFormat) -> Bool {
         guard let tab = activeTab, !tab.isLoading, tab.canWrite, !runningTransfer,
               metadataEmbeddingProgress == nil else { return false }
@@ -122,8 +129,8 @@ extension Workspace {
             }
             var written = 0
             var unchanged = 0
-            var failed = 0
             var firstFailure: String?
+            var publicationUncertain = false
             await prepareArrangementForEmbedding(in: tab, lease: lease)
             for capture in request.captures {
                 guard !Task.isCancelled, metadataEmbeddingProgress?.stopRequested != true else { break }
@@ -147,16 +154,20 @@ extension Workspace {
                         draftVersions.removeValue(forKey: capture.id)
                         ratingVersions.removeValue(forKey: capture.id)
                     }
-                } catch is CancellationError {
-                    break
                 } catch {
-                    failed += 1
-                    let message = "\(file.url.lastPathComponent). \(error.localizedDescription)"
-                    setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: false),
+                    let failure = error as? MetadataProjectionWriteFailure
+                    let reason = failure?.underlyingError ?? error
+                    let uncertain = failure?.publication == .uncertain
+                    if reason is CancellationError, !uncertain { break }
+                    publicationUncertain = uncertain
+                    let detail = uncertain ? " Verify the file before writing again." : ""
+                    let message = "\(file.url.lastPathComponent). \(reason.localizedDescription)\(detail)"
+                    setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: uncertain),
                                               for: capture.id, file: file.url)
-                    if firstFailure == nil { firstFailure = message }
+                    firstFailure = message
                     recordJobLog(jobID: progress.jobID, workflow: .embedMetadata, severity: .error,
                                  step: "Embed \(request.format.rawValue)", message: message, affectedPath: file.url.path)
+                    break
                 }
                 if var current = metadataEmbeddingProgress {
                     current.processed += 1
@@ -164,15 +175,19 @@ extension Workspace {
                     metadataEmbeddingProgress = current
                 }
             }
-            if (written > 0 || failed > 0), tab.lease === lease, tabs.contains(where: { $0 === tab }) {
+            if (written > 0 || firstFailure != nil), tab.lease === lease, tabs.contains(where: { $0 === tab }) {
                 scan(tab)
                 // A folder scan already in progress can schedule the current scan when it finishes.
                 await tab.scanTask?.value
                 await tab.scanTask?.value
             }
-            let stopped = (metadataEmbeddingProgress?.processed ?? 0) < ids.count
+            let failed = firstFailure == nil ? 0 : 1
+            let untouched = ids.count - written - unchanged - failed
+            let stopped = untouched > 0
             let noun = request.format.rawValue + (written == 1 ? "" : "s")
-            let summary = "\(written) \(noun) updated, \(unchanged) unchanged, \(failed) couldn’t be updated."
+            let failureText = publicationUncertain ? "couldn’t be verified" : "couldn’t be updated"
+            let summary = "\(written) \(noun) updated, \(unchanged) unchanged, \(failed) \(failureText)."
+                + (untouched > 0 ? " \(untouched) not attempted." : "")
             let result = stopped ? "Embedding stopped. " + summary : summary
             let message = firstFailure.map { "\($0)\n\(result)" } ?? result
             showJobOutcome(JobStatus(id: progress.jobID, workflow: .embedMetadata,
@@ -187,10 +202,8 @@ extension Workspace {
     private func embedSavedMetadata(
         from capture: PhotoCapture, in file: PhotoFile, tab: ReviewTab, lease: FolderLease
     ) async throws -> PhotoFile {
-        let sourceFiles = capture.files.filter { $0.kind.isImage && $0 != file }
-        return try await scheduleMetadataImageWrite(file, capture: capture, in: tab, lease: lease) { writer, staged in
-            try await writer.embedSavedMetadata(from: capture.sidecar, in: file, sourceFiles: sourceFiles,
-                                               willExchange: staged)
+        try await scheduleMetadataImageWrite(file, capture: capture, in: tab, lease: lease) { writer, staged in
+            try await writer.embedSavedMetadata(to: file, capture: capture, willExchange: staged)
         }
     }
 
@@ -240,7 +253,10 @@ extension Workspace {
             }
             return (retainedUnverifiedReceipt, retired)
         }.value
-        for id in result.1 { dismissJobOutcome(id) }
+        for id in result.1 {
+            interruptedMetadataEmbeddings.removeValue(forKey: id)
+            dismissJobOutcome(id)
+        }
         return !result.0
     }
 
@@ -278,7 +294,7 @@ extension Workspace {
 
     func commitCaptureMetadata(
         _ plan: CaptureMetadataWritePlan, for capture: PhotoCapture, lease: FolderLease,
-        superseding old: PendingMetadataEmbedding? = nil
+        superseding old: PendingMetadataEmbedding? = nil, writtenDraftValue: XMPMetadata? = nil
     ) async throws -> (result: CaptureMetadataSidecarResult, pending: PendingMetadataEmbedding?) {
         let id = UUID()
         let folder = lease.url
@@ -305,8 +321,15 @@ extension Workspace {
             }
             return (commit, commit.projections.isEmpty ? nil : pending(commit.projections))
         } catch {
-            if (error as? XMPSidecarWriteFailure)?.publication == .notPublished {
+            let failure = error as? XMPSidecarWriteFailure
+            if failure?.publication == .notPublished {
                 _ = await Task.detached(priority: .utility) { try? journal.discard(id) }.value
+            } else if let intended = failure?.intendedVersion {
+                interruptedSidecarWrites[capture.id] = InterruptedSidecarWrite(id: id, folder: folder, capture: capture,
+                                                                              intendedVersion: intended, writtenDraftValue: writtenDraftValue)
+                cancelMetadataAutosave(for: capture.id)
+                metadataErrors[capture.id] = InterruptedSidecarWrite.message
+                reportMetadataSaveIssue(InterruptedSidecarWrite.message, at: capture.sidecar, jobID: id)
             }
             throw error
         }
@@ -324,12 +347,11 @@ extension Workspace {
 
     func enqueueMetadataEmbedding(
         _ record: PendingMetadataEmbedding, for capture: PhotoCapture, in tab: ReviewTab, lease: FolderLease,
-        jobID: UUID, workflow: JobLogWorkflow, priority: MetadataImageWriteQueue.Priority = .interactive,
-        recovery: Bool = false
+        jobID: UUID, workflow: JobLogWorkflow, priority: MetadataImageWriteQueue.Priority = .interactive
     ) -> MetadataImageWrite<MetadataProjectionOutcome> {
         metadataImageWriteQueue.submit(priority: priority) {
             await self.embedRecordedMetadata(record, for: capture, in: tab, lease: lease,
-                                             jobID: jobID, workflow: workflow, recovery: recovery)
+                                             jobID: jobID, workflow: workflow)
         }
     }
 
@@ -345,7 +367,7 @@ extension Workspace {
 
     private func embedRecordedMetadata(
         _ original: PendingMetadataEmbedding, for capture: PhotoCapture, in tab: ReviewTab, lease: FolderLease,
-        jobID: UUID, workflow: JobLogWorkflow, recovery: Bool
+        jobID: UUID, workflow: JobLogWorkflow
     ) async -> MetadataProjectionOutcome {
         var current = capture
         var record = original
@@ -360,6 +382,7 @@ extension Workspace {
             }
         } catch {
             let message = "Could not retire a replaced embedding receipt. \(error.localizedDescription)"
+            interruptedMetadataEmbeddings[record.id] = InterruptedMetadataEmbedding(record: record, canRetry: record.uncertain.isEmpty)
             for projection in record.remaining {
                 setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: record.uncertain.contains(projection.image.url)),
                                           for: capture.id, file: projection.image.url)
@@ -368,46 +391,33 @@ extension Workspace {
         }
         await prepareArrangementForEmbedding(in: tab, lease: lease)
         for projection in original.remaining {
-            guard !Task.isCancelled else { break }
             let file = projection.image
             let latest = current
-            var advances = false
             do {
-                guard !record.uncertain.contains(file.url) else { throw XMPStoreError.conflict }
-                if recovery && !preferences.metadataWriteMode.requestsProjection(of: file.kind, extension: file.url.pathExtension) {
-                    recordJobLog(jobID: jobID, workflow: workflow, severity: .warning, step: "Embedding skipped",
-                                 message: "Automatic embedding for this format is disabled.", affectedPath: file.url.path)
-                } else {
-                    let updated = try await performMetadataImageWrite(file, capture: latest, in: tab, lease: lease) { writer, staged in
-                        try await writer.applyCaptureProjection(projection, capture: latest, willExchange: staged)
-                    }
-                    current = latest.replacingFile(file, with: updated)
+                try Task.checkCancellation()
+                guard !record.uncertain.contains(file.url),
+                      metadataEmbeddingIssues[capture.id]?[file.url]?.publicationUncertain != true else {
+                    record.uncertain.insert(file.url)
+                    throw XMPStoreError.conflict
                 }
-                advances = true
-            } catch is CancellationError {
-                break
-            } catch {
-                let failure = error as? MetadataProjectionWriteFailure
-                let reason = failure?.underlyingError ?? error
-                if file.kind == .raw, (reason as? XMPStoreError)?.isUnsupportedMetadataEmbedding == true,
-                   failure?.publication != .uncertain {
-                    advances = true
-                    recordJobLog(jobID: jobID, workflow: workflow, severity: .warning, step: "Embedding skipped",
-                                 message: reason.localizedDescription, affectedPath: file.url.path)
-                } else {
-                    if failure?.publication == .uncertain { record.uncertain.insert(file.url) }
-                    let phase = record.uncertain.contains(file.url) ? "Verify manually" : "Embedding failed"
-                    let message = "\(file.url.lastPathComponent). XMP sidecar saved. \(reason.localizedDescription)"
-                    setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: record.uncertain.contains(file.url)),
-                                              for: capture.id, file: file.url)
-                    if firstProblem == nil { firstProblem = message }
-                    logMetadataProjectionIssue(message, file: file.url, jobID: jobID, workflow: workflow, step: phase)
+                let updated = try await performMetadataImageWrite(file, capture: latest, in: tab, lease: lease) { writer, staged in
+                    try await writer.applyCaptureProjection(projection, capture: latest, willExchange: staged)
                 }
-            }
-            if advances {
+                current = latest.replacingFile(file, with: updated)
                 setMetadataEmbeddingIssue(nil, for: capture.id, file: file.url)
                 record.remaining.removeAll { $0.image.url == file.url }
                 record.expectedImages = current.files.filter { $0.kind.isImage }
+            } catch {
+                let failure = error as? MetadataProjectionWriteFailure
+                let reason = failure?.underlyingError ?? error
+                if failure?.publication == .uncertain { record.uncertain.insert(file.url) }
+                let uncertain = record.uncertain.contains(file.url)
+                let phase = uncertain ? "Verify manually" : "Embedding failed"
+                let message = "\(file.url.lastPathComponent). XMP sidecar saved. \(reason.localizedDescription)"
+                setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: uncertain),
+                                          for: capture.id, file: file.url)
+                firstProblem = message
+                logMetadataProjectionIssue(message, file: file.url, jobID: jobID, workflow: workflow, step: phase)
             }
             do {
                 let journal = metadataEmbeddingJournal
@@ -415,11 +425,22 @@ extension Workspace {
                 try await Task.detached(priority: .utility) { try journal.save(checkpoint) }.value
             } catch {
                 let message = "Could not record the embedding result. \(error.localizedDescription)"
+                record.uncertain.insert(file.url)
                 setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: true), for: capture.id, file: file.url)
-                if firstProblem == nil { firstProblem = message }
+                firstProblem = message
                 logMetadataProjectionIssue(message, file: file.url, jobID: jobID, workflow: workflow)
-                break
             }
+            if firstProblem != nil { break }
+        }
+        if firstProblem != nil {
+            interruptedMetadataEmbeddings[record.id] = InterruptedMetadataEmbedding(record: record, canRetry: record.uncertain.isEmpty)
+            for target in record.remaining where metadataEmbeddingIssues[capture.id]?[target.image.url] == nil {
+                let message = "\(target.image.url.lastPathComponent). XMP sidecar saved. Embedding was not attempted."
+                setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: false),
+                                          for: capture.id, file: target.image.url)
+            }
+        } else {
+            interruptedMetadataEmbeddings.removeValue(forKey: record.id)
         }
         return MetadataProjectionOutcome(capture: current, problem: firstProblem)
     }
@@ -441,76 +462,49 @@ extension Workspace {
 
     func recoverMetadataEmbeddings(in tab: ReviewTab) {
         guard !isQuitting, tab.canWrite, transferReservations != nil,
-              metadataRecoveryTabs.insert(tab.id).inserted else { return }
+              !metadataRecoveryTabs.contains(tab.id), metadataRecoveryTasks[tab.id] == nil else { return }
         let lease = tab.lease
         metadataRecoveryTasks[tab.id] = Task {
             defer { metadataRecoveryTasks.removeValue(forKey: tab.id) }
             do {
-                let records = try await metadataEmbeddingJournal.records(in: lease.url)
+                let inspection = try await metadataEmbeddingJournal.inspect(in: lease.url)
+                guard tabs.contains(where: { $0 === tab }), tab.lease === lease, !isQuitting else { return }
+                metadataRecoveryTabs.insert(tab.id)
+                for problem in inspection.problems {
+                    reportMetadataSaveIssue("Couldn’t read an embedding record. \(problem.message)", at: problem.file)
+                }
+                let records = inspection.records
                 let byCapture = Dictionary(grouping: records, by: \.captureID)
                 for record in records {
                     guard tabs.contains(where: { $0 === tab }), tab.lease === lease, !isQuitting else { return }
-                    guard let target = record.remaining.first, tab.byID[record.captureID] != nil,
+                    guard let target = record.remaining.first, let capture = tab.byID[record.captureID],
                           !metadataPending.contains(record.captureID) else { continue }
                     let version: XMPVersion
                     do {
                         version = try await metadata.read(target.sidecar).version
                     } catch {
-                        reportInterruptedMetadataEmbedding(record, message: error.localizedDescription, at: target.sidecar)
+                        reportInterruptedMetadataEmbedding(record, message: error.localizedDescription, canRetry: false)
                         continue
                     }
                     if record.uncertain.isEmpty,
                        byCapture[record.captureID]?.contains(where: {
                            $0.remaining.first?.sidecarVersion == version && $0.supersededReceipts?.contains(record.id) == true
-                       }) == true {
-                        // The matching receipt already includes this rating projection. Only its worker retires the earlier receipt.
+                       }) == true { continue }
+                    if record.uncertain.isEmpty, version != target.sidecarVersion,
+                       version == record.previousSidecarVersion {
+                        // The receipt was created before the sidecar publication, which did not finish.
                         continue
                     }
-                    if version != target.sidecarVersion {
-                        if record.uncertain.isEmpty, version == record.previousSidecarVersion {
-                            let journal = metadataEmbeddingJournal
-                            try await Task.detached(priority: .utility) { try journal.discard(record.id) }.value
-                        } else {
-                            reportInterruptedMetadataEmbedding(
-                                record, message: "XMP sidecar changed before the interrupted embedding could finish.", at: target.sidecar
-                            )
-                        }
-                        continue
-                    }
-                    guard tabs.contains(where: { $0 === tab }), tab.lease === lease, !isQuitting else { return }
-                    guard let capture = tab.byID[record.captureID], canWriteMetadata(for: capture, in: tab),
-                          !metadataPending.contains(capture.id) else { continue }
-                    guard capture.files.filter({ $0.kind.isImage }) == record.expectedImages else {
-                        let changedTargets = Set(record.remaining.compactMap { projection in
-                            capture.files.contains(projection.image) ? nil : projection.image.url
-                        })
-                        reportInterruptedMetadataEmbedding(
-                            record, message: "Image files changed during an interrupted metadata write. Verify their metadata before embedding again.",
-                            at: capture.primary.url, unverifiedImages: changedTargets
-                        )
-                        continue
-                    }
-                    let id = capture.id
-                    metadataPending.insert(id)
-                    metadataWriteGeneration[id, default: 0] += 1
-                    beginReviewMetadataWrite()
-                    focusedMetadataWrites[id] = Task {
-                        defer {
-                            focusedMetadataWrites.removeValue(forKey: id)
-                            metadataPending.remove(id)
-                            resumeMetadataAutosave(afterWriteTo: id)
-                            endReviewMetadataWrite()
-                        }
-                        let write = enqueueMetadataEmbedding(record, for: capture, in: tab, lease: lease,
-                                                             jobID: record.id, workflow: .saveMetadata,
-                                                             priority: .batch, recovery: true)
-                        let result = await metadataEmbeddingResult(write, for: capture)
-                        if let problem = result.problem {
-                            reportMetadataSaveIssue(problem, at: capture.sidecar, jobID: record.id)
-                        } else {
-                            dismissJobOutcome(record.id)
-                        }
-                    }
+                    guard tabs.contains(where: { $0 === tab }), tab.lease === lease,
+                          !metadataPending.contains(record.captureID), !isQuitting else { continue }
+                    let canRetry = record.uncertain.isEmpty && version == target.sidecarVersion
+                        && capture.files.filter { $0.kind.isImage } == record.expectedImages
+                    reportInterruptedMetadataEmbedding(
+                        record, message: canRetry
+                            ? "XMP sidecar saved. Embedding stopped before all files were verified."
+                            : "Embedding was interrupted. Verify the sidecar and image files before writing again.",
+                        canRetry: canRetry
+                    )
                 }
             } catch {
                 reportMetadataSaveIssue(error.localizedDescription, at: lease.url)
@@ -518,17 +512,87 @@ extension Workspace {
         }
     }
 
-    private func reportInterruptedMetadataEmbedding(
-        _ record: PendingMetadataEmbedding, message: String, at file: URL, unverifiedImages: Set<URL> = []
-    ) {
-        for projection in record.remaining {
-            let target = projection.image.url
-            setMetadataEmbeddingIssue(
-                .init(message: message, publicationUncertain: record.uncertain.contains(target) || unverifiedImages.contains(target)),
-                for: record.captureID, file: target
-            )
+    func canRetryMetadataEmbedding(_ jobID: UUID) -> Bool {
+        retrySource(forMetadataEmbedding: jobID) != nil
+    }
+
+    private func retrySource(forMetadataEmbedding jobID: UUID) -> (ReviewTab, PhotoCapture)? {
+        guard !isQuitting, let interrupted = interruptedMetadataEmbeddings[jobID], interrupted.canRetry else { return nil }
+        let record = interrupted.record
+        guard !metadataPending.contains(record.captureID), drafts[record.captureID]?.isDirty != true,
+              editorialPastes[record.captureID] == nil else { return nil }
+        for tab in tabs where tab.lease.url.standardizedFileURL == record.folder.standardizedFileURL {
+            if let capture = tab.byID[record.captureID], !tab.isLoading, canWriteMetadata(for: capture, in: tab),
+               selectionHandoffBlock(for: capture) == nil {
+                return (tab, capture)
+            }
         }
-        reportMetadataSaveIssue(message, at: file, jobID: record.id)
+        return nil
+    }
+
+    @discardableResult
+    func retryMetadataEmbedding(_ jobID: UUID) -> Task<Void, Never>? {
+        guard let (tab, capture) = retrySource(forMetadataEmbedding: jobID) else { return nil }
+        let id = capture.id
+        let lease = tab.lease
+        metadataPending.insert(id)
+        metadataWriteGeneration[id, default: 0] += 1
+        beginReviewMetadataWrite()
+        let task = Task {
+            defer {
+                withExtendedLifetime(lease) {}
+                focusedMetadataWrites.removeValue(forKey: id)
+                finishFocusedMetadataWrite(id, in: tab)
+                endReviewMetadataWrite()
+            }
+            do {
+                guard let record = try await metadataEmbeddingJournal.record(jobID, in: lease.url),
+                      let target = record.remaining.first else {
+                    interruptedMetadataEmbeddings.removeValue(forKey: jobID)
+                    reportMetadataSaveIssue("The embedding record is no longer available.", at: capture.sidecar, jobID: jobID)
+                    return
+                }
+                let version = try await metadata.read(target.sidecar).version
+                guard tab.lease === lease, tabs.contains(where: { $0 === tab }), canWriteMetadata(for: capture, in: tab),
+                      tab.byID[id] == capture else {
+                    reportMetadataSaveIssue("Reconnect or refresh the original folder and try again.", at: target.image.url, jobID: jobID)
+                    return
+                }
+                guard record.uncertain.isEmpty, record.captureID == capture.id, target.sidecar == capture.sidecar,
+                      version == target.sidecarVersion,
+                      capture.files.filter({ $0.kind.isImage }) == record.expectedImages else {
+                    reportInterruptedMetadataEmbedding(
+                        record, message: "The sidecar or image files changed. Verify them before writing again.", canRetry: false
+                    )
+                    return
+                }
+                let outcome = await embedAcceptedMetadata(record, for: capture, in: tab, lease: lease,
+                                                          jobID: jobID, workflow: .saveMetadata)
+                if let problem = outcome.problem {
+                    reportMetadataSaveIssue(problem, at: target.image.url, jobID: jobID)
+                } else {
+                    showMetadataJobOutcome(JobStatus(id: jobID, workflow: .saveMetadata, phase: .done,
+                                                     destination: target.image.url.path, message: "Embedding verified."))
+                }
+            } catch {
+                reportMetadataSaveIssue(error.localizedDescription, at: capture.sidecar, jobID: jobID)
+            }
+        }
+        focusedMetadataWrites[id] = task
+        return task
+    }
+
+    func reportInterruptedMetadataEmbedding(
+        _ record: PendingMetadataEmbedding, message: String, canRetry: Bool
+    ) {
+        interruptedMetadataEmbeddings[record.id] = InterruptedMetadataEmbedding(record: record, canRetry: canRetry)
+        for projection in record.remaining {
+            setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: !canRetry),
+                                      for: record.captureID, file: projection.image.url)
+        }
+        if let target = record.remaining.first {
+            reportMetadataSaveIssue("\(target.image.url.lastPathComponent). \(message)", at: target.image.url, jobID: record.id)
+        }
     }
 
     func reportMetadataSaveIssue(_ message: String, at file: URL, jobID: UUID = UUID()) {
@@ -584,6 +648,8 @@ extension Workspace {
 
     private func canEmbedMetadata(for capture: PhotoCapture, in tab: ReviewTab) -> Bool {
         canWriteMetadata(for: capture, in: tab) && !metadataPending.contains(capture.id)
-            && drafts[capture.id]?.isDirty != true
+            && drafts[capture.id]?.isDirty != true && editorialPastes[capture.id] == nil
+            && selectionHandoffBlock(for: capture) == nil
+            && metadataEmbeddingIssues[capture.id]?.values.contains(where: \.publicationUncertain) != true
     }
 }

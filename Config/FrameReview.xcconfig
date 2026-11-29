@@ -6,6 +6,7 @@ CODE_SIGN_IDENTITY = -
 CODE_SIGN_ENTITLEMENTS = Config/FrameReview.entitlements
 ENABLE_APP_SANDBOX = YES
 GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = Config/FrameReview-Info.plist
 INFOPLIST_KEY_CFBundleDisplayName = Frame Review
 INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.photography
 INFOPLIST_KEY_NSAppleEventsUsageDescription = Frame Review uses Capture One to create a catalog that references your selected photos in place.

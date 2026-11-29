@@ -98,7 +98,7 @@ final class Workspace {
     @ObservationIgnored var manualMetadataImageWriteID: UUID?
     @ObservationIgnored var metadataBatchSidecarsReady: Set<String> = []
     @ObservationIgnored var metadataRecoveryTabs: Set<UUID> = []
-    @ObservationIgnored var metadataRecoveryTasks: [UUID: Task<Void, Never>] = [:]
+    var metadataRecoveryTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored let store: WorkspaceStore
     @ObservationIgnored let arrangementStore: ReviewArrangementStore
     @ObservationIgnored let jobLog: JobLog
@@ -120,6 +120,8 @@ final class Workspace {
     var activeID: UUID? {
         didSet {
             guard activeID != oldValue else { return }
+            lastPresentedPreviewTarget = nil
+            previewMarkNotice = nil
             if let previous = tabs.first(where: { $0.id == oldValue }) { cancelCustomSort(in: previous) }
             if let tab = activeTab {
                 // A parent Contact Sheet and an open subfolder can contain the same captures.
@@ -150,6 +152,9 @@ final class Workspace {
     @ObservationIgnored var editorialCopyTask: Task<Void, Never>?
     var metadataErrors: [String: String] = [:]
     var metadataEmbeddingIssues: [String: [URL: MetadataEmbeddingIssue]] = [:]
+    var interruptedMetadataEmbeddings: [UUID: InterruptedMetadataEmbedding] = [:]
+    var interruptedSidecarWrites: [String: InterruptedSidecarWrite] = [:]
+    private(set) var tagSaveIssue: String?
     private(set) var handoffAdmissionCaptureIDs: Set<String> = []
     var sidecarWriteProblems: [String: (revision: String, message: String)] = [:]
     private(set) var draftCheckpointError: String?
@@ -246,6 +251,7 @@ final class Workspace {
     @ObservationIgnored var queuedAutoIngestMounts: [URL] = []
     @ObservationIgnored var seenAutoIngestMounts: [String: String] = [:]
     @ObservationIgnored var activeAutoIngestMount: URL?
+    var activeAutoIngestRuleID: UUID?
     @ObservationIgnored var autoIngestTask: Task<Void, Never>?
     @ObservationIgnored var isConfirmingAutoIngest = false
     @ObservationIgnored var historyTask: Task<Void, Never>?
@@ -269,6 +275,9 @@ final class Workspace {
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
     @ObservationIgnored weak var contactSheetWindow: NSWindow?
     @ObservationIgnored weak var previewWindow: NSWindow?
+    @ObservationIgnored weak var previewCandidateView: PreviewScroll?
+    @ObservationIgnored var lastPresentedPreviewTarget: PreviewMarkTarget?
+    var previewMarkNotice: UUID?
     @ObservationIgnored weak var exportWindow: NSWindow?
     @ObservationIgnored weak var jobLogWindow: NSWindow?
     @ObservationIgnored weak var transferReconnectOwner: NSWindow?
@@ -363,8 +372,10 @@ final class Workspace {
         window?.close()
     }
     @ObservationIgnored var writeTask: Task<Void, Never>?
+    @ObservationIgnored private var tagWriteRevision = 0
+    @ObservationIgnored private var savedTagWriteRevision = 0
     @ObservationIgnored private var pendingWorkspaceSave: SavedWorkspace?
-    @ObservationIgnored private var workspaceSaveError: String?
+    @ObservationIgnored private(set) var workspaceSaveError: String?
     @ObservationIgnored var arrangementWrites: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var pendingArrangements: [String: ReviewArrangement] = [:]
     @ObservationIgnored private var reviewSessions: [SavedReviewSession]
@@ -394,7 +405,7 @@ final class Workspace {
     var canHandoff: Bool {
         guard canOpenHandoff else { return false }
         let selection = currentSelection
-        return !selection.isEmpty && selection.allSatisfy { handoffBlock(for: $0) == nil }
+        return !selection.isEmpty && selection.allSatisfy { deliveryHandoffBlock(for: $0) == nil }
     }
 
     var canBeginDelivery: Bool {
@@ -410,7 +421,12 @@ final class Workspace {
 
     func handoffBlock(for capture: PhotoCapture) -> String? {
         if capture.hasAmbiguousCompanions { return "Resolve the file companions for \(capture.filename)." }
+        if !metadataRecoveryTasks.isEmpty,
+           tabs.contains(where: { metadataRecoveryTasks[$0.id] != nil && $0.byID[capture.id] != nil }) {
+            return Self.metadataInspectionMessage
+        }
         if metadataPending.contains(capture.id) { return "Wait for the metadata save for \(capture.filename)." }
+        if interruptedSidecarWrites[capture.id] != nil { return "\(capture.filename). \(InterruptedSidecarWrite.message)" }
         if drafts[capture.id]?.isDirty == true { return "Save the metadata draft for \(capture.filename) first." }
         if let error = metadataErrors[capture.id] { return "\(capture.filename). \(error)" }
         return transferBlock(for: capture)
@@ -427,6 +443,12 @@ final class Workspace {
 
     func awaitMetadataForDelivery(_ captures: [PhotoCapture]) async throws {
         try Task.checkCancellation()
+        if !metadataRecoveryTasks.isEmpty {
+            let ids = Set(captures.map(\.id))
+            for tab in tabs where ids.contains(where: { tab.byID[$0] != nil }) {
+                await metadataRecoveryTasks[tab.id]?.value
+            }
+        }
         await awaitSelectionMetadataWrites(for: captures)
         try Task.checkCancellation()
         try await flushMetadataAutosaves(for: captures)
@@ -449,7 +471,7 @@ final class Workspace {
         if let copyPlan, let block = copyPlanBlock(for: copyPlan) {
             throw HandoffAdmissionError(reason: block)
         }
-        if let block = captures.lazy.compactMap({ self.handoffBlock(for: $0) }).first {
+        if let block = captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
             throw HandoffAdmissionError(reason: block)
         }
         handoffAdmissionCaptureIDs = Set(captures.map(\.id))
@@ -460,7 +482,12 @@ final class Workspace {
     }
 
     var canRename: Bool {
-        canHandoff && activeTab?.canWrite == true
+        canOpenHandoff && activeTab?.canWrite == true && !currentSelection.isEmpty
+            && currentSelection.allSatisfy { renameDraftBlock(for: $0) == nil }
+    }
+
+    func renameDraftBlock(for capture: PhotoCapture) -> String? {
+        tagSaveIssue ?? deliveryHandoffBlock(for: capture)
     }
 
     init(
@@ -577,17 +604,38 @@ final class Workspace {
         workspaceRecoveryNotices.removeAll { $0.id == id && !$0.blocksSaving }
     }
 
-    func saveWorkspace() {
+    func saveWorkspace() { queueWorkspaceSave(retryingTags: false) }
+
+    func saveTagChanges() {
+        tagWriteRevision += 1
+        saveWorkspace()
+    }
+
+    func retryTagSave() {
+        guard tagSaveIssue != nil else { return }
+        queueWorkspaceSave(retryingTags: true)
+    }
+
+    private func queueWorkspaceSave(retryingTags: Bool) {
         pendingWorkspaceSave = saved
-        guard writeTask == nil else { return }
+        guard writeTask == nil, tagSaveIssue == nil || retryingTags else { return }
         writeTask = Task {
             defer { writeTask = nil }
             while let state = pendingWorkspaceSave {
                 pendingWorkspaceSave = nil
+                let tagRevision = tagWriteRevision
                 do {
                     try await store.save(state)
                     workspaceSaveError = nil
+                    savedTagWriteRevision = tagRevision
+                    tagSaveIssue = nil
                 } catch {
+                    if savedTagWriteRevision != tagWriteRevision {
+                        let message = "Tags were not saved. \(error.localizedDescription)"
+                        tagSaveIssue = message
+                        workspaceSaveError = message
+                        return
+                    }
                     if pendingWorkspaceSave != nil { continue }
                     let message = "Couldn’t save local review state. \(error.localizedDescription)"
                     workspaceSaveError = message
@@ -641,12 +689,12 @@ final class Workspace {
 
     func flushPendingSaves(confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil) -> Task<Bool, Never>? {
         let sessions = flushReviewSessions()
-        if writeTask == nil, workspaceSaveError != nil { saveWorkspace() }
+        if writeTask == nil, workspaceSaveError != nil, tagSaveIssue == nil { saveWorkspace() }
         let workspace = writeTask
         let transferCommit = transferCommitTask
         guard sessions != nil || workspace != nil || transferCommit != nil || !focusedMetadataWrites.isEmpty
                 || !metadataRecoveryTasks.isEmpty || draftRevision != checkpointRevision
-                || draftCheckpoint != nil || !pendingArrangements.isEmpty else { return nil }
+                || draftCheckpoint != nil || !pendingArrangements.isEmpty || tagSaveIssue != nil else { return nil }
         return Task {
             await sessions?.value
             await workspace?.value
@@ -663,7 +711,7 @@ final class Workspace {
                 || !focusedMetadataWrites.isEmpty || draftRevision != checkpointRevision
             guard await flushArrangementSaves() else { return false }
             if let workspaceSaveError, store.workspaceWriteBlock == nil {
-                notice = workspaceSaveError
+                if tagSaveIssue == nil { notice = workspaceSaveError }
                 return false
             }
             let sessionsError = reviewSessionsDirty ? reviewSessionSaveError ?? "Couldn’t save folder review sessions." : nil
@@ -977,7 +1025,6 @@ final class Workspace {
         tab.arrangementTask = nil
         tab.requestedArrangementGeneration = nil
         tab.arrangementLoading = false
-        tab.labelMigration?.cancel()
         tab.debounce?.cancel()
         tab.debounce = nil
         guard !tab.isDriveDisconnected else { return }
@@ -1013,7 +1060,6 @@ final class Workspace {
         resetArrangement(in: tab)
         cancelAllReviewMarks(in: tab)
         cancelCustomSort(in: tab, clearResult: true)
-        tab.labelMigration?.cancel()
         tab.watcher = nil
         metadataRecoveryTabs.remove(tab.id)
         tabs.remove(at: index)
@@ -1068,7 +1114,6 @@ final class Workspace {
             tab.watcher = nil
             tab.dateTask?.cancel()
             tab.dateTask = nil
-            tab.labelMigration?.cancel()
             resetMetadataReadsAfterReauthorization(in: tab)
         }
     }
@@ -1305,7 +1350,6 @@ final class Workspace {
                         tab.focus = tab.visible.first?.id
                     }
                     if result.isComplete {
-                        let completedScopeChange = tab.publishedFolderScopeGeneration != scopeGeneration
                         tab.publishedFolderScopeGeneration = scopeGeneration
                         tab.scanError = nil
                         tab.markDriveConnected()
@@ -1321,10 +1365,10 @@ final class Workspace {
                         }
                         synchronizeArrangement(in: tab)
                         recoverMetadataEmbeddings(in: tab)
-                        if !includesSubfolders, !completedScopeChange { migrateLocalLabels(in: tab) }
                     }
                     let restored = resolveReviewPosition(in: tab)
                     if tab.id == activeID, result.isComplete || restored { loadFocusedMetadata() }
+                    if result.isComplete { await metadataRecoveryTasks[tab.id]?.value }
                 }
             } catch is CancellationError {
                 return
@@ -1519,9 +1563,15 @@ final class Workspace {
     }
 
     private func finishPreviewClose(revealInContactSheet: Bool) {
+        let lastPresented = lastPresentedPreviewTarget
+        lastPresentedPreviewTarget = nil
+        previewCandidateView = nil
+        previewMarkNotice = nil
         if let tab = activeTab {
             tab.mode = .grid
-            if revealInContactSheet, tab.canReviewPhotos, let capture = tab.focused ?? tab.visibleSelectionOrFirst {
+            let presentedCapture = lastPresented.flatMap { $0.captureIfVisible(in: tab) }
+            if revealInContactSheet, tab.canReviewPhotos,
+               let capture = presentedCapture ?? tab.focused ?? tab.visibleSelectionOrFirst {
                 if tab.focus != capture.id {
                     tab.cancelPendingReviewPosition()
                     tab.focusKeepingMultipleSelection(on: capture.id)
@@ -1646,13 +1696,13 @@ final class Workspace {
     }
 
     func canToggleReviewTag(surfaceMode: ReviewMode) -> Bool {
-        guard let tab = activeTab, tab.canReviewPhotos else { return false }
+        guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
         if let focus = tab.focus, tab.position[focus] != nil { return true }
         return surfaceMode == .grid && tab.selection.contains { tab.position[$0] != nil }
     }
 
     func canSetReviewTag(_ picked: Bool, surfaceMode: ReviewMode) -> Bool {
-        guard let tab = activeTab, tab.canReviewPhotos else { return false }
+        guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
         if surfaceMode == .grid, tab.selection.contains(where: { tab.position[$0] != nil }) {
             return canSetPickedForSelection(picked)
         }
@@ -1697,7 +1747,7 @@ final class Workspace {
     }
 
     private func setFocusedPicked(_ picked: Bool, surfaceMode: ReviewMode?) {
-        guard let tab = activeTab, let capture = tab.focused,
+        guard tagSaveIssue == nil, let tab = activeTab, let capture = tab.focused,
               (saved.marks[capture.id]?.picked == true) != picked else { return }
         updateMark(for: capture) { $0.picked = picked }
         updateAfterMark(in: tab, refresh: tab.scope.filtersByTag, advance: .focusedFrame, surfaceMode: surfaceMode)
@@ -1722,7 +1772,7 @@ final class Workspace {
     }
 
     func canSetPickedForSelection(_ picked: Bool) -> Bool {
-        guard let tab = activeTab, tab.canReviewPhotos else { return false }
+        guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
         return tab.selection.contains { id in
             tab.position[id] != nil && (saved.marks[id]?.picked == true) != picked
         }
@@ -1734,6 +1784,7 @@ final class Workspace {
     }
 
     private func setPicked(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab, surfaceMode: ReviewMode?) {
+        guard tagSaveIssue == nil else { return }
         var marks = saved.marks
         var changed = false
         for capture in captures {
@@ -1747,7 +1798,7 @@ final class Workspace {
         guard changed else { return }
         tab.cancelPendingReviewPosition()
         saved.marks = marks
-        saveWorkspace()
+        saveTagChanges()
         synchronizeCustomSort(in: tab, forceRefresh: true)
         if tab.scope.filtersByTag {
             updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
@@ -1759,7 +1810,7 @@ final class Workspace {
         mark.usesStemID = !capture.hasAmbiguousCompanions
         edit(&mark)
         saved.marks[capture.id] = mark
-        saveWorkspace()
+        saveTagChanges()
         if let tab = activeTab { synchronizeCustomSort(in: tab, forceRefresh: true) }
     }
 

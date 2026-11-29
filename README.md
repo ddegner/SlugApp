@@ -2,7 +2,7 @@
 
 A local Apple silicon macOS app for culling photo folders, captioning selects, opening photos in an external editor, and making verified copies.
 
-[Open the implementation plan](docs/implementation-plan.md) · [Photo Mechanic research](docs/photo-mechanic/README.md) · [Benchmarks](docs/benchmark-method.md) · [Local verification](docs/verification.md) · [Antigravity critique](docs/antigravity-review.md)
+[Download and support](docs/download-and-support.md) · [Open the implementation plan](docs/implementation-plan.md) · [Photo Mechanic research](docs/photo-mechanic/README.md) · [Benchmarks](docs/benchmark-method.md) · [Local verification](docs/verification.md) · [Antigravity critique](docs/antigravity-review.md)
 
 ## Run
 
@@ -43,7 +43,7 @@ The signed Nikon candidate at `Build/Release/FrameReview Nikon Candidate.app` ad
 | Ingest | Choose a drive in **Ingest** or click **Add Folder**. Pin an APFS destination and use **Options** for backup, filtering, and completion settings. Mix text and variables in Job Folder and Filenames. Check **Apply Metadata** to write template fields. Use the pencil to choose a template or edit a job-specific copy. **Review Plan** shows resolved names, scope, and size. |
 | Reuse the job folder slug | Enter `{datesort}_Slug` in **Job Folder** and `{datesort}_{folderslug}_{sequence}` in **Filenames**. Click **Photo Number** and enter `001` for `20261104_Slug/20261104_Slug_001.jpg`. **Folder Slug** is available in the Filenames variable menu. |
 | Set the starting photo number | Click the padded value beneath **Filenames**. Enter `005` to start at 5 with three digits. **Reset** selects 1 with the same padding. `{sequence}` and `{seqn}` use that value. |
-| Auto Ingest | Save an Ingest preset with your destinations, then choose **Settings → Auto Ingest → Add Card**. Review the card, source folder, and destinations before enabling it. Frame Review runs the approved rule when that card mounts while the app is open. Incremental verification skips matching copies already at the approved destinations. |
+| Auto Ingest | Save an Ingest preset with your destinations, then choose **Settings → Auto Ingest → Add Card**. Review the card, source folder, and destinations before enabling it. Frame Review runs the approved rule when that card mounts while the app is open. Incremental verification skips matching copies already at the approved destinations. After a failure or interruption, start Ingest manually and re-enable the rule in Settings once the issue is resolved. |
 | Rename | Choose **Rename Selected** to plan new names for the visible selection and its companions. Reopen the plan if a companion appears before approval. Choose a different number or prefix if the name is already used by another capture. Use **Copy Photos** with a filename pattern when you need newly named copies. |
 | Copy photos | Choose **Copy Photos** for the visible Contact Sheet selection. Use the `Edit` subfolder or choose another destination. If a copy stops, repeat the same selection, destination, and naming options. Frame Review verifies the files already there, copies what is missing, and flags files with differing contents. **After Copying** can open or reveal the result. |
 | Open in an editor | In **Settings → Review → External Editor**, choose Adobe Photoshop, Capture One, or another installed app. Each app remembers which originals to receive. Photoshop and other apps can open either the focused photo or the selection with **File → Open in Editor** (**⌘E**). Primary Original uses the RAW from a RAW+JPEG pair. |
