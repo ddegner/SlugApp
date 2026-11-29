@@ -664,6 +664,7 @@ public actor XMPStore {
     private let afterExchange: (@Sendable () -> Void)?
     private var selectionEditorialCache: (digest: Data, values: XMPMetadata)?
     private var emptyEditorialPasteCache: (patch: XMPPatch, creators: [String], write: PreparedSidecarWrite)?
+    private var emptyLiteralSidecarCache: (patch: XMPPatch, preparesProjection: Bool, write: PreparedSidecarWrite)?
 
     nonisolated public var unownedExecutor: UnownedSerialExecutor {
         queue.asUnownedSerialExecutor()
@@ -2491,8 +2492,12 @@ public actor XMPStore {
             let previous = current.state.map { PhotoFile(url: plan.sidecar, kind: .xmp, fileState: $0) }
             try Self.requireCurrentSources(plan.sources)
             let prepared: PreparedSidecarWrite
+            let canReuse = !current.version.exists && Self.isSourceIndependentSidecarPatch(plan.patch)
             if let planned = plan.prepared {
                 prepared = planned
+            } else if canReuse, let cached = emptyLiteralSidecarCache,
+                      cached.patch == plan.patch, cached.preparesProjection == plan.preparesProjection {
+                prepared = cached.write
             } else {
                 let packet = try XMPPacket(current.data)
                 let before = try packet.snapshot(version: current.version)
@@ -2504,6 +2509,7 @@ public actor XMPStore {
                     locale: plan.locale, calendar: plan.calendar, creatorSequence: creators,
                     preparesProjection: plan.preparesProjection, preservesKeywordEntries: false
                 )
+                if canReuse { emptyLiteralSidecarCache = (plan.patch, plan.preparesProjection, prepared) }
             }
             try Task.checkCancellation()
             guard let replacement = prepared.replacement else {
@@ -2548,6 +2554,12 @@ public actor XMPStore {
         let directory = try MetadataFileDirectory(plan.sidecar)
         guard try directory.identity() == plan.folderIdentity else { throw XMPStoreError.conflict }
         return directory
+    }
+
+    private static func isSourceIndependentSidecarPatch(_ patch: XMPPatch) -> Bool {
+        if case .append = patch.keywords { return false }
+        return patch.creator == .unchanged && patch.captionPlacement == nil && patch.dateCreatedSource == nil
+            && patch.templateVariableStyle == nil && patch.iptcAppends.isEmpty && patch.supplementalCategoryEdits.isEmpty
     }
 
     private static func sidecarSources(_ files: [PhotoFile], including image: PhotoFile?) -> [PhotoFile] {
@@ -5015,9 +5027,11 @@ private final class MetadataFileDirectory: Sendable {
         if keepingData { data.reserveCapacity(Int(before.st_size)) }
         var hash = SHA256()
         var bytesRead = 0
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        let bufferSize = Int(min(1_048_576, max(4_096, before.st_size)))
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
+        defer { buffer.deallocate() }
         while true {
-            let count = buffer.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, $0.count) }
+            let count = Darwin.read(file, buffer, bufferSize)
             if count == 0 { break }
             if count < 0 {
                 if errno == EINTR { continue }
@@ -5025,10 +5039,8 @@ private final class MetadataFileDirectory: Sendable {
             }
             bytesRead += count
             guard bytesRead <= limit else { throw kind.sizeError }
-            buffer.withUnsafeBytes {
-                hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[..<count]))
-            }
-            if keepingData { data.append(contentsOf: buffer.prefix(count)) }
+            hash.update(bufferPointer: UnsafeRawBufferPointer(start: buffer, count: count))
+            if keepingData { data.append(buffer, count: count) }
         }
         let after = try fileState(file)
         guard before.st_size == after.st_size, bytesRead == after.st_size,

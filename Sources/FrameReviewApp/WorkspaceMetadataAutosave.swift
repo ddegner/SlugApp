@@ -79,7 +79,7 @@ extension Workspace {
             metadataAutosaves[id] = request
         }
         request.timer = Task { [weak self, weak request] in
-            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
             guard let self, let request, metadataAutosaves[id] === request, !Task.isCancelled else { return }
             finishMetadataAutosave(for: id)
         }

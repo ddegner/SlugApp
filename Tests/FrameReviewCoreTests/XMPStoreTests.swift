@@ -76,6 +76,27 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
+    func testBatchSidecarReuseKeepsInheritedKeywordsSpecificToEachSource() async throws {
+        try await withFixture { sidecar in
+            let store = XMPStore()
+            let folder = sidecar.deletingLastPathComponent()
+            for keyword in ["first", "second"] {
+                let jpg = folder.appending(path: keyword + ".jpg")
+                let xmp = folder.appending(path: keyword + ".xmp")
+                try writeJPEG(jpg, properties: [kCGImagePropertyIPTCDictionary: [
+                    kCGImagePropertyIPTCKeywords: [keyword]
+                ]] as CFDictionary)
+                let image = try XCTUnwrap(PhotoFile(url: jpg, kind: .raster))
+                let plan = try await store.planSidecarWrite(
+                    XMPPatch(caption: .set("Assignment"), keywords: .append(["news"])), to: xmp,
+                    inheritingKeywordsFrom: image
+                )
+                let saved = try await store.apply(plan)
+                XCTAssertEqual(saved.metadata.keywords, [keyword, "news"])
+            }
+        }
+    }
+
     func testPlannedWritesCheckCompanionRevisionAndPreviouslyScannedMissingSidecar() async throws {
         try await withFixture { sidecar in
             let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
