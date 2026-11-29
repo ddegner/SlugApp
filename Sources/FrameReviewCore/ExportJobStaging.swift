@@ -124,9 +124,9 @@ public enum ExportJobStager {
         progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
     ) async throws -> StagedExportJob {
         let worker = Task.detached(priority: .utility) {
-            try prepareOnWorker(captures: captures, descriptor: descriptor, destination: destination,
-                                options: options, jobID: jobID, jobsRoot: jobsRoot, embedSavedJPEG: embedSavedJPEG,
-                                progress: progress)
+            try await prepareOnWorker(captures: captures, descriptor: descriptor, destination: destination,
+                                      options: options, jobID: jobID, jobsRoot: jobsRoot, embedSavedJPEG: embedSavedJPEG,
+                                      progress: progress)
         }
         return try await withTaskCancellationHandler {
             try await worker.value
@@ -139,7 +139,7 @@ public enum ExportJobStager {
         captures: [PhotoCapture], descriptor: ExportPluginDescriptor, destination: String,
         options: [String: ExportOptionValue], jobID: UUID, jobsRoot: URL, embedSavedJPEG: Bool,
         progress: @Sendable (Int, Int) -> Void
-    ) throws -> StagedExportJob {
+    ) async throws -> StagedExportJob {
         try Task.checkCancellation()
         try descriptor.validate()
         guard (1...ExportProtocol.maximumCaptureCount).contains(captures.count),
@@ -183,33 +183,40 @@ public enum ExportJobStager {
         var published = false
         defer { if !published { job.removeIfOwned(in: root) } }
         let files = try job.create("files")
-        var stagedCaptures: [ExportStageCaptureProof] = []
+        var stagedCaptures = [ExportStageCaptureProof?](repeating: nil, count: plans.count)
         var changedCaptures: [Int: ExportPreparedCapture] = [:]
-        stagedCaptures.reserveCapacity(plans.count)
         progress(0, plans.count)
-        var lastProgress = ContinuousClock.now
-        for (index, plan) in plans.enumerated() {
-            try Task.checkCancellation()
-            let directory = plan.id.uuidString
-            let folder = try files.create(directory)
-            let members = try plan.members.map { try copy($0, to: folder, savedSidecar: plan.sidecarToEmbed) }
-            try folder.synchronize()
-            stagedCaptures.append(ExportStageCaptureProof(directory: directory, identity: folder.identity,
-                                                         members: members.map(\.proof)))
-            if zip(members, plan.members).contains(where: { $0.byteCount != $1.bytes }) {
-                changedCaptures[index] = plan.prepared(byteCounts: members.map(\.byteCount))
+        try await withThrowingTaskGroup(of: IndexedStage.self) { group in
+            func submit(_ index: Int) {
+                let plan = plans[index]
+                group.addTask { try stage(plan, index: index, in: files) }
             }
-            let complete = index + 1
-            let now = ContinuousClock.now
-            if complete == 1 || complete == plans.count || lastProgress.duration(to: now) >= .milliseconds(150) {
-                lastProgress = now
-                progress(complete, plans.count)
+            let concurrency = min(4, plans.count)
+            var next = concurrency
+            for index in 0..<concurrency { submit(index) }
+            var lastProgress = ContinuousClock.now
+            var complete = 0
+            while let staged = try await group.next() {
+                stagedCaptures[staged.index] = staged.proof
+                changedCaptures[staged.index] = staged.updatedCapture
+                if next < plans.count {
+                    submit(next)
+                    next += 1
+                }
+                complete += 1
+                let now = ContinuousClock.now
+                if complete == 1 || complete == plans.count || lastProgress.duration(to: now) >= .milliseconds(150) {
+                    lastProgress = now
+                    progress(complete, plans.count)
+                }
             }
         }
 
+        let orderedProofs = stagedCaptures.compactMap { $0 }
+        guard orderedProofs.count == plans.count else { throw ExportJobStagingError.invalidStagingFolder }
         try recheck(captures)
         try StagedExportJob.verifyDirectories(root: root, job: job, files: files)
-        try StagedExportJob.verifyCaptures(stagedCaptures, in: files)
+        try StagedExportJob.verifyCaptures(orderedProofs, in: files)
         try files.synchronize()
         let manifest = try changedCaptures.isEmpty ? originalManifest : makeManifest(
             for: originalManifest.captures.enumerated().map { changedCaptures[$0.offset] ?? $0.element }
@@ -221,10 +228,28 @@ public enum ExportJobStager {
         try StagedExportJob.verifyDirectories(root: root, job: job, files: files)
         published = true
         return StagedExportJob(manifest: manifest, root: root, job: job, files: files,
-                               captures: stagedCaptures, manifestProof: manifestProof)
+                               captures: orderedProofs, manifestProof: manifestProof)
     }
 
-    private struct CapturePlan {
+    private struct IndexedStage: Sendable {
+        let index: Int
+        let proof: ExportStageCaptureProof
+        let updatedCapture: ExportPreparedCapture?
+    }
+
+    private static func stage(_ plan: CapturePlan, index: Int, in files: ExportStageDirectory) throws -> IndexedStage {
+        try Task.checkCancellation()
+        let directory = plan.id.uuidString
+        let folder = try files.create(directory)
+        let members = try plan.members.map { try copy($0, to: folder, savedSidecar: plan.sidecarToEmbed) }
+        try folder.synchronize()
+        let proof = ExportStageCaptureProof(directory: directory, identity: folder.identity, members: members.map(\.proof))
+        let updatedCapture = zip(members, plan.members).contains { $0.byteCount != $1.bytes }
+            ? plan.prepared(byteCounts: members.map(\.byteCount)) : nil
+        return IndexedStage(index: index, proof: proof, updatedCapture: updatedCapture)
+    }
+
+    private struct CapturePlan: Sendable {
         let id: UUID
         let members: [PhotoFile]
         let sidecarToEmbed: URL?

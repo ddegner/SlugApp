@@ -296,12 +296,15 @@ def perform(manifest, job_directory, already_accepted):
         with open_directory("files", job_directory) as prepared:
             with open_directory(manifest.destination) as destination:
                 with create_directory(destination, job_name) as destination_job:
+                    synced_job_link = False
                     for capture in remaining:
                         check_stop(job_directory)
                         try:
                             outcome = perform_capture(capture, prepared, destination_job, job_name, job_directory)
                             os.fsync(destination_job)
-                            os.fsync(destination)
+                            if not synced_job_link:
+                                os.fsync(destination)
+                                synced_job_link = True
                             check_directory(destination, job_name, destination_job)
                             check_directory(None, manifest.destination, destination)
                         except (OSError, ValueError) as error:
