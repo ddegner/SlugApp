@@ -48,6 +48,8 @@ struct PhotoLibraryTests {
                 early.addingTimeInterval(0.0071), local.addingTimeInterval(0.24), early
             ])
             #expect(captures.map { dates[$0.id] } == captures.map { PhotoLibrary.captureDate(for: $0) })
+            let repeated = Array(repeating: captures, count: 8).flatMap { $0 }
+            #expect(await PhotoLibrary.captureDatesConcurrently(for: repeated) == dates)
         }
     }
 
@@ -855,6 +857,29 @@ struct PhotoLibraryTests {
                     : previousKey.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
                 #expect(capture.id == expected)
             }
+        }
+    }
+
+    @Test func numberedFlatScanPublishesNaturalPrefixes() async throws {
+        try await withLibrary { root in
+            let stems = (0..<300).reversed().map { String(format: "IMG_%05d", $0) }
+            for stem in stems {
+                try Data([0]).write(to: root.appendingPathComponent(stem + ".JPG"))
+                if stem.hasSuffix("0") {
+                    try Data([0]).write(to: root.appendingPathComponent(stem + ".XMP"))
+                }
+            }
+            let expected = stems.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            var sawComplete = false
+            for try await batch in PhotoLibrary.scan(root) {
+                #expect(batch.captures.map(\.storageStem) == Array(expected.prefix(batch.captures.count)))
+                if batch.isComplete {
+                    sawComplete = true
+                    #expect(batch.captures.count == stems.count)
+                    #expect(batch.captures.count { $0.files.count == 2 } == 30)
+                }
+            }
+            #expect(sawComplete)
         }
     }
 

@@ -1481,7 +1481,7 @@ final class Workspace {
         tab.dateTask = Task { [weak self, weak tab] in
             let worker = Task.detached(priority: .utility) {
                 defer { withExtendedLifetime(lease) {} }
-                return PhotoLibrary.captureDates(for: new, usesFileCreationFallback: true)
+                return await PhotoLibrary.captureDatesConcurrently(for: new, usesFileCreationFallback: true)
             }
             let dates = await withTaskCancellationHandler {
                 await worker.value

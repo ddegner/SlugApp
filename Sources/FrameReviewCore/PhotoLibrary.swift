@@ -801,11 +801,33 @@ public enum PhotoLibrary {
             pairs[stem, default: []].append((url, name, kind))
         }
 
+        let ordered: (String, String) -> Bool
+        if pairs.count > 256 && haveUniformNumberedStems(pairs.keys) {
+            ordered = { lhs, rhs in lhs < rhs }
+        } else {
+            ordered = naturalOrder
+        }
         try publishCaptureGroups(
-            &pairs, progressive: progressive, ordered: naturalOrder, isImage: { $0.kind.isImage }, publish: publish
+            &pairs, progressive: progressive, ordered: ordered, isImage: { $0.kind.isImage }, publish: publish
         ) { stem, members in
             let files = members.sorted { $0.name < $1.name }.compactMap { PhotoFile(url: $0.url, kind: $0.kind) }
             return groupFiles(key: prefix + stem, files: files)
+        }
+    }
+
+    /// With a shared ASCII prefix and equal-width digits, byte order is also numeric order.
+    private static func haveUniformNumberedStems(_ stems: some Collection<String>) -> Bool {
+        guard let first = stems.first else { return false }
+        func isDigit(_ byte: UInt8) -> Bool { (48...57).contains(byte) }
+        let numberWidth = first.utf8.reversed().prefix(while: isDigit).count
+        guard (1...12).contains(numberWidth) else { return false }
+        let prefix = first.utf8.dropLast(numberWidth)
+        guard prefix.allSatisfy({ (32...126).contains($0) }) else { return false }
+        let byteWidth = first.utf8.count
+        return stems.allSatisfy { stem in
+            let bytes = stem.utf8
+            return bytes.count == byteWidth && bytes.starts(with: prefix)
+                && bytes.suffix(numberWidth).allSatisfy(isDigit)
         }
     }
 
@@ -950,17 +972,60 @@ public enum PhotoLibrary {
     }
 
     public static func captureDates(for captures: [PhotoCapture], usesFileCreationFallback: Bool = false) -> [String: Date] {
-        let timeZone = TimeZone.current
-        let local = captureDateFormatter(timeZone: timeZone, includesOffset: false)
-        let offset = captureDateFormatter(timeZone: timeZone, includesOffset: true)
+        let read = captureDateReader(timeZone: .current, usesFileCreationFallback: usesFileCreationFallback)
         var dates = Dictionary<String, Date>(minimumCapacity: captures.count)
         for capture in captures {
             if Task.isCancelled { break }
-            let file = capture.primary
-            let fallback = (usesFileCreationFallback ? file.created : nil) ?? file.modified
-            dates[capture.id] = captureDate(for: capture, fallback: fallback) { $0 ? offset : local }
+            dates[capture.id] = read(capture)
         }
         return dates
+    }
+
+    public static func captureDatesConcurrently(
+        for captures: [PhotoCapture], usesFileCreationFallback: Bool = false
+    ) async -> [String: Date] {
+        let workers = min(4, ProcessInfo.processInfo.activeProcessorCount, max(1, captures.count / 12))
+        guard workers > 1 else { return captureDates(for: captures, usesFileCreationFallback: usesFileCreationFallback) }
+        let timeZone = TimeZone.current
+        let batchSize = (captures.count + workers - 1) / workers
+        return await withTaskGroup(of: (Int, [Date?]).self) { group in
+            let starts = Array(stride(from: 0, to: captures.count, by: batchSize))
+            for (index, start) in starts.enumerated() {
+                let batch = captures[start..<min(start + batchSize, captures.count)]
+                group.addTask {
+                    let read = captureDateReader(timeZone: timeZone, usesFileCreationFallback: usesFileCreationFallback)
+                    var values: [Date?] = []
+                    values.reserveCapacity(batch.count)
+                    for capture in batch {
+                        if Task.isCancelled { break }
+                        values.append(read(capture))
+                    }
+                    return (index, values)
+                }
+            }
+            var batches = Array(repeating: [Date?](), count: starts.count)
+            for await (index, values) in group { batches[index] = values }
+            guard !Task.isCancelled else { return [:] }
+
+            var dates = Dictionary<String, Date>(minimumCapacity: captures.count)
+            // Apply values in input order, including when several entries share an ID.
+            for (start, values) in zip(starts, batches) {
+                for (capture, date) in zip(captures[start...], values) { dates[capture.id] = date }
+            }
+            return dates
+        }
+    }
+
+    private static func captureDateReader(
+        timeZone: TimeZone, usesFileCreationFallback: Bool
+    ) -> (PhotoCapture) -> Date? {
+        let local = captureDateFormatter(timeZone: timeZone, includesOffset: false)
+        let offset = captureDateFormatter(timeZone: timeZone, includesOffset: true)
+        return { capture in
+            let file = capture.primary
+            let fallback = (usesFileCreationFallback ? file.created : nil) ?? file.modified
+            return captureDate(for: capture, fallback: fallback) { $0 ? offset : local }
+        }
     }
 
     private static func captureDate(for capture: PhotoCapture, fallback: Date?, formatter: (Bool) -> DateFormatter) -> Date? {

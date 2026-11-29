@@ -178,7 +178,8 @@ extension Workspace {
                 }
             }
             guard !missing.isEmpty else { continue }
-            let dates = sort.needsCaptureDate ? PhotoLibrary.captureDates(for: missing, usesFileCreationFallback: true) : [:]
+            let dates = sort.needsCaptureDate
+                ? await PhotoLibrary.captureDatesConcurrently(for: missing, usesFileCreationFallback: true) : [:]
             let reviewMarks = sort.needsPortableMarks && !sort.needsEditorialMetadata
                 ? try await metadata.readReviewMarks(for: missing) : []
             for (index, capture) in missing.enumerated() {
