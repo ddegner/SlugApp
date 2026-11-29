@@ -351,11 +351,11 @@ extension Workspace {
             let capture = target.capture
             let outcome: BatchTemplateResult.Outcome
             do {
-                let (write, pending) = try await commitCaptureMetadata(target.write, for: capture, lease: review.lease)
+                let (write, pending) = try await commitCaptureMetadata(target.write, for: capture, in: tab, lease: review.lease)
                 let result = write.snapshot
                 metadataErrors.removeValue(forKey: capture.id)
                 await recordBatchTemplateMetadata(result, applying: target.authoredPatch ?? review.edit.patch,
-                                                  to: capture, effects: &effects)
+                                                  to: write.imageOnlyCapture ?? capture, effects: &effects)
                 if focusedCapture?.id == capture.id { loadFocusedMetadata() }
                 logUnsupportedMetadataTargets(for: capture, policy: review.policy, jobID: execution.jobID, workflow: .batchMetadata)
                 let embedded: MetadataProjectionOutcome?
@@ -371,12 +371,15 @@ extension Workspace {
                     if let pending { reportMetadataSaveIssue(issue, at: capture.sidecar, jobID: pending.id) }
                     outcome = .init(capture, .partial, issue)
                 } else {
-                    outcome = .init(capture, result.version == target.write.expectedVersion ? .unchanged : .saved)
+                    outcome = .init(capture, result.version == target.write.expectedVersion && !write.imageFilesChanged ? .unchanged : .saved)
                 }
             } catch let failure as XMPSidecarWriteFailure {
                 metadataErrors[capture.id] = failure.localizedDescription
                 outcome = batchFailure(for: capture, error: failure.underlyingError,
                                        publicationPossible: failure.publication != .notPublished)
+            } catch let failure as ImageOnlyMetadataWriteFailure {
+                metadataErrors[capture.id] = failure.localizedDescription
+                outcome = batchFailure(for: capture, error: failure, publicationPossible: failure.publicationPossible)
             } catch {
                 metadataErrors[capture.id] = error.localizedDescription
                 outcome = batchFailure(for: capture, error: error, publicationPossible: true)
@@ -441,6 +444,7 @@ extension Workspace {
             if interruptedSidecarWrites[capture.id] != nil {
                 return BatchTemplateReviewError("\(capture.filename). \(InterruptedSidecarWrite.message)")
             }
+            if let block = imageOnlyRecoveryBlock(for: capture) { return BatchTemplateReviewError(block) }
             if let block = transferBlock(for: capture) { return BatchTemplateReviewError("\(capture.filename). \(block)") }
             if capture.hasAmbiguousCompanions || drafts[capture.id]?.isDirty == true || editorialPastes[capture.id] != nil
                 || metadataPending.contains(capture.id) {

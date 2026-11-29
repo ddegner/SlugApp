@@ -200,13 +200,26 @@ enum MarkAdvance {
 }
 
 struct ReviewPreferences: Codable, Equatable {
-    static let thumbnailSizeRange: ClosedRange<Double> = 106...300
+    static let thumbnailSizeRange: ClosedRange<Double> = 36...442
     static let thumbnailSizeStep: Double = 14
 
     var autoAdvance = true
     var thumbnailSize: Double = 174
     var showInspector = false
     var preferPairedJPEG = true
+    private var opensIngestOnMount: Bool?
+
+    var opensIngestForMemoryCards: Bool {
+        get { opensIngestOnMount == true }
+        set { opensIngestOnMount = newValue }
+    }
+    private var automaticLocationLookup: Bool?
+
+    var automaticLocationLookupEnabled: Bool {
+        get { automaticLocationLookup ?? true }
+        set { automaticLocationLookup = newValue }
+    }
+
     var inspectorLayout: InspectorLayout?
     private var metadataWritePreference: String?
 
@@ -217,12 +230,26 @@ struct ReviewPreferences: Codable, Equatable {
 
     var embedInJPEGs: Bool {
         get { metadataWriteMode.embedsJPEG }
-        set { metadataWriteMode = MetadataWritePolicy(embedsJPEG: newValue, embedsRAW: embedInRAWs) }
+        set {
+            guard newValue || embedInRAWs || writeXMPSidecars else { return }
+            metadataWriteMode = MetadataWritePolicy(embedsJPEG: newValue, embedsRAW: embedInRAWs, writesSidecar: writeXMPSidecars)
+        }
     }
 
     var embedInRAWs: Bool {
         get { metadataWriteMode.embedsRAW }
-        set { metadataWriteMode = MetadataWritePolicy(embedsJPEG: embedInJPEGs, embedsRAW: newValue) }
+        set {
+            guard newValue || embedInJPEGs || writeXMPSidecars else { return }
+            metadataWriteMode = MetadataWritePolicy(embedsJPEG: embedInJPEGs, embedsRAW: newValue, writesSidecar: writeXMPSidecars)
+        }
+    }
+
+    var writeXMPSidecars: Bool {
+        get { metadataWriteMode.writesSidecar }
+        set {
+            guard newValue || embedInJPEGs || embedInRAWs else { return }
+            metadataWriteMode = MetadataWritePolicy(embedsJPEG: embedInJPEGs, embedsRAW: embedInRAWs, writesSidecar: newValue)
+        }
     }
 }
 
@@ -235,10 +262,10 @@ struct SavedWorkspace: Codable {
     var copyPhotoOptions: CopyPhotoOptions?
     var copyPhotoPresets: [CopyPhotoPreset]?
     var ingestOptions: IngestOptions?
+    var defaultIngestMetadata: CaptionTemplate?
+    var lastIngestDestinations: [FolderReference]?
     var defaultIngestDestination: FolderReference?
-    var defaultIngestDestinationPath: String?
     var ingestPresets: [IngestPreset]?
-    var autoIngestRules: [AutoIngestRule]?
     var externalEditorPath: String?
     var externalEditorBookmark: Data?
     var externalEditorPreferences: ExternalEditorPreferences?
@@ -1495,13 +1522,6 @@ final class FolderOpenProfile {
     }
 }
 
-private struct FilenameFindSelection {
-    let originalSelection: Set<String>
-    var selectedScope: Set<String>?
-    var excluded: Set<String> = []
-    var followsMatches = true
-}
-
 @MainActor @Observable
 final class ReviewTab: Identifiable {
     nonisolated static let allRatings = ReviewProjection.allRatings
@@ -1516,39 +1536,22 @@ final class ReviewTab: Identifiable {
     var selection: Set<String> = [] {
         didSet {
             selectionBeforeRange = nil
-            guard !appliesFilenameFindSelection, oldValue != selection, filenameFindSelection != nil else { return }
-            filenameFindSelection?.followsMatches = false
-            filenameFindSelection?.excluded.subtract(selection)
         }
     }
     var focus: String?
     var contactSheetReveal: ContactSheetRevealRequest?
+    @ObservationIgnored var contactSheetViewportY: CGFloat?
     var anchor: String?
     @ObservationIgnored private var selectionBeforeRange: Set<String>?
     var reference: String?
-    var scope: ReviewScope = .all {
-        didSet {
-            if scope != oldValue { filenameFindSelection?.selectedScope = nil }
-        }
-    }
+    var scope: ReviewScope = .all
     var sort: ReviewSort = .filename
     var customSortSlot: Int?
     var reverse = false
     var enabledRatings = ReviewTab.allRatings
     var enabledColors = ReviewTab.allColors
     var showsFilenameFind = false
-    var filenameQuery = "" {
-        didSet {
-            guard filenameQuery != oldValue else { return }
-            if replacesFilenameFindOnEdit || (
-                filenameFindSelection?.excluded.isEmpty == false &&
-                !makeFilenameFindQuery(filenameQuery).retainsDeselections(from: makeFilenameFindQuery(oldValue))
-            ) {
-                filenameFindSelection?.excluded.removeAll()
-            }
-            replacesFilenameFindOnEdit = false
-        }
-    }
+    var filenameQuery = ""
     private var filenameFindCounts = ReviewProjection.FindCounts()
     var mode: ReviewMode = .grid
     var comparisonIsVertical = false
@@ -1603,9 +1606,6 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored private var searchableFilenames: [FilenameFindNames]?
     @ObservationIgnored private var exactSearchableFilenames: Set<String>?
     @ObservationIgnored private var hasIndexedFrameNumbers = false
-    @ObservationIgnored private var filenameFindSelection: FilenameFindSelection?
-    @ObservationIgnored private var appliesFilenameFindSelection = false
-    @ObservationIgnored private var replacesFilenameFindOnEdit = false
 
     var title: String { lease.url.lastPathComponent }
     var canReviewPhotos: Bool { !isDriveDisconnected && scanError == nil }
@@ -1621,8 +1621,6 @@ final class ReviewTab: Identifiable {
         if filenameFindCounts.missing > 0 { details.append("\(filenameFindCounts.missing) not found") }
         if filenameFindCounts.ambiguous > 0 { details.append("\(filenameFindCounts.ambiguous) ambiguous") }
         if filenameFindCounts.filtered > 0 { details.append("\(filenameFindCounts.filtered) filtered out") }
-        let selected = selection.count { position[$0] != nil }
-        if selected != count { details.append("\(selected) selected") }
         return details.isEmpty ? "\(photos) found" : ([photos] + details).joined(separator: " · ")
     }
     var arrangementFolderIdentity: String? { scanRootIdentity?.physicalKey(volumeUUID: authorizedVolumeUUID) }
@@ -1708,25 +1706,17 @@ final class ReviewTab: Identifiable {
             filenameQuery = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
             showsFilenameFind = !filenameQuery.isEmpty
             if scope == .selected { selection = session.selectedIDs ?? [] }
-            if showsFilenameFind, session.findSelectsMatches {
-                filenameFindSelection = FilenameFindSelection(
-                    originalSelection: selection, selectedScope: scope == .selected ? selection : nil
-                )
-            }
             pendingReviewPosition = session.position
         }
     }
 
     var reviewSession: SavedReviewSession {
         let current = focus.flatMap { id in position[id].map { ReviewPosition(captureID: id, index: $0) } }
-        let restoresFindSelection = filenameFindSelection.map { $0.followsMatches && $0.excluded.isEmpty } ?? false
-        let selectedScope = restoresFindSelection ? filenameFindSelection?.selectedScope ?? selection : selection
         return SavedReviewSession(
             folderPath: lease.url.path, scope: scope, sort: sort, reverse: reverse,
             enabledRatings: enabledRatings, enabledColors: enabledColors, query: filenameQuery,
-            position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selectedScope : nil,
-            customSortSlot: customSortSlot,
-            findSelectsMatches: hasFilenameQuery && restoresFindSelection
+            position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selection : nil,
+            customSortSlot: customSortSlot
         )
     }
 
@@ -1750,7 +1740,6 @@ final class ReviewTab: Identifiable {
         pendingReviewPosition = nil
         let changed = focus != next
         if changed { focus = next }
-        if filenameFindSelection?.followsMatches == true { anchor = next }
         return changed
     }
 
@@ -1765,6 +1754,10 @@ final class ReviewTab: Identifiable {
 
     func replaceLease(_ lease: FolderLease) {
         precondition(lease.url.path == self.lease.url.path)
+        relocateLease(lease)
+    }
+
+    func relocateLease(_ lease: FolderLease) {
         self.lease = lease
         resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
         authorizedVolumeUUID = lease.currentVolumeUUID
@@ -1825,7 +1818,7 @@ final class ReviewTab: Identifiable {
         byID = capturesByID
         capturePosition = positions
         if complete {
-            if filenameFindSelection?.followsMatches != true { replaceFindSelection(with: selection.filter { byID[$0] != nil }) }
+            selection = selection.filter { byID[$0] != nil }
             if let reference, byID[reference] == nil { self.reference = nil }
         }
         let migratedMarks = complete ? migrateAmbiguousMarks(marks) : nil
@@ -1870,29 +1863,12 @@ final class ReviewTab: Identifiable {
         marks: [String: LocalMark], ratings: [String: Int], labels: [String: String] = [:],
         knownLabelIDs: Set<String> = [],
         afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil,
-        focusFirstVisibleIfNeeded: Bool = false, selectsFilenameMatches: Bool = false
+        focusFirstVisibleIfNeeded: Bool = false
     ) {
         let focusMode = surfaceMode ?? mode
         let previousIndex = afterMark.flatMap { _ in focus.flatMap { position[$0] } }
         let previousOrder = previousIndex != nil ? visible : []
         let query = makeFilenameFindQuery(filenameQuery)
-        if query.isEmpty {
-            if let find = filenameFindSelection, find.followsMatches, visible.isEmpty, selection.isEmpty {
-                let prior = find.selectedScope ?? find.originalSelection
-                replaceFindSelection(with: prior.filter { byID[$0] != nil })
-            }
-            filenameFindSelection = nil
-        } else if selectsFilenameMatches {
-            if filenameFindSelection == nil {
-                filenameFindSelection = FilenameFindSelection(originalSelection: selection)
-            }
-            filenameFindSelection?.followsMatches = true
-        }
-        // Searching Selected must keep the starting set available as the query changes.
-        if scope == .selected, filenameFindSelection?.selectedScope == nil {
-            filenameFindSelection?.selectedScope = selection
-        }
-        let selectedScope = filenameFindSelection.flatMap { $0.followsMatches ? $0.selectedScope : nil } ?? selection
         if !query.isEmpty {
             if searchableFilenames == nil { searchableFilenames = captures.map(FilenameFindNames.init) }
             if query.usesFrameNumbers, !hasIndexedFrameNumbers, let indices = searchableFilenames?.indices {
@@ -1900,7 +1876,7 @@ final class ReviewTab: Identifiable {
                 hasIndexedFrameNumbers = true
             }
         }
-        let filters = ReviewProjection.Filters(scope: scope, selectedIDs: selectedScope,
+        let filters = ReviewProjection.Filters(scope: scope, selectedIDs: selection,
                                                ratings: enabledRatings, colors: enabledColors)
         let result = ReviewProjection.calculate(
             captures, filters: filters, marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs,
@@ -1920,28 +1896,16 @@ final class ReviewTab: Identifiable {
             position = positions
             layoutGeneration += 1
         }
-        if let find = filenameFindSelection, find.followsMatches {
-            replaceFindSelection(with: Set(filtered.lazy.map(\.id).filter { !find.excluded.contains($0) }))
-        }
         if let afterMark, let previousIndex {
             advanceAfterMark(afterMark, from: previousIndex, in: previousOrder, mode: focusMode)
             return
         }
+        let focusIsCandidate = focus.flatMap { position[$0] }.map { isCandidate(visible[$0], in: focusMode) } == true
         if !isLoading, !isRestoringReviewPosition, focus != nil || focusMode != .grid || resultsReturned || focusFirstVisibleIfNeeded,
-           focus.flatMap({ position[$0] }) == nil {
+           !focusIsCandidate {
             focus = visible.first { selection.contains($0.id) && isCandidate($0, in: focusMode) }?.id
                 ?? visible.first { isCandidate($0, in: focusMode) }?.id
         }
-        if filenameFindSelection?.followsMatches == true {
-            anchor = focus.flatMap { selection.contains($0) ? $0 : nil } ?? visibleSelectionOrFirst?.id
-        }
-    }
-
-    private func replaceFindSelection(with ids: Set<String>) {
-        guard selection != ids else { return }
-        appliesFilenameFindSelection = true
-        selection = ids
-        appliesFilenameFindSelection = false
     }
 
     private var orderedReviewIDs: [String] {
@@ -1953,7 +1917,7 @@ final class ReviewTab: Identifiable {
         return []
     }
 
-    private func makeFilenameFindQuery(_ text: String) -> FilenameFindQuery {
+    func makeFilenameFindQuery(_ text: String) -> FilenameFindQuery {
         FilenameFindQuery(text) { name in
             if exactSearchableFilenames == nil {
                 if searchableFilenames == nil { searchableFilenames = captures.map(FilenameFindNames.init) }
@@ -1981,39 +1945,37 @@ final class ReviewTab: Identifiable {
         mode != .compare || capture.id != reference
     }
 
-    func beginFilenameFindReplacement() {
-        replacesFilenameFindOnEdit = true
-    }
-
-    func stopFollowingFindMatches() {
-        filenameFindSelection?.followsMatches = false
-    }
-
     func choose(_ id: String, extending: Bool, toggling: Bool, focusTarget: Bool = true) {
-        guard let index = position[id] else { return }
+        guard position[id] != nil else { return }
         cancelPendingReviewPosition()
-        stopFollowingFindMatches()
-        if extending, let focus, let start = (anchor.flatMap { position[$0] } ?? position[focus]) {
-            anchor = visible[start].id
-            let range = min(index, start)...max(index, start)
-            // Moving the endpoint can shrink the range while retaining separate Command-click picks.
-            let base = selectionBeforeRange ?? selection
-            selection = base.union(visible[range].lazy.map(\.id))
-            selectionBeforeRange = base
-        } else if toggling {
-            if selection.remove(id) != nil { filenameFindSelection?.excluded.insert(id) }
-            else { selection.insert(id) }
-            anchor = id
-        } else {
-            selection = [id]
-            anchor = id
-        }
+        let choice = selectionChoice(id, extending: extending, toggling: toggling)
+        anchor = choice.anchor
+        selection = choice.ids
+        selectionBeforeRange = choice.rangeBase
         if focusTarget { focus = id }
     }
 
-    func navigationTarget(by delta: Int, surfaceMode: ReviewMode, allowsCurrent: Bool = false) -> PhotoCapture? {
+    func selectionAfterChoosing(_ id: String, extending: Bool, toggling: Bool) -> Set<String> {
+        selectionChoice(id, extending: extending, toggling: toggling).ids
+    }
+
+    private func selectionChoice(_ id: String, extending: Bool, toggling: Bool)
+        -> (ids: Set<String>, anchor: String?, rangeBase: Set<String>?) {
+        guard let index = position[id] else { return (selection, anchor, selectionBeforeRange) }
+        if extending, let focus, let start = anchor.flatMap({ position[$0] }) ?? position[focus] {
+            let range = min(index, start)...max(index, start)
+            // Moving the endpoint can shrink the range while retaining separate Command-click picks.
+            let base = selectionBeforeRange ?? selection
+            return (base.union(visible[range].lazy.map(\.id)), visible[start].id, base)
+        }
+        return (toggling ? selection.symmetricDifference([id]) : [id], id, nil)
+    }
+
+    func navigationTarget(by delta: Int, surfaceMode: ReviewMode, allowsCurrent: Bool = false,
+                          from startingID: PhotoCapture.ID? = nil) -> PhotoCapture? {
         guard !visible.isEmpty else { return nil }
-        let index = focus.flatMap { position[$0] }
+        let origin = startingID ?? focus
+        let index = origin.flatMap { position[$0] }
         var target = index.map { min(max($0 + delta, 0), visible.count - 1) } ?? (delta < 0 ? visible.count - 1 : 0)
         if !isCandidate(visible[target], in: surfaceMode) {
             let next = target + (delta < 0 ? -1 : 1)
@@ -2021,7 +1983,7 @@ final class ReviewTab: Identifiable {
             target = next
         }
         let capture = visible[target]
-        return allowsCurrent || capture.id != focus ? capture : nil
+        return allowsCurrent || capture.id != origin ? capture : nil
     }
 
     func advance(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
@@ -2031,7 +1993,7 @@ final class ReviewTab: Identifiable {
         if mode == .grid {
             choose(target.id, extending: extend, toggling: false)
         } else {
-            focusKeepingMultipleSelection(on: target.id)
+            focusKeepingMultipleSelection(on: target.id, preserveHiddenSelection: true)
         }
     }
 
@@ -2040,7 +2002,7 @@ final class ReviewTab: Identifiable {
     ) -> String? {
         guard let next = captionDestination(from: id, surfaceMode: surfaceMode, direction: direction, canEdit: canEdit)
         else { return nil }
-        focusKeepingMultipleSelection(on: next.id)
+        focusKeepingMultipleSelection(on: next.id, preserveHiddenSelection: true)
         return next.id
     }
 
@@ -2063,16 +2025,17 @@ final class ReviewTab: Identifiable {
             : visible.dropFirst(index + 1).first(where: isEligible)
     }
 
-    func focusKeepingMultipleSelection(on id: String) {
+    func focusKeepingMultipleSelection(on id: String, preserveHiddenSelection: Bool = false) {
         focus = id
-        if selection.count <= 1 {
-            selection = [id]
+        let visiblePicks = preserveHiddenSelection ? visibleSelectionIDs : selection
+        if visiblePicks.count <= 1 {
+            selection = selection.subtracting(visiblePicks).union([id])
             anchor = id
         }
     }
 }
 
-private extension FilenameFindNames {
+extension FilenameFindNames {
     init(_ capture: PhotoCapture) {
         let file = capture.primary
         self.init(

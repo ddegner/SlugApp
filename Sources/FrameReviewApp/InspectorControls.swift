@@ -8,7 +8,7 @@ enum SidebarTypography {
 }
 
 struct PaneIconButton: View {
-    static let size: CGFloat = 24
+    static let size: CGFloat = 30
     let title: String
     let symbol: String
     var help: String? = nil
@@ -21,7 +21,7 @@ struct PaneIconButton: View {
                 .frame(width: Self.size, height: Self.size)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(ReviewToolbarPressStyle())
         .controlSize(.small)
         .accessibilityLabel(title)
         .help(help ?? title)
@@ -130,6 +130,7 @@ struct InspectorSwatch: View {
 
 struct InspectorLabelPicker: View {
     let current: String
+    var status: String? = nil
     let choose: (LocalLabel) -> Void
     @State private var isShowing = false
 
@@ -138,7 +139,12 @@ struct InspectorLabelPicker: View {
             isShowing.toggle()
         } label: {
             HStack(spacing: 4) {
-                InspectorSwatch(color: LocalLabel.swatchColor(for: current))
+                if let status {
+                    Image(systemName: "circle.lefthalf.filled")
+                        .help(status)
+                } else {
+                    InspectorSwatch(color: LocalLabel.swatchColor(for: current))
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -150,12 +156,12 @@ struct InspectorLabelPicker: View {
         .buttonStyle(.borderless)
         .controlSize(.small)
         .accessibilityLabel("Color label")
-        .accessibilityValue(current.isEmpty ? "No color label" : current)
+        .accessibilityValue(status ?? (current.isEmpty ? "No color label" : current))
         .help("Choose a color label")
         .popover(isPresented: $isShowing, arrowEdge: .bottom) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 3), count: 4), spacing: 3) {
                 ForEach(LocalLabel.allCases) { label in
-                    let selected = label.matches(current)
+                    let selected = status == nil && label.matches(current)
                     Button {
                         isShowing = false
                         choose(label)
@@ -181,17 +187,23 @@ struct InspectorLabelPicker: View {
 
 struct ReviewMarkTagButton: View {
     let picked: Bool
+    var isSelection = false
+    var isMixed = false
     let toggle: () -> Void
 
     var body: some View {
-        PaneIconButton(title: picked ? "Untag Frame" : "Tag Frame", symbol: picked ? "tag.fill" : "tag",
-                       help: picked ? "Untag the focused frame" : "Tag the focused frame", action: toggle)
+        let target = isSelection ? "Selection" : "Frame"
+        PaneIconButton(title: picked ? "Untag \(target)" : "Tag \(target)",
+                       symbol: picked ? "tag.fill" : "tag", action: toggle)
+            .accessibilityValue(isMixed ? "Mixed tags" : (picked ? "Tagged" : "Untagged"))
     }
 }
 
 struct ReviewMarkRatingButtons: View {
     let workspace: Workspace
     let rating: Int
+    var status: String? = nil
+    var isSelection = false
     let choose: (Int) -> Void
 
     var body: some View {
@@ -211,124 +223,175 @@ struct ReviewMarkRatingButtons: View {
                 .accessibilityAddTraits(number == rating ? .isSelected : [])
                 .help(number == rating
                       ? workspace.shortcutHelp("Remove this rating", for: .rate0)
-                      : workspace.shortcutHelp("Set the focused frame’s rating", for: ShortcutCommand.ratingCommands[number]))
+                      : workspace.shortcutHelp(isSelection ? "Set the selected photos’ rating" : "Set the focused frame’s rating",
+                                               for: ShortcutCommand.ratingCommands[number]))
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Star rating")
+        .accessibilityValue(status ?? (rating == 0 ? "Unrated" : rating == -1 ? "Rejected" : "\(rating) stars"))
+    }
+}
+
+struct InspectorLongText: View {
+    let title: String
+    @Binding var text: String
+    var placeholder: String?
+    let isFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(_ title: String, text: Binding<String>, placeholder: String? = nil, isFocused: Bool) {
+        self.title = title
+        self._text = text
+        self.placeholder = placeholder
+        self.isFocused = isFocused
+    }
+
+    var body: some View {
+        Text(text + " ")
+            .fixedSize(horizontal: false, vertical: true)
+            .hidden()
+            .accessibilityHidden(true)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .topLeading)
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty, let placeholder {
+                    Text(placeholder).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.top, 6)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                TextEditor(text: $text)
+                    .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: isFocused))
+                    .scrollContentBackground(.hidden)
+                    .focusEffectDisabled()
+                    .metadataProofreading(.spellingAndGrammar, text: text, advancesOnTab: true)
+                    .padding(3)
+                    .accessibilityLabel(title)
+            }
+            .font(SidebarTypography.item)
+            .background(ReviewTheme.background(ReviewTheme.inputBackground, in: colorScheme,
+                                                light: Color(nsColor: .controlBackgroundColor)),
+                        in: RoundedRectangle(cornerRadius: 6))
+            .reviewInputOutline(light: .quaternary)
     }
 }
 
 struct InspectorFieldChooser: View {
-    private enum Category: String, CaseIterable {
-        case camera = "Camera & File"
-        case iptc = "IPTC"
-    }
-
     let section: InspectorSection
     @Binding var layout: InspectorLayout
     @Environment(\.dismiss) private var dismiss
-    @State private var category: Category
     @State private var query = ""
-
-    init(section: InspectorSection, layout: Binding<InspectorLayout>) {
-        self.section = section
-        _layout = layout
-        _category = State(initialValue: section == .photoInfo ? .camera : .iptc)
-    }
+    @State private var drag = PaneDragController<InspectorField>()
+    @State private var availableHeight: CGFloat = 720
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("\(section.title) Fields").font(.headline)
+                Text(section == .photoInfo ? "Edit Photo Info" : "Edit Metadata").font(.headline)
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
-            .padding(12)
-            Picker("Field category", selection: $category) {
-                ForEach(Category.allCases, id: \.self) { item in
-                    Text(item.rawValue).tag(item)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 12)
-            TextField("Find a field", text: $query, prompt: Text("Find a field"))
-                .textFieldStyle(.roundedBorder)
-                .padding(12)
-
-            HStack {
-                Text("Field")
-                Spacer()
-                Text("Show").frame(width: 48)
-                if section == .photoInfo { Text("Summary").frame(width: 65) }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 6)
-            Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if category == .camera {
-                        fieldGroup("Camera & File · Read Only", fields: CaptureInfoField.allCases.map(InspectorField.capture))
-                    } else {
-                        fieldGroup("Caption & Credits", fields: InspectorMetadataField.allCases.map(InspectorField.metadata))
-                        ForEach(IPTCFieldGroup.allCases, id: \.self) { group in
-                            fieldGroup(group.title, fields: IPTCField.fields(in: group).map(InspectorField.iptc))
-                        }
+            if !shown.isEmpty {
+                Text("Shown Fields").font(.subheadline.weight(.semibold))
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(shown) { field in shownRow(field) }
                     }
                 }
-                .padding(.vertical, 4)
+                .frame(height: shownHeight)
             }
-            .defaultScrollAnchor(.top)
-            .id(category)
-
-            if section == .photoInfo {
-                Divider()
-                Text("Choose up to three fields to show when collapsed.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+            Divider()
+            TextField("Find a field", text: $query, prompt: Text("Find a field"))
+                .textFieldStyle(.roundedBorder)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    availableGroup("Caption & Credits", fields: InspectorMetadataField.allCases.map(InspectorField.metadata))
+                    ForEach(IPTCFieldGroup.allCases, id: \.self) { group in
+                        availableGroup(group.title, fields: IPTCField.fields(in: group).map(InspectorField.iptc))
+                    }
+                }
+                .padding(.bottom, 8)
             }
         }
-        .frame(width: 380, height: 470)
+        .padding(16)
+        .frame(minWidth: 650, idealWidth: 920, maxWidth: 1_400,
+               minHeight: 460, idealHeight: 720, maxHeight: 1_100)
+        .presentationSizing(.fitted.sticky())
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { availableHeight = $0 }
+        .onDisappear { drag.cancel() }
+    }
+
+    private var shown: [InspectorField] { layout.fields(in: section) }
+
+    private var shownHeight: CGFloat {
+        let rowHeight: CGFloat = 27
+        let rowsFitting = max(1, Int(availableHeight * 0.46 / rowHeight))
+        return CGFloat(min(shown.count, rowsFitting)) * rowHeight
+    }
+
+    private func shownRow(_ field: InspectorField) -> some View {
+        let order = shown
+        let reorder = PaneReordering(item: field, drag: drag, moveUp: order.first != field ? {
+            if let index = order.firstIndex(of: field), index > 0 {
+                layout.moveField(field, before: order[index - 1], in: section)
+            }
+        } : nil, moveDown: order.last != field ? {
+            if let index = order.firstIndex(of: field) {
+                let next = index + 2
+                layout.moveField(field, before: order.indices.contains(next) ? order[next] : nil, in: section)
+            }
+        } : nil) { source, edge in
+            guard let index = shown.firstIndex(of: field), source != field else { return }
+            let insertion = edge == .top ? index : index + 1
+            layout.moveField(source, before: shown.indices.contains(insertion) ? shown[insertion] : nil, in: section)
+        }
+        return HStack {
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .overlay { reorder.surface(help: "Drag to reorder \(field.title)", onClick: {}) }
+                .accessibilityHidden(true)
+            Text(field.title)
+            Spacer()
+            if section == .photoInfo {
+                Toggle("Summary", isOn: Binding(
+                    get: { layout.summaryFields.contains(field) },
+                    set: { layout.setPinned($0, field: field) }
+                ))
+                .toggleStyle(.checkbox)
+                .disabled(!layout.canPin(field))
+                .accessibilityLabel("Show \(field.title) when collapsed")
+            }
+            Button("Remove \(field.title)", systemImage: "minus.circle") {
+                layout.setShown(false, field: field, section: section)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 5)
+        .frame(height: 25)
+        .modifier(reorder)
+        .accessibilityActions { reorder.moveActions }
     }
 
     @ViewBuilder
-    private func fieldGroup(_ title: String, fields: [InspectorField]) -> some View {
+    private func availableGroup(_ title: String, fields: [InspectorField]) -> some View {
         let matches = fields.filter { query.isEmpty || $0.title.localizedStandardContains(query) }
         if !matches.isEmpty {
             Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(.subheadline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-            ForEach(matches) { field in
-                HStack {
-                    Text(field.title)
-                    Spacer()
-                    Toggle("Show \(field.title)", isOn: Binding(
-                        get: { layout.fields(in: section).contains(field) },
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), alignment: .leading)], alignment: .leading, spacing: 6) {
+                ForEach(matches) { field in
+                    Toggle(field.title, isOn: Binding(
+                        get: { shown.contains(field) },
                         set: { layout.setShown($0, field: field, section: section) }
                     ))
-                    .frame(width: 48)
-                    if section == .photoInfo {
-                        Toggle("Show \(field.title) when collapsed", isOn: Binding(
-                            get: { layout.summaryFields.contains(field) },
-                            set: { layout.setPinned($0, field: field) }
-                        ))
-                        .disabled(!layout.canPin(field))
-                        .frame(width: 65)
-                    }
+                    .toggleStyle(.checkbox)
                 }
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .padding(.horizontal, 12)
-                .frame(minHeight: 26)
             }
         }
     }

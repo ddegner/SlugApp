@@ -10,7 +10,6 @@ struct WorkspaceView: View {
     @AppStorage("reviewContactSheetShowsSources") private var showsSources = true
     private var paneSizes = ReviewPaneSizes(window: .contactSheet)
     @State private var splitPresentation = ReviewSplitPresentation()
-    @State private var isFolderDropTarget = false
     @State private var editsCustomSorts = false
 
     private var sidebarBackground: AnyShapeStyle {
@@ -20,11 +19,17 @@ struct WorkspaceView: View {
     private var details: Binding<Bool> {
         Binding(
             get: { workspace.preferences.showInspector },
-            set: { visible in
-                workspace.preferences.showInspector = visible
-                workspace.savePreferences()
-            }
+            set: { setDetailsVisible($0) }
         )
+    }
+
+    private func setDetailsVisible(_ visible: Bool) {
+        guard visible != workspace.preferences.showInspector else { return }
+        if !visible, workspace.deferSelectionMetadataDeparture(window: .contactSheet, resume: {
+            setDetailsVisible(false)
+        }) { return }
+        workspace.preferences.showInspector = visible
+        workspace.savePreferences()
     }
 
     var body: some View {
@@ -34,7 +39,8 @@ struct WorkspaceView: View {
                                      details: details.wrappedValue ? paneSizes[.details] : nil),
                 presentation: splitPresentation,
                 folders: AnyView(sidebar),
-                canvas: AnyView(centerPane.foregroundStyle(ReviewTheme.text(in: colorScheme))),
+                canvas: AnyView(centerPane.foregroundStyle(ReviewTheme.text(in: colorScheme))
+                    .reviewPhotoDrop(workspace: workspace, into: workspace.activeTab?.lease.url, opensFolders: true)),
                 details: AnyView(detailsPane.foregroundStyle(ReviewTheme.text(in: colorScheme))),
                 sizeChanged: { pane, extent in paneSizes[pane] = extent }
             )
@@ -59,16 +65,6 @@ struct WorkspaceView: View {
         .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
             panelsAreHidden: false, togglePanels: nil, resetLayout: resetLayout
         ))
-        .onDrop(of: [.fileURL], isTargeted: $isFolderDropTarget, perform: workspace.receiveFolderDrop)
-        .overlay {
-            if isFolderDropTarget, !workspace.hasReviewModal {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color.accentColor, lineWidth: 3)
-                    .padding(4)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
         .onChange(of: workspace.filenameFindRequest) { _, request in
             guard let tabID = workspace.activeID else { return }
             filenameFocus = (tabID, request)
@@ -81,7 +77,10 @@ struct WorkspaceView: View {
                 .modifier(ReviewWindowSurface())
         }
         .background {
-            ReviewToolbarRegistration(role: .contactSheet, title: workspace.activeTab?.title ?? "Contact Sheet")
+            ReviewToolbarRegistration(role: .contactSheet, title: workspace.activeTab?.title ?? "Contact Sheet",
+                                      rename: workspace.activeTab.flatMap { tab in
+                tab.canWrite ? { name in workspace.renameFolderInline(tab, name: name) } : nil
+            })
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -129,6 +128,7 @@ struct WorkspaceView: View {
     }
 
     private func resetLayout() {
+        if details.wrappedValue, workspace.deferSelectionMetadataDeparture(window: .contactSheet, resume: resetLayout) { return }
         showsSources = true
         details.wrappedValue = false
         paneSizes[.folders] = ReviewResizablePane.folders.defaultSize
@@ -204,7 +204,7 @@ struct WorkspaceView: View {
     private var fileActions: some CustomizableToolbarContent {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         reviewToolbarItem("contact-sheet.rename", in: colorScheme) {
-            ReviewToolbarButton("Rename", systemImage: "pencil.and.outline", help: workspace.shortcutHelp("Rename Selection", for: .rename), action: workspace.beginRename)
+            ReviewToolbarButton("Rename", systemImage: "pencil.and.outline", help: workspace.renameSelectionProblem ?? workspace.shortcutHelp("Rename Selection", for: .rename), action: workspace.beginRename)
                 .disabled(commandsBlocked || !workspace.canRename)
         }
         reviewToolbarItem("contact-sheet.copy-photos", in: colorScheme) {
@@ -248,34 +248,26 @@ struct WorkspaceView: View {
                 Divider()
             }
             ZStack {
-                if !tab.captures.isEmpty {
-                    ReviewGrid(
-                        workspace: workspace, tab: tab, lease: tab.lease, filmstrip: false, surfaceMode: .grid, layout: tab.layoutGeneration,
-                        selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
-                        marks: workspace.saved.marks, ratings: workspace.ratings,
-                        labels: workspace.portableLabels,
-                        thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG
-                    )
-                    .allowsHitTesting(!tab.visible.isEmpty)
-                    .accessibilityHidden(tab.visible.isEmpty)
-                }
+                ReviewGrid(
+                    workspace: workspace, tab: tab, lease: tab.lease, filmstrip: false, surfaceMode: .grid, layout: tab.layoutGeneration,
+                    selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
+                    marks: workspace.saved.marks, ratings: workspace.ratings,
+                    labels: workspace.portableLabels,
+                    thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG
+                )
                 if tab.visible.isEmpty {
-                    if tab.isLoading || tab.metadataLoading {
-                        VStack(spacing: 12) {
-                            ProgressView()
-                            if tab.isLoading {
-                                Text("Reading folder…")
-                            } else {
-                                Text("Reading ratings and labels…")
-                            }
+                    Group {
+                        if tab.isLoading || tab.metadataLoading {
+                            Text(tab.isLoading ? "Reading folder…" : "Reading ratings and labels…")
+                        } else {
+                            ContentUnavailableView(
+                                tab.captures.isEmpty ? "No supported photos" : "No frames match",
+                                systemImage: "photo.on.rectangle.angled",
+                                description: Text(tab.captures.isEmpty ? "Choose a folder containing images." : "Change or clear the filters to see more frames.")
+                            )
                         }
-                    } else {
-                        ContentUnavailableView(
-                            tab.captures.isEmpty ? "No supported photos" : "No frames match",
-                            systemImage: "photo.on.rectangle.angled",
-                            description: Text(tab.captures.isEmpty ? "Choose a folder containing images." : "Change or clear the filters to see more frames.")
-                        )
                     }
+                    .allowsHitTesting(false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -293,43 +285,46 @@ struct WorkspaceView: View {
             let title = workspace.reviewSortTitle(for: $0)
             return $0.reverse ? "\(title), reversed" : title
         }
-        return Menu {
-            if let tab { sortChoices(tab) }
-        } label: {
-            ReviewToolbarLabel("Sort", systemImage: "arrow.up.and.down.text.horizontal")
+        return ReviewSortControl { anchor in
+            guard let tab, workspace.activeTab === tab, anchor.window != nil else { return }
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            for (index, group) in workspace.sortMenuGroups.enumerated() {
+                if index > 0 { menu.addItem(.separator()) }
+                for choice in group {
+                    let action: ReviewCommandAction
+                    let shortcut: ShortcutChord?
+                    if let command = choice.command {
+                        action = workspace.reviewCommandAction(command, surfaceMode: .grid)
+                        shortcut = workspace.shortcutLibrary.binding(for: command)
+                    } else if let preset = choice.preset {
+                        action = ReviewCommandAction(isEnabled: tab.canReviewPhotos) {
+                            workspace.selectCustomSort(preset, in: tab)
+                        }
+                        shortcut = nil
+                    } else {
+                        continue
+                    }
+                    let item = NSMenuItem(
+                        title: choice.title, action: #selector(ReviewSortControl.Anchor.performChoice(_:)),
+                        keyEquivalent: shortcut?.keyEquivalent ?? ""
+                    )
+                    item.keyEquivalentModifierMask = shortcut?.modifiers.nsEventFlags ?? []
+                    item.target = anchor
+                    item.representedObject = {
+                        guard workspace.activeTab === tab, !workspace.hasReviewModal else { return }
+                        action.perform()
+                    }
+                    item.state = choice.isChecked(in: tab) == true ? .on : .off
+                    item.isEnabled = action.isEnabled
+                    menu.addItem(item)
+                }
+            }
+            menu.popUp(positioning: nil, at: .zero, in: anchor)
         }
-        .modifier(ReviewToolbarMenuAppearance())
-        .menuIndicator(.hidden)
         .accessibilityLabel("Sort")
         .accessibilityValue(activeOrder ?? "")
         .help(activeOrder.map { "Sort by \($0)" } ?? "Sort photos")
-    }
-
-    @ViewBuilder
-    private func sortChoices(_ tab: ReviewTab) -> some View {
-        Section("Sort By") {
-            ForEach(ReviewSort.builtInChoices) { sort in
-                Toggle(sort.rawValue, isOn: Binding(
-                    get: { tab.sort == sort },
-                    set: { enabled in
-                        if enabled { workspace.reviewSetting(\.sort, in: tab).wrappedValue = sort }
-                    }
-                ))
-            }
-        }
-        Menu("Custom Sorts") {
-            ForEach(workspace.saved.reviewSortPresets) { preset in
-                Toggle(preset.name, isOn: Binding(
-                    get: { tab.sort == .custom && tab.customSortSlot == preset.slot },
-                    set: { _ in workspace.selectCustomSort(preset, in: tab) }
-                ))
-            }
-        }
-        Button("Edit Custom Sorts…") { editsCustomSorts = true }
-        Divider()
-        Button("Make Arrangement") { workspace.makeArrangement(in: tab) }
-            .disabled(!workspace.canMakeArrangement(in: tab))
-        Toggle("Reverse Order", isOn: workspace.reviewSetting(\.reverse, in: tab))
     }
 
     private func filenameFind(_ tab: ReviewTab) -> some View {
@@ -391,50 +386,25 @@ struct WorkspaceStatusBar: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let tab = workspace.activeTab.flatMap { $0.canReviewPhotos ? $0 : nil }
+        let tab = workspace.activeTab
         let findStatus = tab.flatMap { $0.showsFilenameFind ? $0.filenameFindStatus : nil }
-        ReviewFooter(workspace: workspace, height: 29) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    if let tab {
-                        ReviewFolderPath(url: tab.lease.url)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                    findCount(findStatus)
-                    if let tab {
-                        ReviewFilterProgress(tab: tab)
+        ReviewFooter(workspace: workspace, height: 32) {
+            HStack(spacing: 10) {
+                if let tab {
+                    ReviewFolderPath(url: tab.lease.url)
+                    if tab.canReviewPhotos {
+                        findCount(findStatus)
                         browseOnly(tab)
-                    }
-                    operationStatus
-                    if let tab {
                         thumbnailSizeControl
                         photoCounts(tab)
                     }
-                }
-                HStack(spacing: 8) {
-                    if let tab {
-                        ReviewFooterInfo {
-                            ReviewFolderPath(url: tab.lease.url)
-                            ReviewFilterProgress(tab: tab)
-                            browseOnly(tab)
-                            photoCounts(tab)
-                        }
-                    }
-                    findCount(findStatus)
+                } else {
                     Spacer(minLength: 0)
-                    operationStatus
-                    if tab != nil { thumbnailSizeControl }
                 }
             }
             .font(.caption)
             .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
         }
-    }
-
-    private var operationStatus: some View {
-        WorkspaceOperationStatus(workspace: workspace)
-            .lineLimit(1)
     }
 
     @ViewBuilder
@@ -500,11 +470,8 @@ struct ReviewFooter<Content: View>: View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 8) {
-                PaneIconButton(title: "Log", symbol: "list.bullet.rectangle", help: workspace.shortcutHelp("Log", for: .showLog)) {
-                    workspace.openJobLog()
-                }
-                .accessibilityIdentifier("reviewFooterLog")
-                .disabled(workspace.isQuitting)
+                ReviewIssueControl(workspace: workspace)
+                ReviewProgressControl(workspace: workspace)
                 content()
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
@@ -516,40 +483,91 @@ struct ReviewFooter<Content: View>: View {
     }
 }
 
-struct ReviewFooterInfo<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    @State private var isPresented = false
-
-    var body: some View {
-        Button("Review Information", systemImage: "info.circle") { isPresented.toggle() }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .help("Show folder and selection information")
-            .popover(isPresented: $isPresented) {
-                VStack(alignment: .leading, spacing: 8, content: content)
-                    .padding(12)
-                    .frame(idealWidth: 340)
-            }
-    }
-}
-
 struct ReviewFolderPath: View {
     let url: URL
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showsFullPath = false
+    @State private var showsPathPopover = false
+    @State private var width: CGFloat = 0
+    @State private var fullPathWidth: CGFloat = 0
 
     var body: some View {
         let path = url.path
         let breadcrumb = url.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: " › ")
-        Text(verbatim: breadcrumb.isEmpty ? path : breadcrumb)
-            .font(.caption)
-            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-            .lineLimit(1)
-            .truncationMode(.head)
-            .accessibilityLabel("Folder Path")
-            .accessibilityValue(path)
-            .accessibilityIdentifier("review-folder-path")
-            .help(path)
-            .frame(minWidth: 96, maxWidth: .infinity, alignment: .leading)
+        Button {
+            showsFullPath.toggle()
+            showsPathPopover = showsFullPath && fullPathWidth > width
+        } label: {
+            Text(verbatim: showsFullPath || breadcrumb.isEmpty ? path : breadcrumb)
+                .font(.caption)
+                .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                .lineLimit(1)
+                .truncationMode(showsFullPath ? .middle : .head)
+                .frame(minWidth: 45, maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
+        .background {
+            Text(verbatim: path).font(.caption)
+                .fixedSize(horizontal: true, vertical: false)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { fullPathWidth = $0 }
+                .hidden()
+                .accessibilityHidden(true)
+        }
+        .popover(isPresented: $showsPathPopover, arrowEdge: .bottom) {
+            Text(verbatim: path)
+                .font(.system(.callout, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(idealWidth: 400, maxWidth: 500, alignment: .leading)
+                .padding(14)
+        }
+        .accessibilityLabel("Folder Path")
+        .accessibilityValue(path)
+        .accessibilityIdentifier("review-folder-path")
+        .help(path)
+        .contextMenu {
+            Button("Copy Full Folder Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(path, forType: .string)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct ReviewSortControl: View {
+    let showMenu: (Anchor) -> Void
+    @State private var anchor = Anchor()
+    @State private var isPresented = false
+
+    var body: some View {
+        Button {
+            guard !isPresented else { return }
+            isPresented = true
+            DispatchQueue.main.async {
+                showMenu(anchor)
+                isPresented = false
+            }
+        } label: {
+            ReviewToolbarLabel("Sort", systemImage: "arrow.up.and.down.text.horizontal")
+                .modifier(ReviewToolbarCapsule(inset: 7, selected: isPresented))
+        }
+        .modifier(ReviewToolbarButtonAppearance())
+        .background(AnchorBridge(anchor: anchor).allowsHitTesting(false).accessibilityHidden(true))
+    }
+
+    final class Anchor: NSView {
+        @objc func performChoice(_ sender: NSMenuItem) {
+            (sender.representedObject as? () -> Void)?()
+        }
+    }
+
+    private struct AnchorBridge: NSViewRepresentable {
+        let anchor: Anchor
+        func makeNSView(context: Context) -> Anchor { anchor }
+        func updateNSView(_ view: Anchor, context: Context) {}
     }
 }
 
@@ -663,7 +681,7 @@ struct ReviewToolbarFilters: View {
     }
 
     private var ratingStrip: some View {
-        let stars = 1...5
+        let stars = 0...5
         let enabled = tab?.enabledRatings ?? ReviewTab.allRatings
         let allEnabled = tab?.hasRatingFilter != true
         return HStack(spacing: 0) {
@@ -674,7 +692,10 @@ struct ReviewToolbarFilters: View {
                 Button {
                     apply(command)
                 } label: {
-                    Image(systemName: included ? "star.fill" : "star")
+                    Group {
+                        if rating == 0 { Text("0").monospacedDigit() }
+                        else { Image(systemName: included ? "star.fill" : "star") }
+                    }
                         .font(.system(size: size.symbolSize - 1, weight: .medium))
                         .foregroundStyle(included ? (allEnabled ? Color.primary : Color.accentColor) : Color.secondary)
                         .frame(width: size.symbolSize + 2, height: controlHeight)
@@ -767,108 +788,155 @@ extension Workspace {
     }
 }
 
-struct ReviewFilterProgress: View {
-    let tab: ReviewTab
+private struct ReviewIssueControl: View {
+    let workspace: Workspace
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isPresented = false
+
+    private var errors: [JobLogEvent] { workspace.footerErrors }
+
+    private var recoveryMessages: [String] {
+        var messages = [
+            workspace.footerLogStorageError,
+            workspace.tagSaveIssue,
+            workspace.previewMarkNotice == nil ? nil : "Mark skipped. Wait for the photo, then try again."
+        ].compactMap { $0 }
+        let loggedJobs = Set(errors.compactMap(\.jobID))
+        messages += workspace.jobOutcomes.compactMap { outcome in
+            guard !loggedJobs.contains(outcome.id),
+                  outcome.phase.showsError || outcome.phase == .awaitingVerification
+                    || outcome.phase == .awaitingResult else { return nil }
+            return outcome.message ?? outcome.headline
+        }
+        return messages
+    }
+
+    private var hasIssue: Bool { !errors.isEmpty || !recoveryMessages.isEmpty }
+
+    private var issueColor: Color {
+        colorScheme == .dark ? .yellow : Color(red: 0.52, green: 0.34, blue: 0.02)
+    }
 
     var body: some View {
-        if tab.customSortPending {
-            ProgressView().controlSize(.small)
-                .accessibilityLabel("Sorting photos")
-                .help("Sorting photos…")
-        } else if tab.metadataLoading {
-            ProgressView().controlSize(.small)
-                .accessibilityLabel("Reading ratings and labels")
-                .help("Reading ratings and labels…")
+        Button {
+            isPresented.toggle()
+        } label: {
+            Image(systemName: hasIssue ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
+                .foregroundStyle(hasIssue ? issueColor : Color.secondary)
+                .frame(width: 28, height: 26)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Issues and Log")
+        .accessibilityValue(hasIssue ? "Issues present" : "No issues")
+        .accessibilityIdentifier("reviewFooterLog")
+        .help(workspace.shortcutHelp("Issues and Log", for: .showLog))
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Issues").font(.headline)
+                    Spacer()
+                    Button("Copy Errors", systemImage: "document.on.document") {
+                        let lines = [JobLogEvent.encodedRows(errors)].compactMap { $0 } + recoveryMessages
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+                    }
+                    .disabled(!hasIssue)
+                    Button("Toggle Log Window", systemImage: "macwindow") {
+                        if let window = workspace.jobLogWindow, window.isVisible { window.performClose(nil) }
+                        else { workspace.openJobLog() }
+                        isPresented = false
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                Divider()
+                if hasIssue {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(Array(recoveryMessages.enumerated()), id: \.offset) { _, message in
+                                Text(verbatim: message)
+                            }
+                            ForEach(errors) { issue in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(issue.workflow.rawValue + " · " + issue.step).font(.subheadline.weight(.semibold))
+                                    Text(verbatim: issue.message).fixedSize(horizontal: false, vertical: true)
+                                    if let path = issue.affectedPath {
+                                        Text(verbatim: path).font(.caption).foregroundStyle(.secondary)
+                                            .lineLimit(1).truncationMode(.middle).help(path)
+                                    }
+                                }
+                            }
+                        }
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 310)
+                } else {
+                    Text("No issues.").foregroundStyle(.secondary)
+                }
+            }
+            .foregroundStyle(.primary)
+            .padding(14)
+            .frame(width: 380)
+        }
+
     }
 }
 
-struct WorkspaceOperationStatus: View {
+private struct ReviewProgressControl: View {
     let workspace: Workspace
-    @State private var showsDetails = false
+    @State private var isPresented = false
 
     var body: some View {
         let statuses = workspace.displayedJobStatuses
-        let message = workspace.currentJobSummary?.isComplete == true ? nil : workspace.operationMessage
-        control(statuses, fallback: message)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .onChange(of: statuses.isEmpty) { _, empty in
-                if empty { showsDetails = false }
+        let visible = statuses.filter { $0.phase.active && workspace.jobActivityClock.visibleIDs.contains($0.id) }
+        let finished = statuses.filter { $0.phase == .done }
+        Button {
+            isPresented.toggle()
+        } label: {
+            Group {
+                if let first = visible.first {
+                    if let count = first.progress, count.total > 0 {
+                        ProgressView(value: Double(count.completed), total: Double(count.total))
+                            .progressViewStyle(.circular)
+                    } else {
+                        ProgressView()
+                    }
+                } else {
+                    Image(systemName: "circle.dotted").opacity(0.4)
+                }
             }
-    }
-
-    @ViewBuilder
-    private func control(_ statuses: [JobStatus], fallback: String?) -> some View {
-        if let status = statuses.first {
-            let additional = statuses.dropFirst()
-            let showsOnlyProgress = status.workflow == .saveMetadata && status.phase.active
-            Button { showsDetails.toggle() } label: {
-                HStack(spacing: 6) {
-                    if status.phase.active {
-                        if let count = status.progress, count.total > 0 {
-                            ProgressView(value: Double(count.completed), total: Double(count.total)).frame(width: 58)
-                        } else if showsOnlyProgress {
-                            ProgressView()
-                                .progressViewStyle(.linear)
-                                .frame(width: 58)
-                                .accessibilityLabel(status.headline)
-                        } else {
-                            ProgressView().controlSize(.small)
+            .controlSize(.mini)
+            .frame(width: 25, height: 25)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Activity")
+        .accessibilityValue(visible.isEmpty ? "Idle" : "\(visible.count) in progress")
+        .help("Activity")
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Activity").font(.headline)
+                if visible.isEmpty, finished.isEmpty {
+                    Text("No activity in progress.").foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(visible + finished) { status in
+                                Divider()
+                                JobStatusDetails(status: status, workspace: workspace)
+                            }
                         }
                     }
-                    if !showsOnlyProgress { Text(status.headline).lineLimit(1) }
-                    if !showsOnlyProgress, status.phase.active, let label = status.progressLabel {
-                        Text(label).monospacedDigit().lineLimit(1)
-                    } else if status.phase.showsError,
-                              let reason = status.message?.split(whereSeparator: \.isNewline).first {
-                        Text(String(reason)).lineLimit(1)
-                    }
-                    if !additional.isEmpty {
-                        Text("+\(additional.count)")
-                            .monospacedDigit()
-                            .foregroundStyle(additional.contains {
-                                $0.phase.showsError || $0.phase == .awaitingResult || $0.phase == .awaitingVerification
-                            }
-                                             ? Color.orange : Color.secondary)
-                            .accessibilityLabel(additional.count == 1 ? "1 more job" : "\(additional.count) more jobs")
-                    }
-                }
-                .foregroundStyle(status.phase.showsError ? Color.orange : Color.secondary)
-            }
-            .buttonStyle(.plain)
-            .help(status.message ?? status.progressLabel ?? status.headline)
-            .popover(isPresented: $showsDetails, arrowEdge: .bottom) {
-                JobStatusPopover(workspace: workspace)
-            }
-        } else if let fallback {
-            Button(fallback) { workspace.openJobLog(jobID: workspace.currentJobSummary?.id) }
-                .buttonStyle(.plain)
-                .lineLimit(1)
-                .help(fallback)
-        }
-    }
-}
-
-private struct JobStatusPopover: View {
-    let workspace: Workspace
-
-    var body: some View {
-        let statuses = workspace.displayedJobStatuses
-        if statuses.count > 1 {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(statuses) { status in
-                        if status.id != statuses.first?.id { Divider() }
-                        JobStatusDetails(status: status, workspace: workspace)
-                    }
+                    .frame(maxHeight: 340)
                 }
             }
-            .frame(width: 338, height: min(CGFloat(statuses.count) * 140, 420))
-        } else if let status = statuses.first {
-            JobStatusDetails(status: status, workspace: workspace)
-                .frame(width: 338)
+            .foregroundStyle(.primary)
+            .padding(14)
+            .frame(width: 355)
         }
+
     }
 }
 
@@ -918,12 +986,12 @@ private struct JobStatusDetails: View {
 }
 
 enum WorkspaceSettingsPane {
-    case review, autoIngest, locationData, shortcuts
+    case review, defaultIngestMetadata, locationData, shortcuts
 
     var height: CGFloat {
         switch self {
-        case .review: 530
-        case .autoIngest, .locationData: 350
+        case .review, .defaultIngestMetadata: 530
+        case .locationData: 590
         case .shortcuts: 520
         }
     }
@@ -939,37 +1007,27 @@ struct SettingsView: View {
                 reviewSettings
             }
             Tab("Location Data", systemImage: "map", value: .locationData) {
-                LocationDataSettings(library: workspace.locationPackLibrary) {
+                LocationDataSettings(
+                    library: workspace.locationPackLibrary,
+                    automaticallyLooksUpLocation: Binding(
+                        get: { workspace.preferences.automaticLocationLookupEnabled },
+                        set: workspace.setAutomaticLocationLookup
+                    )
+                ) {
                     if let draft = workspace.dialog, draft.purpose == .ingest {
                         workspace.refreshIngestGPSLocations(draft)
                     }
                 }
             }
-            Tab("Auto Ingest", systemImage: "externaldrive.badge.plus", value: .autoIngest) {
-                Form {
-                    AutoIngestSettings(
-                        rules: workspace.saved.autoIngestRules ?? [], presets: workspace.saved.ingestPresets ?? [],
-                        activeRuleID: workspace.activeAutoIngestRuleID,
-                        chooseSource: { workspace.prepareAutoIngestRule(from: $0, completion: $1) },
-                        save: workspace.saveAutoIngestRule,
-                        setEnabled: { workspace.setAutoIngestRuleEnabled($0, enabled: $1) },
-                        remove: workspace.removeAutoIngestRule,
-                        reenable: { _ = workspace.reenablePausedAutoIngestRule($0) },
-                        startManualIngest: workspace.beginIngest,
-                        openLog: { workspace.openJobLog(jobID: $0) }
-                    )
-                    if let status = workspace.autoIngestStatus {
-                        Text(status).foregroundStyle(.secondary)
-                    }
-                }
-                .formStyle(.grouped)
-                .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
+            Tab("Default Ingest Metadata", systemImage: "person.text.rectangle", value: .defaultIngestMetadata) {
+                DefaultIngestMetadataSettings(workspace: workspace)
             }
             Tab("Keyboard Shortcuts", systemImage: "keyboard", value: .shortcuts) {
                 ShortcutSettingsView(library: workspace.shortcutLibrary)
             }
         }
-        .frame(width: workspace.settingsPane == .shortcuts ? 720 : 535, height: workspace.settingsPane.height)
+        .frame(width: workspace.settingsPane == .shortcuts || workspace.settingsPane == .defaultIngestMetadata ? 720 : 535,
+               height: workspace.settingsPane.height)
     }
 
     private var reviewSettings: some View {
@@ -980,20 +1038,24 @@ struct SettingsView: View {
                 Toggle("Show Details in the Contact Sheet", isOn: $workspace.preferences.showInspector)
             }
             Section("Metadata") {
-                LabeledContent("XMP sidecar", value: "Always saved")
+                Toggle("Write XMP Sidecars", isOn: $workspace.preferences.writeXMPSidecars)
+                    .disabled(!workspace.preferences.embedInJPEGs && !workspace.preferences.embedInRAWs)
+                    .accessibilityIdentifier("metadataWriteXMPSidecar")
+                    .help("Turn off to require verified embedding. Existing sidecars are preserved and may block edits.")
                 Toggle("Embed in JPEGs", isOn: $workspace.preferences.embedInJPEGs)
+                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInRAWs)
                     .accessibilityIdentifier("metadataEmbedJPEG")
                     .help("Applies to paired and standalone JPEGs when saving edits or applying a transfer template.")
                 Toggle("Embed in supported RAWs", isOn: $workspace.preferences.embedInRAWs)
+                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInJPEGs)
                     .accessibilityIdentifier("metadataEmbedRAW")
                     .help("Embedding changes RAW file checksums, including DNG. Support depends on the camera layout.")
             }
-            externalEditorSetting
-            Section("Preview Zoom") {
-                Text("Double-click a detail to view it at 100%. Double-click again to fit the image. Drag to pan while zoomed in.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            Section("Ingest") {
+                Toggle("Open Ingest when a memory card is connected", isOn: $workspace.preferences.opensIngestForMemoryCards)
             }
+            externalEditorSetting
+
         }
         .formStyle(.grouped)
         .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
@@ -1044,13 +1106,6 @@ struct SettingsView: View {
             if target == .captureOne {
                 Text("Selected photos open in a new catalog in the photo folder.")
                     .foregroundStyle(.secondary)
-            } else {
-                Picker("Photos to Open", selection: $workspace.externalEditorScope) {
-                    ForEach(ExternalEditorScope.allCases) { scope in
-                        Text(scope.title).tag(scope)
-                    }
-                }
-                .accessibilityIdentifier("externalEditorScope")
             }
         }
     }

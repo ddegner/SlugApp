@@ -32,7 +32,7 @@ struct PreviewWindowView: View {
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
         let focusCommandsBlocked = commandsBlocked || tab?.focused == nil
         let folders = panelBinding($showsFolders)
-        let details = panelBinding($showsDetails)
+        let details = panelBinding($showsDetails, isMetadataEditor: true)
         let filmstrip = panelBinding($showsFilmstrip)
         previewLayout(content, tab: tab)
         .background {
@@ -58,10 +58,14 @@ struct PreviewWindowView: View {
         .focusedSceneValue(\.previewFilmstrip, filmstrip)
         .focusedSceneValue(\.previewFilmstripPosition, $filmstripPosition)
         .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
-            panelsAreHidden: panelsAreHidden, togglePanels: { panelsAreHidden.toggle() }, resetLayout: resetLayout
+            panelsAreHidden: panelsAreHidden, togglePanels: togglePanels, resetLayout: resetLayout
         ))
         .background {
-            ReviewToolbarRegistration(role: .preview, title: tab?.focused?.filename ?? "Preview")
+            ReviewToolbarRegistration(role: .preview, title: tab?.focused?.filename ?? "Preview",
+                                      rename: tab.flatMap { tab in
+                guard tab.canWrite, let capture = tab.focused else { return nil }
+                return { name in workspace.renamePhotoInline(capture, name: name, in: tab) }
+            })
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -141,7 +145,7 @@ struct PreviewWindowView: View {
         actions[.toggleFilmstrip] = .init(isEnabled: content != nil) { filmstrip.wrappedValue.toggle() }
         actions[.filmstripBottom] = .init(isEnabled: true) { filmstripPosition = .bottom }
         actions[.filmstripLeft] = .init(isEnabled: true) { filmstripPosition = .left }
-        actions[.togglePanels] = .init(isEnabled: true) { panelsAreHidden.toggle() }
+        actions[.togglePanels] = .init(isEnabled: true, perform: togglePanels)
         actions[.resetLayout] = .init(isEnabled: true, perform: resetLayout)
         return actions
     }
@@ -174,8 +178,8 @@ struct PreviewWindowView: View {
             ReviewFooter(workspace: workspace, height: 34) {
                 if let content {
                     content.informationBar
-                } else {
-                    WorkspaceOperationStatus(workspace: workspace)
+                } else if let tab {
+                    ReviewFolderPath(url: tab.lease.url)
                 }
             }
         }
@@ -210,11 +214,25 @@ struct PreviewWindowView: View {
         .background(sidebarBackground)
     }
 
-    private func panelBinding(_ preference: Binding<Bool>) -> Binding<Bool> {
+    private func panelBinding(_ preference: Binding<Bool>, isMetadataEditor: Bool = false) -> Binding<Bool> {
         Binding(get: { !panelsAreHidden && preference.wrappedValue }, set: { visible in
-            if visible { panelsAreHidden = false }
-            preference.wrappedValue = visible
+            let apply: @MainActor () -> Void = {
+                if visible { panelsAreHidden = false }
+                preference.wrappedValue = visible
+            }
+            if isMetadataEditor, !visible, !panelsAreHidden, preference.wrappedValue,
+               let tab = workspace.activeTab,
+               workspace.deferSelectionMetadataDeparture(in: tab.id, window: .preview, resume: apply) { return }
+            apply()
         })
+    }
+
+    private func togglePanels() {
+        let hidden = !panelsAreHidden
+        let apply: @MainActor () -> Void = { panelsAreHidden = hidden }
+        if hidden, showsDetails, let tab = workspace.activeTab,
+           workspace.deferSelectionMetadataDeparture(in: tab.id, window: .preview, resume: apply) { return }
+        apply()
     }
 
     private func resetLayout() {
@@ -278,10 +296,9 @@ private final class PreviewSession {
     var magnification: PreviewMagnification = .fit
     var referenceMagnification: PreviewMagnification = .fit
     let panLink = PreviewPanLink()
-    var candidateInspection = PixelInspectionStatus.ready
-    var referenceInspection = PixelInspectionStatus.ready
     var eyeZoomRequest: EyeZoomRequest?
     var eyeZoomStatus: String?
+    var fitPercentage: CGFloat?
 }
 
 @MainActor
@@ -307,8 +324,7 @@ private struct PreviewContent {
                 PreviewPane(
                     workspace: workspace, capture: focusIsReference ? nil : tab.pinned, lease: tab.lease,
                     title: "Reference", magnification: session.linked ? $session.magnification : $session.referenceMagnification,
-                    acceptsKeys: false, panLink: session.panLink,
-                    onInspectionChange: { session.referenceInspection = $0 }
+                    acceptsKeys: false, panLink: session.panLink
                 )
                 // Keep the reference's independent pan position when the Contact Sheet focuses the pin.
                 .frame(width: focusIsReference ? 0 : nil, height: focusIsReference ? 0 : nil)
@@ -320,7 +336,7 @@ private struct PreviewContent {
                 title: mode == .compare ? (focusIsReference ? "Reference" : "Candidate") : nil,
                 magnification: $session.magnification,
                 acceptsKeys: true, panLink: session.panLink,
-                onInspectionChange: { session.candidateInspection = $0 }, emptyMessage: emptyMessage,
+                onFitPercentageChange: { session.fitPercentage = $0 }, emptyMessage: emptyMessage,
                 eyeZoom: session.eyeZoomRequest, onEyeZoomComplete: completeEyeZoom,
                 navigation: (tab, mode), marks: marks
             )
@@ -328,7 +344,23 @@ private struct PreviewContent {
         .background {
             if mode == .compare && colorScheme == .dark { Color(nsColor: ReviewTheme.divider) }
         }
-        .onChange(of: tab.focused) { _, _ in resetInspectionGestures() }
+        .overlay(alignment: .topTrailing) {
+            if let message = session.eyeZoomStatus {
+                Text(message)
+                    .font(.callout)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(10)
+                    .allowsHitTesting(false)
+            }
+        }
+        .task(id: session.eyeZoomStatus) {
+            guard let message = session.eyeZoomStatus else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            if session.eyeZoomStatus == message { session.eyeZoomStatus = nil }
+        }
+        .onChange(of: tab.focused?.primary) { _, _ in resetInspectionGestures() }
         .onChange(of: tab.pinned) { _, _ in session.panLink.cancelPinches() }
         .onChange(of: ObjectIdentifier(tab.lease)) { _, _ in resetInspectionGestures() }
         .onChange(of: session.magnification) { _, _ in resetEyeZoom() }
@@ -338,8 +370,8 @@ private struct PreviewContent {
     var shortcutActions: [ShortcutCommand: ReviewCommandAction] {
         let hasPhoto = tab.focused != nil
         return [
-            .zoomIn: .init(isEnabled: hasPhoto && session.magnification != .pixels) { stepZoom(by: 1) },
-            .zoomOut: .init(isEnabled: hasPhoto && session.magnification != .fit) { stepZoom(by: -1) },
+            .zoomIn: .init(isEnabled: hasPhoto) { stepZoom(by: 1) },
+            .zoomOut: .init(isEnabled: hasPhoto) { stepZoom(by: -1) },
             .toggleFit: .init(isEnabled: hasPhoto) { setZoom(session.magnification == .fit ? .pixels : .fit) },
             .fit: .init(isEnabled: hasPhoto, perform: fit),
             .actualSize: .init(isEnabled: hasPhoto) { setZoom(.pixels) },
@@ -349,72 +381,37 @@ private struct PreviewContent {
     }
 
     var informationBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                ReviewFolderPath(url: tab.lease.url)
-                informationControls(compact: false)
-                    .layoutPriority(1)
-            }
-            HStack(spacing: 8) {
-                ReviewFooterInfo {
-                    ReviewFolderPath(url: tab.lease.url)
-                    ReviewFilterProgress(tab: tab)
-                    ReviewFooterSelection(tab: tab)
-                }
-                Spacer(minLength: 0)
-                informationControls(compact: true)
-            }
+        HStack(spacing: 8) {
+            ReviewFolderPath(url: tab.lease.url)
+            informationControls
+                .layoutPriority(1)
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
     }
 
-    private func informationControls(compact: Bool) -> some View {
-        HStack(spacing: compact ? 6 : 10) {
-            if !compact { ReviewFilterProgress(tab: tab) }
-            WorkspaceOperationStatus(workspace: workspace)
-                .lineLimit(1)
-                .layoutPriority(1)
-            if workspace.previewMarkNotice != nil {
-                let message = "Mark skipped. Wait for the photo, then try again."
-                Text(compact ? "Mark skipped" : message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help(message)
-                    .accessibilityLabel(message)
-            }
+    private var informationControls: some View {
+        HStack(spacing: 6) {
             if mode == .compare {
                 Toggle("Link Zoom", isOn: Binding(get: { session.linked }, set: setLinked))
                     .toggleStyle(.checkbox)
                     .help(workspace.shortcutHelp("Link zoom and pan across both photos", for: .linkZoom))
             }
-            inspectionStatus
-            if session.eyeZoomRequest != nil {
-                ProgressView().controlSize(.mini).accessibilityLabel("Finding an eye")
-            } else if let eyeZoomStatus = session.eyeZoomStatus {
-                Text(eyeZoomStatus).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
             HStack(spacing: 6) {
-                Button("Fit", action: fit)
+                Button(fitEndpointTitle, action: fit)
                     .fontWeight(session.magnification == .fit ? .semibold : .regular)
                     .help(workspace.shortcutHelp("Fit the whole photo in the viewer", for: .fit))
                 Slider(value: zoomProgress, in: 0...1)
                     .tint(ReviewTheme.zoomTint(in: colorScheme))
-                    .frame(width: compact ? 56 : 80)
+                    .frame(width: 56)
                     .accessibilityLabel("Zoom from Fit to 100%")
                     .accessibilityValue(zoomDescription)
-                Button("100%") { setZoom(.pixels) }
+                Button(actualEndpointTitle) { setZoom(.pixels) }
                     .fontWeight(session.magnification == .pixels ? .semibold : .regular)
                     .help(workspace.shortcutHelp("Show one photo pixel per display pixel", for: .actualSize))
             }
             .disabled(tab.focused == nil)
-            Button("Zoom to Eye", systemImage: "eye", action: zoomToEye)
-                .labelStyle(.iconOnly)
-                .help(workspace.shortcutHelp("Zoom to Eye", for: .zoomToEye))
-                .disabled(!canZoomToEye)
             frameNavigation
-            if !compact { ReviewFooterSelection(tab: tab) }
         }
     }
 
@@ -457,30 +454,29 @@ private struct PreviewContent {
         })
     }
 
-    private var zoomDescription: String {
-        switch session.magnification {
-        case .fit: "Fit"
-        case .pixels: "100%"
-        case .towardPixels: "\(Int((session.magnification.progress * 100).rounded()))% of the way from Fit to 100%"
+    private var fitEndpointTitle: String {
+        if case .belowFit(let scale) = session.magnification {
+            return percentage((session.fitPercentage ?? 100) * scale)
         }
+        return "Fit"
     }
 
-    @ViewBuilder
-    private var inspectionStatus: some View {
-        let candidate = tab.focused != nil && session.magnification.inspectsPixels ? session.candidateInspection : .ready
-        let referenceZoom = session.linked ? session.magnification : session.referenceMagnification
-        let reference = mode == .compare && tab.pinned != nil && referenceZoom.inspectsPixels ? session.referenceInspection : .ready
-        if candidate == .previewOnly || reference == .previewOnly {
-            Text("Preview pixels")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .help("The original resolution isn’t available for this view")
-        } else if candidate == .loading || reference == .loading {
-            ProgressView()
-                .controlSize(.mini)
-                .accessibilityLabel("Loading original pixels")
-                .help("Loading original pixels")
+    private var actualEndpointTitle: String {
+        if case .beyondPixels(let scale) = session.magnification { return percentage(100 * scale) }
+        return "100%"
+    }
+
+    private func percentage(_ value: CGFloat) -> String {
+        Double(value).formatted(.number.precision(.fractionLength(0...(value < 1 ? 4 : 0)))) + "%"
+    }
+
+    private var zoomDescription: String {
+        switch session.magnification {
+        case .belowFit: fitEndpointTitle
+        case .fit: "Fit"
+        case .pixels: "100%"
+        case .beyondPixels: actualEndpointTitle
+        case .towardPixels: "\(Int((session.magnification.progress * 100).rounded()))% of the way from Fit to 100%"
         }
     }
 
@@ -528,7 +524,8 @@ private struct PreviewContent {
     private func completeEyeZoom(_ request: EyeZoomRequest, _ result: EyeZoomResult) {
         guard session.eyeZoomRequest?.token == request.token else { return }
         session.eyeZoomRequest = nil
-        guard workspace.keyReviewWindow == .preview, workspace.activeTab === tab, tab.focused == request.capture,
+        guard workspace.keyReviewWindow == .preview, workspace.activeTab === tab,
+              tab.focused?.id == request.capture.id, tab.focused?.primary == request.capture.primary,
               ObjectIdentifier(tab.lease) == request.leaseID, !workspace.hasReviewModal, !workspace.isQuitting,
               session.magnification == request.magnification, session.panLink.candidateAnchor == request.anchor
         else { return }
@@ -548,12 +545,6 @@ private struct PreviewContent {
         if !value { session.referenceMagnification = session.magnification }
         session.linked = value
         session.panLink.setLinked(value)
-    }
-}
-
-extension PreviewMagnification {
-    func stepped(by amount: Int) -> Self {
-        Self(progress: min(max(progress + Double(amount) * 0.25, 0), 1))
     }
 }
 
@@ -613,6 +604,7 @@ private struct PreviewKeyRouter: NSViewRepresentable {
             guard !foldersHaveFocus, let window, (event.window ?? NSApp.keyWindow) === window,
                   let workspace, workspace.activeTab?.id == tabID
             else { return false }
+            if (window.firstResponder as? GridSurface)?.handleFilmstripSelectionKey(event) == true { return true }
             return workspace.handleKey(event, surfaceMode: workspace.activeTab?.mode == .compare ? .compare : .preview)
         }
     }
@@ -714,6 +706,75 @@ struct PreviewMarkTarget: Equatable {
     }
 }
 
+private struct PreviewLookaheadWork: Equatable {
+    let tabID: UUID
+    let leaseID: ObjectIdentifier
+    let layout: Int
+    let position: Int
+    let current: ReviewImageRequest
+    let forward: [ReviewImageRequest]
+    let backward: [ReviewImageRequest]
+}
+
+@MainActor
+private final class PreviewLookahead {
+    static let distance = 3
+    static let thumbnailPixels = 384
+
+    private var previous: PreviewLookaheadWork?
+    private var forwardFirst = true
+    private var queued: [ReviewImageRequest] = []
+    private var active: (request: ReviewImageRequest, id: UUID, task: Task<Void, Never>)?
+
+    func update(_ work: PreviewLookaheadWork?, using media: MediaPipeline, lease: FolderLease) {
+        guard let work else {
+            cancel()
+            return
+        }
+        if let previous, previous.tabID == work.tabID, previous.leaseID == work.leaseID,
+           previous.layout == work.layout {
+            if previous.position != work.position { forwardFirst = work.position > previous.position }
+        } else {
+            cancel()
+        }
+        previous = work
+        let ahead = forwardFirst ? work.forward : work.backward
+        let behind = forwardFirst ? work.backward : work.forward
+        queued = [ahead.first, behind.first].compactMap { $0 } + ahead.dropFirst() + behind.dropFirst()
+        if let active, active.request != work.current, !queued.contains(active.request) {
+            active.task.cancel()
+            self.active = nil
+        }
+        drain(using: media, lease: lease)
+    }
+
+    func cancel() {
+        active?.task.cancel()
+        active = nil
+        previous = nil
+        queued.removeAll()
+        forwardFirst = true
+    }
+
+    private func drain(using media: MediaPipeline, lease: FolderLease) {
+        guard active == nil else { return }
+        while !queued.isEmpty {
+            let request = queued.removeFirst()
+            guard media.peekCachedImage(for: request) == nil else { continue }
+            let id = UUID()
+            let task = Task(priority: .utility) { [weak self] in
+                _ = try? await media.image(for: request, priority: .previewLookahead)
+                withExtendedLifetime(lease) {}
+                guard let self, active?.id == id else { return }
+                active = nil
+                drain(using: media, lease: lease)
+            }
+            active = (request, id, task)
+            return
+        }
+    }
+}
+
 private struct PreviewPane: View {
     private struct FitExtent: Equatable {
         let pixels: Int
@@ -756,7 +817,7 @@ private struct PreviewPane: View {
     @Binding var magnification: PreviewMagnification
     let acceptsKeys: Bool
     let panLink: PreviewPanLink
-    let onInspectionChange: (PixelInspectionStatus) -> Void
+    var onFitPercentageChange: ((CGFloat?) -> Void)? = nil
     var emptyMessage: String? = nil
     var eyeZoom: EyeZoomRequest? = nil
     var onEyeZoomComplete: ((EyeZoomRequest, EyeZoomResult) -> Void)? = nil
@@ -767,8 +828,10 @@ private struct PreviewPane: View {
     @Environment(\.reviewSplitIsResizing) private var isSplitResizing
     @State private var fitPixels: Int?
     @State private var rendered: RenderedFrame?
+    @State private var quickPreview: RenderedFrame?
     @State private var failure: (request: ReviewImageRequest, message: String)?
     @State private var inspection: (work: ScopedWork<ReviewImageRequest>, request: ReviewImageRequest)?
+    @State private var lookahead = PreviewLookahead()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -792,7 +855,8 @@ private struct PreviewPane: View {
             }
         }
         .task(id: eyeZoom) {
-            guard let work = eyeZoom, capture == work.capture, ObjectIdentifier(lease) == work.leaseID else { return }
+            guard let work = eyeZoom, capture?.id == work.capture.id, capture?.primary == work.capture.primary,
+                  ObjectIdentifier(lease) == work.leaseID else { return }
             defer { withExtendedLifetime(lease) {} }
             do {
                 let image: ReviewImage
@@ -832,11 +896,10 @@ private struct PreviewPane: View {
                 reviewRequest($0, representation: .detail, pixels: 8192, pairedJPEG: false)
             }, lease: ObjectIdentifier(lease))
             let inspecting = magnification.inspectsPixels && detailWork.request != nil
-            let inspectionWork = ScopedWork(request: inspecting ? detailWork.request : nil, lease: detailWork.lease)
-            let knownDetail = inspection?.work == detailWork ? inspection?.request : nil
-            let prepared = inspecting ? knownDetail ?? detailWork.request.flatMap {
-                workspace.media.peekCachedInspectionRequest(for: $0)
-            } : nil
+            let inspectionWork = ScopedWork(request: magnification == .fit ? nil : detailWork.request, lease: detailWork.lease)
+            let knownDetail = (inspection?.work == detailWork ? inspection?.request : nil)
+                ?? detailWork.request.flatMap { workspace.media.peekCachedInspectionRequest(for: $0) }
+            let prepared = inspecting ? knownDetail : nil
             let request = prepared ?? fitRequest
             let retained = capture.flatMap { capture in
                 rendered.flatMap { $0.belongs(to: capture) ? $0 : nil }
@@ -855,11 +918,16 @@ private struct PreviewPane: View {
             let fitFallback = (exact ?? fullFallback ?? retained?.image) == nil
                 ? alternate.flatMap { workspace.media.peekCachedImage(for: $0) }
                 : nil
+            let quickRequest = capture.map {
+                navigationThumbnail($0, pairedJPEG: pairedJPEG)
+            }
+            let nearby = quickRequest.flatMap { thumbnailLookahead(current: $0, pairedJPEG: pairedJPEG) }
             let draft = (exact ?? fullFallback ?? retained?.image ?? fitFallback) == nil
-                ? request.flatMap { workspace.media.peekCachedThumbnail(for: $0) }
-                    ?? alternate.flatMap { workspace.media.peekCachedThumbnail(for: $0) }
+                ? quickRequest.flatMap { workspace.media.peekCachedThumbnail(for: $0) }
+                    ?? capture.flatMap { quickPreview?.belongs(to: $0) == true ? quickPreview?.image : nil }
                 : nil
             let display = exact ?? fullFallback ?? retained?.image ?? fitFallback ?? draft
+            let quickWork = ScopedWork(request: display == nil ? quickRequest : nil, lease: detailWork.lease)
             let markTarget = display == nil ? nil : capture.flatMap { capture in
                 navigation.map { PreviewMarkTarget(tabID: $0.tab.id, lease: lease, capture: capture) }
             }
@@ -880,7 +948,7 @@ private struct PreviewPane: View {
             }
             // The detail request reads the source dimensions before decoding its pixels.
             // A raster fitting entirely below the requested limit already gives us that size.
-            let estimatedLongSide: Int? = {
+            let measuredLongSide: Int? = {
                 if let sourceSize = (prepared ?? knownDetail)?.inspectedLongSide { return sourceSize }
                 guard let fitRequest, !fitRequest.isRAW, fitRequest.url == capture?.primary.url else { return nil }
                 let fitImage = if request == fitRequest { exact }
@@ -890,6 +958,12 @@ private struct PreviewPane: View {
                 let longSide = max(fitImage.pixelWidth, fitImage.pixelHeight)
                 return longSide < fitRequest.maximumPixelSize ? longSide : nil
             }()
+            let estimatedLongSide = measuredLongSide ?? display.map { max(fitBucket, $0.pixelWidth, $0.pixelHeight) * 2 }
+            let fitPercentage = measuredLongSide.flatMap { longSide -> CGFloat? in
+                guard let display, display.pixelWidth > 0, display.pixelHeight > 0 else { return nil }
+                let fitted = min(width / CGFloat(display.pixelWidth), height / CGFloat(display.pixelHeight))
+                return fitted * CGFloat(max(display.pixelWidth, display.pixelHeight)) * backingScale / CGFloat(longSide) * 100
+            }
             let viewerValue = viewerDescription(for: display, isOriginal: inspecting && pixelStatus == .ready)
             let viewerHelp: String? = if display != nil {
                 error ?? (pixelStatus == .loading ? "Loading original pixels…" :
@@ -897,6 +971,14 @@ private struct PreviewPane: View {
                           exact == nil ? "Loading full preview…" : nil)
             } else {
                 nil
+            }
+            let dragTarget = capture.flatMap { capture in
+                workspace.activeTab.map { PreviewMarkTarget(tab: $0, capture: capture) }
+            }
+            let dragSelection: () -> (captures: [PhotoCapture], lease: FolderLease)? = { [weak workspace] in
+                guard let workspace, !workspace.hasReviewModal, let tab = workspace.activeTab,
+                      let capture = dragTarget?.captureIfVisible(in: tab) else { return nil }
+                return (workspace.capturesForDragging(capture), tab.lease)
             }
             let fallback: DetailFallback? = if let request = prepared, let alternate {
                 if error != nil && fullFallback == nil {
@@ -935,19 +1017,21 @@ private struct PreviewPane: View {
                 #if FRAME_REVIEW_PROFILE_PREVIEW
                 NativePreview(
                     image: display?.image, magnification: $magnification, captureID: capture?.id,
-                    sourceRevision: detailWork.request?.revision, estimatedLongSide: estimatedLongSide, isProvisional: !fullRendition,
+                    sourceRevision: detailWork.request?.revision, estimatedLongSide: measuredLongSide,
+                    provisionalLongSide: estimatedLongSide, isProvisional: !fullRendition,
                     prefersInitialFocus: acceptsKeys, title: title, viewerValue: viewerValue, viewerHelp: viewerHelp, link: panLink,
                     allowsPinch: allowsPinch, readPinchSize: readPinchSize, markWorkspace: acceptsKeys ? workspace : nil,
-                    markTarget: markTarget,
+                    markTarget: markTarget, dragSelection: dragSelection,
                     profileIndex: profileIndex, profileKey: request?.hashValue ?? 0
                 )
                 #else
                 NativePreview(
                     image: display?.image, magnification: $magnification, captureID: capture?.id,
-                    sourceRevision: detailWork.request?.revision, estimatedLongSide: estimatedLongSide, isProvisional: !fullRendition,
+                    sourceRevision: detailWork.request?.revision, estimatedLongSide: measuredLongSide,
+                    provisionalLongSide: estimatedLongSide, isProvisional: !fullRendition,
                     prefersInitialFocus: acceptsKeys, title: title, viewerValue: viewerValue, viewerHelp: viewerHelp, link: panLink,
                     allowsPinch: allowsPinch, readPinchSize: readPinchSize, markWorkspace: acceptsKeys ? workspace : nil,
-                    markTarget: markTarget
+                    markTarget: markTarget, dragSelection: dragSelection
                 )
                 #endif
                 if display == nil {
@@ -957,13 +1041,21 @@ private struct PreviewPane: View {
                     } else if let error {
                         Text(error).font(.callout).foregroundStyle(.white.opacity(0.7))
                             .padding(24)
-                    } else {
-                        ProgressView().controlSize(.small).colorScheme(.dark)
-                            .accessibilityLabel("Loading preview")
                     }
                 }
             }
-            .onChange(of: pixelStatus, initial: true) { _, status in onInspectionChange(status) }
+            .onChange(of: fitPercentage, initial: true) { _, percentage in onFitPercentageChange?(percentage) }
+            .onChange(of: nearby, initial: true) { _, work in
+                lookahead.update(work, using: workspace.media, lease: lease)
+            }
+            .onDisappear { lookahead.cancel() }
+            .task(id: quickWork, priority: .userInitiated) {
+                guard let capture, let request = quickWork.request else { return }
+                defer { withExtendedLifetime(lease) {} }
+                guard let image = try? await workspace.media.image(for: request, priority: .preview),
+                      !Task.isCancelled else { return }
+                quickPreview = RenderedFrame(captureID: capture.id, request: request, image: image)
+            }
             .task(id: FitExtent(pixels: measuredPixels, isDragging: isSplitResizing)) {
                 guard !isSplitResizing, fitPixels != measuredPixels else { return }
                 if fitPixels != nil {
@@ -1057,6 +1149,26 @@ private struct PreviewPane: View {
         return navigation
     }
 
+    private func navigationThumbnail(_ capture: PhotoCapture, pairedJPEG: Bool) -> ReviewImageRequest {
+        reviewRequest(capture, representation: .thumbnail, pixels: PreviewLookahead.thumbnailPixels, pairedJPEG: pairedJPEG)
+    }
+
+    private func thumbnailLookahead(current: ReviewImageRequest, pairedJPEG: Bool) -> PreviewLookaheadWork? {
+        guard let (tab, mode) = currentNavigation, let capture, let position = tab.position[capture.id] else { return nil }
+        func nearby(by direction: Int) -> [ReviewImageRequest] {
+            var requests: [ReviewImageRequest] = []
+            var origin = capture.id
+            for _ in 0..<PreviewLookahead.distance {
+                guard let target = tab.navigationTarget(by: direction, surfaceMode: mode, from: origin) else { break }
+                requests.append(navigationThumbnail(target, pairedJPEG: pairedJPEG))
+                origin = target.id
+            }
+            return requests
+        }
+        return PreviewLookaheadWork(tabID: tab.id, leaseID: ObjectIdentifier(lease), layout: tab.layoutGeneration,
+                                    position: position, current: current, forward: nearby(by: 1), backward: nearby(by: -1))
+    }
+
     private func fitPrefetch(current: ReviewImageRequest, pairedJPEG: Bool) -> FitPrefetch? {
         guard let (tab, mode) = currentNavigation else { return nil }
         let neighbors = [1, -1].compactMap { delta -> ReviewImageRequest? in
@@ -1094,6 +1206,7 @@ private struct NativePreview: NSViewRepresentable {
     let captureID: PhotoCapture.ID?
     let sourceRevision: String?
     let estimatedLongSide: Int?
+    let provisionalLongSide: Int?
     let isProvisional: Bool
     let prefersInitialFocus: Bool
     let title: String?
@@ -1104,6 +1217,7 @@ private struct NativePreview: NSViewRepresentable {
     let readPinchSize: () async -> Int?
     let markWorkspace: Workspace?
     let markTarget: PreviewMarkTarget?
+    let dragSelection: () -> (captures: [PhotoCapture], lease: FolderLease)?
     #if FRAME_REVIEW_PROFILE_PREVIEW
     let profileIndex: Int
     let profileKey: Int
@@ -1121,6 +1235,7 @@ private struct NativePreview: NSViewRepresentable {
         view.onZoom = { zoom.wrappedValue = $0 }
         view.allowsPinch = allowsPinch
         view.readPinchSize = readPinchSize
+        view.dragSelection = dragSelection
         view.setAccessibilityLabel(title.map { "\($0) photo viewer" } ?? "Photo viewer")
         view.setAccessibilityValue(viewerValue)
         view.setAccessibilityHelp(viewerHelp)
@@ -1129,7 +1244,8 @@ private struct NativePreview: NSViewRepresentable {
         #endif
         view.display(
             image, magnification: magnification, isProvisional: isProvisional,
-            captureID: captureID, sourceRevision: sourceRevision, estimatedLongSide: estimatedLongSide
+            captureID: captureID, sourceRevision: sourceRevision, estimatedLongSide: estimatedLongSide,
+            provisionalLongSide: provisionalLongSide
         )
         view.stageMarkTarget(markTarget, in: markWorkspace)
         #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -1224,6 +1340,7 @@ private final class PreviewCanvas: NSView {
     override func mouseDown(with event: NSEvent) { viewer?.beginGesture(event) }
     override func mouseDragged(with event: NSEvent) { viewer?.dragGesture(event) }
     override func mouseUp(with event: NSEvent) { viewer?.endGesture() }
+    override func menu(for event: NSEvent) -> NSMenu? { viewer?.photoMenu(for: event) }
     override func magnify(with event: NSEvent) {
         if let viewer { viewer.magnify(with: event) }
         else { super.magnify(with: event) }
@@ -1259,12 +1376,15 @@ final class PreviewScroll: NSScrollView {
     private var captureID: PhotoCapture.ID?
     private var sourceRevision: String?
     private var estimatedLongSide: Int?
-    private var showsProvisionalZoom = false
+    private var provisionalLongSide: Int?
     private var pinchTarget: PreviewMagnification?
     private var pendingPinch: (scale: CGFloat, anchor: PreviewAnchor)?
     private var pinchSizeTask: Task<Void, Never>?
     private var geometry: PreviewGeometry?
     private var drag: PreviewDrag?
+    private let fileDrag = ReviewPhotoDrag()
+    var dragSelection: (() -> (captures: [PhotoCapture], lease: FolderLease)?)?
+    private var photoDragStart: (point: CGPoint, captures: [PhotoCapture], lease: FolderLease, image: CGImage)?
     private var isPlacing = false
 
     override var acceptsFirstResponder: Bool { true }
@@ -1310,21 +1430,26 @@ final class PreviewScroll: NSScrollView {
             return
         }
         updateGeometry()
+        focusWhenKey(window)
+    }
+
+    private func focusWhenKey(_ window: NSWindow) {
         guard prefersInitialFocus, !didFocus else { return }
-        didFocus = true
         // SwiftUI removes the previous surface during this update. Focus after that removal.
         DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window, self.window === window, window.isKeyWindow,
-                  !(window.firstResponder is NSTextView)
-            else { return }
-            window.makeFirstResponder(self)
+            guard let self, let window, self.window === window, window.isKeyWindow, !didFocus else { return }
+            if window.firstResponder is NSTextView {
+                didFocus = true
+            } else {
+                didFocus = window.makeFirstResponder(self)
+            }
         }
     }
 
     @objc private func refreshKeyPresentation(_ notification: Notification) {
-        guard let window, notification.object as? NSWindow === window,
-              let workspace = markWorkspace, workspace.previewCandidateView !== self else { return }
-        registerMarkPresentation()
+        guard let window, notification.object as? NSWindow === window else { return }
+        focusWhenKey(window)
+        if let workspace = markWorkspace, workspace.previewCandidateView !== self { registerMarkPresentation() }
     }
 
     func stageMarkTarget(_ target: PreviewMarkTarget?, in workspace: Workspace?) {
@@ -1376,12 +1501,79 @@ final class PreviewScroll: NSScrollView {
         updateGeometry()
     }
 
+    func photoMenu(for event: NSEvent) -> NSMenu? {
+        guard let workspace = markWorkspace, !workspace.hasReviewModal, let tab = workspace.activeTab,
+              let capture = stagedMarkTarget?.captureIfVisible(in: tab), let geometry,
+              geometry.imageRect.contains(canvas.convert(event.locationInWindow, from: nil)) else { return nil }
+        let captures = workspace.capturesForDragging(capture)
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = (target: PreviewMarkTarget(tab: tab, capture: capture), ids: captures.map(\.id))
+            menu.addItem(item)
+        }
+        add("Open in Preview", #selector(openPhotosInPreview(_:)))
+        add("Share…", #selector(sharePreviewPhotos(_:)))
+        if tab.canWrite {
+            add("Duplicate Photos", #selector(duplicatePreviewPhotos(_:)))
+            add("Rename Photo…", #selector(renamePreviewPhoto(_:)))
+        }
+        menu.addItem(.separator())
+        add("Reveal in Finder", #selector(revealPreviewPhotos(_:)))
+        return menu
+    }
+
+    private func photoMenuSelection(_ sender: NSMenuItem) -> (Workspace, ReviewTab, PhotoCapture, [PhotoCapture])? {
+        guard let workspace = markWorkspace, let tab = workspace.activeTab, !workspace.hasReviewModal,
+              let item = sender.representedObject as? (target: PreviewMarkTarget, ids: [String]),
+              let capture = item.target.captureIfVisible(in: tab) else { return nil }
+        let captures = item.ids.compactMap { id in tab.position[id].map { tab.visible[$0] } }
+        guard captures.count == item.ids.count else { return nil }
+        return (workspace, tab, capture, captures)
+    }
+
+    @objc private func openPhotosInPreview(_ sender: NSMenuItem) {
+        guard let (_, tab, _, captures) = photoMenuSelection(sender),
+              let preview = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else { return }
+        let lease = tab.lease
+        let urls = captures.map { $0.raster?.url ?? $0.primary.url }
+        NSWorkspace.shared.open(urls, withApplicationAt: preview, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+            withExtendedLifetime(lease) {}
+        }
+    }
+
+    @objc private func sharePreviewPhotos(_ sender: NSMenuItem) {
+        guard let (_, _, _, captures) = photoMenuSelection(sender) else { return }
+        let urls = captures.map { $0.raster?.url ?? $0.primary.url }
+        let point = canvas.convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+        NSSharingServicePicker(items: urls).show(relativeTo: NSRect(origin: point, size: .zero), of: canvas, preferredEdge: .minY)
+    }
+
+    @objc private func duplicatePreviewPhotos(_ sender: NSMenuItem) {
+        guard let (workspace, _, _, captures) = photoMenuSelection(sender) else { return }
+        workspace.duplicateSelectedPhotos(captures)
+    }
+
+    @objc private func renamePreviewPhoto(_ sender: NSMenuItem) {
+        guard let (workspace, _, capture, _) = photoMenuSelection(sender) else { return }
+        workspace.select(capture.id, surfaceMode: .grid) { [weak workspace] in
+            workspace?.beginRename()
+        }
+    }
+
+    @objc private func revealPreviewPhotos(_ sender: NSMenuItem) {
+        guard let (_, _, _, captures) = photoMenuSelection(sender) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(captures.map { $0.primary.url })
+    }
+
     func beginGesture(_ event: NSEvent) {
         link?.cancelPinches()
         cancelPinch()
         drag = nil
+        photoDragStart = nil
         window?.makeFirstResponder(self)
-        guard let geometry, currentImage != nil else { return }
+        guard let geometry, let currentImage else { return }
         if event.clickCount == 2 {
             let point = canvas.convert(event.locationInWindow, from: nil)
             guard geometry.imageRect.contains(point) else { return }
@@ -1389,6 +1581,10 @@ final class PreviewScroll: NSScrollView {
             anchor = next == .pixels ? pointerAnchor(at: point, geometry: geometry) : .center
             link?.moved(self)
             onZoom?(next)
+        } else if zoomMode == .fit,
+                  geometry.imageRect.contains(canvas.convert(event.locationInWindow, from: nil)),
+                  let selection = dragSelection?() {
+            photoDragStart = (event.locationInWindow, selection.captures, selection.lease, currentImage)
         } else {
             drag = PreviewDrag(pointer: event.locationInWindow, origin: contentView.bounds.origin)
         }
@@ -1463,7 +1659,6 @@ final class PreviewScroll: NSScrollView {
     fileprivate func presentPinch(_ zoom: PreviewMagnification, at point: PreviewAnchor) {
         cancelPendingPinch()
         pinchTarget = zoom
-        showsProvisionalZoom = zoom.inspectsPixels
         anchor = point
         updateGeometry()
     }
@@ -1479,12 +1674,22 @@ final class PreviewScroll: NSScrollView {
     }
 
     func dragGesture(_ event: NSEvent) {
+        if let start = photoDragStart {
+            let point = event.locationInWindow
+            guard hypot(point.x - start.point.x, point.y - start.point.y) >= 5 else { return }
+            photoDragStart = nil
+            guard zoomMode == .fit, dragSelection?()?.lease === start.lease else { return }
+            fileDrag.begin(from: canvas, event: event, captures: start.captures, lease: start.lease,
+                           image: NSImage(cgImage: start.image, size: .zero))
+            return
+        }
         guard let geometry, let origin = drag?.origin(at: event.locationInWindow) else { return }
         moveClip(to: geometry.constrainedOrigin(origin))
     }
 
     func endGesture() {
         drag = nil
+        photoDragStart = nil
     }
 
     override func layout() {
@@ -1494,26 +1699,27 @@ final class PreviewScroll: NSScrollView {
 
     func display(
         _ image: CGImage?, magnification: PreviewMagnification, isProvisional: Bool = false,
-        captureID: PhotoCapture.ID? = nil, sourceRevision: String? = nil, estimatedLongSide: Int? = nil
+        captureID: PhotoCapture.ID? = nil, sourceRevision: String? = nil, estimatedLongSide: Int? = nil,
+        provisionalLongSide: Int? = nil
     ) {
         let changed = currentImage !== image
         let changedCapture = self.captureID != captureID || self.sourceRevision != sourceRevision
         let changedEstimate = estimatedLongSide.map { $0 != self.estimatedLongSide } ?? false
+            || self.provisionalLongSide != provisionalLongSide
         let acknowledgedPinch = pinchTarget == magnification
         guard changed || changedCapture || zoomMode != magnification || self.isProvisional != isProvisional
                 || changedEstimate || acknowledgedPinch else { return }
         if changedCapture {
             cancelPendingPinch()
-            showsProvisionalZoom = false
             pinchTarget = nil
             self.estimatedLongSide = nil
         } else if acknowledgedPinch {
             pinchTarget = nil
         }
-        if (pinchTarget ?? magnification) == .fit { showsProvisionalZoom = false }
         self.captureID = captureID
         self.sourceRevision = sourceRevision
         if let estimatedLongSide { self.estimatedLongSide = estimatedLongSide }
+        self.provisionalLongSide = provisionalLongSide
         currentImage = image
         zoomMode = magnification
         self.isProvisional = isProvisional
@@ -1568,7 +1774,7 @@ final class PreviewScroll: NSScrollView {
     private var usesDraftPixels: Bool { isProvisional || !zoomMode.inspectsPixels }
 
     private var fitsWhileLoading: Bool {
-        usesDraftPixels && displayedZoom.inspectsPixels && !(showsProvisionalZoom && estimatedLongSide != nil)
+        usesDraftPixels && displayedZoom.inspectsPixels && estimatedLongSide == nil && provisionalLongSide == nil
     }
 
     private var fitLongSide: CGFloat? {
@@ -1581,10 +1787,9 @@ final class PreviewScroll: NSScrollView {
     }
 
     private var actualLongSide: CGFloat? {
-        if zoomMode.inspectsPixels, !isProvisional, let currentImage {
-            return CGFloat(max(currentImage.width, currentImage.height)) / backingScale
-        }
-        return estimatedLongSide.map { CGFloat($0) / backingScale }
+        if let estimatedLongSide { return CGFloat(estimatedLongSide) / backingScale }
+        guard zoomMode.inspectsPixels, !isProvisional, let currentImage else { return nil }
+        return CGFloat(max(currentImage.width, currentImage.height)) / backingScale
     }
 
     private var backingScale: CGFloat { window?.backingScaleFactor ?? 1 }
@@ -1597,7 +1802,7 @@ final class PreviewScroll: NSScrollView {
         let viewport = contentView.bounds.size
         guard viewport.width > 0, viewport.height > 0 else { return }
         var pixels = currentImage.map(imageSize) ?? .zero
-        if usesDraftPixels, showsProvisionalZoom, displayedZoom.inspectsPixels, let estimatedLongSide,
+        if usesDraftPixels, displayedZoom.inspectsPixels, let estimatedLongSide = estimatedLongSide ?? provisionalLongSide,
            pixels.width > 0, pixels.height > 0 {
             let scale = CGFloat(estimatedLongSide) / max(pixels.width, pixels.height)
             pixels = CGSize(width: pixels.width * scale, height: pixels.height * scale)

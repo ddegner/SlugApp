@@ -78,6 +78,7 @@ actor LocationPackLibrary {
 
 struct LocationDataSettings: View {
     let library: LocationPackLibrary
+    @Binding var automaticallyLooksUpLocation: Bool
     let onChange: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var packs: [OfflinePlacePack] = []
@@ -87,12 +88,15 @@ struct LocationDataSettings: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Look Up Missing Location Data", isOn: $automaticallyLooksUpLocation)
+                    .help("Use GPS coordinates to fill missing locations during Ingest.")
+            }
             Section("Worldwide Coverage") {
                 LabeledContent("Country and Region", value: "Included")
                 Link("Natural Earth", destination: URL(string: "https://www.naturalearthdata.com/about/")!)
             }
-            GeoapifyLocationSettings(onChange: onChange)
-            Section("City Data") {
+            Section("Offline City Data") {
                 if packs.isEmpty {
                     Text("Add a country pack to look up cities where boundaries are available.")
                         .foregroundStyle(.secondary)
@@ -122,6 +126,8 @@ struct LocationDataSettings: View {
                 if working { ProgressView().controlSize(.small) }
                 if let message { Text(message).foregroundStyle(.orange) }
             }
+            GeoapifyLocationSettings(onChange: onChange)
+                .disabled(!automaticallyLooksUpLocation)
         }
         .formStyle(.grouped)
         .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)

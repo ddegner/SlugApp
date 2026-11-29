@@ -192,6 +192,42 @@ struct FolderSidebarTests {
         #expect(restored.browseFolders.map(\.path) == Array(browseRoots.reversed()))
     }
 
+    @Test func folderShelfCanOpenChildrenEvenWhenSubfoldersAreIncluded() async throws {
+        let fixture = try FolderFixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let root = try fixture.makeFolder("Shoot")
+        let child = root.appending(path: "Selects", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        for name in ["First.JPG", "Last.JPG"] { try Data([1]).write(to: child.appending(path: name)) }
+        workspace.setFolderIncludesSubfolders(true, at: root)
+        workspace.addTab(FolderLease(root))
+        let parent = try #require(workspace.activeTab)
+        await parent.scanTask?.value
+        #expect(parent.includesSubfolders)
+
+        let childReference = FolderReference(path: child.path, bookmark: nil)
+        workspace.openContactSheetShelfFolder(childReference, from: parent)
+        await workspace.sidebarFolderTask?.value
+        let opened = try #require(workspace.activeTab)
+        await opened.scanTask?.value
+        #expect(opened.lease.url.path == child.path)
+        #expect(workspace.tabs.count == 2)
+        let last = try #require(opened.visible.last)
+        workspace.select(last.id)
+        workspace.close(opened)
+        #expect(workspace.activeTab === parent)
+        workspace.openContactSheetShelfFolder(childReference, from: parent)
+        await workspace.sidebarFolderTask?.value
+        let reopened = try #require(workspace.activeTab)
+        await reopened.scanTask?.value
+        #expect(reopened.focused?.filename == "First.JPG")
+
+        workspace.openContactSheetShelfFolder(FolderReference(path: root.path, bookmark: nil), from: reopened)
+        #expect(workspace.activeTab === parent)
+        #expect(workspace.tabs.count == 2)
+    }
+
     @Test func sidebarDropsUseRowEdgesAndStayInTheSameGroup() {
         typealias Item = FolderSidebarView.OrderItem
         let open = Item.section(.open)

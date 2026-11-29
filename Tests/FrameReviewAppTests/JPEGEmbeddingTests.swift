@@ -38,6 +38,199 @@ struct JPEGEmbeddingTests {
         }
     }
 
+    @Test func unsupportedJPEGUsesTheSidecarAndLogsOnceAcrossEdits() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let url = try fixture.makeJPEG("Multi-picture JPEG.jpg")
+        let original = try Data(contentsOf: url)
+        var multiPicture = Data(original.prefix(2))
+        multiPicture.append(contentsOf: [0xFF, 0xE2, 0x00, 0x06, 0x4D, 0x50, 0x46, 0x00])
+        multiPicture.append(contentsOf: original.dropFirst(2))
+        try multiPicture.write(to: url)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let capture = try #require(tab.captures.first)
+        tab.choose(capture.id, extending: false, toggling: false)
+        for rating in [3, 4] {
+            try await #require(workspace.rate(rating)).value
+        }
+        let sidecar = try await workspace.metadata.read(capture.sidecar)
+        #expect(sidecar.metadata.rating == 4)
+        #expect(try Data(contentsOf: url) == multiPicture)
+        await workspace.jobLog.flush()
+        let rows = await workspace.jobLog.snapshot(matching: .init(workflow: .saveMetadata)).entries
+        #expect(rows.count { $0.step == "Saved in XMP" } == 1)
+        #expect(rows.allSatisfy { $0.severity != .error })
+    }
+
+    @Test func strictJPEGEditsPersistWithoutAnXMPAndKeepUnrelatedSidecarFields() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.makeJPEG("A.jpg")
+        let second = try fixture.makeJPEG("B.jpg")
+        try await fixture.writeSidecar(XMPPatch(caption: .set("Preserved caption")), for: second)
+        let originalSidecar = try Data(contentsOf: fixture.sidecar(for: second))
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .jpeg)
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        try await #require(workspace.rate(4)).value
+
+        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: first).path))
+        #expect(try Data(contentsOf: fixture.sidecar(for: second)) == originalSidecar)
+        #expect(tab.captures.allSatisfy { workspace.ratings[$0.id] == 4 })
+        for capture in tab.captures {
+            #expect(try await workspace.metadata.readReviewMetadata(for: capture).values.rating == 4)
+            #expect(try await workspace.metadata.readJPEG(capture.primary).metadata.rating == 4)
+        }
+        let secondCapture = try #require(tab.captures.last)
+        #expect(try await workspace.metadata.readReviewMetadata(for: secondCapture).values.caption == "Preserved caption")
+        #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func strictBatchMarkRejectsPairWithoutPrimaryTargetOrAnOverridingSidecar(paired: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.makeJPEG("A.jpg")
+        let second = try fixture.makeJPEG("B.jpg")
+        if paired {
+            _ = try fixture.makeRAW("B.ARW")
+        } else {
+            try await fixture.writeSidecar(XMPPatch(rating: .set(3)), for: second)
+        }
+        let original = try [first, second].map { try Data(contentsOf: $0) }
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .jpeg)
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        try await #require(workspace.rate(4)).value
+        #expect(try [first, second].map { try Data(contentsOf: $0) } == original)
+        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: first).path))
+        await workspace.jobLog.flush()
+        let rows = await workspace.jobLog.snapshot(matching: .init(workflow: .saveMetadata)).entries
+        #expect(rows.contains { $0.severity == .error && $0.message.contains(paired ? "primary ARW" : "existing XMP sidecar") })
+    }
+
+    @Test(arguments: ["original", "published", "replaced"])
+    func strictImageReceiptDistinguishesOriginalPublishedAndReplacedImages(_ state: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let url = try fixture.makeJPEG("A.jpg")
+        let bytes = try Data(contentsOf: url)
+        let (first, tab) = try await fixture.open(metadataWriteMode: .jpeg)
+        let capture = try #require(tab.captures.first)
+        let review = try await first.metadata.readReviewMetadata(for: capture)
+        var draft = MetadataDraft(source: capture.primary, snapshot: review.snapshot, baseline: review.values, value: review.values)
+        draft.value.headline = "Journaled headline"
+        first.setMetadataDraft(draft, for: capture.id)
+        if let checkpoint = first.flushMetadataDrafts() { #expect(await checkpoint.value) }
+        let plan = try await first.metadata.planCaptureWrite(XMPPatch(headline: .set("Journaled headline")), to: capture, policy: .jpeg)
+        let pending = try #require(plan.imageOnlyProjections)
+        let projection = try #require(pending.first)
+        let record = PendingMetadataEmbedding(id: UUID(), folder: tab.lease.url, captureID: capture.id,
+                                             previousSidecarVersion: plan.expectedVersion, expectedImages: [capture.primary],
+                                             remaining: pending, imageOnly: true,
+                                             editorialDraft: .init(source: draft.source, writtenValue: draft.value))
+        let journal = first.metadataEmbeddingJournal
+        if state == "original" {
+            try journal.save(record)
+        } else {
+            _ = try await first.metadata.applyCaptureProjection(projection, capture: capture, recordIntendedImageVersion: { version in
+                var intended = record
+                intended.intendedImageVersions = [url: version]
+                try journal.save(intended)
+            })
+            if state == "replaced" { try bytes.write(to: url, options: .atomic) }
+        }
+        first.close(tab)
+
+        let (reopened, recovered) = try await fixture.open(metadataWriteMode: .jpeg)
+        defer { reopened.close(recovered) }
+        await reopened.metadataRecoveryTasks[recovered.id]?.value
+        if state == "published" {
+            #expect(reopened.interruptedMetadataEmbeddings[record.id] == nil)
+            #expect(try await reopened.metadataEmbeddingJournal.records(in: recovered.lease.url).isEmpty)
+            let image = try #require(recovered.captures.first?.primary)
+            #expect(try await reopened.metadata.readJPEG(image).metadata.headline == "Journaled headline")
+            #expect(reopened.drafts[capture.id]?.isDirty == false)
+            #expect(reopened.drafts[capture.id]?.source == image)
+        } else {
+            #expect(reopened.interruptedMetadataEmbeddings[record.id]?.canRetry == (state == "original"))
+            #expect(try Data(contentsOf: url) == bytes)
+            #expect(reopened.drafts[capture.id]?.isDirty == true)
+            if state == "original" {
+                try await #require(reopened.retryMetadataEmbedding(record.id)).value
+                let updated = try #require(recovered.byID[capture.id])
+                #expect(try await reopened.metadata.readJPEG(updated.primary).metadata.headline == "Journaled headline")
+                #expect(reopened.drafts[capture.id]?.isDirty == false)
+                #expect(try await reopened.metadataEmbeddingJournal.records(in: recovered.lease.url).isEmpty)
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: url).path))
+    }
+
+    @Test func strictTransferTemplateEmbedsOnIngestAndKeepsAnExistingSidecarByteForByte() async throws {
+        try await checkStrictTransferTemplate(backup: nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil))
+    func strictTransferTemplateEmbedsAndVerifiesOnBothIngestDestinations() async throws {
+        let volume = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"])
+        let backup = URL(filePath: volume, directoryHint: .isDirectory)
+            .appending(path: "FrameReviewStrictIngest-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: backup) }
+        try await checkStrictTransferTemplate(backup: backup)
+    }
+
+    private func checkStrictTransferTemplate(backup: URL?) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.makeJPEG("A.jpg")
+        let second = try fixture.makeJPEG("B.jpg")
+        try await fixture.writeSidecar(XMPPatch(credit: .set("Original credit")), for: second)
+        let secondSidecar = fixture.sidecar(for: second)
+        let preserved = try [first, second, secondSidecar].map { try Data(contentsOf: $0) }
+        let (workspace, sourceTab) = try await fixture.open(metadataWriteMode: .jpeg)
+        defer { workspace.tabs.forEach(workspace.close) }
+        let destination = fixture.root.appending(path: "Ingested", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let template = try CaptionTemplate(importing: XMPPatch(caption: .set("Assignment caption")))
+        workspace.beginIngest()
+        let ingest = try #require(workspace.dialog)
+        ingest.primary = FolderLease(destination)
+        ingest.backup = backup.map { FolderLease($0) }
+        ingest.ingestOptions = IngestOptions(backupPath: backup?.path, metadata: .job, jobTemplate: template, completion: .closed)
+        workspace.addIngestFolders([FolderLease(fixture.photos)], to: ingest)
+        for task in ingest.ingestScans.values { await task.value }
+        try await #require(workspace.previewTransfer(ingest)).value
+        let preview = try #require(ingest.ingestPreview)
+        #expect(preview.items.count == (backup == nil ? 3 : 6))
+        try await #require(workspace.commitTransfer(ingest)).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        workspace.activate(sourceTab)
+        workspace.saved.template = template
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let copy = try #require(workspace.dialog)
+        workspace.setCopyPhotoOptions(CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Copied",
+                                                       applyTemplate: true), for: copy)
+        try await #require(workspace.previewTransfer(copy)).value
+        let copyPreview = try #require(copy.copyPreview)
+        try await #require(workspace.commitTransfer(copy)).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        for folder in [destination, backup, copyPreview.destination].compactMap({ $0 }) {
+            for name in ["A.jpg", "B.jpg"] {
+                let image = try #require(PhotoFile(url: folder.appending(path: name), kind: .raster))
+                #expect(try await workspace.metadata.readJPEG(image).metadata.caption == "Assignment caption")
+            }
+            #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "A.xmp").path))
+            #expect(try Data(contentsOf: folder.appending(path: "B.xmp")) == preserved[2])
+        }
+        #expect(try [first, second, secondSidecar].map { try Data(contentsOf: $0) } == preserved)
+    }
+
     @Test func batchTemplateExpandsImportedPhotoMechanicVariablesPerPhoto() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -682,7 +875,7 @@ struct JPEGEmbeddingTests {
         try #require(request.selectionIDs.count == 2)
 
         workspace.setFilenameQuery("A.jpg", in: tab)
-        #expect(tab.selection == Set(tab.visible.map(\.id)))
+        #expect(tab.selection == Set(tab.captures.map(\.id)))
         #expect(workspace.currentSelection.map(\.filename) == ["A.jpg"])
         #expect(workspace.canEmbedMetadata(in: .jpeg))
         #expect(workspace.embedMetadata(request) == nil)

@@ -30,9 +30,7 @@ struct WorkspaceStateFile {
 
     var backupURL: URL { url.deletingPathExtension().appendingPathExtension("backup.json") }
 
-    func load<Value: Codable>(
-        default defaultValue: Value, prepareRestored: (inout Value) -> Bool = { _ in false }
-    ) -> Load<Value> {
+    func load<Value: Codable>(default defaultValue: Value) -> Load<Value> {
         let original: FileContents?
         do {
             original = try read(url)
@@ -52,16 +50,13 @@ struct WorkspaceStateFile {
                 recoveryURL = target
             }
 
-            if let backup = try read(backupURL), var value = try? decode(Value.self, from: backup) {
-                let pausedRules = prepareRestored(&value)
-                let data = pausedRules ? try JSONEncoder().encode(value) : backup.data
-                try replace(with: data, matching: original)
+            if let backup = try read(backupURL), let value = try? decode(Value.self, from: backup) {
+                try replace(with: backup.data, matching: original)
                 let datedBackup = backup.modified.map { " from \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
-                let ruleNotice = pausedRules ? " Review and enable each restored rule in Settings → Auto Ingest." : ""
                 let preserved = recoveryURL.map { " The original was preserved at \($0.path)." } ?? ""
                 return Load(value: value, notice: WorkspaceStateNotice(
                     title: "Restored \(name)",
-                    message: "Frame Review restored a backup\(datedBackup).\(preserved)\(ruleNotice)",
+                    message: "Frame Review restored a backup\(datedBackup).\(preserved)",
                     fileURL: recoveryURL ?? backupURL, blocksSaving: false
                 ))
             }

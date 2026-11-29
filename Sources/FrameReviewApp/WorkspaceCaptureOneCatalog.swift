@@ -242,7 +242,6 @@ extension Workspace {
         captureOneCatalogStatus = nil
         captureOneCatalogSubmitted = false
         captureOneCatalogTask = nil
-        startQueuedAutoIngest()
     }
 
     private func captureOneVerificationLease(for receipt: CaptureOneCatalogReceipt, folder: URL) throws -> FolderLease? {

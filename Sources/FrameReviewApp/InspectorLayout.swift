@@ -131,6 +131,17 @@ struct InspectorLayout: Codable, Equatable {
         }
     }
 
+    mutating func moveField(_ field: InspectorField, before target: InspectorField?, in section: InspectorSection) {
+        switch section {
+        case .photoInfo:
+            _ = photoInfoFields.moveSidebarItems([field], before: target, by: \.self)
+        case .metadata:
+            _ = metadataFields.moveSidebarItems([field], before: target, by: \.self)
+        default:
+            break
+        }
+    }
+
     func canPin(_ field: InspectorField) -> Bool {
         photoInfoFields.contains(field) && (summaryFields.contains(field) || summaryFields.count < Self.maximumSummaryFields)
     }

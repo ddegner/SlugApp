@@ -21,7 +21,6 @@ Open **Window → Log** from either review window. Select the job to see the aff
 
 - For a caption, use **Retry Save** in Details after addressing the issue. Log can show a pending image embedding and offer **Retry Embedding** when the original files still match.
 - For Copy Photos, start again from the original selection. For an interrupted Ingest with files in the previous destination, review a fresh Ingest plan in an empty job folder.
-- For a failed Auto Ingest, use **Start Manual Ingest** in **Settings → Auto Ingest**. After the issue is resolved, choose **Re-enable for Next Mount**.
 - For an export with an unknown result, use **Check Result** and inspect the destination before resending. The helper may already have delivered some files.
 - For an interrupted rename, use **Finish Rename** in Log when the original folder is available.
 
@@ -31,5 +30,5 @@ For a support report, include the app version and build, macOS version, operatio
 
 - Metadata and transfer jobs stop at the first unexpected write failure. Verified results stay available and Log shows what needs attention.
 - Reopening a folder checks interrupted metadata writes. An explicit retry can complete a verified remaining embed.
-- Auto Ingest waits for a manual attempt after a failed or interrupted run. Export warns before resending to a destination with an outstanding result or a failed delivery.
+- Export warns before resending to a destination with an outstanding result or a failed delivery.
 - Preview checks that the candidate photo is ready before applying a rating, color, or tag. Closing Preview returns the Contact Sheet to the last displayed photo during a pending navigation step.

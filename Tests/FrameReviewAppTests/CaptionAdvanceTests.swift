@@ -14,7 +14,6 @@ struct CaptionAdvanceTests {
         try await withShortlist(mode: .grid) { workspace, tab, captures in
             let first = captures[0]
             let last = captures[2]
-            workspace.setSelectionMetadataMode(.thisPhoto)
             workspace.loadFocusedMetadata()
             await workspace.focusedMetadataTask?.value
             try #require(workspace.inspectorDraft(for: first)?.isDirty == false)
@@ -22,7 +21,6 @@ struct CaptionAdvanceTests {
             var destination: String?
             workspace.saveMetadata(first, advance: true, surfaceMode: .grid) { destination = $0 }
             #expect(destination == last.id)
-            #expect(workspace.selectionMetadataMode == .thisPhoto)
             await workspace.focusedMetadataTask?.value
             workspace.saveMetadata(last, advance: true, surfaceMode: .grid, direction: -1) { destination = $0 }
             #expect(destination == first.id)
@@ -35,12 +33,13 @@ struct CaptionAdvanceTests {
         try await withShortlist(mode: .grid, writeMode: .sidecar) { workspace, tab, captures in
             let first = captures[0]
             let target = captures[2]
-            workspace.setSelectionMetadataMode(.thisPhoto)
+            tab.selection = [first.id]
             defer { workspace.discardEditorialPaste(for: target) }
             try await editCaption("Copied before saving", for: first, in: workspace)
             try await #require(workspace.copyEditorialMetadata()).value
             try #require(workspace.editorialClipboard?.snapshot.values.caption == "Copied before saving")
             workspace.updateMetadata(first) { $0.caption = "Later edit on the source" }
+            tab.selection = [target.id]
             tab.focus = target.id
             workspace.loadFocusedMetadata()
             await workspace.focusedMetadataTask?.value
@@ -67,10 +66,11 @@ struct CaptionAdvanceTests {
         try await withShortlist(mode: .preview) { workspace, tab, captures in
             let first = captures[0]
             let target = captures[2]
-            workspace.setSelectionMetadataMode(.thisPhoto)
+            tab.selection = [first.id]
             defer { workspace.discardEditorialPaste(for: target) }
             try await editCaption("Source", for: first, in: workspace)
             try await #require(workspace.copyEditorialMetadata()).value
+            tab.selection = [target.id]
             tab.focus = target.id
             workspace.loadFocusedMetadata()
             await workspace.focusedMetadataTask?.value
@@ -116,9 +116,7 @@ struct CaptionAdvanceTests {
             #expect(session.value(for: .metadata(.caption)) == .empty)
             #expect(session.message == nil)
 
-            workspace.setSelectionMetadataMode(.thisPhoto)
             for _ in 0..<15 { workspace.moveFocus(by: 1, surfaceMode: .preview) }
-            #expect(workspace.selectionMetadataMode == .thisPhoto)
             #expect(workspace.selectionMetadataSession === session)
             #expect(workspace.selectionMetadataLoadTask == nil)
             #expect(workspace.metadataPending.isEmpty)

@@ -120,6 +120,7 @@ final class TransferDraft: Identifiable {
     var backup: FolderLease?
     var groups: [[URL]] = []
     let renameCaptures: [PhotoCapture]
+    var inlineRenameStem: String?
     var prefix: String
     var start = 1
     var padding = 4
@@ -144,6 +145,7 @@ final class TransferDraft: Identifiable {
     var ingestMountedVolumes: [IngestMountedVolume] = []
     var ingestPreview: IngestPreview?
     var ingestNotice: String?
+    var ingestStartFeedback: IngestStartFeedback?
     var ingestGPSOverride: Bool?
     var ingestLocationOverrides = IngestLocationOverrides()
     var ingestLocationExamples = IngestLocationExamples()
@@ -160,7 +162,7 @@ final class TransferDraft: Identifiable {
 
     var preparing: Bool { previewRequest != nil }
     var rename: Bool { purpose == .rename }
-    var renameRecipe: RenameRecipe { RenameRecipe(prefix: prefix, start: start, padding: padding) }
+    var renameRecipe: RenameRecipe { RenameRecipe(prefix: prefix, start: start, padding: padding, exactStem: inlineRenameStem) }
 
     var renameExamples: [RenameFilenameExample] {
         let recipe = renameRecipe
@@ -178,7 +180,7 @@ final class TransferDraft: Identifiable {
     }
 
     fileprivate func matchesRenameRecipe(_ recipe: RenameRecipe) -> Bool {
-        prefix == recipe.prefix && start == recipe.start && padding == recipe.padding
+        prefix == recipe.prefix && start == recipe.start && padding == recipe.padding && inlineRenameStem == recipe.exactStem
     }
 
     var copyDestinationRoot: FolderLease? {
@@ -265,6 +267,7 @@ final class TransferDraft: Identifiable {
         reviewedCopyWritePolicy = nil
         ingestPreview = nil
         ingestNotice = nil
+        ingestStartFeedback = nil
         ingestLocationSummary = IngestLocationSummary()
         previewCaptionTemplateName = nil
         previewCaptionTemplateHasChanges = false
@@ -306,6 +309,41 @@ extension Workspace {
         dialog = draft
     }
 
+    @discardableResult
+    func renamePhotoInline(_ capture: PhotoCapture, name: String, in tab: ReviewTab) -> Task<Void, Never>? {
+        guard !hasReviewModal, activeTab === tab, tab.byID[capture.id] == capture,
+              tab.canWrite else { return nil }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalExtension = capture.primary.url.pathExtension
+        let suppliedExtension = (clean as NSString).pathExtension
+        let stem = !originalExtension.isEmpty && suppliedExtension.caseInsensitiveCompare(originalExtension) == .orderedSame
+            ? (clean as NSString).deletingPathExtension : clean
+        guard clean != capture.filename, stem != capture.storageStem else { return nil }
+        let lease = tab.lease
+        return Task {
+            do {
+                try await awaitMetadataForDelivery([capture])
+                guard !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking, activeTab === tab,
+                      tab.lease === lease, let current = tab.byID[capture.id] else { return }
+                if let block = renameDraftBlock(for: current) { throw HandoffAdmissionError(reason: block) }
+                let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix, renameCaptures: [current])
+                draft.inlineRenameStem = stem
+                draft.source = tab.lease
+                dialog = draft
+                await previewTransfer(draft)?.value
+                if draft.error == nil { await commitTransfer(draft)?.value }
+                if dialog === draft {
+                    let reason = draft.error ?? "The filename changed while Frame Review was preparing the rename."
+                    cancelTransferDraft(draft)
+                    throw HandoffAdmissionError(reason: reason)
+                }
+            } catch {
+                showJobOutcome(JobStatus(id: UUID(), workflow: .rename, phase: .failed,
+                                         destination: capture.primary.url.path, message: error.localizedDescription))
+            }
+        }
+    }
+
     func chooseDestination(_ draft: TransferDraft, backup: Bool = false) {
         guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return }
         let title = backup ? "Choose a destination on a second APFS volume" : "Choose an APFS destination folder"
@@ -319,7 +357,6 @@ extension Workspace {
             } else {
                 draft.primary = lease
                 draft.ingestOptions.primaryPath = lease.url.path
-                refreshDefaultIngestDestination(from: lease)
             }
         }
     }
@@ -476,7 +513,7 @@ extension Workspace {
 
     func launchConfirmedIngest(
         _ job: FileJob, sources: [FolderLease], primary: FolderLease, backup: FolderLease?,
-        ejectWhenComplete: Bool, manualFolder: URL? = nil
+        ejectWhenComplete: Bool
     ) throws {
         if let block = transferPlanBlock(for: job) { throw HandoffAdmissionError(reason: block) }
         let roots = [primary, backup].compactMap { $0 }
@@ -486,14 +523,8 @@ extension Workspace {
         } else {
             Set<IngestEjectVolume>()
         }
-        transferTask = start(job: job, leases: sources + roots, firstRun: false) { [weak self] folder in
-            guard manualFolder == nil else { return }
-            self?.openVerifiedIngestFolder(job.ingestFinishAction, folder: folder, atCompletion: false, root: primary)
-        } onCompletion: { [weak self] latest, destinations in
+        transferTask = start(job: job, leases: sources + roots, firstRun: false, onFirstPrimary: { _ in }) { [weak self] latest, _ in
             guard let self, latest.isComplete else { return }
-            if manualFolder == nil, let folder = destinations.verifiedPrimaryDirectory {
-                openVerifiedIngestFolder(latest.ingestFinishAction, folder: folder, atCompletion: true, root: primary)
-            }
             ejectCompletedIngestVolumes(ejectVolumes)
         }
         guard transferTask != nil else { throw FileOperationError.noFiles }
@@ -555,7 +586,7 @@ extension Workspace {
         root == directory || (includingSubfolders && directory.starts(with: root))
     }
 
-    private func reviewDirectory(for directory: URL) -> URL {
+    func reviewDirectory(for directory: URL) -> URL {
         // Folder enumeration uses the on-disk path, including aliases such as /private/tmp.
         let fd = directory.withUnsafeFileSystemRepresentation { path in
             path.map { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC) } ?? -1
@@ -573,7 +604,7 @@ extension Workspace {
 
     func refreshHistory() {
         // Keep the checked reservations in place while an accepted plan is being written.
-        guard !runningTransfer, !isConfirmingAutoIngest,
+        guard !runningTransfer,
               dialog?.purpose != .copyPhotos || handoffAdmissionCaptureIDs.isEmpty else { return }
         guard let operations else {
             operationMessage = operationsError
@@ -584,7 +615,6 @@ extension Workspace {
             defer {
                 if !Task.isCancelled {
                     historyTask = nil
-                    startQueuedAutoIngest()
                 }
             }
             do {
@@ -663,10 +693,11 @@ extension Workspace {
         return nil
     }
 
-    func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab) -> Bool {
+    func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab, recoveringImageOnlyWrite: Bool = false) -> Bool {
         tab.canReviewPhotos && tab.canWrite && !capture.hasAmbiguousCompanions
             && metadataRecoveryTasks[tab.id] == nil
-            && transferBlock(for: capture) == nil && sidecarWriteProblem(for: capture) == nil
+            && transferBlock(for: capture) == nil
+            && sidecarWriteProblem(for: capture, recoveringImageOnlyWrite: recoveringImageOnlyWrite) == nil
     }
 
     func retry(_ job: FileJob, report: (String?) -> Void = { _ in }) {
@@ -810,7 +841,6 @@ extension Workspace {
                     updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                 }
                 onCompletion(latest, destinations)
-                reportAutomaticIngestCompletion(latest)
                 let issue = latest.items.first { $0.error != nil }.flatMap { item in
                     item.error.map { "\(item.role.rawValue.capitalized) · \(item.destination.lastPathComponent). \($0)" }
                 }
@@ -850,7 +880,6 @@ extension Workspace {
                 showJobOutcome(.transfer(latest, progress: liveTransferProgress,
                                          phase: stopped ? .stopped : .failed,
                                          message: operationMessage))
-                reportAutomaticIngestCompletion(latestJob ?? job, error: reason)
             }
         }
         if isStoppingTransferForQuit { task.cancel() }

@@ -105,7 +105,7 @@ struct PhotoCopyMetadataTests {
         }
     }
 
-    @Test(arguments: Transfer.allCases, MetadataWritePolicy.allCases)
+    @Test(arguments: Transfer.allCases, MetadataWritePolicy.allCases.filter(\.writesSidecar))
     func transferTemplateProjectsAuthoredFieldsToRequestedOutputMembers(
         _ transfer: Transfer, _ policy: MetadataWritePolicy
     ) async throws {

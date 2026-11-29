@@ -14,10 +14,10 @@ enum MetadataProofreading {
 }
 
 extension View {
-    @ViewBuilder func metadataProofreading(_ mode: MetadataProofreading?, text: String) -> some View {
+    @ViewBuilder func metadataProofreading(_ mode: MetadataProofreading?, text: String, advancesOnTab: Bool = false) -> some View {
         if let mode {
             background {
-                MetadataProofreadingAttachment(mode: mode, text: text)
+                MetadataProofreadingAttachment(mode: mode, text: text, advancesOnTab: advancesOnTab)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -30,11 +30,12 @@ extension View {
 private struct MetadataProofreadingAttachment: NSViewRepresentable {
     let mode: MetadataProofreading
     let text: String
+    let advancesOnTab: Bool
 
     func makeNSView(context: Context) -> AttachmentView { AttachmentView() }
 
     func updateNSView(_ view: AttachmentView, context: Context) {
-        view.update(mode: mode, text: text)
+        view.update(mode: mode, text: text, advancesOnTab: advancesOnTab)
     }
 
     static func dismantleNSView(_ view: AttachmentView, coordinator: ()) { view.disconnect() }
@@ -76,6 +77,9 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
         }
 
         private var mode: MetadataProofreading = .spelling
+        private var advancesOnTab = false
+        private var keys: Any?
+        private var persistentMarks: [Mark] = []
         private var text: String?
         private var lastChecked: String?
         private weak var editor: NSTextView?
@@ -88,22 +92,43 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
         private var markedDisplay: NSAttributedString?
         private static let displayMark = NSAttributedString.Key("FrameReviewSpellingUnderline")
 
-        func update(mode: MetadataProofreading, text: String) {
+        func update(mode: MetadataProofreading, text: String, advancesOnTab: Bool) {
+            self.advancesOnTab = advancesOnTab
+            installKeyMonitor()
             guard self.mode != mode || self.text != text else { return }
             self.mode = mode
             self.text = text
             scheduleCheck()
         }
 
+        private func installKeyMonitor() {
+            guard advancesOnTab, window != nil, keys == nil else { return }
+            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window, let editor, editor === window.firstResponder,
+                      event.window === window, event.keyCode == 48, !editor.hasMarkedText() else { return event }
+                let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
+                switch modifiers {
+                case []: window.selectNextKeyView(nil)
+                case .shift: window.selectPreviousKeyView(nil)
+                default: return event
+                }
+                return nil
+            }
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window == nil { disconnect() }
-            else { scheduleCheck() }
+            else {
+                installKeyMonitor()
+                scheduleCheck()
+            }
         }
 
         override func layout() {
             super.layout()
             if editor == nil, checkTask == nil { scheduleCheck() }
+            if let editor, editor.string == lastChecked { applyPersistentUnderlines(to: editor) }
         }
 
         private func scheduleCheck() {
@@ -134,9 +159,19 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
             editor.isGrammarCheckingEnabled = mode.checksGrammar
             editor.isAutomaticSpellingCorrectionEnabled = false
             let actual = editor.string
-            guard actual != lastChecked, !editor.hasMarkedText() else { return }
-            lastChecked = actual
+            guard !editor.hasMarkedText() else { return }
+            if actual == lastChecked {
+                applyPersistentUnderlines(to: editor)
+                return
+            }
             let range = NSRange(location: 0, length: actual.utf16.count)
+            if advancesOnTab {
+                let layout = editor.layoutManager
+                layout?.removeTemporaryAttribute(.underlineStyle, forCharacterRange: range)
+                layout?.removeTemporaryAttribute(.underlineColor, forCharacterRange: range)
+            }
+            persistentMarks = []
+            lastChecked = actual
             guard range.length > 0 else { return }
             NSSpellChecker.shared.requestChecking(of: actual, range: range, types: mode.checkingTypes,
                 options: nil, inSpellDocumentWithTag: editor.spellCheckerDocumentTag) {
@@ -146,13 +181,25 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
                     guard let self, let editor, self.editor === editor, editor.string == actual,
                           field == nil || field?.currentEditor() === editor,
                           !editor.hasMarkedText() else { return }
+                    persistentMarks = marks.filter { $0.range.location != NSNotFound && NSMaxRange($0.range) <= range.length }
+                        .sorted { $0.isGrammar && !$1.isGrammar }
                     editor.setSpellingState(0, range: range)
-                    for mark in marks.sorted(by: { $0.isGrammar && !$1.isGrammar })
-                        where mark.range.location != NSNotFound && NSMaxRange(mark.range) <= range.length {
+                    for mark in persistentMarks {
                         let flag: NSAttributedString.SpellingState = mark.isGrammar ? .grammar : .spelling
                         editor.setSpellingState(flag.rawValue, range: mark.range)
                     }
+                    applyPersistentUnderlines(to: editor)
                 }
+            }
+        }
+
+        private func applyPersistentUnderlines(to editor: NSTextView) {
+            guard advancesOnTab, !persistentMarks.isEmpty, let layout = editor.layoutManager else { return }
+            for mark in persistentMarks {
+                layout.addTemporaryAttributes([
+                    .underlineStyle: NSUnderlineStyle.single.union(.patternDot).rawValue,
+                    .underlineColor: mark.isGrammar ? NSColor.systemGreen : NSColor.systemRed,
+                ], forCharacterRange: mark.range)
             }
         }
 
@@ -200,7 +247,10 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
             } else {
                 editor = control as? NSTextView
             }
+            editor?.focusRingType = .none
+            field?.focusRingType = .none
             lastChecked = nil
+            persistentMarks = []
         }
 
         @objc private func fieldDidBeginEditing() { checkEditor() }
@@ -276,6 +326,9 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
         }
 
         func disconnect() {
+            if let keys { NSEvent.removeMonitor(keys) }
+            keys = nil
+            persistentMarks = []
             checkTask?.cancel()
             checkTask = nil
             if let field {

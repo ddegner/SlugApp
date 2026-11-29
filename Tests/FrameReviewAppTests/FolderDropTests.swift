@@ -59,7 +59,7 @@ struct FolderDropTests {
             let logWindow = NSWindow()
             workspace.presentJobLogWindow = { presentations += 1 }
 
-            try #require(workspace.receiveFolderDrop([provider.provider]))
+            try #require(workspace.receivePhotoDrop([provider.provider], into: nil, opensFolders: true, move: false))
             workspace.openJobLog()
             #expect(presentations == 1)
             workspace.jobLogWindow = logWindow
@@ -136,7 +136,8 @@ struct FolderDropTests {
             let typedProvider = NSItemProvider(object: typed as NSURL)
             try #require(typedProvider.canLoadObject(ofClass: NSURL.self))
 
-            try #require(workspace.receiveFolderDrop([firstProvider.provider, photoProvider, secondProvider.provider, typedProvider]))
+            try #require(workspace.receivePhotoDrop([firstProvider.provider, photoProvider, secondProvider.provider, typedProvider],
+                                                        into: nil, opensFolders: true, move: false))
             try #require(await eventually { firstProvider.isWaiting && secondProvider.isWaiting })
             try #require(secondProvider.deliver(second))
             #expect(workspace.tabs.isEmpty)
@@ -164,7 +165,7 @@ struct FolderDropTests {
                 tabsChanged.withLock { $0 = true }
             }
 
-            try #require(workspace?.receiveFolderDrop([provider.provider]) == true)
+            try #require(workspace?.receivePhotoDrop([provider.provider], into: nil, opensFolders: true, move: false) == true)
             workspace?.showTemplateEditor = true
             try #require(await eventually { provider.isWaiting })
             try #require(provider.deliver(folder))
@@ -174,6 +175,119 @@ struct FolderDropTests {
             try #require(await eventually { pendingDrop == nil })
             #expect(!tabsChanged.withLock { $0 })
             #expect(access.recent.isEmpty)
+        }
+    }
+
+    @Test func aFileDropCopiesVerifiedBytesIntoTheOpenSheet() async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("Destination", in: root)
+            let photo = root.appendingPathComponent("Source.jpg")
+            let bytes = Data("Frame Review drag test".utf8)
+            try bytes.write(to: photo)
+            let lease = try #require(FolderLease.droppedFolder(folder))
+            workspace.openDroppedFolders([lease])
+            await workspace.activeTab?.scanTask?.value
+            let provider = NSItemProvider(object: photo as NSURL)
+
+            try #require(workspace.receivePhotoDrop([provider], into: folder, opensFolders: true, move: false))
+            let copy = folder.appendingPathComponent(photo.lastPathComponent)
+            try #require(await eventually(timeout: .seconds(6)) { workspace.jobOutcomes.contains { $0.headline == "Photos Copied" } })
+            #expect(try Data(contentsOf: copy) == bytes)
+            #expect(try Data(contentsOf: photo) == bytes)
+        }
+    }
+
+    @Test func mixedGridDropOpensFoldersAndCopiesPhotosIntoTheOriginalSheet() async throws {
+        try await withWorkspace { workspace, root in
+            let destination = try makeFolder("Original Sheet", in: root)
+            let opened = try makeFolder("Dropped Folder", in: root)
+            let photo = root.appending(path: "Dropped.jpg")
+            let bytes = Data("Fixture photo".utf8)
+            try bytes.write(to: photo)
+            workspace.openDroppedFolders([try #require(FolderLease.droppedFolder(destination))])
+            await workspace.activeTab?.scanTask?.value
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            #expect(pasteboard.writeObjects([opened as NSURL, photo as NSURL]))
+
+            try #require(workspace.receivePhotoDrop(pasteboard, into: destination, opensFolders: true, move: true))
+            await workspace.dropTransferTask?.value
+
+            #expect(workspace.activeTab?.lease.url == opened)
+            #expect(try Data(contentsOf: destination.appending(path: "Dropped.jpg")) == bytes)
+            #expect(try Data(contentsOf: photo) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: opened.appending(path: "Dropped.jpg").path))
+        }
+    }
+
+    @Test func nativeImageDataDropCopiesTheOriginalPNGBytes() async throws {
+        try await withWorkspace { workspace, root in
+            let destination = try makeFolder("Destination", in: root)
+            workspace.openDroppedFolders([try #require(FolderLease.droppedFolder(destination))])
+            await workspace.activeTab?.scanTask?.value
+            let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jY1sAAAAASUVORK5CYII="))
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            let item = NSPasteboardItem()
+            #expect(item.setData(bytes, forType: .png))
+            #expect(pasteboard.writeObjects([item]))
+
+            try #require(workspace.receivePhotoDrop(pasteboard, into: destination, opensFolders: true, move: false))
+            await workspace.dropTransferTask?.value
+
+            #expect(try Data(contentsOf: destination.appending(path: "Dropped Photo 1.png")) == bytes)
+            #expect(workspace.jobOutcomes.contains { $0.headline == "Photos Copied" && $0.phase == .done })
+        }
+    }
+
+    @Test func droppedPairsKeepOneStemWhenTheirDestinationNameCollides() async throws {
+        try await withWorkspace { workspace, root in
+            let destination = try makeFolder("Destination", in: root)
+            let filenames = ["Capture.NEF", "Capture.JPG", "Capture.xmp"]
+            let urls = try filenames.enumerated().map { index, name in
+                let url = root.appending(path: name)
+                try Data([UInt8(index + 1)]).write(to: url)
+                return url
+            }
+            let existing = destination.appending(path: "Capture.JPG")
+            try Data([99]).write(to: existing)
+            workspace.openDroppedFolders([try #require(FolderLease.droppedFolder(destination))])
+            await workspace.activeTab?.scanTask?.value
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            #expect(pasteboard.writeObjects(urls.map { $0 as NSURL }))
+
+            try #require(workspace.receivePhotoDrop(pasteboard, into: destination, opensFolders: false, move: false))
+            await workspace.dropTransferTask?.value
+
+            #expect(try Data(contentsOf: existing) == Data([99]))
+            let copies = try FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent != existing.lastPathComponent }
+            #expect(copies.count == filenames.count)
+            #expect(Set(copies.map { $0.deletingPathExtension().lastPathComponent }).count == 1)
+            for (index, file) in urls.enumerated() {
+                let copy = try #require(copies.first { $0.pathExtension == file.pathExtension })
+                #expect(try Data(contentsOf: copy) == Data([UInt8(index + 1)]))
+            }
+        }
+    }
+
+    @Test func outboundDragOffersEveryVisibleSelectedPairAndItsXMP() async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("Photos", in: root)
+            for name in ["Keep.NEF", "Keep.JPG", "Keep.xmp", "Hidden.JPG"] {
+                try Data([0]).write(to: folder.appending(path: name))
+            }
+            workspace.openDroppedFolders([try #require(FolderLease.droppedFolder(folder))])
+            let tab = try #require(workspace.activeTab)
+            await tab.scanTask?.value
+            tab.selection = Set(tab.captures.map(\.id))
+            workspace.setFilenameQuery("Keep", in: tab)
+            let capture = try #require(tab.visible.first)
+
+            let photos = workspace.capturesForDragging(capture)
+            #expect(photos.map(\.filename) == ["Keep.NEF"])
+            #expect(ReviewPhotoDrag.fileURLs(for: photos).map(\.lastPathComponent) == ["Keep.NEF", "Keep.JPG", "Keep.xmp"])
         }
     }
 

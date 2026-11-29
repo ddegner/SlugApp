@@ -75,11 +75,16 @@ struct IngestOptions: Codable, Equatable {
     var openInBackground = false
     var ejectWhenComplete = false
 
+    static let initialManualDefaults = Self(
+        jobFolderPattern: "{datesort}_{job}", filenamePattern: "{datesort}_{job}_{sequence}",
+        sequenceDigits: 5, incremental: true, captionTemplateID: IngestMetadataPresets.freelanceID
+    )
+
     var forManualIngest: Self {
         keepingLegacyTransferSettings(from: Self())
     }
 
-    // Existing presets can still supply these settings when enrolling an Auto Ingest rule.
+    // Preserve transfer settings recorded by older versions when updating a preset.
     func keepingLegacyTransferSettings(from settings: Self) -> Self {
         var options = self
         options.layout = settings.layout

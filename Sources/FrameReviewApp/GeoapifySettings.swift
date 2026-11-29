@@ -12,7 +12,7 @@ enum GeoapifySettings {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status != errSecItemNotFound else { throw KeyError.missing }
+        guard status != errSecItemNotFound else { return nil }
         guard status == errSecSuccess, let bytes = result as? Data,
               let value = String(data: bytes, encoding: .utf8), !value.isEmpty else {
             throw KeyError.read
@@ -63,11 +63,10 @@ enum GeoapifySettings {
     }
 
     private enum KeyError: LocalizedError {
-        case missing, invalid, read, save, remove
+        case invalid, read, save, remove
 
         var errorDescription: String? {
             switch self {
-            case .missing: "Add a Geoapify API key in Location Data to look up cities online."
             case .invalid: "Enter a Geoapify API key without spaces."
             case .read: "Couldn’t read the Geoapify API key from the macOS Keychain."
             case .save: "Couldn’t save the Geoapify API key to the macOS Keychain."
@@ -87,14 +86,6 @@ struct GeoapifyLocationSettings: View {
 
     var body: some View {
         Section("Online Fallback") {
-            Toggle("Look up missing cities online", isOn: Binding(get: { enabled && hasKey }, set: { value in
-                enabled = value
-                onChange()
-            }))
-            .disabled(!hasKey || working)
-
-            Text("Ingest sends GPS coordinates to Geoapify when an offline city match is unavailable. High-confidence results can fill in the city.")
-                .foregroundStyle(.secondary)
             HStack {
                 SecureField(hasKey ? "Replacement API key" : "Geoapify API key", text: $keyInput)
                 Button(hasKey ? "Replace Key" : "Save Key", action: saveKey)
@@ -106,6 +97,12 @@ struct GeoapifyLocationSettings: View {
             .buttonStyle(.bordered)
             if hasKey { Text("API key saved in the macOS Keychain").foregroundStyle(.secondary) }
             if let message { Text(message).foregroundStyle(.orange) }
+            Toggle("Look up missing cities online", isOn: $enabled)
+                .onChange(of: enabled) { _, _ in onChange() }
+            Text(enabled && !hasKey
+                 ? "Add a Geoapify API key to start looking up missing cities."
+                 : "Ingest sends GPS coordinates to Geoapify when an offline city match is unavailable.")
+                .foregroundStyle(.secondary)
             Link("Get a Geoapify API Key", destination: URL(string: "https://www.geoapify.com/get-started-with-maps-api/")!)
             HStack {
                 Link("Powered by Geoapify", destination: URL(string: "https://www.geoapify.com/")!)
@@ -125,7 +122,7 @@ struct GeoapifyLocationSettings: View {
         let key = keyInput
         keyInput = ""
         Task {
-            await updateKeyState {
+            await updateKeyState(notify: true) {
                 try GeoapifySettings.saveAPIKey(key)
                 return true
             }
@@ -148,7 +145,6 @@ struct GeoapifyLocationSettings: View {
         defer { working = false }
         do {
             hasKey = try await Task.detached(priority: .userInitiated, operation: readOrUpdate).value
-            if !hasKey { enabled = false }
             if notify { onChange() }
         } catch {
             message = error.localizedDescription

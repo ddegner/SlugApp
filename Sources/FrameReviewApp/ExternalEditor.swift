@@ -58,25 +58,10 @@ extension Workspace {
         saved.externalEditorPreferences?.files(for: target, customPath: saved.externalEditorPath) ?? .primaryOriginal
     }
 
-    var externalEditorScope: ExternalEditorScope {
-        get { externalEditorScope(for: externalEditorTarget) }
-        set {
-            var preferences = saved.externalEditorPreferences ?? ExternalEditorPreferences()
-            preferences.setScope(newValue, for: externalEditorTarget, customPath: saved.externalEditorPath)
-            saved.externalEditorPreferences = preferences
-            saveWorkspace()
-        }
-    }
-
-    private func externalEditorScope(for target: ExternalEditorTarget) -> ExternalEditorScope {
-        saved.externalEditorPreferences?.scope(for: target, customPath: saved.externalEditorPath)
-            ?? (target == .captureOne ? .selectedPhotos : .focusedPhoto)
-    }
-
     var canOpenInEditor: Bool {
         if externalEditorTarget == .captureOne { return canBeginCaptureOneCatalog }
         guard !hasReviewModal, !isQuitting, captureOneCatalogStatus == nil else { return false }
-        return externalEditorScope == .focusedPhoto ? focusedCapture != nil : !currentSelection.isEmpty
+        return !currentSelection.isEmpty
     }
     var canChooseExternalEditor: Bool { lastPicker == nil && !hasReviewModal && !isQuitting }
 
@@ -127,14 +112,11 @@ extension Workspace {
             return
         }
 
-        let focused = focusedCapture.map { [$0] } ?? []
         let selected = currentSelection
         let open: @MainActor (URL) -> Void = { [weak self] application in
             guard let self, !self.isQuitting else { return }
-            let scope = self.externalEditorScope(for: target)
             let files = self.externalEditorFiles(for: target)
-            let captures = scope == .focusedPhoto ? focused : selected
-            let originals = captures.flatMap(files.files(for:))
+            let originals = selected.flatMap(files.files(for:))
             guard !originals.isEmpty else {
                 self.notice = "There are no files matching \(files.title) in the photos you chose."
                 return
@@ -181,9 +163,7 @@ extension Workspace {
                 }
                 if self.saved.externalEditorPath == nil, var preferences = self.saved.externalEditorPreferences {
                     let files = preferences.files(for: .other, customPath: nil)
-                    let scope = preferences.scope(for: .other, customPath: nil)
                     preferences.setFiles(files, for: .other, customPath: application.path)
-                    preferences.setScope(scope, for: .other, customPath: application.path)
                     self.saved.externalEditorPreferences = preferences
                 }
                 self.saved.externalEditorPath = application.path

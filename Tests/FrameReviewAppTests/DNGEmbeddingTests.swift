@@ -89,6 +89,31 @@ struct DNGEmbeddingTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"] != nil))
+    func imageOnlyEditReadsBackFromACameraDNG() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let photos = root.appendingPathComponent("Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = photos.appendingPathComponent("Frame.DNG")
+        try FileManager.default.copyItem(at: URL(filePath: path), to: image)
+
+        let (workspace, tab) = try await open(photos, in: root)
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .raw
+        let capture = try #require(tab.captures.first)
+        workspace.select(capture.id)
+        try await #require(workspace.rate(4)).value
+
+        let updated = try #require(tab.byID[capture.id])
+        #expect(updated.primary.isCurrent())
+        #expect(updated.primary.revision != capture.primary.revision)
+        #expect(try await workspace.metadata.readReviewMetadata(for: updated).values.rating == 4)
+        #expect(try await workspace.metadata.readDNG(updated.primary).metadata.rating == 4)
+        #expect(!FileManager.default.fileExists(atPath: updated.sidecar.path))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"] != nil))
     func verifiedCameraDNGKeepsItsDecodedPreviewsAvailable() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"])
         let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)

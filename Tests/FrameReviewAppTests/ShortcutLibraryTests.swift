@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct ShortcutLibraryTests {
     @Test func builtInsKeepTheAgreedBindingsAndRoundTripWithoutConflicts() throws {
-        try withLibrary { library, _ in
+        try withLibrary { library, url in
             let presets = library.presets
             #expect(presets.map(\.name) == ["Frame Review Default", "Photo Mechanic", "Lightroom Classic", "Capture One", "Photoshop"])
             #expect(ShortcutCommand.allCases.allSatisfy { !$0.title.isEmpty && $0.menuPath.hasSuffix($0.title) })
@@ -21,6 +21,13 @@ struct ShortcutLibraryTests {
             #expect(standard[.toggleTag] == chord("t"))
             #expect(standard[.zoomIn] == chord("+", .command))
             #expect(standard[.zoomOut] == chord("-", .command))
+            #expect(standard[.toggleDetails] == chord("i", .command))
+            #expect(standard[.toggleFolders] == chord("i", [.command, .shift]))
+            #expect(standard[.rename] == chord("m", .command))
+            #expect(presets.allSatisfy { $0.bindings[.batchTemplate] == nil })
+            #expect(ShortcutCommand.configurableCommands.contains(.toggleTag))
+            #expect(!ShortcutCommand.configurableCommands.contains(.tag))
+            #expect(!ShortcutCommand.configurableCommands.contains(.untag))
             #expect(standard[.tag] == nil)
             #expect(standard[.focusCaption] == chord("i"))
             #expect(standard[.copyMetadata] == chord("c", [.option, .command]))
@@ -39,6 +46,8 @@ struct ShortcutLibraryTests {
             #expect(lightroom[.showPreview] == chord("e"))
             #expect(lightroom[.colorRed] == chord("6"))
             #expect(lightroom[.exportPhotos] == chord("e", [.command, .shift]))
+            #expect(lightroom[.ingest] == chord("i", [.command, .shift]))
+            #expect(lightroom[.toggleFolders] == chord("m", [.command, .shift]))
             #expect(lightroom[.rename] == chord("f2"))
             #expect(lightroom[.showSelected] == nil)
             #expect(lightroom[.zoomToEye] == nil)
@@ -62,6 +71,13 @@ struct ShortcutLibraryTests {
                 #expect(decoded.id != preset.id)
             }
             #expect(library.activePresetID == ShortcutPreset.defaultID)
+            let custom = try library.duplicatePreset("lightroom-classic", name: "My shortcuts")
+            #expect(throws: ShortcutLibraryError.reservedShortcut("⌘M")) {
+                try library.setBinding(chord("m", .command), for: .toggleTag, in: custom.id)
+            }
+            try library.setBinding(chord("m", .command), for: .rename, in: custom.id)
+            try library.selectPreset(custom.id)
+            #expect(ShortcutLibrary(fileURL: url).binding(for: .rename) == chord("m", .command))
         }
     }
 

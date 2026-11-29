@@ -149,7 +149,7 @@ struct PortableLabelTests {
     }
 
     @Test(arguments: ReviewMode.allCases, LabelSelection.allCases)
-    func clearingTheMiddleLabelKeepsTheNextEligibleFrame(mode: ReviewMode, selection: LabelSelection) async throws {
+    func clearingASelectedLabelKeepsFocusOrAdvancesWhenHidden(mode: ReviewMode, selection: LabelSelection) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         for name in ["A", "B", "C", "D"] {
@@ -182,12 +182,17 @@ struct PortableLabelTests {
 
         let clear = try #require(workspace.setLabel(.none, surfaceMode: mode))
         await clear.value
-        #expect(tab.focus == next)
-        #expect(tab.visible.count == 3)
-        #expect(tab.position[current] == nil)
+        #expect(tab.focus == (selection == .anotherFrame ? current : next))
+        #expect(tab.visible.count == (selection == .multipleFrames ? 2 : 3))
+        #expect((tab.position[current] == nil) == (selection != .anotherFrame))
+        #expect((tab.position[first] == nil) == (selection != .focused))
         #expect(tab.selection == (selection == .focused ? [next] : originalSelection))
         #expect(tab.anchor == (selection == .focused ? next : originalAnchor))
-        #expect(workspace.currentSelection.map(\.id) == [selection == .focused ? next : first])
+        let expectedSelection: [String] = switch selection {
+        case .focused: [next]
+        case .anotherFrame, .multipleFrames: []
+        }
+        #expect(workspace.currentSelection.map(\.id) == expectedSelection)
         await workspace.focusedMetadataTask?.value
     }
 

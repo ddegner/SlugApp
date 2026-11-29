@@ -360,7 +360,7 @@ extension Workspace {
                 self.pasteEditorialMetadata()
             }
         case .saveMetadata:
-            guard selectionMetadataMode != .selected, let capture, canReview, tab?.canWrite == true,
+            guard selectionMetadataScope == nil, let capture, canReview, tab?.canWrite == true,
                   inspectorDraft(for: capture)?.isDirty == true || editorialPastes[capture.id] != nil,
                   !metadataPending.contains(capture.id),
                   transferBlock(for: capture) == nil, sidecarWriteProblem(for: capture) == nil else { return .unavailable }

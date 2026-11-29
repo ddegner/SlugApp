@@ -45,10 +45,40 @@ extension Workspace {
         })
     }
 
+    func openContactSheetShelfFolder(_ reference: FolderReference, from tab: ReviewTab) {
+        let lease = tab.lease
+        let isCurrent: @MainActor () -> Bool = { [weak self, weak tab] in
+            self?.activeTab === tab && tab?.lease === lease && tab?.canReviewPhotos == true
+        }
+        let url = reference.url.standardizedFileURL
+        if url.path != lease.url.path, url.deletingLastPathComponent().path == lease.url.path {
+            openSidebarFolder(reference, isAvailable: isCurrent, resolve: {
+                try await FolderAccess.openDescendant(reference, within: lease)
+            })
+        } else if url.path != lease.url.path, url.path == lease.url.deletingLastPathComponent().path {
+            openSidebarFolder(reference, isAvailable: isCurrent, resolve: { [access] in
+                if let authorized = try? access.authorization(for: url) {
+                    return FolderLease(url, parent: authorized)
+                }
+                return try await access.open(reference)
+            }, onFailure: { [weak self] in
+                self?.pickFolders("Open the parent folder", prompt: "Open Folder",
+                                  startingAt: url, allowingNewFolders: false) { [weak self] urls in
+                    guard isCurrent(), let self, let selected = urls.first,
+                          selected.standardizedFileURL.path == url.path,
+                          let selectedLease = FolderLease.droppedFolder(selected) else { return }
+                    access.remember(selectedLease, asRecent: true)
+                    addTab(selectedLease, restoringPosition: false)
+                }
+            })
+        }
+    }
+
     private func openSidebarFolder(
         _ reference: FolderReference,
         isAvailable: @escaping @MainActor () -> Bool,
-        resolve: @escaping @MainActor () async throws -> FolderLease
+        resolve: @escaping @MainActor () async throws -> FolderLease,
+        onFailure: (@MainActor () -> Void)? = nil
     ) {
         guard !hasReviewModal, !isQuitting, isAvailable() else { return }
         let path = reference.url.standardizedFileURL.path
@@ -64,15 +94,17 @@ extension Workspace {
                 guard !Task.isCancelled, let self, !hasReviewModal, !isQuitting, isAvailable() else { return }
                 folderReconnectProblems[reference.path] = nil
                 access.remember(lease, asRecent: true)
-                addTab(lease)
+                addTab(lease, restoringPosition: false)
             } catch {
                 guard !Task.isCancelled, let self, isAvailable() else { return }
-                folderReconnectProblems[reference.path] = FolderAccessError.reconnect(reference.name).localizedDescription
+                if let onFailure { onFailure() }
+                else { folderReconnectProblems[reference.path] = FolderAccessError.reconnect(reference.name).localizedDescription }
             }
         }
     }
 
     func openRecentFolder(_ reference: FolderReference) {
+        if contactSheetWindow?.isVisible != true { showGrid() }
         if folderReconnectProblems[reference.path] != nil ||
             tabs.contains(where: { $0.lease.url.path == reference.path && isSidebarFolderUnavailable($0) }) {
             reconnectSidebarFolder(at: reference.path)
@@ -220,6 +252,8 @@ extension Workspace {
     func setFolderIncludesSubfolders(_ including: Bool, at url: URL) {
         guard url.isFileURL, !hasReviewModal, !isQuitting, folderIncludesSubfolders(at: url) != including else { return }
         let path = url.standardizedFileURL.path
+        if activeTab?.lease.url.path == path,
+           deferSelectionMetadataDeparture(resume: { [weak self] in self?.setFolderIncludesSubfolders(including, at: url) }) { return }
         var enabled = saved.foldersIncludingSubfolders ?? []
         if including { enabled.insert(path) }
         else { enabled.remove(path) }

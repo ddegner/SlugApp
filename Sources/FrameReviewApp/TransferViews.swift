@@ -121,27 +121,17 @@ struct TransferSheet: View {
         .interactiveDismissDisabled(draft.committing)
     }
 
-    @ViewBuilder private var ingestActions: some View {
-        if draft.committing {
-            ProgressView("Starting ingest…").controlSize(.small)
-        } else if draft.preparing {
-            ProgressView("Checking files and destinations…").controlSize(.small)
-            Button("Stop Checking", action: draft.cancelPreview)
-        } else {
-            let sourceCount = draft.ingestSources.count
-            let destinationCount = [draft.primary, draft.backup].compactMap { $0 }.count
-            Text("\(sourceCount) \(sourceCount == 1 ? "source" : "sources") · \(destinationCount) \(destinationCount == 1 ? "destination" : "destinations")")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Spacer()
+    private var ingestActions: some View {
+        Group {
             Toggle("Incremental Ingest", isOn: ingestOptions.incremental)
                 .toggleStyle(.checkbox)
                 .fixedSize()
                 .help("Skip captures already verified at the chosen destinations.")
+                .disabled(draft.preparing || draft.committing)
             Button("Start") { workspace.startIngest(draft) }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!draft.qualifies || workspace.hasTransferPicker(for: draft))
+                .disabled(!workspace.canEditTransferDraft(draft))
         }
     }
 
@@ -173,7 +163,10 @@ struct TransferSheet: View {
                     options: ingestOptions,
                     sources: draft.ingestSources.map(\.row),
                     gpsAvailability: draft.ingestGPSAvailability,
-                    reverseGeocodesGPS: Binding(get: { draft.reverseGeocodesGPS }, set: {
+                    allowsAutomaticLocationLookup: workspace.preferences.automaticLocationLookupEnabled,
+                    reverseGeocodesGPS: Binding(get: {
+                        workspace.preferences.automaticLocationLookupEnabled && draft.reverseGeocodesGPS
+                    }, set: {
                         workspace.setIngestReverseGeocoding($0, in: draft)
                     }),
                     locationOverrides: Binding(get: { draft.ingestLocationOverrides }, set: {
@@ -185,11 +178,9 @@ struct TransferSheet: View {
                     primaryPath: draft.primary?.url.path,
                     backupPath: draft.backup?.url.path,
                     provisionalExample: ingestExample,
-                    defaultPrimaryPath: workspace.defaultIngestDestinationPath,
-                    saveDefaultPrimary: { workspace.setDefaultIngestDestination(from: draft) },
-                    clearDefaultPrimary: workspace.clearDefaultIngestDestination,
+                    startFeedback: draft.ingestStartFeedback,
                     currentTemplate: workspace.saved.template,
-                    captionTemplates: workspace.saved.namedCaptionTemplates,
+                    captionTemplates: IngestMetadataPresets.templates + workspace.saved.namedCaptionTemplates,
                     saveCaptionPreset: {
                         try workspace.saveNamedCaptionTemplate($0, named: $2, ingestLayout: $1)
                     },
@@ -199,7 +190,8 @@ struct TransferSheet: View {
                     rescan: { workspace.rescanIngestSource($0, in: draft) },
                     removeSource: { workspace.removeIngestSource($0, in: draft) },
                     chooseDestination: { workspace.chooseDestination(draft, backup: $0) },
-                    removeDestination: { workspace.removeIngestDestination(backup: $0, from: draft) }
+                    removeDestination: { workspace.removeIngestDestination(backup: $0, from: draft) },
+                    fitWindowForContent: { workspace.fitIngestWindow(for: draft, overflow: $0) }
                 )
             }
             if draft.purpose == .rename {

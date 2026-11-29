@@ -1,3 +1,4 @@
+import AppKit
 import FrameReviewCore
 import SwiftUI
 
@@ -7,6 +8,7 @@ struct SelectionMetadataInspector: View {
     let fields: [InspectorField]
     let fieldFocus: FocusState<InspectorField?>.Binding
     let iptcFocus: FocusState<IPTCEditTarget?>.Binding
+    let marks: AnyView
     let configure: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var replacing: Set<InspectorField> = []
@@ -16,12 +18,13 @@ struct SelectionMetadataInspector: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
                     HStack {
-                        Text("Edit Metadata").font(SidebarTypography.sectionHeading)
+                        Text("\(session.scope.count.formatted()) Photos Selected").font(SidebarTypography.sectionHeading)
                         Spacer()
                         Button("Choose metadata fields", systemImage: "pencil", action: configure)
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
                     }
+                    marks
                     if let source = session.pasteSourceName {
                         EditorialPasteBanner(source: source, discard: discard)
                     }
@@ -29,25 +32,27 @@ struct SelectionMetadataInspector: View {
                         Text(message).font(.callout).foregroundStyle(.secondary)
                             .accessibilityIdentifier("selection-metadata-message")
                     }
-                    if session.canDiscardPreviousDraft {
-                        Button("Discard Previous Draft", role: .destructive) {
-                            workspace.discardPreviousSelectionMetadataEdits(in: session.scope)
-                        }
-                        .controlSize(.small)
-                    }
                     if let execution = session.execution, let result = execution.result, !result.isSuccessful {
                         BatchTemplateIssuesView(result: result)
                     }
-                    if !session.isLoading {
-                        ForEach(fields.filter(\.isSelectionEditorialField)) { field in
-                            fieldEditor(field)
-                        }
+                    ForEach(fields.filter(\.isSelectionEditorialField)) { field in
+                        fieldEditor(field)
                     }
+                    actions
                 }
                 .font(SidebarTypography.item)
                 .padding(8)
             }
-            Divider()
+        }
+        .onChange(of: session.scope) { _, _ in replacing.removeAll() }
+        .onChange(of: session.isDirty) { _, dirty in
+            if !dirty { replacing.removeAll() }
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if session.isDirty || session.canRetry || session.message != nil {
             VStack(alignment: .leading, spacing: 4) {
                 if session.hasInvalidKeywords {
                     Text("Check keyword quotes").font(.caption).foregroundStyle(.secondary)
@@ -62,15 +67,9 @@ struct SelectionMetadataInspector: View {
                         .accessibilityIdentifier("save-selection-metadata")
                         .help(workspace.shortcutHelp("Save the edited fields to the selected frames", for: .saveMetadata))
                     }
-                    if session.isSaving {
-                        ProgressView().controlSize(.small)
-                            .accessibilityLabel("Applying metadata")
-                    } else if session.isLoading {
-                        ProgressView().controlSize(.small)
-                            .accessibilityLabel("Reading metadata")
-                    } else if session.canRetry {
+                    if session.canRetry {
                         Button("Retry") { workspace.retrySelectionMetadata(in: session.scope) }
-                    } else if session.message != nil {
+                    } else if session.message != nil, !session.isSaving {
                         Button("Reload") { workspace.reloadSelectionMetadata(in: session.scope) }
                     }
                     if !session.isSaving, session.isDirty, session.pasteSourceName == nil {
@@ -80,11 +79,6 @@ struct SelectionMetadataInspector: View {
                 }
             }
             .controlSize(.small)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-        }
-        .onChange(of: session.isDirty) { _, dirty in
-            if !dirty { replacing.removeAll() }
         }
     }
 
@@ -144,26 +138,13 @@ struct SelectionMetadataInspector: View {
     private func editor(_ field: InspectorField, value: SelectionMetadataFieldState, mixed: Bool) -> some View {
         let textColor = ReviewTheme.text(in: colorScheme, selected: fieldFocus.wrappedValue == field)
         switch field {
-        case .metadata(.caption):
-            ZStack(alignment: .topLeading) {
-                if mixed {
-                    Text("Multiple values").font(.callout).foregroundStyle(.secondary)
-                        .padding(.leading, 8).padding(.top, 6).allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-                TextEditor(text: textBinding(field))
-                    .foregroundStyle(textColor)
-                    .scrollContentBackground(.hidden)
-                    .frame(height: 54)
-                    .metadataProofreading(.spellingAndGrammar, text: text(value))
-                    .padding(3)
-                    .accessibilityLabel("Caption")
-                    .accessibilityValue(mixed ? "Multiple values" : text(value))
-                    .accessibilityIdentifier("selection-caption")
-                    .focused(fieldFocus, equals: field)
-            }
-            .background(.background, in: RoundedRectangle(cornerRadius: 6))
-            .reviewInputOutline(light: .quaternary)
+        case .metadata(.caption), .metadata(.headline):
+            InspectorLongText(field.title, text: textBinding(field),
+                              placeholder: mixed ? "Multiple values" : nil,
+                              isFocused: fieldFocus.wrappedValue == field)
+                .accessibilityValue(mixed ? "Multiple values" : text(value))
+                .accessibilityIdentifier(field == .metadata(.caption) ? "selection-caption" : "selection-headline")
+                .focused(fieldFocus, equals: field)
         case .metadata(.keywords):
             let binding = Binding(get: {
                 if let keywordInput = session.keywordInput { return keywordInput }
@@ -175,6 +156,7 @@ struct SelectionMetadataInspector: View {
             TextField(field.title, text: binding, prompt: Text("Separate keywords with commas"))
                 .foregroundStyle(textColor)
                 .textFieldStyle(.roundedBorder)
+                .focusEffectDisabled()
                 .reviewInputOutline()
                 .focused(fieldFocus, equals: field)
         case .metadata:
@@ -182,6 +164,7 @@ struct SelectionMetadataInspector: View {
                       prompt: mixed ? Text("Multiple values") : nil)
                 .foregroundStyle(textColor)
                 .textFieldStyle(.roundedBorder)
+                .focusEffectDisabled()
                 .reviewInputOutline()
                 .focused(fieldFocus, equals: field)
         case .iptc(let iptc):

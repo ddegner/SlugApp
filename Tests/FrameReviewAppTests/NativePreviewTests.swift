@@ -232,8 +232,8 @@ struct NativePreviewTests {
         candidate.display(draft, magnification: zoom, isProvisional: true,
                           captureID: "next candidate", estimatedLongSide: original.width)
 
-        #expect(candidatePhoto.frame.width == 400)
-        #expect(candidate.contentView.bounds.origin == .zero)
+        #expect(candidatePhoto.frame.width == 600)
+        #expect(candidate.contentView.bounds.origin == origin)
         #expect(candidate.anchor == anchor)
     }
 
@@ -309,19 +309,19 @@ struct NativePreviewTests {
         #expect(preview.documentView?.subviews.first?.frame.width == 400)
     }
 
-    @Test func pinchingInFromAProvisionalFitCancelsTheHiddenZoom() throws {
+    @Test func pinchingOutStartsAtTheVisibleProvisionalZoom() throws {
         let preview = makePreview()
         let draft = try makeImage(width: 200, height: 150)
         preview.display(draft, magnification: .pixels, isProvisional: true, estimatedLongSide: 4000)
         let photo = try #require(preview.documentView?.subviews.first)
         var reported: [PreviewMagnification] = []
         preview.onZoom = { reported.append($0) }
-        #expect(photo.frame.width == 400)
+        #expect(photo.frame.width == 4000)
 
         preview.pinch(by: -0.05, at: CGPoint(x: 200, y: 150))
 
-        #expect(reported == [.fit])
-        #expect(photo.frame.width == 400)
+        #expect(reported == [.towardPixels(3_400 / 3_600)])
+        #expect(photo.frame.width == 3800)
     }
 
     @Test func aNewLinkedPinchCancelsTheOtherPanesOlderSizeRead() async throws {

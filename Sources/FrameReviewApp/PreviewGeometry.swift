@@ -1,9 +1,11 @@
 import CoreGraphics
 
 enum PreviewMagnification: Equatable {
+    case belowFit(CGFloat)
     case fit
     case towardPixels(CGFloat)
     case pixels
+    case beyondPixels(CGFloat)
 
     init(progress: Double) {
         if progress >= 1 { self = .pixels }
@@ -13,13 +15,37 @@ enum PreviewMagnification: Equatable {
 
     var progress: Double {
         switch self {
-        case .fit: 0
+        case .belowFit, .fit: 0
         case .towardPixels(let progress): Double(progress)
-        case .pixels: 1
+        case .pixels, .beyondPixels: 1
         }
     }
 
-    var inspectsPixels: Bool { self != .fit }
+    var inspectsPixels: Bool {
+        switch self {
+        case .belowFit, .fit: false
+        case .towardPixels, .pixels, .beyondPixels: true
+        }
+    }
+
+    func stepped(by amount: Int) -> Self {
+        guard amount != 0 else { return self }
+        let increment = CGFloat(amount)
+        switch self {
+        case .belowFit(let scale):
+            let next = scale * pow(2, increment)
+            return next >= 1 ? .fit : .belowFit(max(next, 0.000_001))
+        case .beyondPixels(let scale):
+            let next = scale * pow(2, increment)
+            return next <= 1 ? .pixels : .beyondPixels(min(next, 16_384))
+        case .fit where amount < 0:
+            return .belowFit(pow(2, increment))
+        case .pixels where amount > 0:
+            return .beyondPixels(pow(2, increment))
+        default:
+            return Self(progress: progress + Double(amount) * 0.25)
+        }
+    }
 
     func pinched(by amount: CGFloat, fitLongSide: CGFloat, actualLongSide: CGFloat) -> Self {
         let distance = actualLongSide - fitLongSide
@@ -67,9 +93,11 @@ struct PreviewGeometry: Equatable {
         let actual = 1 / backing
         pixelScale = magnification == .pixels ? backing : nil
         let scale = switch magnification {
+        case .belowFit(let multiplier): fit * multiplier
         case .fit: fit
         case .towardPixels(let progress): fit + (actual - fit) * min(max(progress, 0), 1)
         case .pixels: actual
+        case .beyondPixels(let multiplier): actual * multiplier
         }
 
         let imageSize = CGSize(width: pixels.width * scale, height: pixels.height * scale)

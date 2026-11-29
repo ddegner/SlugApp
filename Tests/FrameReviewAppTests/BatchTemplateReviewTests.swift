@@ -32,7 +32,7 @@ struct BatchTemplateReviewTests {
             tab.selection = Set(selected.map(\.id) + ["outside-view"])
             tab.focus = nil
             let before = try folderBytes(tab)
-            #expect(workspace.selectionMetadataMode == .selected)
+            #expect(workspace.selectionMetadataScope != nil)
             let session = try await readySelection(in: workspace)
             let caption: InspectorField = .metadata(.caption)
             let headline: InspectorField = .metadata(.headline)
@@ -73,6 +73,37 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test func reviewMarksWriteAllVisibleSelectedFramesWithoutAdvancing() async throws {
+        try await withFrames { workspace, tab, frames in
+            let selected = Array(frames.prefix(2))
+            tab.selection = Set(selected.map(\.id) + ["outside-view"])
+            tab.focus = selected[1].id
+            tab.mode = .preview
+            workspace.preferences.autoAdvance = true
+            let unrelated = try Data(contentsOf: frames[2].sidecar)
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("Shared headline"), in: session.scope)
+
+            try await #require(workspace.rate(4, surfaceMode: .preview)).value
+            let labels = try #require(workspace.setLabel(.blue, surfaceMode: .grid))
+            workspace.saveSelectionMetadata(in: session.scope)
+            let editorialSave = try #require(session.saveTask)
+            await labels.value
+            await editorialSave.value
+            #expect(!session.isDirty && session.message == nil)
+            #expect(tab.focus == selected[1].id)
+            #expect(workspace.currentSelection.map(\.id) == selected.map(\.id))
+            for capture in selected {
+                let saved = try await workspace.metadata.read(capture.sidecar)
+                #expect(saved.metadata.rating == 4)
+                #expect(saved.metadata.label == LocalLabel.blue.title)
+                #expect(saved.metadata.headline == "Shared headline")
+                #expect(saved.metadata.caption == self.caption(for: capture.primary.url))
+            }
+            #expect(try Data(contentsOf: frames[2].sidecar) == unrelated)
+        }
+    }
+
     @Test func handoffWaitsForAnAppliedSelectionButLeavesUnapprovedEditsInTheInspector() async throws {
         try await withFrames { workspace, tab, frames in
             let selected = Array(frames.prefix(2))
@@ -101,56 +132,98 @@ struct BatchTemplateReviewTests {
         }
     }
 
-    @Test func selectionInspectorKeepsItsDraftAndOverrideWithTheRightScope() async throws {
+    @Test(arguments: ["save", "discard", "cancel"])
+    func leavingADirtyBatchResolvesBeforeChangingSelection(_ decision: String) async throws {
         try await withFrames { workspace, tab, frames in
             tab.selection = [frames[0].id, frames[1].id]
             let original = try await readySelection(in: workspace)
             let caption: InspectorField = .metadata(.caption)
             workspace.editSelectionMetadata(caption, value: .text("Draft for the first pair"), in: original.scope)
+            let before = try folderBytes(tab)
+            var performed = false
 
-            workspace.setSelectionMetadataMode(.thisPhoto)
-            tab.focus = frames[1].id
-            let unchanged = try folderBytes(tab)
-            #expect(workspace.selectionMetadataMode == .thisPhoto)
-            workspace.saveSelectionMetadata(in: original.scope)
-            #expect(original.saveTask == nil)
+            workspace.select(frames[2].id) { performed = true }
+            let departure = try #require(workspace.selectionMetadataState.departure)
+            #expect(departure.session === original)
+            #expect(workspace.canSaveSelectionMetadataDeparture(departure))
+            #expect(tab.selection == original.scope.captureIDs)
+            #expect(!performed)
 
-            tab.selection = [frames[0].id, frames[2].id]
-            #expect(workspace.selectionMetadataMode == .selected)
-            let other = try await readySelection(in: workspace, canEdit: false)
-            #expect(!other.isDirty && other.scope != original.scope)
-            #expect(other.canDiscardPreviousDraft)
-            workspace.editSelectionMetadata(caption, value: .text("Draft for the other pair"), in: other.scope)
-            workspace.editSelectionMetadata(caption, value: .text("Late input"), in: original.scope)
-            workspace.saveSelectionMetadata(in: original.scope)
-            #expect(!other.isDirty && original.saveTask == nil && other.saveTask == nil)
-            #expect(try folderBytes(tab) == unchanged)
-
-            tab.selection = [frames[0].id, frames[1].id]
-            let restored = try await readySelection(in: workspace)
-            #expect(restored === original)
-            #expect(restored.value(for: caption) == .shared(.text("Draft for the first pair")))
-            #expect(workspace.selectionMetadataMode == .selected)
-            #expect(workspace.hasUncommittedSelectionMetadata(in: tab.id))
-
-            tab.selection = [frames[0].id, frames[2].id]
-            let parked = try await readySelection(in: workspace, canEdit: false)
-            workspace.discardPreviousSelectionMetadataEdits(in: parked.scope)
-            #expect(parked.canEdit && !parked.canDiscardPreviousDraft)
-            #expect(!workspace.hasUncommittedSelectionMetadata(in: tab.id))
+            switch decision {
+            case "save":
+                workspace.resolveSelectionMetadataDeparture(departure, decision: .save)
+                let save = try #require(original.saveTask)
+                await save.value
+                await waitForDeparture(in: workspace)
+                for frame in frames.prefix(2) {
+                    #expect(try await workspace.metadata.read(frame.sidecar).metadata.caption == "Draft for the first pair")
+                }
+                #expect(try await workspace.metadata.read(frames[2].sidecar).metadata.caption == self.caption(for: frames[2].primary.url))
+            case "discard":
+                workspace.resolveSelectionMetadataDeparture(departure, decision: .discard)
+                #expect(try folderBytes(tab) == before)
+            default:
+                workspace.resolveSelectionMetadataDeparture(departure, decision: .cancel)
+                #expect(try folderBytes(tab) == before)
+                #expect(tab.selection == original.scope.captureIDs)
+                #expect(original.isDirty && !performed)
+                return
+            }
+            #expect(tab.selection == [frames[2].id])
+            #expect(performed && !workspace.hasUncommittedSelectionMetadata(in: tab.id))
         }
     }
 
-    @Test func usingThisPhotoCancelsTheGroupReadUntilBatchModeReturns() async throws {
+    @Test func findingOrFilteringPromptsOnlyWhenTheBatchWouldChange() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = Set(frames.prefix(2).map(\.id))
+            tab.focus = frames[0].id
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.caption), value: .text("Draft"), in: session.scope)
+
+            workspace.moveFocus(by: 1, surfaceMode: .preview)
+            #expect(workspace.selectionMetadataState.departure == nil)
+            #expect(tab.focus == frames[1].id)
+            workspace.setFilenameQuery(frames[0].filename, in: tab)
+            let departure = try #require(workspace.selectionMetadataState.departure)
+            #expect(tab.filenameQuery.isEmpty)
+            #expect(workspace.selectionMetadataScope == session.scope)
+            workspace.resolveSelectionMetadataDeparture(departure, decision: .discard)
+            #expect(tab.filenameQuery == frames[0].filename)
+            #expect(tab.visible.map(\.id) == [frames[0].id])
+            #expect(!session.isDirty)
+        }
+    }
+
+    @Test func aConflictedBatchSaveStaysWithTheOriginalPhotos() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = Set(frames.prefix(2).map(\.id))
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("Draft"), in: session.scope)
+            try Data("A different process replaced the sidecar".utf8).write(to: frames[0].sidecar, options: .atomic)
+            let before = try folderBytes(tab)
+            workspace.select(frames[2].id)
+            let departure = try #require(workspace.selectionMetadataState.departure)
+            workspace.resolveSelectionMetadataDeparture(departure, decision: .save)
+            try await #require(session.saveTask).value
+            await waitForDeparture(in: workspace)
+            #expect(tab.selection == session.scope.captureIDs)
+            #expect(session.isDirty && session.message != nil)
+            #expect(try folderBytes(tab) == before)
+        }
+    }
+
+    @Test func returningToOnePhotoCancelsTheGroupReadUntilTheSelectionReturns() async throws {
         try await withFrames { workspace, tab, frames in
             tab.selection = [frames[0].id, frames[1].id]
             workspace.refreshSelectionMetadata()
             let cancelled = try #require(workspace.selectionMetadataLoadTask)
-            workspace.setSelectionMetadataMode(.thisPhoto)
+            tab.selection = [frames[0].id]
+            workspace.refreshSelectionMetadata()
             #expect(workspace.selectionMetadataLoadTask == nil)
             #expect(cancelled.isCancelled)
             await cancelled.value
-            workspace.setSelectionMetadataMode(.selected)
+            tab.selection = [frames[0].id, frames[1].id]
             let ready = try await readySelection(in: workspace)
             #expect(ready.value(for: .metadata(.caption)) == .mixed)
         }
@@ -509,6 +582,11 @@ struct BatchTemplateReviewTests {
         await workspace.selectionMetadataLoadTask?.value
         try #require(!session.isLoading && session.canEdit == canEdit)
         return session
+    }
+
+    private func waitForDeparture(in workspace: Workspace) async {
+        for _ in 0..<30 where workspace.selectionMetadataState.departure != nil { await Task.yield() }
+        #expect(workspace.selectionMetadataState.departure == nil)
     }
 
     private func caption(for image: URL) -> String {

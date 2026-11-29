@@ -44,6 +44,8 @@ struct ShortcutChord: Codable, Hashable, Sendable {
     let key: String
     let modifiers: ShortcutModifiers
 
+    static let windowMinimize = Self(key: "m", modifiers: .command)
+
     private static let namedKeys: [String: (equivalent: String, label: String)] = [
         "space": (" ", "Space"), "return": ("\r", "Return"), "escape": ("\u{1B}", "Esc"),
         "tab": ("\t", "Tab"), "delete": ("\u{7F}", "Delete"),
@@ -203,6 +205,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case showContactSheet, showPreview, showLog, showShortcutHelp
 
     var id: String { rawValue }
+
+    static let configurableCommands = allCases.filter { $0 != .tag && $0 != .untag }
 
     static let ratingCommands: [Self] = [.rate0, .rate1, .rate2, .rate3, .rate4, .rate5]
     static let colorCommands: [Self] = [.colorNone, .colorRed, .colorOrange, .colorYellow, .colorGreen,

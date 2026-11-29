@@ -70,6 +70,7 @@ final class ReviewToolbarCustomization: NSObject, NSToolbarDelegate {
     private var source: (any NSToolbarDelegate)?
     private var itemObservation: NSKeyValueObservation?
     private var title: String
+    private var renameTitle: ((String) -> Void)?
 
     private var previousItemsKey: String { "reviewToolbar.\(role.rawValue).customItems" }
     private var savedItemsKey: String { previousItemsKey + ".v2" }
@@ -137,11 +138,11 @@ final class ReviewToolbarCustomization: NSObject, NSToolbarDelegate {
         source = nil
     }
 
-    func updateTitle(_ title: String) {
-        guard self.title != title else { return }
+    func updateTitle(_ title: String, rename: ((String) -> Void)? = nil) {
         self.title = title
+        renameTitle = rename
         if let item = toolbar?.items.first(where: { $0.itemIdentifier == role.toolbarTitleIdentifier }) {
-            updateTitleItem(item, text: title)
+            updateTitleItem(item, text: title, canRename: rename != nil)
         }
     }
 
@@ -186,7 +187,7 @@ final class ReviewToolbarCustomization: NSObject, NSToolbarDelegate {
             item.label = role.toolbarTitleLabel
             item.paletteLabel = role.toolbarTitleLabel
             item.menuFormRepresentation = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-            updateTitleItem(item, text: inserting ? title : role.toolbarTitleLabel)
+            updateTitleItem(item, text: inserting ? title : role.toolbarTitleLabel, canRename: inserting && renameTitle != nil)
             return item
         }
         let item = source?.toolbar?(toolbar, itemForItemIdentifier: identifier, willBeInsertedIntoToolbar: inserting)
@@ -197,10 +198,10 @@ final class ReviewToolbarCustomization: NSObject, NSToolbarDelegate {
         return item
     }
 
-    private func updateTitleItem(_ item: NSToolbarItem, text: String) {
-        let field = item.view as? NSTextField
-        field?.stringValue = text
-        field?.toolTip = text
+    private func updateTitleItem(_ item: NSToolbarItem, text: String, canRename: Bool) {
+        if let field = item.view as? ToolbarTitleField {
+            field.update(title: text, rename: canRename ? renameTitle : nil)
+        }
         item.menuFormRepresentation?.title = text
     }
 
@@ -221,7 +222,46 @@ final class ReviewToolbarCustomization: NSObject, NSToolbarDelegate {
     func toolbarDidRemoveItem(_ notification: Notification) { source?.toolbarDidRemoveItem?(notification) }
 }
 
-private final class ToolbarTitleField: NSTextField {
+private final class ToolbarTitleField: NSTextField, NSTextFieldDelegate {
+    private var rename: ((String) -> Void)?
+    private var renameInProgress: ((String) -> Void)?
+    private var currentTitle = ""
+
+    func update(title: String, rename: ((String) -> Void)?) {
+        currentTitle = title
+        self.rename = rename
+        delegate = self
+        toolTip = rename == nil ? title : "\(title) · Click to rename"
+        focusRingType = .none
+        isEditable = rename != nil
+        isSelectable = rename != nil
+        if currentEditor() == nil, stringValue != title { stringValue = title }
+    }
+
+    func controlTextDidBeginEditing(_ notification: Notification) {
+        renameInProgress = rename
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        renameInProgress = nil
+        stringValue = currentTitle
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            window?.makeFirstResponder(nil)
+            return true
+        }
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            let action = renameInProgress ?? rename
+            let name = textView.string
+            window?.makeFirstResponder(nil)
+            action?(name)
+            return true
+        }
+        return false
+    }
+
     override var intrinsicContentSize: NSSize {
         let size = super.intrinsicContentSize
         return NSSize(width: min(size.width, 220), height: size.height)
@@ -245,13 +285,14 @@ private final class ToolbarTitleField: NSTextField {
 struct ReviewToolbarRegistration: NSViewRepresentable {
     let role: ReviewWindow
     let title: String
+    var rename: ((String) -> Void)?
 
     func makeNSView(context: Context) -> RegistrationView {
         RegistrationView(defaults: ReviewToolbarCustomization(role: role, title: title))
     }
 
     func updateNSView(_ view: RegistrationView, context: Context) {
-        view.defaults.updateTitle(title)
+        view.defaults.updateTitle(title, rename: rename)
         view.updateToolbar()
     }
 
@@ -409,20 +450,32 @@ struct ReviewToolbarButtonAppearance: ViewModifier {
 
     func body(content: Content) -> some View {
         if colorScheme == .dark {
-            content.buttonStyle(.plain)
+            content.buttonStyle(ReviewToolbarPressStyle())
         } else {
             content
         }
     }
 }
 
+struct ReviewToolbarPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                if configuration.isPressed { Capsule().fill(.white.opacity(0.22)) }
+            }
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
 struct ReviewToolbarMenuAppearance: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @State private var hovering = false
 
     func body(content: Content) -> some View {
         if colorScheme == .dark {
             content.menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .modifier(ReviewToolbarCapsule())
+                .modifier(ReviewToolbarCapsule(selected: hovering))
+                .onHover { hovering = $0 }
         } else {
             content
         }
@@ -486,30 +539,51 @@ struct ReviewComparisonMenu: View {
 }
 
 struct ReviewToolbarCommands: Commands {
+    let workspace: Workspace
     @FocusedValue(\.reviewToolbarWindow) private var reviewWindow
     @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetLayout = ReviewToolbarLayout.standard
     @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewLayout = ReviewToolbarLayout.compact
     @AppStorage(ReviewWindow.contactSheet.toolbarSizeKey) private var contactSheetSize = ReviewToolbarSize.small
     @AppStorage(ReviewWindow.preview.toolbarSizeKey) private var previewSize = ReviewToolbarSize.small
 
+    private var toolbar: NSToolbar? {
+        guard let window = NSApp?.keyWindow, workspace.permitsReviewCommands(in: window) else { return nil }
+        return window.toolbar
+    }
+
     var body: some Commands {
-        CommandGroup(after: .toolbar) {
-            Menu("Toolbar Layout") {
-                Picker("Toolbar Layout", selection: reviewWindow == .preview ? $previewLayout : $contactSheetLayout) {
-                    ForEach(ReviewToolbarLayout.allCases, id: \.self) { layout in
-                        Text(layout.rawValue).tag(layout)
-                    }
-                }
-                .labelsHidden()
+        CommandGroup(replacing: .toolbar) {
+            Button(workspace.toolbarVisibility[activeRole] == false ? "Show Toolbar" : "Hide Toolbar") {
+                guard let toolbar else { return }
+                toolbar.isVisible.toggle()
+                workspace.toolbarVisibility[activeRole] = toolbar.isVisible
             }
-            .disabled(reviewWindow == nil)
+            .keyboardShortcut("t", modifiers: [.option, .command])
+            .disabled(toolbar == nil)
+            Button("Customize Toolbar…") { toolbar?.runCustomizationPalette(nil) }
+                .disabled(toolbar?.isVisible != true)
+            Menu("Toolbar Layout") {
+                ForEach(ReviewToolbarLayout.allCases, id: \.self) { layout in
+                    Toggle(layout.rawValue, isOn: Binding(
+                        get: { currentLayout.wrappedValue == layout },
+                        set: { _ in currentLayout.wrappedValue = layout }
+                    ))
+                }
+            }
+            .disabled(toolbar == nil)
             Toggle("Large Toolbar Icons", isOn: largeIcons)
-                .disabled(reviewWindow == nil)
+                .disabled(toolbar == nil)
         }
     }
 
+    private var activeRole: ReviewWindow { reviewWindow ?? workspace.keyReviewWindow }
+
+    private var currentLayout: Binding<ReviewToolbarLayout> {
+        activeRole == .preview ? $previewLayout : $contactSheetLayout
+    }
+
     private var largeIcons: Binding<Bool> {
-        let size = reviewWindow == .preview ? $previewSize : $contactSheetSize
+        let size = activeRole == .preview ? $previewSize : $contactSheetSize
         return Binding(get: { size.wrappedValue == .large }, set: { size.wrappedValue = $0 ? .large : .small })
     }
 }

@@ -87,6 +87,28 @@ struct JobLogSnapshot: Sendable {
     let entries: [JobLogEvent]
     let jobs: [Job]
     let storageError: String?
+
+    func currentErrors(since sessionStart: Date) -> [JobLogEvent] {
+        struct Key: Hashable {
+            let workflow: JobLogWorkflow
+            let path: String?
+            let step: String
+            let message: String
+        }
+        var seen = Set<Key>()
+        var resolved = Set<UUID>()
+        var errors: [JobLogEvent] = []
+        for row in entries {
+            if let job = row.jobID, row.severity == .info, row.step == "Done" {
+                resolved.insert(job)
+            }
+            guard row.timestamp >= sessionStart, row.severity == .error,
+                  row.jobID.map({ !resolved.contains($0) }) ?? true else { continue }
+            let key = Key(workflow: row.workflow, path: row.affectedPath, step: row.step, message: row.message)
+            if seen.insert(key).inserted { errors.append(row) }
+        }
+        return errors
+    }
 }
 
 /// Log data is diagnostic. The transfer journal and export receipts remain responsible for recovery.
@@ -190,6 +212,32 @@ final class JobLog: @unchecked Sendable {
                     self.drain()
                     try self.file.ensureExists()
                     continuation.resume(returning: self.file.url)
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    func save(to destination: URL) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                do {
+                    self.drain()
+                    try self.file.export(to: destination)
+                    continuation.resume()
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    func clear() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                do {
+                    self.drain()
+                    try self.file.clear()
+                    self.writingError = nil
+                    for observer in self.observers.values { observer.yield(()) }
+                    continuation.resume()
                 } catch { continuation.resume(throwing: error) }
             }
         }
@@ -312,6 +360,23 @@ final class JobLog: @unchecked Sendable {
             } catch {
                 // A partial append or an outside file replacement must be reread before a later write.
                 loaded = false
+                throw error
+            }
+        }
+
+        mutating func export(to destination: URL) throws {
+            try loadIfNeeded()
+            guard destination.standardizedFileURL != url.standardizedFileURL else { return }
+            try bytes(of: entries).write(to: destination, options: .atomic)
+        }
+
+        mutating func clear() throws {
+            try loadIfNeeded()
+            let previous = entries
+            entries = []
+            do { try compact(with: []) }
+            catch {
+                entries = previous
                 throw error
             }
         }

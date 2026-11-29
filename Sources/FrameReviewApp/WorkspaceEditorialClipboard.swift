@@ -41,7 +41,7 @@ extension Workspace {
     var canPasteEditorialMetadata: Bool {
         guard editorialClipboard != nil else { return false }
         let scope = selectionMetadataScope
-        return canPasteEditorialMetadata(editingSelection: selectionMetadataMode(for: scope) == .selected,
+        return canPasteEditorialMetadata(editingSelection: scope != nil,
                                          session: selectionMetadataSession(for: scope))
     }
 
@@ -92,7 +92,7 @@ extension Workspace {
 
     func pasteEditorialMetadata() {
         guard canPasteEditorialMetadata, let clipboard = editorialClipboard, let tab = activeTab else { return }
-        if selectionMetadataMode == .selected, let scope = selectionMetadataScope {
+        if let scope = selectionMetadataScope {
             refreshSelectionMetadata()
             if let load = selectionMetadataLoadTask {
                 Task { [weak self] in

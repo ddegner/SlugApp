@@ -17,11 +17,11 @@ struct OriginalAspectLayoutTests {
         var pinch = ContactSheetThumbnailPinch(width: 176)
         #expect(pinch.resize(by: 5, displayedWidth: 176) == range.upperBound)
         #expect(pinch.resize(by: 0.1, displayedWidth: range.upperBound) == nil)
-        #expect(pinch.resize(by: -0.1, displayedWidth: range.upperBound) == 274)
-        #expect(pinch.resize(by: -5, displayedWidth: 274) == range.lowerBound)
+        #expect(pinch.resize(by: -0.1, displayedWidth: range.upperBound) == 400)
+        #expect(pinch.resize(by: -5, displayedWidth: 400) == range.lowerBound)
         #expect(pinch.resize(by: -0.1, displayedWidth: range.lowerBound) == nil)
-        #expect(pinch.resize(by: 0.08, displayedWidth: range.lowerBound) == 120)
-        #expect(pinch.resize(by: .infinity, displayedWidth: 120) == nil)
+        #expect(pinch.resize(by: 0.25, displayedWidth: range.lowerBound) == 50)
+        #expect(pinch.resize(by: .infinity, displayedWidth: 50) == nil)
 
         var existingDefault = ContactSheetThumbnailPinch(width: 174)
         #expect(existingDefault.resize(by: 0.001, displayedWidth: 174) == nil)
@@ -69,15 +69,24 @@ struct OriginalAspectLayoutTests {
         #expect(abs(growing.contentSize.height - next.maxY - gutter) < 1e-6)
     }
 
-    @Test func contactSheetFitsToTheRequestedDensityWithinTheMinimumSide() {
+    @Test func contactSheetPreservesTheDensityForExistingSizes() {
         let standard = OriginalAspectGeometry.contactSheetColumns(width: 890, preferredWidth: 174)
         let larger = OriginalAspectGeometry.contactSheetColumns(width: 890, preferredWidth: 210)
-        let smallest = OriginalAspectGeometry.contactSheetColumns(width: 890, preferredWidth: 44)
 
         #expect(standard.capacity == 5)
         #expect(abs(standard.side - 170.8) < 1e-6)
         #expect(larger.capacity == 4 && larger.side > standard.side)
-        #expect(smallest.capacity == 17 && smallest.side >= 44)
+    }
+
+    @Test(arguments: [CGFloat(320), 890, 1_600, 2_800])
+    func contactSheetCanUseTwentyColumnsOrOne(_ width: CGFloat) {
+        let sizes = ReviewPreferences.thumbnailSizeRange
+        let smallest = OriginalAspectGeometry.contactSheetColumns(width: width, preferredWidth: sizes.lowerBound)
+        let largest = OriginalAspectGeometry.contactSheetColumns(width: width, preferredWidth: sizes.upperBound)
+        #expect(smallest.capacity == 20)
+        #expect(smallest.side > 0)
+        #expect(largest.capacity == 1)
+        #expect(largest.side == width - 2 * OriginalAspectGeometry.inset)
     }
 
     @Test func contactSheetClampsSquaresToTheViewportAndKeepsEarlierPositionsWhileScanning() {

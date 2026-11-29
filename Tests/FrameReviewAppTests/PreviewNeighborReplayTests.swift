@@ -15,7 +15,8 @@ struct PreviewNeighborReplayTests {
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        for (index, color) in [NSColor.systemRed, .systemGreen, .systemBlue].enumerated() {
+        for (index, color) in [NSColor.systemRed, .systemGreen, .systemBlue, .systemPurple,
+                               .systemOrange, .systemTeal, .systemYellow].enumerated() {
             let url = photos.appending(path: "photo-\(index).jpg")
             let context = try #require(CGContext(
                 data: nil, width: 960, height: 640, bitsPerComponent: 8, bytesPerRow: 0,
@@ -41,10 +42,11 @@ struct PreviewNeighborReplayTests {
         for try await batch in PhotoLibrary.scan(photos) where batch.isComplete {
             tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
         }
-        try #require(tab.visible.count == 3)
-        let current = tab.visible[direction > 0 ? 0 : 2]
-        let pin = tab.visible[1]
-        let target = mode == .compare ? tab.visible[direction > 0 ? 2 : 0] : pin
+        try #require(tab.visible.count == 7)
+        let currentIndex = direction > 0 ? 0 : tab.visible.count - 1
+        let current = tab.visible[currentIndex]
+        let pin = tab.visible[currentIndex + direction]
+        let target = mode == .compare ? tab.visible[currentIndex + direction * 2] : pin
         tab.reference = pin.id
         workspace.select(current.id, surfaceMode: mode)
         await workspace.focusedMetadataTask?.value
@@ -130,6 +132,22 @@ struct PreviewNeighborReplayTests {
                 displayedFit(target, in: viewer) != nil && displayedFit(pin, in: referenceViewer) != nil ? true : nil
             } == true)
         }
+
+        let actualSize = workspace.reviewCommandAction(.actualSize, surfaceMode: mode)
+        try #require(actualSize.isEnabled)
+        actualSize.perform()
+        try #require(await waitFor {
+            (viewer.accessibilityValue() as? String)?.hasSuffix("100 percent") == true ? true : nil
+        } == true)
+        await workspace.media.discardDecodedImages()
+        let distantIndex = currentIndex + direction * (mode == .compare ? 4 : 3)
+        let distant = tab.visible[distantIndex]
+        let thumbnail = reviewRequest(distant, representation: .thumbnail, pixels: 384,
+                                      pairedJPEG: workspace.preferences.preferPairedJPEG)
+        #expect(workspace.media.peekCachedImage(for: thumbnail) == nil)
+        workspace.select(current.id, surfaceMode: mode)
+        try #require(await waitFor { workspace.media.peekCachedImage(for: thumbnail) } != nil,
+                     "The third navigation target should warm even when Preview is inspecting source pixels.")
         #expect(!window.isVisible)
     }
 

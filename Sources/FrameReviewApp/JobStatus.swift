@@ -1,5 +1,6 @@
 import Foundation
 import FrameReviewCore
+import Observation
 
 extension JobLogWorkflow {
     init(_ summary: FileJobSummary) {
@@ -68,8 +69,13 @@ struct JobStatus: Equatable, Identifiable {
     var backupDestination: String?
     var message: String?
     var canStop = false
+    var titleOverride: String?
+    var progressAlreadyDelayed: Bool {
+        [.saveMetadata, .batchMetadata, .embedMetadata].contains(workflow)
+    }
 
     var headline: String {
+        if let titleOverride { return titleOverride }
         if phase == .running { return workflow.runningTitle }
         if phase == .awaitingResult { return phase.title }
         return "\(workflow.rawValue) · \(phase.title)"
@@ -123,6 +129,41 @@ struct JobStatus: Equatable, Identifiable {
     }
 }
 
+@MainActor @Observable
+final class ReviewJobActivityClock {
+    private(set) var visibleIDs = Set<UUID>()
+    @ObservationIgnored private var deadlines: [UUID: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var wake: Task<Void, Never>?
+
+    func update(active: [JobStatus], now: ContinuousClock.Instant = .now) {
+        let ids = Set(active.map(\.id))
+        let previous = deadlines
+        deadlines = deadlines.filter { ids.contains($0.key) }
+        for status in active where deadlines[status.id] == nil {
+            deadlines[status.id] = now.advanced(by: status.progressAlreadyDelayed ? .zero : .milliseconds(500))
+        }
+        let ready = Set(deadlines.compactMap { $0.value <= now ? $0.key : nil })
+        if ready != visibleIDs { visibleIDs = ready }
+        guard previous != deadlines || wake == nil else { return }
+        wake?.cancel()
+        wake = nil
+        scheduleNext(after: now)
+    }
+
+    private func scheduleNext(after now: ContinuousClock.Instant) {
+        guard let next = deadlines.values.filter({ $0 > now }).min() else { return }
+        wake = Task { [weak self] in
+            do { try await Task.sleep(until: next, clock: .continuous) }
+            catch { return }
+            guard let self else { return }
+            wake = nil
+            let current = ContinuousClock.now
+            visibleIDs = Set(deadlines.compactMap { $0.value <= current ? $0.key : nil })
+            scheduleNext(after: current)
+        }
+    }
+}
+
 extension Workspace {
     var displayedJobStatus: JobStatus? { displayedJobStatuses.first }
 
@@ -132,8 +173,26 @@ extension Workspace {
         return active + jobOutcomes.filter { !activeIDs.contains($0.id) }
     }
 
+    func monitorJobActivity() {
+        let statuses = withObservationTracking {
+            activeJobStatuses
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.monitorJobActivity() }
+        }
+        jobActivityClock.update(active: statuses)
+    }
+
     private var activeJobStatuses: [JobStatus] {
         var statuses: [JobStatus] = []
+        if let tab = activeTab, let title = tab.isLoading ? "Reading folder" :
+            tab.metadataLoading ? "Reading ratings and labels" : tab.customSortPending ? "Sorting photos" : nil {
+            statuses.append(JobStatus(id: tab.id, workflow: .application, phase: .running, titleOverride: title))
+        }
+        statuses += readingFolderListings.map {
+            JobStatus(id: $0.key, workflow: .application, phase: .running,
+                      destination: $0.value, titleOverride: "Reading subfolders")
+        }
+        if let dropJobStatus { statuses.append(dropJobStatus) }
         if runningTransfer, let summary = currentJobSummary {
             statuses.append(.transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running))
         }

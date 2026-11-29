@@ -41,13 +41,10 @@ struct WorkspaceStateRecoveryTests {
     }
 
     @Test(arguments: [true, false])
-    func restoresAValidatedSnapshotAndDisablesPreviouslyEnabledRules(primaryIsCorrupt: Bool) async throws {
+    func restoresAValidatedSnapshot(primaryIsCorrupt: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let initial = Workspace(supportDirectory: fixture.root)
-        let firstRule = try fixture.rule(named: "First card")
-        let secondRule = try fixture.rule(named: "Second card")
-        initial.saved.autoIngestRules = [firstRule, secondRule]
         initial.saved.marks["keep"] = LocalMark(picked: true)
         await save(initial)
         let corrupt = Data("{ unfinished workspace".utf8)
@@ -62,8 +59,6 @@ struct WorkspaceStateRecoveryTests {
         #expect(notice.title == "Restored workspace state")
         #expect(!notice.blocksSaving)
         #expect(restored.saved.marks["keep"]?.picked == true)
-        #expect(restored.saved.autoIngestRules?.map(\.enabled) == [false, false])
-        #expect(try fixture.readWorkspace(at: fixture.workspace.backupURL).autoIngestRules?.map(\.enabled) == [true, true])
         if primaryIsCorrupt {
             #expect(notice.fileURL.lastPathComponent.hasPrefix("Workspace.recovery-"))
             #expect(try Data(contentsOf: notice.fileURL) == corrupt)
@@ -76,10 +71,7 @@ struct WorkspaceStateRecoveryTests {
 
         let reopened = Workspace(supportDirectory: fixture.root)
         #expect(reopened.workspaceRecoveryNotices.isEmpty)
-        #expect(reopened.saved.autoIngestRules?.map(\.enabled) == [false, false])
-        reopened.setAutoIngestRuleEnabled(firstRule.id, enabled: true)
-        await reopened.writeTask?.value
-        #expect(try fixture.readWorkspace(at: fixture.workspace.url).autoIngestRules?.map(\.enabled) == [true, false])
+        #expect(reopened.saved.marks["keep"]?.picked == true)
     }
 
     @Test func corruptFilesStartFreshAndPreserveOriginalsIndependently() async throws {
@@ -209,16 +201,6 @@ struct WorkspaceStateRecoveryTests {
 
         func readWorkspace(at url: URL) throws -> SavedWorkspace {
             try JSONDecoder().decode(SavedWorkspace.self, from: Data(contentsOf: url))
-        }
-
-        @MainActor func rule(named name: String) throws -> AutoIngestRule {
-            let folder = root.appending(path: name, directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-            let grant = try AutoIngestFolderGrant(lease: FolderLease(folder), bookmark: Data([1]))
-            return AutoIngestRule(
-                cardName: name, presetName: "Ingest", options: IngestOptions(),
-                source: grant, primary: grant, backup: nil, sourceRelativePath: []
-            )
         }
 
         func remove() {

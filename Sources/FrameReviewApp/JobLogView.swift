@@ -74,7 +74,8 @@ struct JobLogView: View {
     @State private var query = JobLogQuery()
     @State private var snapshot: JobLogSnapshot?
     @State private var displayedRequest: ReadRequest?
-    @State private var selection: JobLogEvent.ID?
+    @State private var selection: Set<JobLogEvent.ID> = []
+    @State private var confirmsClear = false
     @State private var catalog = JobLogCatalog()
     @State private var transferIndexError: String?
     @State private var exportIndexError: String?
@@ -100,7 +101,7 @@ struct JobLogView: View {
                 } else {
                     entries(snapshot.entries)
                 }
-                if let entry = snapshot.entries.first(where: { $0.id == selection }) {
+                if let entry = snapshot.entries.first(where: { selection.contains($0.id) }) {
                     Divider()
                     details(entry)
                         .modifier(ReviewWindowSurface(color: ReviewTheme.sidebar))
@@ -129,15 +130,37 @@ struct JobLogView: View {
         }
         .onDisappear(perform: workspace.jobLogWindowDidClose)
         .toolbar {
-            ToolbarItem {
+            ToolbarItemGroup {
+                Button("Copy Selected Rows", systemImage: "document.on.document") {
+                    JobLogEvent.copyToPasteboard(entriesSelected(in: selection))
+                }
+                .disabled(selection.isEmpty)
+                Button("Copy Errors", systemImage: "exclamationmark.document") {
+                    Task {
+                        let snapshot = await workspace.jobLog.snapshot(matching: .init(errorsOnly: true))
+                        JobLogEvent.copyToPasteboard(snapshot.entries)
+                    }
+                }
+                Button("Save Log…", systemImage: "square.and.arrow.down", action: saveLog)
+                Button("Clear Log…", systemImage: "trash") { confirmsClear = true }
                 Button("Open Log File", systemImage: "doc.text", action: openFile)
-                    .help("Open Log File")
             }
+        }
+        .confirmationDialog("Clear the log?", isPresented: $confirmsClear) {
+            Button("Clear Log", role: .destructive) {
+                Task {
+                    openError = nil
+                    do { try await workspace.jobLog.clear() }
+                    catch { openError = error.localizedDescription }
+                }
+            }
+        } message: {
+            Text("This removes the saved diagnostic entries.")
         }
         .searchable(text: $query.search, placement: .toolbar, prompt: "Search Log")
         .onChange(of: workspace.jobLogRequest, initial: true) { _, request in
             query = JobLogQuery(jobID: request.jobID, workflow: request.workflow)
-            selection = nil
+            selection = []
         }
         .task(id: TransferIndexRequest(focus: workspace.jobLogRequest,
                                        currentJobID: workspace.currentJobSummary?.id)) {
@@ -171,9 +194,7 @@ struct JobLogView: View {
                 guard !Task.isCancelled, requested == request else { return }
                 snapshot = next
                 displayedRequest = requested
-                if let selection, !next.entries.contains(where: { $0.id == selection }) {
-                    self.selection = nil
-                }
+                selection.formIntersection(next.entries.map(\.id))
             }
         }
     }
@@ -238,6 +259,20 @@ struct JobLogView: View {
         .alternatingRowBackgrounds(.disabled)
         .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
         .accessibilityLabel("Job Log")
+        .onCopyCommand {
+            guard let text = JobLogEvent.encodedRows(entriesSelected(in: selection)) else { return [] }
+            return [NSItemProvider(object: text as NSString)]
+        }
+        .contextMenu(forSelectionType: JobLogEvent.ID.self) { ids in
+            Button(ids.count == 1 ? "Copy Row" : "Copy Rows") {
+                JobLogEvent.copyToPasteboard(entriesSelected(in: ids))
+            }
+            .disabled(ids.isEmpty)
+        }
+    }
+
+    private func entriesSelected(in ids: Set<JobLogEvent.ID>) -> [JobLogEvent] {
+        snapshot?.entries.filter { ids.contains($0.id) } ?? []
     }
 
     private func jobTitle(_ job: JobLogSnapshot.Job) -> String {
@@ -247,7 +282,7 @@ struct JobLogView: View {
     }
 
     private func activeJob(in jobs: [JobLogSnapshot.Job], entries: [JobLogEvent]) -> JobLogSnapshot.Job? {
-        let selectedJobID = query.jobID ?? entries.first(where: { $0.id == selection })?.jobID
+        let selectedJobID = query.jobID ?? (selection.count == 1 ? entries.first(where: { selection.contains($0.id) })?.jobID : nil)
         guard let selectedJobID else { return nil }
         return jobs.first(where: { $0.id == selectedJobID })
     }
@@ -320,8 +355,8 @@ struct JobLogView: View {
         guard workspace.jobLogRequest == focus else { return false }
         if let selected = query.jobID { return selected == jobID }
         guard displayedRequest?.sharesScope(with: request) == true,
-              let selection, let snapshot else { return false }
-        return snapshot.entries.contains { $0.id == selection && $0.jobID == jobID }
+              selection.count == 1, let snapshot else { return false }
+        return snapshot.entries.contains { selection.contains($0.id) && $0.jobID == jobID }
     }
 
     private func details(_ event: JobLogEvent) -> some View {
@@ -353,6 +388,21 @@ struct JobLogView: View {
         return Text(value.rawValue).foregroundStyle(color)
     }
 
+    private func saveLog() {
+        let picker = NSSavePanel()
+        picker.title = "Save Log"
+        picker.nameFieldStringValue = "Frame Review Log.jsonl"
+        guard let window = workspace.jobLogWindow else { return }
+        picker.beginSheetModal(for: window) { result in
+            guard result == .OK, let url = picker.url else { return }
+            Task { @MainActor in
+                openError = nil
+                do { try await workspace.jobLog.save(to: url) }
+                catch { openError = error.localizedDescription }
+            }
+        }
+    }
+
     private func openFile() {
         openError = nil
         Task {
@@ -363,5 +413,26 @@ struct JobLogView: View {
                 openError = "Couldn’t open the log file. \(error.localizedDescription)"
             }
         }
+    }
+}
+
+extension JobLogEvent {
+    static func encodedRows(_ entries: [Self]) -> String? {
+        guard !entries.isEmpty else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let date = Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt)
+        encoder.dateEncodingStrategy = .custom { timestamp, destination in
+            try date.format(timestamp).encode(to: destination)
+        }
+        return entries.compactMap { event in
+            (try? encoder.encode(event)).map { String(decoding: $0, as: UTF8.self) }
+        }.joined(separator: "\n")
+    }
+
+    static func copyToPasteboard(_ entries: [Self]) {
+        guard let text = encodedRows(entries) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 }

@@ -4,6 +4,42 @@ import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum InspectorSelectionMark<Value: Equatable>: Equatable {
+    case shared(Value)
+    case mixed
+    case loading
+
+    init(_ values: some Sequence<Value?>) {
+        var first: Value?
+        var hasUnreadValue = false
+        for value in values {
+            guard let value else {
+                hasUnreadValue = true
+                continue
+            }
+            if let first, first != value {
+                self = .mixed
+                return
+            }
+            first = value
+        }
+        self = hasUnreadValue ? .loading : first.map(Self.shared) ?? .loading
+    }
+
+    var value: Value? {
+        if case .shared(let value) = self { return value }
+        return nil
+    }
+
+    func status(_ name: String) -> String? {
+        switch self {
+        case .shared: nil
+        case .mixed: "Mixed \(name)"
+        case .loading: "Reading \(name)"
+        }
+    }
+}
+
 struct MetadataInspector: View {
     private static let chromeInset: CGFloat = 8
 
@@ -50,6 +86,11 @@ struct MetadataInspector: View {
         }
     }
 
+    private struct PhotoInfoValues: Equatable {
+        var camera: CaptureInfo = .empty
+        var metadata: XMPMetadata?
+    }
+
     let workspace: Workspace
     let tab: ReviewTab
     var surfaceMode: ReviewMode? = nil
@@ -69,32 +110,27 @@ struct MetadataInspector: View {
     @State private var sectionDrag = PaneDragController<InspectorSection>()
     @State private var configuredSection: InspectorSection?
     @State private var captureInfo: (request: CaptureRead, info: CaptureInfo)?
+    @State private var previousDraft: MetadataDraft?
+    @State private var previousPhotoInfo = PhotoInfoValues()
 
     var body: some View {
         let snapshot = deferredSnapshot ?? InspectorPresentationSnapshot(workspace: workspace, tab: tab)
         let scope = workspace.selectionMetadataScope
-        let editingSelection = workspace.selectionMetadataMode(for: scope) == .selected
+        let editingSelection = scope != nil
         let session = workspace.selectionMetadataSession(for: scope)
         let infoRequest = editingSelection ? nil : captureInfoRequest
+        let currentPhotoInfo = editingSelection ? nil : readyPhotoInfo(snapshot, request: infoRequest)
         VStack(spacing: 0) {
             if let scope {
-                scopePicker(count: scope.count, canEditPhoto: snapshot.capture != nil)
-                Divider()
-            }
-            if editingSelection {
                 if let session, session.scope == scope {
                     SelectionMetadataInspector(workspace: workspace, session: session, fields: layout.metadataFields,
-                                               fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC) {
+                                               fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
+                                               marks: selectionMarks(scope)) {
                         configuredSection = .metadata
                     }
-                    .id(session.scope)
-                } else {
-                    ProgressView("Reading metadata").controlSize(.small)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(Self.chromeInset)
                 }
             } else if let capture = snapshot.capture {
-                content(capture, snapshot: snapshot)
+                content(capture, snapshot: snapshot, displayedInfo: currentPhotoInfo ?? previousPhotoInfo)
             } else {
                 Text("Select a frame to see its metadata.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -119,9 +155,21 @@ struct MetadataInspector: View {
         }
         .onAppear(perform: synchronizePresentation)
         .task(id: isPaneVisible && editingSelection ? scope : nil) {
-            if isPaneVisible, editingSelection { workspace.refreshSelectionMetadata() }
+            if isPaneVisible { workspace.refreshSelectionMetadata() }
         }
-        .onChange(of: editingSelection) { _, _ in
+        .task(id: isPaneVisible ? scope : nil, priority: .utility) {
+            guard isPaneVisible, let scope, scope.tabID == tab.id,
+                  scope.leaseID == ObjectIdentifier(tab.lease) else { return }
+            let photos = scope.captureIDs.compactMap { tab.byID[$0] }
+            await workspace.loadViewportReviewMarks(photos, in: tab)
+        }
+        .onChange(of: snapshot.availableDraft, initial: true) { _, draft in
+            if let draft { previousDraft = draft }
+        }
+        .onChange(of: currentPhotoInfo, initial: true) { _, info in
+            if let info { previousPhotoInfo = info }
+        }
+        .onChange(of: scope) { _, _ in
             focusedField = nil
             focusedIPTC = nil
             focusedGroupField = nil
@@ -138,7 +186,7 @@ struct MetadataInspector: View {
             guard !Task.isCancelled, captionFocusReady == token, workspace.captionFocusRequest?.token == token,
                   NSApp.keyWindow === (reviewWindow == .contactSheet ? workspace.contactSheetWindow : workspace.previewWindow)
             else { return }
-            if workspace.selectionMetadataMode == .selected {
+            if workspace.selectionMetadataScope != nil {
                 focusedGroupField = .metadata(.caption)
             } else if let capture = displayedCapture {
                 focusedField = fieldFocus(.metadata(.caption), in: capture)
@@ -172,7 +220,7 @@ struct MetadataInspector: View {
             let lease = tab.lease
             let info = await CaptureInfo.read(for: request.source.url, includeImageFacts: request.includeImageFacts)
             withExtendedLifetime(lease) {}
-            guard !Task.isCancelled, workspace.selectionMetadataMode != .selected, captureInfoRequest == request else { return }
+            guard !Task.isCancelled, workspace.selectionMetadataScope == nil, captureInfoRequest == request else { return }
             captureInfo = (request, info)
         }
         .onChange(of: focusedField) { _, field in
@@ -209,6 +257,8 @@ struct MetadataInspector: View {
         }
         .onChange(of: tab.id) { _, _ in
             keywordEdit = nil
+            previousDraft = nil
+            previousPhotoInfo = PhotoInfoValues()
             revealsCaption = false
             synchronizePresentation()
             focusRestoration = nil
@@ -235,7 +285,7 @@ struct MetadataInspector: View {
     private var captionFocusReady: UUID? {
         guard isPaneVisible, revealsCaption, let request = workspace.captionFocusRequest,
               request.window == reviewWindow else { return nil }
-        if workspace.selectionMetadataMode == .selected {
+        if workspace.selectionMetadataScope != nil {
             guard let session = workspace.selectionMetadataSession, !session.isLoading,
                   session.canEdit, tab.canWrite else { return nil }
         } else {
@@ -244,22 +294,6 @@ struct MetadataInspector: View {
                   workspace.canWriteMetadata(for: capture, in: tab), workspace.editorialPastes[capture.id] == nil else { return nil }
         }
         return request.token
-    }
-
-    private func scopePicker(count: Int, canEditPhoto: Bool) -> some View {
-        Picker("Metadata scope", selection: Binding(
-            get: { workspace.selectionMetadataMode },
-            set: { workspace.setSelectionMetadataMode($0) }
-        )) {
-            Text("This Photo").tag(SelectionMetadataMode.thisPhoto).disabled(!canEditPhoto)
-            Text("\(count.formatted()) Selected").tag(SelectionMetadataMode.selected)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .accessibilityIdentifier("metadata-scope")
-        .padding(.horizontal, Self.chromeInset)
-        .padding(.vertical, 5)
     }
 
     private var windowKeyChanges: AnyPublisher<Notification, Never> {
@@ -296,7 +330,9 @@ struct MetadataInspector: View {
 
     private func displayedDraft(for capture: PhotoCapture) -> MetadataDraft? {
         if let snapshot = deferredSnapshot { return snapshot.capture == capture ? snapshot.availableDraft : nil }
-        guard var draft = workspace.inspectorDraft(for: capture) else { return nil }
+        guard var draft = workspace.inspectorDraft(for: capture) else {
+            return workspace.focusedMetadataRequest?.captureID == capture.id ? previousDraft : nil
+        }
         if let paste = workspace.editorialPastes[capture.id] {
             draft.value = paste.preview(on: draft.value)
         }
@@ -348,7 +384,18 @@ struct MetadataInspector: View {
         return CaptureRead(source: source, includeImageFacts: includeImageFacts)
     }
 
-    private func content(_ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot) -> some View {
+    private func readyPhotoInfo(_ snapshot: InspectorPresentationSnapshot, request: CaptureRead?) -> PhotoInfoValues? {
+        guard snapshot.capture != nil, !snapshot.isLoadingDraft else { return nil }
+        if let request {
+            guard let captureInfo, captureInfo.request.covers(request) else { return nil }
+            return PhotoInfoValues(camera: captureInfo.info, metadata: snapshot.availableDraft?.value)
+        }
+        return PhotoInfoValues(metadata: snapshot.availableDraft?.value)
+    }
+
+    private func content(
+        _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, displayedInfo: PhotoInfoValues
+    ) -> some View {
         let mark = snapshot.mark
         let label = snapshot.label
         let rating = snapshot.rating
@@ -361,13 +408,15 @@ struct MetadataInspector: View {
         let writeProblem = snapshot.sidecarWriteProblem
         let writable = tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock == nil
             && writeProblem == nil
-        let camera = captureInfo?.request.source == capture.primary ? captureInfo?.info ?? .empty : .empty
+        let camera = displayedInfo.camera
         let order = layout.order
         let canReorder = deferredSnapshot == nil && permitsSectionMove(for: capture)
 
         return VStack(spacing: 0) {
-            header(capture)
-            Divider()
+            if showsTemplate {
+                templateButton(capture)
+                Divider()
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     frameWarnings(capture, transferBlock: transferBlock)
@@ -393,11 +442,11 @@ struct MetadataInspector: View {
                                     reorder: sectionReordering(section, for: capture, order: order, enabled: canReorder)
                                 ) {
                                     sectionSummary(section, mark: mark, label: label, rating: rating,
-                                                   camera: camera, draft: availableDraft, histogram: histogram)
+                                                   info: displayedInfo, draft: availableDraft, histogram: histogram)
                                 } content: {
                                     switch section {
                                     case .photoInfo:
-                                        photoInfo(camera, metadata: availableDraft?.value)
+                                        photoInfo(camera, metadata: displayedInfo.metadata)
                                     case .marks:
                                         markingControls(capture, mark: mark, label: label, rating: rating,
                                                         writable: writable, pending: pending,
@@ -415,38 +464,24 @@ struct MetadataInspector: View {
                             }
                         }
                     }
+                    metadataActions(capture, snapshot: snapshot, writable: writable, autosaving: autosaving)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Divider()
-            metadataFooter(capture, snapshot: snapshot, writable: writable, autosaving: autosaving)
         }
     }
 
-    private func header(_ capture: PhotoCapture) -> some View {
-        HStack(spacing: 6) {
-            Text(capture.filename)
-                .font(SidebarTypography.item)
-                .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: tab.selection.contains(capture.id)))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(capture.isPair ? "\(capture.primary.url.path)\nRAW + JPEG share one XMP sidecar."
-                      : capture.primary.url.path)
-                .accessibilityIdentifier("inspector-filename")
-            Spacer(minLength: 2)
-            if showsTemplate {
-                Button("Batch Template…", systemImage: "doc.on.doc") {
-                    guard permitsEditing(capture) else { return }
-                    workspace.showTemplateEditor = true
-                }
-                    .labelStyle(.iconOnly)
-                    .disabled(!tab.canWrite)
-                    .help("Open a caption template for selected frames in view")
-            }
+    private func templateButton(_ capture: PhotoCapture) -> some View {
+        Button("Batch Template…", systemImage: "doc.on.doc") {
+            guard permitsEditing(capture) else { return }
+            workspace.showTemplateEditor = true
         }
+        .labelStyle(.iconOnly)
+        .disabled(!tab.canWrite)
+        .help("Open a caption template for selected frames in view")
         .controlSize(.small)
         .padding(.horizontal, Self.chromeInset)
-        .frame(minHeight: 32)
+        .frame(maxWidth: .infinity, minHeight: 30, alignment: .trailing)
     }
 
     @ViewBuilder
@@ -536,12 +571,12 @@ struct MetadataInspector: View {
     @ViewBuilder
     private func sectionSummary(
         _ section: InspectorSection, mark: LocalMark, label: String, rating: Int,
-        camera: CaptureInfo, draft: MetadataDraft?, histogram: InspectorHistogramState
+        info: PhotoInfoValues, draft: MetadataDraft?, histogram: InspectorHistogramState
     ) -> some View {
         switch section {
         case .photoInfo:
             if !layout.summaryFields.isEmpty {
-                let summary = layout.summary(captureInfo: camera, metadata: draft?.value)
+                let summary = layout.summary(captureInfo: info.camera, metadata: info.metadata)
                 Text(summary.isEmpty ? " " : summary)
                     .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.trailing)
@@ -549,19 +584,34 @@ struct MetadataInspector: View {
                     .accessibilityHidden(summary.isEmpty)
             }
         case .marks:
-            HStack(spacing: 5) {
-                if rating > 0 { Label("\(rating)", systemImage: "star.fill") }
-                if rating < 0 { Text("Rejected") }
-                if mark.picked { Text("Tagged") }
-                if let color = LocalLabel.swatchColor(for: label) {
-                    InspectorSwatch(color: color, size: 8)
-                        .accessibilityLabel("\(label) color label")
-                }
-            }
+            marksSummary(rating: rating, label: label, tagged: mark.picked)
         case .metadata:
             if draft?.isDirty == true { Text("Draft") }
         case .histogram:
             InspectorHistogramGraph(state: histogram, compact: true)
+        }
+    }
+
+    private func marksSummary(rating: Int?, label: String?, tagged: Bool, statuses: [String] = []) -> some View {
+        HStack(spacing: 5) {
+            if let rating, rating > 0 {
+                HStack(spacing: 1) {
+                    ForEach(0..<min(rating, 5), id: \.self) { _ in Image(systemName: "star.fill") }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(rating) stars")
+            }
+            if let rating, rating < 0 { Text("Rejected") }
+            if let label, let color = LocalLabel.swatchColor(for: label) {
+                InspectorSwatch(color: color, size: 8)
+                    .accessibilityLabel("\(label) color label")
+            }
+            if tagged { Image(systemName: "tag.fill").accessibilityLabel("Tagged") }
+            if !statuses.isEmpty {
+                Text(statuses.contains(where: { $0.hasPrefix("Mixed") }) ? "Mixed" : "Reading")
+                    .help(statuses.joined(separator: " · "))
+                    .accessibilityLabel(statuses.joined(separator: ", "))
+            }
         }
     }
 
@@ -589,24 +639,68 @@ struct MetadataInspector: View {
         .padding(.horizontal, Self.chromeInset)
     }
 
-    private func photoInfo(_ camera: CaptureInfo, metadata: XMPMetadata?) -> some View {
-        let rows = layout.photoInfoFields.reduce(into: [[InspectorField]]()) { rows, field in
-            if !field.needsFullWidth, let row = rows.last, row.count == 1, row.first?.needsFullWidth == false {
-                rows[rows.count - 1].append(field)
-            } else {
-                rows.append([field])
+    private func selectionMarks(_ scope: SelectionMetadataScope) -> AnyView {
+        let ids = scope.captureIDs
+        let rating = InspectorSelectionMark(ids.lazy.map { workspace.requestedRating(for: $0) ?? workspace.ratings[$0] })
+        let label = InspectorSelectionMark(ids.lazy.map { id -> String? in
+            if let portable = workspace.portableLabels[id] {
+                guard let color = LocalLabel.matchingPortableLabel(portable) else { return portable }
+                return color == .none ? "" : color.title
+            }
+            let local = workspace.saved.marks[id]?.label ?? .none
+            if local != .none { return local.title }
+            return workspace.knownLabelIDs.contains(id) ? "" : nil
+        })
+        let tags = InspectorSelectionMark(ids.lazy.map { Optional(workspace.saved.marks[$0]?.picked == true) })
+        let statuses = [rating.status("ratings"), label.status("colors"), tags.status("tags")].compactMap { $0 }
+        let tagged = tags.value == true
+        let isExpanded = expanded(.marks)
+        return AnyView(DisclosureGroup(isExpanded: isExpanded) {
+            HStack(spacing: 6) {
+                ReviewMarkTagButton(picked: tagged, isSelection: true, isMixed: tags == .mixed) {
+                    guard workspace.selectionMetadataScope == scope else { return }
+                    workspace.setPickedForSelection(!tagged, surfaceMode: surfaceMode)
+                }
+                InspectorLabelPicker(current: label.value ?? "", status: label.status("color labels")) {
+                    guard workspace.selectionMetadataScope == scope else { return }
+                    workspace.setLabel($0, surfaceMode: surfaceMode)
+                }
+                .disabled(!tab.canWrite)
+                ReviewMarkRatingButtons(workspace: workspace, rating: rating.value ?? 0,
+                                        status: rating.status("ratings"), isSelection: true) {
+                    guard workspace.selectionMetadataScope == scope else { return }
+                    workspace.toggleRating($0, surfaceMode: surfaceMode)
+                }
+                .disabled(!tab.canWrite)
+            }
+            .controlSize(.small)
+            if !statuses.isEmpty {
+                Text(statuses.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("Marks").font(SidebarTypography.sectionHeading)
+                Spacer(minLength: 0)
+                if !isExpanded.wrappedValue {
+                    marksSummary(rating: rating.value, label: label.value, tagged: tagged, statuses: statuses)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
-        return VStack(alignment: .leading, spacing: 6) {
-            ForEach(rows, id: \.self) { row in
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(row) { field in
-                        readout(field, camera: camera, metadata: metadata)
-                    }
-                    if row.count == 1 && row[0].needsFullWidth == false {
-                        Spacer().frame(maxWidth: .infinity)
-                    }
-                }
+        .accessibilityIdentifier("inspector-selection-marks"))
+    }
+
+    private func photoInfo(_ camera: CaptureInfo, metadata: XMPMetadata?) -> some View {
+        LazyVGrid(columns: [
+            GridItem(.flexible(), spacing: 10, alignment: .topLeading),
+            GridItem(.flexible(), spacing: 10, alignment: .topLeading)
+        ], alignment: .leading, spacing: 6) {
+            ForEach(layout.photoInfoFields) { field in
+                readout(field, camera: camera, metadata: metadata)
             }
         }
         .padding(.horizontal, Self.chromeInset)
@@ -686,56 +780,41 @@ struct MetadataInspector: View {
         let focus = fieldFocus(.metadata(.caption), in: capture)
         return VStack(alignment: .leading, spacing: 3) {
             Text("Caption")
-            TextEditor(text: caption)
-                .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: focusedField == focus))
-                .scrollContentBackground(.hidden)
-                .frame(maxWidth: .infinity)
-                .frame(height: 54)
-                .metadataProofreading(.spellingAndGrammar, text: caption.wrappedValue)
-                .padding(3)
-                .background(.background, in: RoundedRectangle(cornerRadius: 6))
-                .reviewInputOutline(light: .quaternary)
-                .accessibilityLabel("Caption")
+            InspectorLongText("Caption", text: caption, isFocused: focusedField == focus)
                 .focused($focusedField, equals: focus)
         }
         .padding(.horizontal, Self.chromeInset)
     }
 
-    private func metadataFooter(
+    @ViewBuilder
+    private func metadataActions(
         _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, writable: Bool, autosaving: Bool
     ) -> some View {
         let draft = snapshot.availableDraft
         let invalidKeywords = hasInvalidKeywords(capture, draft: draft)
         let paste = workspace.editorialPastes[capture.id]
-        // Pasted and recovered drafts need explicit approval. A failed autosave can be retried here.
         let canApply = writable && !snapshot.pending && !invalidKeywords && !autosaving
             && (draft?.isDirty == true || paste != nil)
-        return HStack(spacing: 6) {
-            if canApply {
-                Button(paste != nil ? "Apply Paste" : (snapshot.metadataError == nil ? "Apply Draft" : "Retry Save")) {
-                    saveCurrentMetadata(capture)
+        if canApply || invalidKeywords || (!autosaving && draft?.isDirty == true) {
+            HStack(spacing: 6) {
+                if canApply {
+                    Button(paste != nil ? "Apply Paste" : (snapshot.metadataError == nil ? "Apply Draft" : "Retry Save")) {
+                        saveCurrentMetadata(capture)
+                    }
+                    .help(workspace.shortcutHelp("Save metadata", for: .saveMetadata))
                 }
-                .help(workspace.shortcutHelp("Save metadata", for: .saveMetadata))
-            }
-            Spacer(minLength: 0)
-            if !snapshot.pending && snapshot.isLoadingDraft {
-                ProgressView().controlSize(.small).accessibilityLabel("Reading metadata")
-            } else if invalidKeywords {
-                Label("Check keyword quotes", systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.orange).lineLimit(1)
-                    .help("Put a comma-containing keyword in matching double quotes.")
-            } else if !autosaving, draft?.isDirty == true {
-                if let error = snapshot.checkpointError {
+                if invalidKeywords {
+                    Label("Check keyword quotes", systemImage: "exclamationmark.circle")
+                        .font(.caption).foregroundStyle(.orange)
+                        .help("Put a comma-containing keyword in matching double quotes.")
+                } else if let error = snapshot.checkpointError {
                     Label("Draft error", systemImage: "exclamationmark.circle")
                         .font(.caption).foregroundStyle(.orange).help(error)
-                } else {
-                    Text("Local draft").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .controlSize(.small)
+            .padding(Self.chromeInset)
         }
-        .controlSize(.small)
-        .padding(.horizontal, Self.chromeInset)
-        .padding(.vertical, 5)
     }
 
     private func keywords(in capture: PhotoCapture) -> some View {
@@ -759,7 +838,6 @@ struct MetadataInspector: View {
         )
         return textField(.keywords, in: capture, binding: binding, prompt: Text("Separate keywords with commas"))
             .help("Separate keywords with commas. Put a keyword in double quotes to include a comma.")
-            .id(capture.id)
     }
 
     private func edit(_ capture: PhotoCapture, _ field: Field, _ path: WritableKeyPath<XMPMetadata, String?>) -> Binding<String> {
@@ -784,16 +862,22 @@ struct MetadataInspector: View {
         let focus = fieldFocus(.metadata(field), in: capture)
         return VStack(alignment: .leading, spacing: 3) {
             Text(field.title)
-            TextField(field.title, text: binding, prompt: prompt, axis: wraps ? .vertical : .horizontal)
-                .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: focusedField == focus))
-                .lineLimit(wraps ? 2 : 1, reservesSpace: true)
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .reviewInputOutline()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .metadataProofreading(field == .keywords ? .spelling : nil, text: binding.wrappedValue)
-                .accessibilityLabel(field.title)
-                .focused($focusedField, equals: focus)
+            if field == .headline {
+                InspectorLongText(field.title, text: binding, isFocused: focusedField == focus)
+                    .focused($focusedField, equals: focus)
+            } else {
+                TextField(field.title, text: binding, prompt: prompt, axis: wraps ? .vertical : .horizontal)
+                    .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: focusedField == focus))
+                    .lineLimit(wraps ? 2 : 1, reservesSpace: true)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .focusEffectDisabled()
+                    .reviewInputOutline()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .metadataProofreading(field == .keywords ? .spelling : nil, text: binding.wrappedValue)
+                    .accessibilityLabel(field.title)
+                    .focused($focusedField, equals: focus)
+            }
         }
         .padding(.horizontal, Self.chromeInset)
     }

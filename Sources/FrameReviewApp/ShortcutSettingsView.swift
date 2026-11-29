@@ -544,7 +544,7 @@ private struct ShortcutCommandGroup: Identifiable {
     static func matching(_ search: String, in preset: ShortcutPreset, assignedOnly: Bool = false) -> [Self] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = normalizedShortcut(query)
-        let commands = ShortcutCommand.allCases.filter { command in
+        let commands = ShortcutCommand.configurableCommands.filter { command in
             let chord = preset.bindings[command]
             guard !assignedOnly || chord != nil else { return false }
             if query.isEmpty || command.menuPath.localizedCaseInsensitiveContains(query)

@@ -134,7 +134,10 @@ struct FilenameFindQuery {
     init(_ text: String, containsExactName: (String) -> Bool = { _ in false }) {
         literal = FilenameFindNames.fold(text.trimmingCharacters(in: Self.whitespace))
         let wholeName = Self.cleanEntry(literal)
-        let parsed = Self.parseReferences(literal, wholeName: wholeName, containsExactName: containsExactName)
+        let isList = text.contains { $0.isWhitespace || $0 == "," || $0 == ";" }
+        let parsed = isList
+            ? Self.parseReferences(literal, wholeName: wholeName, containsExactName: containsExactName)
+            : []
         if parsed == [.name(wholeName)], Self.hasImageExtension(wholeName), !containsExactName(wholeName) {
             filenameSuffix = wholeName
         } else {
@@ -148,12 +151,6 @@ struct FilenameFindQuery {
         }
         references = indices
         hasNumbers = numbers
-    }
-
-    func retainsDeselections(from previous: Self) -> Bool {
-        guard !isEmpty, !previous.isEmpty else { return false }
-        if literal.hasPrefix(previous.literal) || previous.literal.hasPrefix(literal) { return true }
-        return !previous.references.isEmpty && previous.references.keys.allSatisfy { references[$0] != nil }
     }
 
     func matches(_ filenames: FilenameFindNames) -> Bool {

@@ -72,8 +72,26 @@ struct OriginalAspectGeometry {
         let requestedWidth = preferredWidth.isFinite ? preferredWidth : Self.minimumTileWidth
         let widthWithGutter = rowWidth + Self.spacing
         let maximumColumns = (widthWithGutter / (Self.minimumTileWidth + Self.spacing)).rounded(.down)
-        let preferredColumns = (widthWithGutter / (max(Self.minimumTileWidth, requestedWidth) + Self.spacing)).rounded()
-        let capacity = max(1, min(maximumColumns, preferredColumns))
+        let legacySizes = 106.0...300.0
+        let supportedSizes = ReviewPreferences.thumbnailSizeRange
+        // Preserve the density of saved sizes and extend both ends to fixed column counts.
+        let capacity: CGFloat
+        func fittedColumns(at size: CGFloat) -> CGFloat {
+            let preferred = (widthWithGutter / (size + Self.spacing)).rounded()
+            return max(1, min(20, maximumColumns, preferred))
+        }
+        if requestedWidth < legacySizes.lowerBound {
+            let baseline = fittedColumns(at: legacySizes.lowerBound)
+            let narrowest = max(1, min(20, (widthWithGutter / (Self.spacing + 1)).rounded(.down)))
+            let fraction = min(1, (legacySizes.lowerBound - requestedWidth) / (legacySizes.lowerBound - supportedSizes.lowerBound))
+            capacity = (baseline + (narrowest - baseline) * fraction).rounded()
+        } else if requestedWidth > legacySizes.upperBound {
+            let baseline = fittedColumns(at: legacySizes.upperBound)
+            let fraction = min(1, (requestedWidth - legacySizes.upperBound) / (supportedSizes.upperBound - legacySizes.upperBound))
+            capacity = (baseline + (1 - baseline) * fraction).rounded()
+        } else {
+            capacity = fittedColumns(at: requestedWidth)
+        }
         return (capacity, widthWithGutter / capacity - Self.spacing, horizontalInset)
     }
 

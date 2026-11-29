@@ -224,8 +224,7 @@ final class ExportWorkflow {
         prepareMetadata: @escaping @MainActor () async throws -> Void = {},
         admitRegistration: @escaping @MainActor () throws -> (@MainActor () -> Void) = { {} },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
-        onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
-        onSettled: @escaping @MainActor () -> Void
+        onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in }
     ) {
         guard canPerformJobAction, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
         let jobID = UUID()
@@ -253,7 +252,6 @@ final class ExportWorkflow {
                 activity = nil
                 task = nil
                 if !windowVisible { self.draft = nil }
-                onSettled()
                 withExtendedLifetime(destinationFolder) {}
             }
             do {
@@ -506,8 +504,6 @@ extension Workspace {
             }
         }, onOutcome: { [weak self] record in
             self?.finishExportJob(record)
-        }, onSettled: { [weak self] in
-            self?.startQueuedAutoIngest()
         })
     }
 

@@ -7,6 +7,7 @@ enum ReviewTheme {
     static let sidebar = gray(0x1D)
     static let canvas = gray(0x12)
     static let divider = gray(0x2D)
+    static let inputBackground = gray(0x17)
     static let inputBorder = gray(0x3B)
     static let selectedTile = gray(0x23)
     static let brackets = gray(0xD0)

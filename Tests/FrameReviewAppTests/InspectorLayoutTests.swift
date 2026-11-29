@@ -6,6 +6,16 @@ import Testing
 @testable import FrameReviewApp
 
 struct InspectorLayoutTests {
+    @Test
+    func sharedAndMixedMarksKeepUnratedAndUnreadDistinct() {
+        #expect(InspectorSelectionMark([0, 0]) == .shared(0))
+        #expect(InspectorSelectionMark([0, 2]) == .mixed)
+        #expect(InspectorSelectionMark([0, nil]) == .loading)
+        #expect(InspectorSelectionMark([nil, 1, 5]) == .mixed)
+        #expect(InspectorSelectionMark(["", "Red"]).status("colors") == "Mixed colors")
+        #expect(InspectorSelectionMark([true, false]).status("tags") == "Mixed tags")
+    }
+
     @MainActor
     @Test func inspectorIPTCEditorsReserveTheSameSpaceForMissingAndLoadedValues() {
         let longText = Array(repeating: "A long photo description.", count: 50).joined(separator: " ")

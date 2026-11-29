@@ -38,7 +38,18 @@ extension TransferDraft {
 }
 
 extension Workspace {
+    func setAutomaticLocationLookup(_ enabled: Bool) {
+        guard preferences.automaticLocationLookupEnabled != enabled else { return }
+        preferences.automaticLocationLookupEnabled = enabled
+        savePreferences()
+        if !enabled { geoapifySession = nil }
+        guard let draft = dialog, draft.purpose == .ingest, !draft.committing else { return }
+        draft.invalidatePlan()
+        refreshIngestGPSLocations(draft)
+    }
+
     func ingestLocationExamples(for draft: TransferDraft) -> IngestLocationExamples {
+        guard preferences.automaticLocationLookupEnabled else { return IngestLocationExamples() }
         let examples = draft.ingestLocationExamples
         guard examples != IngestLocationExamples(), draft.ingestOptions.appliesMetadata,
               let metadata = try? ingestCaptionTemplate(for: draft.ingestOptions, allowsInactiveSavedTemplate: true,
@@ -55,7 +66,7 @@ extension Workspace {
     }
 
     func setIngestReverseGeocoding(_ enabled: Bool, in draft: TransferDraft) {
-        guard canEditTransferDraft(draft), draft.ingestGPSOverride != enabled else { return }
+        guard preferences.automaticLocationLookupEnabled, canEditTransferDraft(draft), draft.ingestGPSOverride != enabled else { return }
         draft.reverseGeocodesGPS = enabled
         draft.invalidatePlan()
         refreshIngestGPSLocations(draft)
@@ -68,7 +79,7 @@ extension Workspace {
         draft.cancelIngestGPSLookup()
         draft.ingestGPSResult = nil
         draft.ingestLocationExamples = IngestLocationExamples()
-        guard dialog === draft, draft.reverseGeocodesGPS, !draft.preparing, !draft.committing,
+        guard preferences.automaticLocationLookupEnabled, dialog === draft, draft.reverseGeocodesGPS, !draft.preparing, !draft.committing,
               !draft.ingestSources.contains(where: \.scanning) else { return }
         let sources = draft.ingestSources
         draft.ingestGPSLookup = Task { [weak self, weak draft] in
@@ -76,11 +87,11 @@ extension Workspace {
             let result = await self.resolveIngestLocations(
                 sources, configuredOnlineKey: configuredOnlineKey,
                 didResolveOffline: { examples in
-                    guard !Task.isCancelled, self.dialog === draft else { return }
+                    guard !Task.isCancelled, self.preferences.automaticLocationLookupEnabled, self.dialog === draft else { return }
                     draft.ingestLocationExamples = examples
                 }
             )
-            guard !Task.isCancelled, self.dialog === draft else { return }
+            guard !Task.isCancelled, self.preferences.automaticLocationLookupEnabled, self.dialog === draft else { return }
             draft.ingestGPSResult = result
             draft.ingestLocationExamples = result.examples(from: sources)
             draft.ingestGPSLookup = nil
@@ -92,6 +103,7 @@ extension Workspace {
         configuredOnlineKey: @escaping @Sendable () throws -> String? = { try GeoapifySettings.configuredAPIKey() },
         didResolveOffline: ((IngestLocationExamples) -> Void)? = nil
     ) async -> IngestPlaceResults {
+        guard preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
         let reports = sources.flatMap { $0.gpsReports.values }
         let coordinates = Set(reports.compactMap(\.coordinate))
         var result = IngestPlaceResults()
@@ -103,6 +115,7 @@ extension Workspace {
         } catch {
             result.error = "Could not read offline location data. Check Location Data in Settings."
         }
+        guard !Task.isCancelled, preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
         if let didResolveOffline { didResolveOffline(result.examples(from: sources)) }
 
         let onlineCandidates = Set(reports.compactMap(\.coordinateForOnlineCityLookup))
@@ -116,6 +129,7 @@ extension Workspace {
             try Task.checkCancellation()
             let key = try await Task.detached(operation: configuredOnlineKey).value
             try Task.checkCancellation()
+            guard preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
             guard let key else {
                 geoapifySession = nil
                 return result
@@ -126,6 +140,7 @@ extension Workspace {
             guard let lookup = geoapifySession?.lookup else { return result }
             let online = try await lookup.suggestions(for: targets)
             try Task.checkCancellation()
+            guard preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
             result.onlineSuggestions = online.suggestions.filter { $0.value.isHighConfidence }
             result.onlineLookupError = online.issue?.localizedDescription
         } catch is CancellationError {

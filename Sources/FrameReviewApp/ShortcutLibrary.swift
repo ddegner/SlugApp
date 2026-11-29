@@ -14,19 +14,19 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
         let standard: [ShortcutCommand: ShortcutChord] = {
             var bindings: [ShortcutCommand: ShortcutChord] = [
                 .openFolder: chord("o", .command), .recheckFolder: chord("/", .command),
-                .ingest: chord("g", .command), .rename: chord("m", [.command, .shift]),
+                .ingest: chord("g", .command), .rename: .windowMinimize,
                 .copyPhotos: chord("y", .command), .exportPhotos: chord("x", [.control, .command]),
                 .openInEditor: chord("e", .command), .deselectPhotos: chord("d", .command),
                 .findByFilename: chord("f", .command), .singlePhoto: chord("o"),
                 .compareHorizontally: chord("h"), .compareVertically: chord("v"),
                 .zoomIn: chord("+", .command), .zoomOut: chord("-", .command), .toggleFit: chord("z"),
                 .zoomToEye: chord("e", [.command, .shift]), .linkZoom: chord("l"),
-                .toggleFolders: chord("s", [.control, .command]), .toggleDetails: chord("i", [.control, .command]),
+                .toggleFolders: chord("i", [.command, .shift]), .toggleDetails: chord("i", .command),
                 .togglePanels: chord("p", [.control, .command]), .previousFrame: chord("leftArrow"),
                 .nextFrame: chord("rightArrow"), .toggleTag: chord("t"),
                 .focusCaption: chord("i"), .saveMetadata: chord("s", .command), .saveAndNext: chord("return", .command),
                 .copyMetadata: chord("c", [.option, .command]), .pasteMetadata: chord("v", [.option, .command]),
-                .batchTemplate: chord("i", .command), .showContactSheet: chord("1", [.option, .command]),
+                .showContactSheet: chord("1", [.option, .command]),
                 .showPreview: chord("r", .command), .showLog: chord("j", .command),
             ]
             for (index, command) in ShortcutCommand.ratingCommands.enumerated() { bindings[command] = chord("\(index)") }
@@ -57,6 +57,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
             .showContactSheet: chord("g"), .showPreview: chord("e"), .compareHorizontally: chord("c"),
             .tag: chord("p"), .untag: chord("u"), .colorRed: chord("6"), .colorYellow: chord("7"),
             .colorGreen: chord("8"), .colorBlue: chord("9"), .ingest: chord("i", [.command, .shift]),
+            .toggleFolders: chord("m", [.command, .shift]),
             .exportPhotos: chord("e", [.command, .shift]), .rename: chord("f2"),
             .previousFrame: chord("leftArrow", .command), .nextFrame: chord("rightArrow", .command),
             .zoomIn: chord("=", .command), .showSelected: nil, .zoomToEye: nil,
@@ -301,7 +302,8 @@ final class ShortcutLibrary {
 
     fileprivate nonisolated static func validate(_ chord: ShortcutChord, for command: ShortcutCommand) throws {
         guard chord.isValid else { throw ShortcutLibraryError.invalidShortcut(command) }
-        guard !chord.isReserved else { throw ShortcutLibraryError.reservedShortcut(chord.displayLabel) }
+        let isRenameShortcut = command == .rename && chord == .windowMinimize
+        guard !chord.isReserved || isRenameShortcut else { throw ShortcutLibraryError.reservedShortcut(chord.displayLabel) }
         if command.usesMetadataEditor && chord.modifiers.intersection([.command, .control]).isEmpty {
             throw ShortcutLibraryError.requiresCommandOrControl(command)
         }

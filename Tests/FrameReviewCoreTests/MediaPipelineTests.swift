@@ -9,11 +9,11 @@ import UniformTypeIdentifiers
 struct MediaPipelineTests {
     @Test
     func imageIOAdmissionPreservesGridAndPreviewCaps() {
-        let priorities: [ReviewImagePriority] = [.preview, .visible, .prefetch]
+        let priorities: [ReviewImagePriority] = [.preview, .previewLookahead, .visible, .prefetch]
         let cases: [(grid: Int, preview: Int, allowed: [ReviewImagePriority])] = [
             (0, 0, priorities),
             (0, 2, priorities),
-            (0, 3, [.visible, .prefetch]),
+            (0, 3, [.previewLookahead, .visible, .prefetch]),
             (1, 0, [.preview, .visible]),
             (2, 1, [.preview, .visible]),
             (3, 0, [.preview]),
@@ -30,6 +30,7 @@ struct MediaPipelineTests {
             }
             #expect(admitted == state.allowed, "Grid: \(state.grid), preview: \(state.preview)")
         }
+        #expect(priorities == priorities.sorted(by: >))
     }
 
     @Test

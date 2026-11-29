@@ -702,7 +702,7 @@ struct ExportWorkflowTests {
         draft.select(draft.plugins.first?.id)
         draft.destinationText = "/chosen/output"
         workflow.start(draft, runPlugin: { _, _, _, _ in Issue.record("An unregistered job launched.") },
-                       admitRegistration: { throw CancellationError() }, onSettled: {})
+                       admitRegistration: { throw CancellationError() })
         let status = try #require(workspace.displayedJobStatus)
         #expect(status.phase == .preparing)
         workspace.stopJob(status)

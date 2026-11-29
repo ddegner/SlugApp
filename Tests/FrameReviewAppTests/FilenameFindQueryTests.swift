@@ -35,7 +35,10 @@ struct FilenameFindQueryTests {
         let names = FilenameFindNames(primary: "Café Take 023.JPG", companion: nil)
         #expect(FilenameFindQuery("CAFE TAKE 0").matches(names))
         #expect(FilenameFindQuery("Frame_1").matches(FilenameFindNames(primary: "Frame_10.JPG", companion: nil)))
-        #expect(FilenameFindQuery("002").matches(FilenameFindNames(primary: "Frame_2.JPG", companion: nil)))
+        #expect(!FilenameFindQuery("002").matches(FilenameFindNames(primary: "Frame_2.JPG", companion: nil)))
+        for name in ["0032.jpg", "0320.jpg", "1032.jpg"] {
+            #expect(FilenameFindQuery("32").matches(FilenameFindNames(primary: name, companion: nil)))
+        }
         #expect(!FilenameFindQuery("002").matches(FilenameFindNames(primary: "Frame_12.JPG", companion: nil)))
         let commaName = FilenameFindNames(primary: "Wedding, Take.JPG", companion: nil)
         let known = Set(commaName.exactNames)
@@ -46,16 +49,16 @@ struct FilenameFindQueryTests {
         #expect(FilenameFindQuery("  \n").isEmpty)
     }
 
-    @Test func singleFilenameSuffixesMatchUnlessACompleteNameExists() {
+    @Test func singleFilenameSuffixesMatchLiterallyEvenWhenACompleteNameExists() {
         let padded = FilenameFindNames(primary: "DSC_0056.JPG", companion: nil)
-        #expect(FilenameFindQuery("0056.JPG").matchingReferenceIndices(padded) == [0])
+        #expect(FilenameFindQuery("0056.JPG").matches(padded))
         let prefixed = FilenameFindNames(primary: "Beach Sunset.JPG", companion: nil)
         let complete = FilenameFindNames(primary: "Sunset.JPG", companion: nil)
         let known = Set(prefixed.exactNames + complete.exactNames)
         #expect(FilenameFindQuery("Sunset.JPG").matches(prefixed))
         let exact = FilenameFindQuery("Sunset.JPG", containsExactName: known.contains)
         #expect(exact.matches(complete))
-        #expect(!exact.matches(prefixed))
+        #expect(exact.matches(prefixed))
         let list = FilenameFindQuery("Sunset.JPG, 0056", containsExactName: known.contains)
         #expect(list.matchingReferenceIndices(complete) == [0])
         #expect(list.matchingReferenceIndices(padded) == [1])
@@ -174,26 +177,26 @@ struct FilenameFindQueryTests {
         #expect(!query.matches(FilenameFindNames(primary: "DSC_0001.JPG", companion: nil)))
     }
 
-    @Test func bareNumbersExcludeCameraPrefixesAndValidCalendarDates() {
+    @Test func listNumbersExcludeCameraPrefixesAndValidCalendarDates() {
         var nikon = FilenameFindNames(primary: "Z8_0056.NEF", companion: "Z8_0056.JPG")
         nikon.indexFrameNumbers()
-        #expect(!FilenameFindQuery("008").matches(nikon))
-        #expect(FilenameFindQuery("0056").matchingReferenceIndices(nikon) == [0])
+        #expect(!FilenameFindQuery("008,").matches(nikon))
+        #expect(FilenameFindQuery("0056,").matchingReferenceIndices(nikon) == [0])
         let dated = FilenameFindNames(primary: "2026_11_27_0002.ARW", companion: nil)
         for dateComponent in ["2026", "11", "027"] {
-            #expect(!FilenameFindQuery(dateComponent).matches(dated))
+            #expect(!FilenameFindQuery(dateComponent + ",").matches(dated))
         }
-        #expect(FilenameFindQuery("002").matches(dated))
+        #expect(FilenameFindQuery("002,").matches(dated))
         for filename in ["01-02-0056.JPG", "2026-11-56.JPG", "2025_02_29_0056.JPG"] {
-            #expect(FilenameFindQuery("0056").matches(FilenameFindNames(primary: filename, companion: nil)))
+            #expect(FilenameFindQuery("0056,").matches(FilenameFindNames(primary: filename, companion: nil)))
         }
-        #expect(!FilenameFindQuery("029").matches(FilenameFindNames(primary: "2024_02_29_0056.JPG", companion: nil)))
+        #expect(!FilenameFindQuery("029,").matches(FilenameFindNames(primary: "2024_02_29_0056.JPG", companion: nil)))
     }
 
     @Test func detectsCameraModelTokensAndKeepsPaddedFramesWithCopySuffixes() {
         for (filename, camera) in [("2026-11-27_Z8_0056.NEF", "008"), ("Shoot_Z8_0056.NEF", "008"), ("GFX100_0056.RAF", "100")] {
             let names = FilenameFindNames(primary: filename, companion: nil)
-            #expect(!FilenameFindQuery(camera).matches(names))
+            #expect(!FilenameFindQuery(camera + ",").matches(names))
             #expect(FilenameFindQuery("0056").matches(names))
         }
         for filename in ["A0056_2.JPG", "C0056-2.JPG", "R0056_1.JPG"] {

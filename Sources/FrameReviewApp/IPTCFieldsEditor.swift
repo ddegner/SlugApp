@@ -349,6 +349,7 @@ struct IPTCFieldsEditor: View {
                 }
             }
                 .textFieldStyle(.roundedBorder)
+                .focusEffectDisabled()
                 .reviewInputOutline()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(title)
@@ -381,6 +382,7 @@ struct IPTCListRows: View {
                               prompt: Text(prompt ?? ""), axis: .vertical)
                         .lineLimit(1...3)
                         .textFieldStyle(.roundedBorder)
+                        .focusEffectDisabled()
                         .reviewInputOutline()
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .focused($focusedRow, equals: index)

@@ -16,6 +16,7 @@ public enum ReviewImageRepresentation: String, Hashable, Sendable {
 public enum ReviewImagePriority: Int, Comparable, Sendable {
     case prefetch
     case visible
+    case previewLookahead
     case preview
 
     public static func < (lhs: Self, rhs: Self) -> Bool {
@@ -551,7 +552,7 @@ public actor MediaPipeline {
                 switch priority {
                 case .preview: queue = previewQueue
                 case .visible: queue = gridQueue
-                case .prefetch: queue = prefetchQueue
+                case .prefetch, .previewLookahead: queue = prefetchQueue
                 }
             }
 
@@ -595,7 +596,7 @@ public actor MediaPipeline {
         switch priority {
         case .preview: return activeWorkers - gridWorkers < 3
         case .visible: return gridWorkers < 3
-        case .prefetch: return gridWorkers < 1
+        case .prefetch, .previewLookahead: return gridWorkers < 1
         }
     }
 

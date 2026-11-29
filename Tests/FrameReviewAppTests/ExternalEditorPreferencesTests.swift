@@ -47,14 +47,11 @@ struct ExternalEditorPreferencesTests {
         let workspace = try fixture.workspace()
         #expect(workspace.externalEditorTarget == .other)
         #expect(workspace.externalEditorFiles == .primaryOriginal)
-        #expect(workspace.externalEditorScope == .focusedPhoto)
         #expect(workspace.externalEditor?.availableURL == editor)
         workspace.externalEditorFiles = .jpegOnly
-        workspace.externalEditorScope = .selectedPhotos
 
         workspace.externalEditorTarget = .photoshop
         #expect(workspace.externalEditorFiles == .primaryOriginal)
-        #expect(workspace.externalEditorScope == .focusedPhoto)
         workspace.externalEditorFiles = .allImageOriginals
 
         workspace.externalEditorTarget = .captureOne
@@ -65,13 +62,10 @@ struct ExternalEditorPreferencesTests {
         let reopened = try fixture.workspace()
         #expect(reopened.externalEditorTarget == .captureOne)
         #expect(reopened.externalEditorFiles == .rawOnly)
-        #expect(reopened.externalEditorScope == .selectedPhotos)
         reopened.externalEditorTarget = .photoshop
         #expect(reopened.externalEditorFiles == .allImageOriginals)
-        #expect(reopened.externalEditorScope == .focusedPhoto)
         reopened.externalEditorTarget = .other
         #expect(reopened.externalEditorFiles == .jpegOnly)
-        #expect(reopened.externalEditorScope == .selectedPhotos)
         #expect(reopened.externalEditor?.availableURL == editor)
         await reopened.writeTask?.value
     }
@@ -82,12 +76,9 @@ struct ExternalEditorPreferencesTests {
         let otherLocation = "/Applications/Tools/Retoucher.app"
         preferences.setFiles(.rawOnly, for: .other, customPath: matchingName)
         preferences.setFiles(.jpegOnly, for: .other, customPath: otherLocation)
-        preferences.setScope(.selectedPhotos, for: .other, customPath: matchingName)
 
         #expect(preferences.files(for: .other, customPath: matchingName) == .rawOnly)
         #expect(preferences.files(for: .other, customPath: otherLocation) == .jpegOnly)
-        #expect(preferences.scope(for: .other, customPath: matchingName) == .selectedPhotos)
-        #expect(preferences.scope(for: .other, customPath: otherLocation) == .focusedPhoto)
     }
 
     @Test func customEditorReceivesTheChosenFilesInReviewOrder() async throws {
@@ -103,7 +94,6 @@ struct ExternalEditorPreferencesTests {
         workspace.saved.externalEditorPath = editor.path
         workspace.externalEditorTarget = .other
         workspace.externalEditorFiles = .allImageOriginals
-        workspace.externalEditorScope = .focusedPhoto
 
         var launches: [[String]] = []
         let launch: @MainActor ([URL], URL, FolderLease) -> Void = { files, app, lease in
@@ -112,10 +102,9 @@ struct ExternalEditorPreferencesTests {
             launches.append(files.map(\.lastPathComponent))
         }
         workspace.openInEditor(launch: launch)
-        workspace.externalEditorScope = .selectedPhotos
         workspace.externalEditorFiles = .jpegOnly
         workspace.openInEditor(launch: launch)
-        #expect(launches == [["A.ARW", "A.JPG"], ["A.JPG", "C.JPG"]])
+        #expect(launches == [["A.ARW", "A.JPG", "B.NEF", "C.JPG"], ["A.JPG", "C.JPG"]])
         #expect(workspace.currentJob == nil)
         #expect(workspace.dialog == nil)
 

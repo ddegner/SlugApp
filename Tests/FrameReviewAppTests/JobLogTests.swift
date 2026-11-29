@@ -41,6 +41,64 @@ struct JobLogTests {
         }
     }
 
+    @Test func footerIssuesExcludePastSessionsAndVerifiedJobs() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path)
+            let start = Date(timeIntervalSince1970: 10_000)
+            let recovered = UUID()
+            log.record(.init(jobID: nil, workflow: .ingest, severity: .error, step: "Verify", message: "Old",
+                             timestamp: start.addingTimeInterval(-1)))
+            log.record(.init(jobID: recovered, workflow: .ingest, severity: .error, step: "Verify", message: "Recovered",
+                             timestamp: start))
+            log.record(.init(jobID: recovered, workflow: .ingest, step: "Done", message: "Verified",
+                             timestamp: start.addingTimeInterval(1)))
+            for (offset, photo) in ["A.jpg", "A.jpg", "B.jpg"].enumerated() {
+                log.record(.init(jobID: UUID(), workflow: .saveMetadata, severity: .error, step: "Save",
+                                 message: "Read-only", affectedPath: photo,
+                                 timestamp: start.addingTimeInterval(Double(offset + 2))))
+            }
+            await log.flush()
+            let snapshot = await log.snapshot()
+            #expect(snapshot.entries.count == 6)
+            #expect(snapshot.currentErrors(since: start).compactMap(\.affectedPath) == ["B.jpg", "A.jpg"])
+        }
+    }
+
+    @MainActor @Test func activityClockHonorsEachJobStartAndReusesTheMetadataDelay() {
+        let clock = ReviewJobActivityClock()
+        let ordinary = JobStatus(id: UUID(), workflow: .ingest, phase: .running)
+        let later = JobStatus(id: UUID(), workflow: .export, phase: .preparing)
+        let metadata = JobStatus(id: UUID(), workflow: .saveMetadata, phase: .running)
+        let start = ContinuousClock.now
+        clock.update(active: [ordinary], now: start)
+        clock.update(active: [ordinary, later, metadata], now: start.advanced(by: .milliseconds(499)))
+        #expect(clock.visibleIDs == [metadata.id])
+        clock.update(active: [ordinary, later, metadata], now: start.advanced(by: .milliseconds(500)))
+        #expect(clock.visibleIDs == [ordinary.id, metadata.id])
+        clock.update(active: [later], now: start.advanced(by: .milliseconds(999)))
+        #expect(clock.visibleIDs == [later.id])
+        clock.update(active: [])
+    }
+
+    @Test func exportsAnExactLogAndClearsOnlyItsOwnEntries() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path)
+            let export = path.deletingLastPathComponent().appending(path: "Saved.jsonl")
+            log.record(.init(jobID: UUID(), workflow: .ingest, severity: .error, step: "Failure",
+                             message: "A photo could not be read"))
+            try await log.save(to: export)
+            let exported = try Data(contentsOf: export)
+            #expect(exported == (try Data(contentsOf: path)))
+            try await log.clear()
+            #expect(await log.snapshot().entries.isEmpty)
+            #expect((try Data(contentsOf: path)).isEmpty)
+            #expect(try Data(contentsOf: export) == exported)
+            log.record(.init(jobID: nil, workflow: .application, step: "Next", message: "Saved"))
+            await log.flush()
+            #expect(await JobLog(fileURL: path).snapshot().entries.map(\.step) == ["Next"])
+        }
+    }
+
     @Test func retainsRecentRowsOnDiskAndRepairsAnIncompleteFinalLineOnNextWrite() async throws {
         try await withLogPath { path in
             let limits = JobLog.Limits(pending: 20, entries: 6, bytes: 3_000)

@@ -44,6 +44,29 @@ struct RenameWorkflowTests {
         ])
     }
 
+    @Test func inlineRenameKeepsBothImagesAndTheSidecarUnderAnExactStem() async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        _ = try fixture.photo("Original.NEF")
+        _ = try fixture.photo("Original.JPG")
+        let sidecar = fixture.source.appending(path: "Original.xmp")
+        let writer = XMPStore()
+        let original = try await writer.read(sidecar)
+        _ = try await writer.apply(XMPPatch(caption: .set("Preserve this caption")), to: sidecar, expected: original.version)
+        let tab = await fixture.open()
+        let capture = try #require(tab.captures.first)
+        fixture.workspace.select(capture.id)
+        let request = try #require(fixture.workspace.renamePhotoInline(capture, name: "A new name.NEF", in: tab))
+        await request.value
+        await fixture.workspace.transferTask?.value
+        await tab.scanTask?.value
+        #expect(fixture.workspace.currentJob?.isComplete == true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.source.path).sorted()
+            == ["A new name.JPG", "A new name.NEF", "A new name.xmp"])
+        #expect(tab.focused?.filename == "A new name.NEF")
+        #expect(fixture.workspace.currentSelection.map(\.filename) == ["A new name.NEF"])
+    }
+
     @Test func changedOptionsAndDismissedDraftCannotPublishOrCommitAnOldPlan() async throws {
         let fixture = try RenameFixture()
         defer { fixture.remove() }

@@ -36,7 +36,7 @@ struct MarkNavigationTests {
         }
     }
 
-    @Test func externalEditorOpensOnlyTheFocusedSourceWithoutStartingATransfer() async throws {
+    @Test func externalEditorOpensAllSelectedSourcesWithoutStartingATransfer() async throws {
         try await withReview(files: ["A.ARW", "A.JPG", "A.XMP", "B.JPG", "C.JPG", "D.JPG"]) { workspace, tab, captures in
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             tab.choose(captures[0].id, extending: false, toggling: false)
@@ -51,7 +51,7 @@ struct MarkNavigationTests {
                 #expect(lease === tab.lease)
                 opened.append(contentsOf: files)
             }
-            #expect(opened.map(\.lastPathComponent) == ["A.ARW"])
+            #expect(opened.map(\.lastPathComponent) == ["A.ARW", "B.JPG"])
             #expect(workspace.dialog == nil)
             #expect(workspace.currentJob == nil)
             #expect(tab.selection.count == 2)
@@ -126,12 +126,10 @@ struct MarkNavigationTests {
             workspace.contactSheetWindow = contactSheet
             tab.mode = .preview
             let escape = try keyEvent(53, characters: "\u{1B}")
-            #expect(!workspace.handleReviewShortcut(escape, surfaceMode: .preview))
-            #expect(tab.mode == .preview)
-            workspace.reviewWindowDidClose(.preview)
+            #expect(workspace.handleReviewShortcut(escape, surfaceMode: .preview))
             #expect(tab.mode == .grid)
             #expect(tab.contactSheetReveal?.captureID == captures[1].id)
-            #expect(dismissals == 0)
+            #expect(dismissals == 1)
             withExtendedLifetime(contactSheet) {}
         }
     }

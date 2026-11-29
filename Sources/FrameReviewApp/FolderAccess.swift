@@ -315,25 +315,8 @@ final class FolderAccess {
         }
     }
 
-    func autoIngestDestination(at path: String) throws -> (lease: FolderLease, bookmark: Data) {
-        let requested = URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL
-        guard let bookmark = load("authorizedFolders").first(where: { $0.path == requested.path })?.bookmark else {
-            throw FolderAccessError.reconnect(requested.lastPathComponent)
-        }
-        let lease = try Self.openAutoIngestBookmark(bookmark)
-        guard lease.url.resolvingSymlinksInPath().path == requested.resolvingSymlinksInPath().path else {
-            throw FolderAccessError.reconnect(requested.lastPathComponent)
-        }
-        return (lease, bookmark)
-    }
-
-    static func openAutoIngestBookmark(_ bookmark: Data) throws -> FolderLease {
-        try openScopedFolderBookmark(bookmark)
-    }
-
     nonisolated static func openScopedFolderBookmark(_ bookmark: Data) throws -> FolderLease {
         let (lease, _) = try resolveBookmark(bookmark)
-        // A stale bookmark may still resolve to the reviewed directory, which the rule checks afterward.
         guard lease.hasSecurityScope else { throw FolderAccessError.reconnect(lease.url.lastPathComponent) }
         return lease
     }
@@ -397,6 +380,21 @@ final class FolderAccess {
         replaceSavedReference(at: reference.path, with: updated, in: "reviewFolders")
         replaceSavedReference(at: reference.path, with: updated, in: "favoriteFolders")
         replaceSavedReference(at: reference.path, with: updated, in: "browseFolders")
+    }
+
+    func relocateReferences(from old: URL, into new: FolderLease) {
+        let prefix = old.path + "/"
+        for key in ["authorizedFolders", "reviewFolders", "favoriteFolders", "browseFolders"] {
+            let entries = load(key)
+            var usedPaths = Set<String>()
+            let updated = entries.map { reference in
+                let suffix = reference.path.hasPrefix(prefix) ? String(reference.path.dropFirst(prefix.count)) : nil
+                guard reference.path == old.path || suffix != nil else { return reference }
+                let lease = suffix.map { FolderLease(new.url.appendingPathComponent($0, isDirectory: true), parent: new) } ?? new
+                return FolderReference(path: lease.url.path, bookmark: (try? lease.bookmarkData()) ?? reference.bookmark)
+            }.filter { usedPaths.insert($0.path).inserted }
+            if entries != updated { save(updated, key: key) }
+        }
     }
 
     private func replaceSavedReference(at path: String, with item: FolderReference, in key: String) {

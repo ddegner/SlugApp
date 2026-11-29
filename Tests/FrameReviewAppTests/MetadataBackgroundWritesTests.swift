@@ -278,7 +278,7 @@ struct MetadataBackgroundWritesTests {
                 let plan = try await workspace.metadata.planCaptureWrite(
                     XMPPatch(rating: .set(3)), to: capture, policy: .sidecarAndJPEG
                 )
-                let (_, pending) = try await workspace.commitCaptureMetadata(plan, for: capture, lease: tab.lease)
+                let (_, pending) = try await workspace.commitCaptureMetadata(plan, for: capture, in: tab, lease: tab.lease)
                 if index == 1 {
                     var uncertain = try #require(pending)
                     uncertain.uncertain.insert(capture.primary.url)
@@ -319,7 +319,7 @@ struct MetadataBackgroundWritesTests {
             let plan = try await workspace.metadata.planCaptureWrite(
                 XMPPatch(rating: .set(3)), to: capture, policy: .sidecarAndJPEG
             )
-            let (_, pending) = try await workspace.commitCaptureMetadata(plan, for: capture, lease: tab.lease)
+            let (_, pending) = try await workspace.commitCaptureMetadata(plan, for: capture, in: tab, lease: tab.lease)
             var uncertain = try #require(pending)
             uncertain.uncertain.insert(capture.primary.url)
             try workspace.metadataEmbeddingJournal.save(uncertain)

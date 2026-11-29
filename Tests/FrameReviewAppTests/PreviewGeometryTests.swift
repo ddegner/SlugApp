@@ -21,6 +21,22 @@ struct PreviewGeometryTests {
         #expect(PreviewMagnification(progress: 1.01) == .pixels)
     }
 
+    @Test func keyboardStepsCanZoomBeyondBothSliderEndpoints() {
+        let viewport = CGSize(width: 800, height: 600)
+        let pixels = CGSize(width: 3200, height: 2400)
+        let small = PreviewMagnification.fit.stepped(by: -1)
+        let large = PreviewMagnification.pixels.stepped(by: 1).stepped(by: 1)
+        #expect(small.progress == 0)
+        #expect(small.stepped(by: 1) == .fit)
+        #expect(large.progress == 1)
+        #expect(large == .beyondPixels(4))
+        #expect(large.stepped(by: -1).stepped(by: -1) == .pixels)
+        let reduced = PreviewGeometry(viewport: viewport, pixels: pixels, backingScale: 2, magnification: small)
+        let enlarged = PreviewGeometry(viewport: viewport, pixels: pixels, backingScale: 2, magnification: large)
+        #expect(reduced.imageRect.size == CGSize(width: 400, height: 300))
+        #expect(enlarged.imageRect.size == CGSize(width: 6400, height: 4800))
+    }
+
     @Test func pinchUsesIncrementalScaleAndClampsAtBothEndpoints() {
         let preview = PreviewMagnification.fit.pinched(by: 0.25, fitLongSide: 400, actualLongSide: 800)
         let enlarged = preview.pinched(by: 0.2, fitLongSide: 400, actualLongSide: 800)

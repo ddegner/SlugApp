@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @testable import FrameReviewCore
 
 struct CaptureMetadataWritingTests {
-    @Test(arguments: MetadataWritePolicy.allCases)
+    @Test(arguments: MetadataWritePolicy.allCases.filter(\.writesSidecar))
     func projectsOnlyTheResolvedEdit(_ policy: MetadataWritePolicy) async throws {
         try await withPair { capture in
             let store = XMPStore()
@@ -27,12 +27,7 @@ struct CaptureMetadataWritingTests {
             #expect(try Data(contentsOf: raw.url) == originalRAW)
             #expect(try Data(contentsOf: jpeg.url) == originalJPEG)
 
-            let targets: [PhotoFile] = switch policy {
-            case .sidecar: []
-            case .sidecarAndJPEG: [jpeg]
-            case .sidecarAndRAW: [raw]
-            case .sidecarRAWAndJPEG: [raw, jpeg]
-            }
+            let targets = (policy.embedsRAW ? [raw] : []) + (policy.embedsJPEG ? [jpeg] : [])
             #expect(saved.projections.map(\.image) == targets)
             var current = capture
             for projection in saved.projections {
@@ -55,6 +50,32 @@ struct CaptureMetadataWritingTests {
             }
             if !targets.contains(jpeg) { #expect(try Data(contentsOf: jpeg.url) == originalJPEG) }
             if !targets.contains(raw) { #expect(try Data(contentsOf: raw.url) == originalRAW) }
+        }
+    }
+
+    @Test(arguments: [MetadataWritePolicy.raw, .rawAndJPEG])
+    func imageOnlyProjectionEditsThePrimaryAndPreservesUnrelatedSidecar(_ policy: MetadataWritePolicy) async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let xmp = try Data(contentsOf: capture.sidecar)
+            let plan = try await store.planCaptureWrite(XMPPatch(headline: .set("New headline")), to: capture, policy: policy)
+            let projections = try #require(plan.imageOnlyProjections)
+            #expect(projections.map(\.image.kind) == (policy.embedsJPEG ? [.raw, .raster] : [.raw]))
+            var current = capture
+            for projection in projections {
+                let intended = OSAllocatedUnfairLock(initialState: Optional<XMPVersion>.none)
+                let replacement = try await store.applyCaptureProjection(projection, capture: current,
+                                                                         recordIntendedImageVersion: { proof in
+                    intended.withLock { $0 = proof }
+                })
+                #expect(try await store.publishedImageVersion(for: replacement) == intended.withLock { $0 })
+                current = current.replacingFile(projection.image, with: replacement)
+            }
+            let saved = try await store.readVerifiedImageOnlySave(plan, capture: current, original: capture)
+            #expect(saved.imageFilesChanged)
+            #expect(saved.snapshot.metadata.headline == "New headline")
+            #expect(saved.snapshot.metadata.caption == "Canonical")
+            #expect(try Data(contentsOf: capture.sidecar) == xmp)
         }
     }
 

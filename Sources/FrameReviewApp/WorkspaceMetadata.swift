@@ -632,11 +632,14 @@ extension Workspace {
                 finishFocusedMetadataWrite(id, in: tab)
                 endReviewMetadataWrite()
             }
-            if advance, activeTab === tab, tab.focus == id, drafts[id]?.value == draft.value,
-               let next = advanceMetadata(in: tab, from: id, surfaceMode: sourceMode, direction: direction) {
+            @MainActor func advanceIfStillFocused() {
+                guard advance, activeTab === tab, tab.focus == id,
+                      let next = advanceMetadata(in: tab, from: id, surfaceMode: sourceMode, direction: direction)
+                else { return }
                 loadFocusedMetadata()
                 onAdvance?(next)
             }
+            if policy.writesSidecar, paste == nil, drafts[id]?.value == draft.value { advanceIfStillFocused() }
             do {
                 let plan: CaptureMetadataWritePlan
                 if let paste {
@@ -649,20 +652,22 @@ extension Workspace {
                         patch, to: capture, policy: policy, expectedSidecarVersion: draft.snapshot.version
                     )
                 }
-                let (write, pending) = try await commitCaptureMetadata(plan, for: capture, lease: lease,
-                                                                       writtenDraftValue: savedValue)
+                let (write, pending) = try await commitCaptureMetadata(plan, for: capture, in: tab, lease: lease,
+                                                                       writtenDraftValue: paste == nil || policy.writesSidecar ? savedValue : nil)
                 if paste != nil { editorialPastes.removeValue(forKey: id) }
                 let result = write.snapshot
+                let savedCapture = write.imageOnlyCapture ?? capture
                 var writtenLabel: WrittenReviewLabel?
                 if patch.label != .unchanged || patch.iptc[.photoMechanicColorClass] != nil {
-                    writtenLabel = await writtenReviewLabel(result, applying: patch, to: capture)
+                    writtenLabel = await writtenReviewLabel(result, applying: patch, to: savedCapture)
                 }
                 withExtendedLifetime(lease) {}
                 let latest = paste == nil ? drafts[id] : nil
-                let updated = MetadataDraft(source: draft.source, snapshot: result, baseline: savedValue,
-                                            value: latest?.value ?? savedValue, invalidKeywordInput: latest?.invalidKeywordInput)
+                let baseline = policy.writesSidecar ? savedValue : result.metadata
+                let updated = MetadataDraft(source: savedCapture.primary, snapshot: result, baseline: baseline,
+                                            value: latest?.value ?? baseline, invalidKeywordInput: latest?.invalidKeywordInput)
                 recoveredDraftIDs.remove(id)
-                certifyDraftWrite(for: capture, sidecarRevision: write.sidecarRevision)
+                certifyDraftWrite(for: savedCapture, sidecarRevision: write.sidecarRevision)
                 setMetadataDraft(updated, for: id)
                 let previousRating = ratings[id]
                 let rating = draft.value.rating ?? 0
@@ -687,7 +692,8 @@ extension Workspace {
                                       afterMark: willHideCurrent && previousFocus == id ? .removedSelection : nil, surfaceMode: sourceMode)
                 }
                 if tab.id == activeID, tab.focus != previousFocus { loadFocusedMetadata() }
-                let current = write.sidecarFile.map { capture.publishingSidecar($0, replacing: write.previousSidecar) } ?? capture
+                if paste != nil || !policy.writesSidecar { advanceIfStillFocused() }
+                let current = write.sidecarFile.map { savedCapture.publishingSidecar($0, replacing: write.previousSidecar) } ?? savedCapture
                 let embedding = await finishReviewMetadataEmbeddings(pending, capture: current, tab: tab, lease: lease, policy: policy)
                 if embedding.problem != nil { cancelMetadataAutosave(for: id) }
             } catch {
@@ -706,12 +712,15 @@ extension Workspace {
     }
 
     func toggleRating(_ number: Int, surfaceMode: ReviewMode? = nil) {
-        guard let id = activeTab?.focused?.id else { return }
-        let current = requestedRating(for: id) ?? ratings[id] ?? 0
-        rate(current == number ? 0 : number, surfaceMode: surfaceMode)
+        let selection = currentSelection
+        let targets = selection.isEmpty && activeTab?.selection.isEmpty == true ? focusedCapture.map { [$0] } ?? [] : selection
+        guard !targets.isEmpty else { return }
+        let alreadyRated = targets.allSatisfy { (requestedRating(for: $0.id) ?? ratings[$0.id] ?? 0) == number }
+        rate(alreadyRated ? 0 : number, surfaceMode: surfaceMode)
     }
 
-    func rate(_ number: Int, surfaceMode: ReviewMode? = nil) {
+    @discardableResult
+    func rate(_ number: Int, surfaceMode: ReviewMode? = nil) -> Task<Void, Never>? {
         submitReviewMark(.rating(number), surfaceMode: surfaceMode)
     }
 
@@ -723,7 +732,69 @@ extension Workspace {
 
     @discardableResult
     private func submitReviewMark(_ value: ReviewMarkValue, surfaceMode: ReviewMode?) -> Task<Void, Never>? {
-        guard let tab = activeTab, let capture = tab.focused else { return nil }
+        guard let tab = activeTab else { return nil }
+        let selection = currentSelection
+        if selection.count > 1 {
+            let hidesSelection = switch value {
+            case .rating(let rating): !tab.includesRating(rating)
+            case .label(let label): !tab.includesColor(label == .none ? "" : label.title, local: .none, isKnown: true)
+            }
+            if hidesSelection, deferSelectionMetadataDeparture(resume: { [weak self] in
+                _ = self?.submitReviewMark(value, surfaceMode: surfaceMode)
+            }) { return nil }
+            let blocked = selection.first { capture in
+                !canWriteMetadata(for: capture, in: tab)
+                    || selectionMetadataWriteInProgress(for: capture)
+                    || (metadataPending.contains(capture.id) && requestedMarks[capture.id] == nil)
+                    || (drafts[capture.id]?.isDirty == true && drafts[capture.id]?.source != capture.primary)
+            }
+            if let blocked {
+                let problem = transferBlock(for: blocked) ?? sidecarWriteProblem(for: blocked)
+                    ?? "\(blocked.filename) is unavailable or has a metadata write in progress."
+                reportMetadataSaveIssue(problem, at: blocked.primary.url)
+                return nil
+            }
+            let policy = preferences.metadataWriteMode
+            if !policy.writesSidecar {
+                let lease = tab.lease
+                return Task {
+                    for capture in selection {
+                        do {
+                            _ = try await metadata.planCaptureWrite(value.patch, to: capture, policy: policy)
+                        } catch {
+                            reportMetadataSaveIssue("\(capture.filename). \(error.localizedDescription)", at: capture.primary.url)
+                            return
+                        }
+                    }
+                    guard activeTab === tab, tab.lease === lease, currentSelection == selection,
+                          preferences.metadataWriteMode == policy,
+                          selection.allSatisfy({ canWriteMetadata(for: $0, in: tab) && !metadataPending.contains($0.id) }) else {
+                        reportMetadataSaveIssue("The selection changed while checking the metadata edit.", at: lease.url)
+                        return
+                    }
+                    await submitSelectedReviewMarks(value, selection: selection, in: tab, surfaceMode: surfaceMode).value
+                }
+            }
+            return submitSelectedReviewMarks(value, selection: selection, in: tab, surfaceMode: surfaceMode)
+        }
+        guard let capture = selection.first ?? (tab.selection.isEmpty ? tab.focused : nil) else { return nil }
+        return submitReviewMark(value, for: capture, in: tab, surfaceMode: surfaceMode, isSelection: false)
+    }
+
+    private func submitSelectedReviewMarks(
+        _ value: ReviewMarkValue, selection: [PhotoCapture], in tab: ReviewTab, surfaceMode: ReviewMode?
+    ) -> Task<Void, Never> {
+        let writes = selection.compactMap {
+            submitReviewMark(value, for: $0, in: tab, surfaceMode: surfaceMode, isSelection: true)
+        }
+        return Task {
+            for write in writes { await write.value }
+        }
+    }
+
+    private func submitReviewMark(
+        _ value: ReviewMarkValue, for capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode?, isSelection: Bool
+    ) -> Task<Void, Never>? {
         if metadataRecoveryTasks[tab.id] != nil {
             notice = Self.metadataInspectionMessage
             return nil
@@ -743,9 +814,11 @@ extension Workspace {
             metadataErrors[id] = XMPStoreError.sourceChanged.localizedDescription
             return nil
         }
-        var request = ReviewMarkRequest(value: value, surfaceMode: surfaceMode ?? tab.mode, policy: preferences.metadataWriteMode)
+        var request = ReviewMarkRequest(value: value, surfaceMode: surfaceMode ?? tab.mode,
+                                        policy: preferences.metadataWriteMode, isSelection: isSelection)
         let firstRating = value.rating != nil && !isRatingWritePending(id)
-        let advanceImmediately = firstRating && preferences.autoAdvance && request.surfaceMode == .preview
+        let advanceImmediately = request.policy.writesSidecar && !isSelection && firstRating
+            && preferences.autoAdvance && request.surfaceMode == .preview
             && !tab.hasRatingFilter && tab.sort != .rating
         request.presentedRating = advanceImmediately
         if let previous = requestedMarks[id] {
@@ -784,7 +857,7 @@ extension Workspace {
         guard let number = request.value.rating else { return }
         ratings[id] = number
         updateAfterMark(in: tab, refresh: tab.hasRatingFilter || tab.sort == .rating,
-                        advance: .focusedFrame, surfaceMode: request.surfaceMode)
+                        advance: request.isSelection ? nil : .focusedFrame, surfaceMode: request.surfaceMode)
     }
 
     private func saveRequestedMarks(
@@ -849,7 +922,7 @@ extension Workspace {
                 }
                 let plan = try await metadata.planCaptureWrite(request.value.patch, to: capture, policy: request.policy,
                                                                expectedSidecarVersion: previous.version)
-                let (write, pending) = try await commitCaptureMetadata(plan, for: capture, lease: lease,
+                let (write, pending) = try await commitCaptureMetadata(plan, for: capture, in: tab, lease: lease,
                                                                        superseding: superseding?.record)
                 superseding = nil
                 let result = write.snapshot
@@ -857,6 +930,8 @@ extension Workspace {
                    !result.hasExplicitLabel || (result.metadata.label ?? "") != (label == .none ? "" : label.title) {
                     throw XMPStoreError.invalidPacket
                 }
+                let beforeMark = capture
+                if let imageOnly = write.imageOnlyCapture { capture = imageOnly }
                 certifyDraftWrite(for: capture, sidecarRevision: write.sidecarRevision)
                 lastSaved = (result, request)
                 if request.value.rating != nil { verifiedRating = result.metadata.rating ?? 0 }
@@ -868,6 +943,8 @@ extension Workspace {
                 if let sidecar = write.sidecarFile {
                     capture = capture.publishingSidecar(sidecar, replacing: write.previousSidecar)
                 }
+                advanceSelectionBaselineForMark(replacing: beforeMark, version: plan.expectedVersion,
+                                                with: capture, version: result.version)
                 let jobID = pending?.id ?? UUID()
                 logUnsupportedMetadataTargets(for: capture, policy: request.policy, jobID: jobID, workflow: .saveMetadata)
                 if let pending {
@@ -881,6 +958,8 @@ extension Workspace {
                     defer { queuedMarkEmbeddings.removeValue(forKey: id) }
                     do {
                         let outcome = try await imageWrite.value()
+                        advanceSelectionBaselineForMark(replacing: capture, version: result.version,
+                                                        with: outcome.capture, version: result.version)
                         capture = outcome.capture
                         if let problem = outcome.problem {
                             showVerifiedMarks()
@@ -922,13 +1001,31 @@ extension Workspace {
         }
     }
 
+    func refreshMetadataAfterImageOnlyRecovery(_ capture: PhotoCapture, review: XMPReviewMetadata) {
+        let id = capture.id
+        let version = metadataSignature(capture)
+        let problem = recordSidecarWriteProblem(from: review, for: id)
+        if drafts[id]?.isDirty != true {
+            let values = review.values
+            setMetadataDraft(MetadataDraft(source: capture.primary, snapshot: review.snapshot, baseline: values, value: values), for: id)
+            draftVersions[id] = MetadataDraftRevision(verified: version)
+        }
+        if let problem { metadataErrors[id] = problem }
+        else { metadataErrors.removeValue(forKey: id) }
+        ratings[id] = review.values.rating ?? 0
+        portableLabels[id] = review.portableLabel
+        knownLabelIDs.insert(id)
+        ratingVersions[id] = version
+        invalidateReadSelectionMetadata(for: id)
+    }
+
     private func displaySavedMark(_ snapshot: XMPSnapshot, request: ReviewMarkRequest, for capture: PhotoCapture, in tab: ReviewTab) {
         switch request.value {
         case .rating:
             displaySavedRating(snapshot, for: capture, in: tab, surfaceMode: request.surfaceMode)
         case .label:
             displaySavedLabel(snapshot.metadata.label ?? "", snapshot: snapshot, for: capture, in: tab,
-                              surfaceMode: request.surfaceMode, followsRemovedFocus: true)
+                              surfaceMode: request.surfaceMode, followsRemovedFocus: !request.isSelection)
         }
     }
 
@@ -1077,11 +1174,19 @@ extension Workspace {
         return capture.primary.revision + ":" + paired + ":" + (sidecarRevision ?? "")
     }
 
-    func sidecarWriteProblem(for capture: PhotoCapture) -> String? {
+    func sidecarWriteProblem(for capture: PhotoCapture, recoveringImageOnlyWrite: Bool = false) -> String? {
         if interruptedSidecarWrites[capture.id] != nil { return InterruptedSidecarWrite.message }
+        if !recoveringImageOnlyWrite, let problem = imageOnlyRecoveryBlock(for: capture) { return problem }
         guard capture.reviewSidecar != nil, let problem = sidecarWriteProblems[capture.id],
               capture.files.first(where: { $0.kind == .xmp })?.revision == problem.revision else { return nil }
         return problem.message
+    }
+
+    func imageOnlyRecoveryBlock(for capture: PhotoCapture) -> String? {
+        guard interruptedMetadataEmbeddings.values.contains(where: {
+            $0.record.imageOnly == true && $0.record.captureID == capture.id
+        }) else { return nil }
+        return "Check the interrupted metadata write for \(capture.filename) in Log."
     }
 
     private func recordSidecarWriteProblem(from review: XMPReviewMetadata, for id: String) -> String? {
@@ -1094,6 +1199,21 @@ extension Workspace {
             sidecarWriteProblems[id] = (revision, message)
         }
         return message
+    }
+
+    func restoreVerifiedImageOnlyDraft(_ saved: PendingMetadataEmbedding.EditorialDraft, for capture: PhotoCapture,
+                                       review: XMPReviewMetadata) {
+        let id = capture.id
+        guard let latest = drafts[id], latest.isDirty,
+              latest.source == saved.source || latest.source == capture.primary else { return }
+        let pending = MetadataDraft(source: latest.source, snapshot: latest.snapshot, baseline: saved.writtenValue,
+                                    value: latest.value, invalidKeywordInput: latest.invalidKeywordInput)
+        let updated = MetadataDraft(source: capture.primary, snapshot: review.snapshot, baseline: review.values,
+                                    value: overlayEdits(from: pending, onto: review.values), invalidKeywordInput: pending.invalidKeywordInput)
+        recoveredDraftIDs.remove(id)
+        setMetadataDraft(updated, for: id)
+        draftVersions[id] = MetadataDraftRevision(verified: metadataSignature(capture))
+        metadataErrors.removeValue(forKey: id)
     }
 
     private func overlayEdits(from draft: MetadataDraft, onto current: XMPMetadata) -> XMPMetadata {

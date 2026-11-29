@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct FrameReviewApp: App {
     @State private var workspace = Workspace()
+    @State private var menuFocus = ReviewMenuFocus()
     @NSApplicationDelegateAdaptor(ReviewApplicationDelegate.self) private var applicationDelegate
     @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetToolbarLayout = ReviewToolbarLayout.standard
     @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewToolbarLayout = ReviewToolbarLayout.compact
@@ -46,17 +47,16 @@ struct FrameReviewApp: App {
             .restorationBehavior(.disabled)
         }
         .commands {
-            ToolbarCommands()
-            ReviewToolbarCommands()
-            ReviewCommands(workspace: workspace)
+            ReviewToolbarCommands(workspace: workspace)
+            ReviewCommands(workspace: workspace, menuFocus: menuFocus)
         }
 
         Window(TransferPurpose.ingest.rawValue, id: TransferWindow.ingest.rawValue) {
             TransferWindowScene(workspace: workspace, role: .ingest)
-                .frame(minWidth: 540, minHeight: 400)
+                .frame(minWidth: 700, minHeight: 600)
                 .modifier(ReviewUtilityWindowTheme())
         }
-        .defaultSize(width: 680, height: 640)
+        .defaultSize(width: 920, height: 790)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentMinSize)
@@ -177,11 +177,28 @@ private func updateReviewTitlebarSeparator(for window: NSWindow, dark: Bool) {
 @MainActor
 private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
     weak var workspace: Workspace?
+    private var pendingFolders: [FolderLease] = []
     private var isWaitingToQuit = false
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        pendingFolders.append(contentsOf: urls.compactMap(FolderLease.droppedFolder))
+        openPendingFolders()
+    }
+
+    func openPendingFolders() {
+        guard let workspace, workspace.presentReviewWindow != nil,
+              !workspace.hasReviewModal, !pendingFolders.isEmpty else { return }
+        let folders = pendingFolders
+        pendingFolders = []
+        workspace.openDroppedFolders(folders)
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if isWaitingToQuit { return .terminateLater }
         guard let workspace else { return .terminateNow }
+        if workspace.deferSelectionMetadataDeparture(resume: { [weak sender] in sender?.terminate(nil) }) {
+            return .terminateCancel
+        }
         isWaitingToQuit = true
         let preparation = workspace.prepareToQuit(
             confirmExport: { includesTransfer in
@@ -265,7 +282,7 @@ private struct ContactSheetScene: View {
 
     private var renameDraft: Binding<TransferDraft?> {
         Binding(get: {
-            guard let draft = workspace.dialog, draft.purpose == .rename else { return nil }
+            guard let draft = workspace.dialog, draft.purpose == .rename, draft.inlineRenameStem == nil else { return nil }
             return draft
         }, set: { draft in
             if draft == nil, let current = workspace.dialog, current.purpose == .rename {
@@ -374,6 +391,10 @@ private struct ReviewScene: ViewModifier {
                 workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
                 workspace.claimPendingNotice(in: role)
                 workspace.startReviewMonitoring()
+                applicationDelegate.openPendingFolders()
+            }
+            .onChange(of: workspace.hasReviewModal) { _, blocked in
+                if !blocked { applicationDelegate.openPendingFolders() }
             }
             .onDisappear {
                 if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
@@ -387,6 +408,28 @@ private struct ReviewScene: ViewModifier {
             )) { request in
                 PairedJPEGImportView(workspace: workspace, request: request)
                     .modifier(ReviewWindowSurface())
+            }
+            .alert("Save changes to the selected photos?", isPresented: Binding(
+                get: {
+                    let departure = workspace.selectionMetadataState.departure
+                    return departure?.window == role && departure?.session.isSaving == false
+                },
+                set: { _ in }
+            ), presenting: workspace.selectionMetadataState.departure) { departure in
+                Button("Save") { workspace.resolveSelectionMetadataDeparture(departure, decision: .save) }
+                    .disabled(!workspace.canSaveSelectionMetadataDeparture(departure))
+                Button("Discard", role: .destructive) {
+                    workspace.resolveSelectionMetadataDeparture(departure, decision: .discard)
+                }
+                Button("Keep Editing", role: .cancel) {
+                    workspace.resolveSelectionMetadataDeparture(departure, decision: .cancel)
+                }
+            } message: { departure in
+                if workspace.selectionMetadataScope != departure.session.scope {
+                    Text("The original selection is no longer available.")
+                } else if departure.session.hasInvalidKeywords {
+                    Text("Check the keyword quotes before saving.")
+                }
             }
             .alert("Frame Review", isPresented: Binding(
                 get: { workspace.noticeWindow == role && workspace.notice != nil },
@@ -467,15 +510,21 @@ struct ReviewWindowRegistration: NSViewRepresentable {
         if let window = view.window, window.isVisible { view.register(window) }
     }
 
+    static func dismantleNSView(_ view: RegistrationView, coordinator: ()) {
+        view.removeCloseGate()
+    }
+
     final class RegistrationView: NSView {
         weak var workspace: Workspace?
         var role: ReviewWindow = .contactSheet
         var toolbarLayout = ReviewToolbarLayout.standard
+        private var closeGate: CloseGate?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let notifications = NotificationCenter.default
             notifications.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+            removeCloseGate()
             guard let window else { return }
             notifications.addObserver(self, selector: #selector(refreshKeyWindow(_:)),
                                       name: NSWindow.didBecomeKeyNotification, object: window)
@@ -491,10 +540,24 @@ struct ReviewWindowRegistration: NSViewRepresentable {
         }
 
         fileprivate func register(_ window: NSWindow) {
+            if closeGate == nil || window.delegate !== closeGate {
+                closeGate = CloseGate(window: window, workspace: workspace, role: role)
+                window.delegate = closeGate
+            }
+            if let toolbar = window.toolbar, workspace?.toolbarVisibility[role] != toolbar.isVisible {
+                workspace?.toolbarVisibility[role] = toolbar.isVisible
+            }
             switch role {
             case .contactSheet: workspace?.contactSheetWindow = window
             case .preview: workspace?.previewWindow = window
             }
+        }
+
+        fileprivate func removeCloseGate() {
+            if let closeGate, let window = closeGate.window, window.delegate === closeGate {
+                window.delegate = closeGate.original
+            }
+            closeGate = nil
         }
 
         override func viewDidChangeEffectiveAppearance() {
@@ -511,6 +574,38 @@ struct ReviewWindowRegistration: NSViewRepresentable {
         private func updateTitlebarSeparator() {
             guard let window else { return }
             updateReviewTitlebarSeparator(for: window, dark: ReviewTheme.isDark(effectiveAppearance))
+        }
+    }
+
+    @MainActor
+    private final class CloseGate: NSObject, NSWindowDelegate {
+        weak var window: NSWindow?
+        weak var workspace: Workspace?
+        weak var original: (any NSWindowDelegate)?
+        let role: ReviewWindow
+
+        init(window: NSWindow, workspace: Workspace?, role: ReviewWindow) {
+            self.window = window
+            self.workspace = workspace
+            original = window.delegate
+            self.role = role
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if let workspace, !workspace.isQuitting,
+               workspace.deferSelectionMetadataDeparture(window: role, resume: { [weak sender] in
+                   sender?.performClose(nil)
+               }) { return false }
+            return original?.windowShouldClose?(sender) ?? true
+        }
+
+        override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || original?.responds(to: selector) == true
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? {
+            if original?.responds(to: selector) == true { return original }
+            return super.forwardingTarget(for: selector)
         }
     }
 }

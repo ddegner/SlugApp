@@ -1,3 +1,4 @@
+import Accessibility
 import FrameReviewCore
 import SwiftUI
 
@@ -20,6 +21,7 @@ struct IngestOptionsView: View {
     @Binding var options: IngestOptions
     let sources: [IngestSourceRow]
     let gpsAvailability: IngestGPSAvailability
+    let allowsAutomaticLocationLookup: Bool
     @Binding var reverseGeocodesGPS: Bool
     @Binding var locationOverrides: IngestLocationOverrides
     let locationExamples: IngestLocationExamples
@@ -28,9 +30,7 @@ struct IngestOptionsView: View {
     let primaryPath: String?
     let backupPath: String?
     let provisionalExample: String?
-    let defaultPrimaryPath: String?
-    let saveDefaultPrimary: () -> Void
-    let clearDefaultPrimary: () -> Void
+    let startFeedback: IngestStartFeedback?
     let currentTemplate: CaptionTemplate
     let captionTemplates: [CaptionTemplatePreset]
     let saveCaptionPreset: (CaptionTemplate, MetadataTemplateLayout, String) throws -> CaptionTemplatePreset
@@ -41,28 +41,50 @@ struct IngestOptionsView: View {
     let removeSource: (UUID) -> Void
     let chooseDestination: (Bool) -> Void
     let removeDestination: (Bool) -> Void
+    let fitWindowForContent: (CGFloat) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @MetadataTemplateLayoutPreference private var defaultMetadataLayout
     @State private var metadataExpanded = true
+    @State private var identityExpanded = false
     @State private var editingTemplate = false
     @State private var replacementTemplate: TransferCaptionTemplateChoice?
     @State private var inlineMetadataFieldsID = UUID()
     @State private var editingSequence = false
     @State private var sequenceDraft = ""
+    @State private var viewportHeight: CGFloat = 0
+    @State private var highlightedField: IngestStartField?
+    @State private var highlightRequestID: UUID?
     @FocusState private var sequenceFieldFocused: Bool
+    @FocusState private var focusedNamingField: IngestStartField?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                sourcesSection
-                destinationSection
-                namingSection
-                metadataSection
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    sourcesSection
+                    destinationSection
+                    namingSection
+                    metadataSection
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                    Task { @MainActor in
+                        guard viewportHeight > 0 else { return }
+                        fitWindowForContent(height - viewportHeight)
+                    }
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { viewportHeight = $0 }
+            .scrollBounceBehavior(.basedOnSize)
+            .contentMargins(.horizontal, 6, for: .scrollContent)
+            .padding(.horizontal, -6)
+            .task(id: startFeedback?.id) {
+                guard let startFeedback else { return }
+                await showStartFeedback(startFeedback, scrollingWith: proxy)
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
         .sheet(isPresented: $editingTemplate) {
             TransferMetadataTemplateEditor(
                 selection: templateSelection, current: currentTemplate,
@@ -84,15 +106,66 @@ struct IngestOptionsView: View {
         }
     }
 
+    private func showStartFeedback(_ feedback: IngestStartFeedback, scrollingWith proxy: ScrollViewProxy) async {
+        guard !Task.isCancelled else { return }
+        highlightRequestID = feedback.id
+        defer {
+            if highlightRequestID == feedback.id { highlightedField = nil }
+        }
+        let scroll = { proxy.scrollTo(feedback.field) }
+        if reduceMotion { scroll() }
+        else { withAnimation(.easeInOut(duration: 0.18), scroll) }
+
+        switch feedback.field {
+        case .jobName, .folderName, .fileNames: focusedNamingField = feedback.field
+        case .metadata: metadataExpanded = true
+        default: break
+        }
+        AccessibilityNotification.Announcement(feedback.message).post()
+
+        if reduceMotion {
+            highlightedField = feedback.field
+            try? await Task.sleep(for: .milliseconds(900))
+            return
+        }
+        do {
+            for _ in 0..<2 {
+                try Task.checkCancellation()
+                withAnimation(.easeInOut(duration: 0.1)) { highlightedField = feedback.field }
+                try await Task.sleep(for: .milliseconds(260))
+                withAnimation(.easeInOut(duration: 0.1)) { highlightedField = nil }
+                try await Task.sleep(for: .milliseconds(140))
+            }
+        } catch {
+            // A new Start press or updated draft replaces this pulse.
+        }
+    }
+
+    private func startTarget<Content: View>(_ field: IngestStartField, @ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .overlay {
+                if highlightedField == field {
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(.orange, lineWidth: 2)
+                        .padding(-2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .id(field)
+    }
+
     private var sourcesSection: some View {
         let volumePaths = Set(mounted.map { $0.url.path })
         let selected = Dictionary(uniqueKeysWithValues: sources.map { ($0.url.path, $0) })
         let folderChoices = folders.filter { !volumePaths.contains($0.path) }
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                sectionHeading("Sources")
-                Spacer()
-                PaneIconButton(title: "Add Folder…", symbol: "plus", action: addFolder)
+            startTarget(.sources) {
+                HStack(spacing: 6) {
+                    sectionHeading("Sources")
+                    Spacer()
+                    PaneIconButton(title: "Add Folder…", symbol: "plus", action: addFolder)
+                }
             }
             if mounted.isEmpty && folderChoices.isEmpty {
                 Text("Connect a card or add a folder.")
@@ -101,16 +174,20 @@ struct IngestOptionsView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(mounted) { volume in
                         if volume.id != mounted.first?.id { Divider() }
-                        sourceRow(volume.url, name: volume.name, symbol: volume.kind.symbol,
-                                  kind: volume.kind.label, source: selected[volume.url.path]) {
-                            addMounted(volume.url)
+                        startTarget(.source(volume.url.path)) {
+                            sourceRow(volume.url, name: volume.name, symbol: volume.kind.symbol,
+                                      kind: volume.kind.label, source: selected[volume.url.path]) {
+                                addMounted(volume.url)
+                            }
                         }
                     }
                     ForEach(folderChoices, id: \.self) { folder in
                         if !mounted.isEmpty || folder != folderChoices.first { Divider() }
-                        sourceRow(folder, name: folder.lastPathComponent, symbol: "folder",
-                                  kind: "Folder", source: selected[folder.path]) {
-                            selectFolder(folder)
+                        startTarget(.source(folder.path)) {
+                            sourceRow(folder, name: folder.lastPathComponent, symbol: "folder",
+                                      kind: "Folder", source: selected[folder.path]) {
+                                selectFolder(folder)
+                            }
                         }
                     }
                 }
@@ -143,7 +220,7 @@ struct IngestOptionsView: View {
         .accessibilityLabel("Reverse Geocoding")
         .accessibilityValue(reverseGeocodesGPS ? "On" : "Off")
         .accessibilityHint(gpsAvailabilityDescription)
-        .disabled(gpsAvailability == .noSources)
+        .disabled(!allowsAutomaticLocationLookup || gpsAvailability == .noSources)
     }
 
     private var geocodingTint: Color {
@@ -155,7 +232,8 @@ struct IngestOptionsView: View {
     }
 
     private var gpsAvailabilityDescription: String {
-        switch gpsAvailability {
+        if !allowsAutomaticLocationLookup { return "Automatic location lookup is off in Settings." }
+        return switch gpsAvailability {
         case .checking: "Checking for GPS coordinates."
         case .available: "GPS coordinates found."
         case .unavailable: "No GPS coordinates found."
@@ -232,9 +310,13 @@ struct IngestOptionsView: View {
                     PaneIconButton(title: "Add Backup Destination", symbol: "plus") { chooseDestination(true) }
                 }
             }
-            destination(path: primaryPath, savedPath: options.primaryPath, backup: false)
+            startTarget(.primaryDestination) {
+                destination(path: primaryPath, savedPath: options.primaryPath, backup: false)
+            }
             if hasBackup {
-                destination(path: backupPath, savedPath: options.backupPath, backup: true)
+                startTarget(.backupDestination) {
+                    destination(path: backupPath, savedPath: options.backupPath, backup: true)
+                }
             }
         }
     }
@@ -260,24 +342,29 @@ struct IngestOptionsView: View {
 
     private var namingSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            sectionHeading("Naming")
             if options.jobFolderPattern.contains("{job}") || options.filenamePattern.contains("{job}") {
                 VStack(alignment: .leading, spacing: 3) {
                     fieldHeading("Job Name")
-                    TextField("Job Name", text: $options.jobName, prompt: Text(""))
-                        .textFieldStyle(.roundedBorder)
-                        .reviewInputOutline()
+                    startTarget(.jobName) {
+                        TextField("Job Name", text: $options.jobName, prompt: Text(""))
+                            .textFieldStyle(.roundedBorder)
+                            .reviewInputOutline()
+                            .focused($focusedNamingField, equals: .jobName)
+                    }
                 }
             }
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    fieldHeading("Folder Name")
+                    sectionHeading("Folder Name")
                     HStack(spacing: 6) {
-                        TextField("Folder Name", text: $options.jobFolderPattern, prompt: Text("Use destination folder"))
-                            .textFieldStyle(.roundedBorder)
-                            .reviewInputOutline()
-                            .accessibilityLabel("Folder Name")
-                            .help("Leave empty to use the destination folder.")
+                        startTarget(.folderName) {
+                            TextField("Folder Name", text: $options.jobFolderPattern, prompt: Text("Use destination folder"))
+                                .textFieldStyle(.roundedBorder)
+                                .reviewInputOutline()
+                                .focused($focusedNamingField, equals: .folderName)
+                                .accessibilityLabel("Folder Name")
+                                .help("Leave empty to use the destination folder.")
+                        }
                         variableMenu(["job", "ingestdate", "todaysort", "capturedate", "year4", "month0", "day0",
                                       "datesort", "ingestsequence"], pattern: $options.jobFolderPattern)
                             .accessibilityLabel("Append Folder Name Variable")
@@ -288,13 +375,16 @@ struct IngestOptionsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .leading, spacing: 5) {
-                    fieldHeading("File Names")
+                    sectionHeading("File Names")
                     HStack(spacing: 6) {
-                        TextField("File Names", text: $options.filenamePattern, prompt: Text("Keep original names"))
-                            .textFieldStyle(.roundedBorder)
-                            .reviewInputOutline()
-                            .accessibilityLabel("File Names")
-                            .help("Leave empty to keep the original names.")
+                        startTarget(.fileNames) {
+                            TextField("File Names", text: $options.filenamePattern, prompt: Text("Keep original names"))
+                                .textFieldStyle(.roundedBorder)
+                                .reviewInputOutline()
+                                .focused($focusedNamingField, equals: .fileNames)
+                                .accessibilityLabel("File Names")
+                                .help("Leave empty to keep the original names.")
+                        }
                         variableMenu(["folderslug", "job", "ingestdate", "todaysort", "capturedate", "datesort", "original", "sequence"],
                                      pattern: $options.filenamePattern, offersNumbering: !options.usesFilenameSequence)
                             .accessibilityLabel("Append Filename Variable")
@@ -327,25 +417,32 @@ struct IngestOptionsView: View {
     private var metadataSection: some View {
         let template = displayedMetadataTemplate
         let layout = metadataLayout
-        let templateFields = layout.fields(in: .assignment) + layout.fields(in: .savedDefaults)
-        let visibleFields = Self.locationTemplateFields.filter { !templateFields.contains($0) } + templateFields
+        let assignmentFields = layout.fields(in: .assignment)
+        let identityFields = layout.fields(in: .savedDefaults).filter { !Self.locationTemplateFields.contains($0) }
+        let visibleFields = assignmentFields + Self.locationTemplateFields.filter { !assignmentFields.contains($0) }
         let hiddenFields = template.appliedFields.filter {
             layout.section(for: $0) == nil && !Self.locationTemplateFields.contains($0)
         }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Toggle("Apply Metadata Template", isOn: $options.appliesMetadata)
+                Toggle("Apply Assignment Metadata", isOn: $options.appliesMetadata)
                     .labelsHidden()
                     .toggleStyle(.checkbox)
                     .frame(width: 16, height: 20)
-                    .help("Apply the selected metadata template during ingest")
-                DisclosureGroup(isExpanded: $metadataExpanded) {
-                    EmptyView()
-                } label: {
-                    sectionHeading("Metadata")
+                    .help("Apply these assignment values over Default Ingest Metadata.")
+                startTarget(.metadata) {
+                    DisclosureGroup(isExpanded: $metadataExpanded) {
+                        EmptyView()
+                    } label: {
+                        sectionHeading("Metadata")
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .fixedSize(horizontal: true, vertical: false)
-                MetadataTemplateSelector(name: templateName(for: templateSelection), edited: false) {
+                MetadataTemplateSelector(name: templateName(for: options.appliesMetadata ? templateSelection : .none), edited: false) {
+                    Button(templateName(for: .none)) {
+                        options.appliesMetadata = false
+                    }
+                    Divider()
                     Button(templateName(for: .current)) { chooseSavedTemplate(.current) }
                     ForEach(captionTemplates) { preset in
                         Button(preset.name) { chooseSavedTemplate(.named(preset.id)) }
@@ -379,6 +476,15 @@ struct IngestOptionsView: View {
                     }
                 }
                 .id(inlineMetadataFieldsID)
+                if !identityFields.isEmpty {
+                    DisclosureGroup("Creator and Rights Overrides", isExpanded: $identityExpanded) {
+                        MetadataFieldsGrid {
+                            ForEach(identityFields) { field in
+                                metadataFieldRow(field)
+                            }
+                        }
+                    }
+                }
                 if visibleFields.count == Self.locationTemplateFields.count {
                     Text("Use Edit Metadata Preset to show fields.")
                         .font(.caption)
@@ -441,7 +547,7 @@ struct IngestOptionsView: View {
 
     private func templateName(for choice: TransferCaptionTemplateChoice) -> String {
         switch choice {
-        case .none: "Keep existing metadata"
+        case .none: "Defaults Only"
         case .current: "Current Template"
         case .named(let id): captionTemplates.first(where: { $0.id == id })?.name ?? "Template unavailable"
         case .job: "Ingest Template"
@@ -472,7 +578,7 @@ struct IngestOptionsView: View {
     }
 
     private func chooseSavedTemplate(_ choice: TransferCaptionTemplateChoice) {
-        guard choice != templateSelection else { return }
+        guard choice != templateSelection || !options.appliesMetadata else { return }
         if (templateSelection == .job || options.metadataLayout != nil)
             && (displayedMetadataTemplate != metadataTemplate(for: choice)
                 || metadataLayout != savedMetadataLayout(for: choice)) {
@@ -483,18 +589,18 @@ struct IngestOptionsView: View {
     }
 
     private func loadSavedTemplate(_ choice: TransferCaptionTemplateChoice) {
-        useMetadataTemplate(choice, metadataTemplate(for: choice), nil)
+        useMetadataTemplate(choice, metadataTemplate(for: choice), nil, activates: true)
     }
 
     private var inlineMetadataTemplate: Binding<CaptionTemplate> {
         Binding(get: { displayedMetadataTemplate }, set: { template in
-            useMetadataTemplate(.job, template, metadataLayout, resetFields: false)
+            useMetadataTemplate(.job, template, metadataLayout, resetFields: false, activates: true)
         })
     }
 
     private func useMetadataTemplate(
         _ selection: TransferCaptionTemplateChoice, _ template: CaptionTemplate, _ layout: MetadataTemplateLayout?,
-        resetFields: Bool = true
+        resetFields: Bool = true, activates: Bool = false
     ) {
         var updated = options
         switch selection {
@@ -510,6 +616,7 @@ struct IngestOptionsView: View {
             updated.captionTemplateID = nil
             updated.jobTemplate = template
         }
+        if activates { updated.appliesMetadata = true }
         updated.metadataLayout = layout
         options = updated
         if resetFields { inlineMetadataFieldsID = UUID() }
@@ -525,7 +632,6 @@ struct IngestOptionsView: View {
         let needsReconnect = path == nil && savedPath != nil
         let action = needsReconnect ? "Reconnect…" : path != nil ? "Change…" : "Choose Folder…"
         let destination = backup ? "Backup Destination" : "Ingest Destination"
-        let isDefault = !backup && displayedPath != nil && displayedPath == defaultPrimaryPath
         return VStack(alignment: .leading, spacing: 5) {
             if hasBackup { fieldHeading(role) }
             HStack(spacing: 8) {
@@ -542,19 +648,6 @@ struct IngestOptionsView: View {
                 Button(action) { chooseDestination(backup) }
                     .fixedSize()
                     .accessibilityLabel("\(action) \(destination)")
-                if !backup, path != nil || defaultPrimaryPath != nil {
-                    Menu {
-                        Button("Set as Default", action: saveDefaultPrimary).disabled(path == nil || isDefault)
-                        if defaultPrimaryPath != nil {
-                            Button("Clear Default", action: clearDefaultPrimary)
-                        }
-                    } label: {
-                        Label("Default Destination", systemImage: isDefault ? "pin.fill" : "pin")
-                            .labelStyle(.iconOnly)
-                    }
-                    .fixedSize()
-                    .help(isDefault ? "Default Ingest Folder" : "Set Default Ingest Folder")
-                }
                 if hasBackup, displayedPath != nil {
                     PaneIconButton(title: "Remove \(role) Destination", symbol: "minus.circle") {
                         removeDestination(backup)
@@ -596,27 +689,27 @@ struct IngestOptionsView: View {
 
     private var filenameSequenceRow: some View {
         HStack(spacing: 8) {
-            fieldHeading("Photo Number")
+            fieldHeading("Sequence Number")
             Button {
                 sequenceDraft = options.filenameSequenceValue
                 editingSequence = true
             } label: {
                 Text(options.filenameSequenceValue).monospacedDigit()
             }
-            .accessibilityLabel("Set Photo Number")
+            .accessibilityLabel("Set Sequence Number")
             .accessibilityValue(options.filenameSequenceValue)
             .help("Set the starting number and width")
             .popover(isPresented: $editingSequence, arrowEdge: .bottom) {
                 let parsed = IngestOptions.parseFilenameSequence(sequenceDraft)
                 VStack(alignment: .leading, spacing: 8) {
-                    TextField("Photo Number", text: $sequenceDraft)
+                    TextField("Sequence Number", text: $sequenceDraft)
                         .font(.body.monospacedDigit())
                         .textFieldStyle(.roundedBorder)
                         .reviewInputOutline()
                         .focused($sequenceFieldFocused)
                         .onAppear { sequenceFieldFocused = true }
                         .onSubmit(applyFilenameSequence)
-                    Text("Use leading zeros for width, as in 005.")
+                    Text("Use leading zeros for width, as in 00001.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     HStack {
@@ -679,7 +772,7 @@ struct IngestOptionsView: View {
         case "day0": "Capture Day (DD)"
         case "ingestsequence": "Ingest Number"
         case "original": "Original Filename Without Extension"
-        case "sequence": "Photo Number"
+        case "sequence": "Sequence Number"
         default: name
         }
     }

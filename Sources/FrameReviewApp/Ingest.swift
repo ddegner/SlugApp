@@ -94,52 +94,38 @@ enum IngestMountedVolumeKind: Sendable {
     }
 }
 
+enum IngestStartField: Hashable {
+    case sources, source(String), primaryDestination, backupDestination
+    case jobName, folderName, fileNames, metadata
+}
+
+struct IngestStartFeedback: Identifiable {
+    let id = UUID()
+    let field: IngestStartField
+    let message: String
+}
+
 extension Workspace {
-    var defaultIngestDestinationPath: String? {
-        saved.defaultIngestDestination?.path ?? saved.defaultIngestDestinationPath
-    }
-
     var manualIngestDefaults: IngestOptions {
-        var options = (saved.ingestOptions ?? IngestOptions()).forManualIngest
-        if let defaultIngestDestinationPath {
-            if options.primaryPath != defaultIngestDestinationPath { options.backupPath = nil }
-            options.primaryPath = defaultIngestDestinationPath
+        (saved.ingestOptions ?? .initialManualDefaults).forManualIngest
+    }
+
+    func openIngestForMountedCard(at url: URL) {
+        guard preferences.opensIngestForMemoryCards, dialog == nil else { return }
+        Task { [weak self] in
+            let isMemoryCard = await Task.detached(priority: .utility) {
+                guard let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .volumeIsRemovableKey]),
+                      values.volumeIsLocal == true else { return false }
+                if IngestMountedVolumeKind(url: url, session: DASessionCreate(nil)) == .card { return true }
+                // Some USB card readers report generic removable storage. Camera cards normally include DCIM.
+                guard values.volumeIsRemovable == true else { return false }
+                var isDirectory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: url.appending(path: "DCIM").path, isDirectory: &isDirectory)
+                    && isDirectory.boolValue
+            }.value
+            guard let self, isMemoryCard, preferences.opensIngestForMemoryCards, dialog == nil else { return }
+            beginIngest()
         }
-        return options
-    }
-
-    func setDefaultIngestDestination(from draft: TransferDraft) {
-        guard dialog === draft, draft.purpose == .ingest, let primary = draft.primary else { return }
-        rememberDefaultIngestDestinationAccess(from: primary, reportingTo: draft)
-    }
-
-    func refreshDefaultIngestDestination(from lease: FolderLease) {
-        guard defaultIngestDestinationPath == lease.url.path else { return }
-        rememberDefaultIngestDestinationAccess(from: lease, reportingTo: dialog)
-    }
-
-    private func rememberDefaultIngestDestinationAccess(from lease: FolderLease, reportingTo draft: TransferDraft?) {
-        guard PhotoLibrary.isLocalAPFS(lease.url) else {
-            draft?.error = FileOperationError.requiresAPFS(lease.url).localizedDescription
-            return
-        }
-        do {
-            storeDefaultIngestDestination(path: lease.url.path, bookmark: try lease.bookmarkData())
-        } catch {
-            draft?.error = "Couldn’t remember access to “\(lease.url.lastPathComponent)”. Reconnect the folder and try again."
-        }
-    }
-
-    private func storeDefaultIngestDestination(path: String, bookmark: Data) {
-        saved.defaultIngestDestination = FolderReference(path: path, bookmark: bookmark)
-        saved.defaultIngestDestinationPath = nil
-        saveWorkspace()
-    }
-
-    func clearDefaultIngestDestination() {
-        saved.defaultIngestDestination = nil
-        saved.defaultIngestDestinationPath = nil
-        saveWorkspace()
     }
 
     func refreshIngestMountedVolumes(_ draft: TransferDraft) {
@@ -360,25 +346,15 @@ extension Workspace {
 
     func restoreIngestDestinations(in draft: TransferDraft) {
         func authorized(_ path: String?) -> FolderLease? {
-            path.flatMap { try? access.restoredDestination(at: $0) }
-        }
-        if let path = defaultIngestDestinationPath, draft.ingestOptions.primaryPath == path {
-            if let pinned = saved.defaultIngestDestination {
-                let restored = try? access.restoredPinnedDestination(pinned)
-                draft.primary = restored?.lease
-                if let renewal = restored?.renewal {
-                    storeDefaultIngestDestination(path: path, bookmark: renewal)
-                }
-            } else {
-                // A workspace saved before the pin had its own bookmark can still use the old grant.
-                draft.primary = authorized(path)
-                if let lease = draft.primary, let bookmark = try? lease.bookmarkData() {
-                    storeDefaultIngestDestination(path: path, bookmark: bookmark)
-                }
+            guard let path else { return nil }
+            if let grant = saved.lastIngestDestinations?.first(where: { $0.path == path })
+                ?? saved.defaultIngestDestination.flatMap({ $0.path == path ? $0 : nil }),
+               let restored = try? access.restoredPinnedDestination(grant) {
+                return restored.lease
             }
-        } else {
-            draft.primary = authorized(draft.ingestOptions.primaryPath)
+            return try? access.restoredDestination(at: path)
         }
+        draft.primary = authorized(draft.ingestOptions.primaryPath)
         draft.backup = authorized(draft.ingestOptions.backupPath)
     }
 
@@ -420,7 +396,15 @@ extension Workspace {
 
     @discardableResult
     func startIngest(_ draft: TransferDraft) -> Task<Void, Never>? {
-        guard draft.purpose == .ingest, canEditTransferDraft(draft), draft.qualifies else { return nil }
+        guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return nil }
+        let options = draft.ingestOptions.forManualIngest
+        if let feedback = ingestStartFeedback(for: draft, options: options) {
+            draft.error = nil
+            draft.ingestNotice = nil
+            draft.ingestStartFeedback = feedback
+            return nil
+        }
+        guard draft.qualifies else { return nil }
         guard let operations else {
             draft.error = operationsError ?? "The transfer journal is unavailable."
             return nil
@@ -429,8 +413,50 @@ extension Workspace {
             draft.error = "Wait for the current metadata saves to finish, then start the transfer."
             return nil
         }
-        draft.ingestOptions = draft.ingestOptions.forManualIngest
+        draft.ingestOptions = options
         return previewIngest(draft, operations: operations, startWhenReady: true)
+    }
+
+    private func ingestStartFeedback(for draft: TransferDraft, options: IngestOptions) -> IngestStartFeedback? {
+        guard !draft.ingestSources.isEmpty else {
+            return .init(field: .sources, message: "Choose an ingest source.")
+        }
+        if let failed = draft.ingestSources.first(where: { $0.problem != nil }) {
+            return .init(field: .source(failed.lease.url.path), message: failed.problem ?? "Read the ingest source again.")
+        }
+        if let scanning = draft.ingestSources.first(where: { $0.scanning && $0.gpsSample == nil }) {
+            return .init(field: .source(scanning.lease.url.path), message: "Wait for the ingest source to finish reading.")
+        }
+        guard let firstCapture = draft.ingestSources.lazy.compactMap({ $0.captures.first }).first else {
+            return .init(field: .sources, message: "Choose an ingest source that contains photos.")
+        }
+        guard draft.primary != nil else {
+            return .init(field: .primaryDestination,
+                         message: options.primaryPath == nil ? "Choose the ingest destination." : "Reconnect the ingest destination.")
+        }
+        if options.backupPath != nil, draft.backup == nil {
+            return .init(field: .backupDestination, message: "Reconnect the ingest backup destination.")
+        }
+        if options.jobFolderPattern.contains("{job}") || options.filenamePattern.contains("{job}"),
+           options.jobName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .init(field: .jobName, message: "Enter a job name.")
+        }
+
+        // Check the naming expressions before planning reads capture dates from the source.
+        let date = Date.now
+        let captureDay = "2000-01-01"
+        let folder: [String]
+        do { folder = try options.jobFolderComponents(on: date, captureDay: captureDay) }
+        catch { return .init(field: .folderName, message: error.localizedDescription) }
+        do {
+            _ = try options.outputStem(original: firstCapture.storageStem, on: date, offset: 0,
+                                       captureDay: captureDay, jobFolder: folder)
+        }
+        catch { return .init(field: .fileNames, message: error.localizedDescription) }
+        if options.metadata == .job, let error = options.jobTemplate.validationError {
+            return .init(field: .metadata, message: error.localizedDescription)
+        }
+        return nil
     }
 
     func previewIngest(
@@ -442,7 +468,7 @@ extension Workspace {
         let options = draft.ingestOptions
         let writePolicy = preferences.metadataWriteMode
         let locationOverrides = draft.ingestLocationOverrides.trimmed
-        let mayGeocode = startWhenReady && draft.ingestGPSOverride != false
+        let mayGeocode = preferences.automaticLocationLookupEnabled && startWhenReady && draft.ingestGPSOverride != false
         let needsGPSReports = mayGeocode || locationOverrides.hasValues
         let pendingScans = needsGPSReports ? initialSources.compactMap { draft.ingestScans[$0.id] } : []
         let pendingLookup = mayGeocode ? draft.ingestGPSLookup : nil
@@ -453,6 +479,9 @@ extension Workspace {
         } catch {
             draft.ingestNotice = nil
             draft.error = error.localizedDescription
+            if startWhenReady {
+                draft.ingestStartFeedback = .init(field: .metadata, message: error.localizedDescription)
+            }
             return nil
         }
         let date = Date()
@@ -513,27 +542,63 @@ extension Workspace {
             } catch IngestInputError.changedSource(let id) {
                 guard draft.isCurrentPreview(request), self.dialog === draft else { return }
                 self.invalidateChangedIngestSource(id, in: draft)
+                if startWhenReady {
+                    let field = draft.ingestSources.first(where: { $0.id == id })
+                        .map { IngestStartField.source($0.lease.url.path) } ?? .sources
+                    draft.ingestStartFeedback = .init(field: field, message: "The source changed. Read it again.")
+                }
+            } catch let error as FileOperationError {
+                guard draft.isCurrentPreview(request), self.dialog === draft else { return }
+                if startWhenReady, let field = self.ingestFieldForPlanningError(error, primary: primary, backup: backup) {
+                    draft.ingestStartFeedback = .init(field: field, message: error.localizedDescription)
+                }
+                throw error
             }
+        }
+    }
+
+    private func ingestFieldForPlanningError(
+        _ error: FileOperationError, primary: FolderLease, backup: FolderLease?
+    ) -> IngestStartField? {
+        func destinationField(for url: URL) -> IngestStartField? {
+            let path = url.standardizedFileURL.path
+            if path == backup?.url.standardizedFileURL.path { return .backupDestination }
+            if path == primary.url.standardizedFileURL.path { return .primaryDestination }
+            return nil
+        }
+        switch error {
+        case .requiresAPFS(let url), .ingestDestinationWithinSource(let url, _):
+            return destinationField(for: url) ?? .primaryDestination
+        case .unavailable(let url, _): return destinationField(for: url)
+        case .overlappingDestinations: return .backupDestination
+        case .invalidRecipe: return .fileNames
+        default: return nil
         }
     }
 
     func ingestCaptionTemplate(
         for options: IngestOptions, allowsInactiveSavedTemplate: Bool = false, allowsInactiveJobTemplate: Bool = false
     ) throws -> (name: String?, patch: XMPPatch?, geocodesPhotoMechanicLocations: Bool) {
+        let defaults = saved.defaultIngestMetadata?.xmpPatch ?? XMPPatch()
         let template: CaptionTemplate
         let name: String?
         switch options.metadata {
         case .none:
-            return (nil, nil, false)
+            return (nil, defaults == XMPPatch() ? nil : defaults, false)
         case .saved:
-            template = try saved.resolveCaptionTemplate(id: options.captionTemplateID)
-            name = saved.captionTemplateName(id: options.captionTemplateID)
+            if let preset = IngestMetadataPresets.templates.first(where: { $0.id == options.captionTemplateID }) {
+                template = preset.template
+                name = preset.name
+            } else {
+                template = try saved.resolveCaptionTemplate(id: options.captionTemplateID)
+                name = saved.captionTemplateName(id: options.captionTemplateID)
+            }
         case .job:
             template = options.jobTemplate
             name = nil
         }
         if let invalid = template.validationError { throw invalid }
-        let patch = template.xmpPatch
+        let patch = template.xmpPatch.addingIngestDefaults(defaults)
         let geocodesPhotoMechanicLocations = template.geocodesPhotoMechanicLocations == true
         if patch == XMPPatch() {
             guard (allowsInactiveSavedTemplate && options.metadata == .saved)
@@ -592,14 +657,14 @@ extension Workspace {
 
     func confirmPreparedIngest(
         _ preview: IngestPreview, sources: [IngestSourceEntry], finish: IngestFinishAction?,
-        operations: FileOperations, autoIngestRuleID: UUID? = nil, validate: @MainActor () throws -> Void
+        operations: FileOperations, validate: @MainActor () throws -> Void
     ) async throws -> FileJob {
         try await recheckIngestSources(sources)
         try validate()
         if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
             throw HandoffAdmissionError(reason: block)
         }
-        return try await operations.confirmIngest(preview, after: finish, autoIngestRuleID: autoIngestRuleID)
+        return try await operations.confirmIngest(preview, after: finish)
     }
 
     nonisolated private static func checkIngestSources(_ sources: [IngestSourceEntry]) throws {
@@ -639,7 +704,7 @@ extension Workspace {
                 }
                 let folder = primaryItem.destination.deletingLastPathComponent()
                 try launchConfirmedIngest(job, sources: sources.map(\.lease), primary: primary, backup: backup,
-                                          ejectWhenComplete: options.ejectWhenComplete, manualFolder: folder)
+                                          ejectWhenComplete: options.ejectWhenComplete)
                 if preview.skippedCaptureCount > 0 {
                     let count = preview.skippedCaptureCount
                     let captures = count == 1 ? "capture" : "captures"
@@ -668,6 +733,10 @@ extension Workspace {
                     next.jobSequence += 1
                 }
                 saved.ingestOptions = next
+                saved.lastIngestDestinations = [primary, backup].compactMap { lease in
+                    guard let lease, let bookmark = try? lease.bookmarkData() else { return nil }
+                    return FolderReference(path: lease.url.path, bookmark: bookmark)
+                }
                 saveWorkspace()
                 finishTransferDraft(draft)
                 openIngestFolder(folder, inBackground: false, root: primary)
@@ -867,7 +936,7 @@ private enum IngestInputError: LocalizedError {
         case .outsideSource(let filename): "\(filename) is outside its reviewed source."
         case .unavailableSource: "Source unavailable. Read it again."
         case .changedSource: "Source changed. Read it again."
-        case .emptyTemplate: "Enter metadata or choose Keep existing metadata."
+        case .emptyTemplate: "Enter metadata or choose Defaults Only."
         case .noMatchingFiles: "No photos are available to ingest."
         }
     }

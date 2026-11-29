@@ -181,6 +181,10 @@ public struct FolderScanRootIdentity: Equatable, Sendable {
         "\(volumeUUID ?? "device-\(device)")/\(identity.key)"
     }
 
+    public static func identity(at root: URL) -> FolderScanRootIdentity? {
+        FolderScanRootIdentity(root.resolvingSymlinksInPath())
+    }
+
     fileprivate init?(_ root: URL) {
         guard let state = Self.observe(root) else { return nil }
         self.init(state)

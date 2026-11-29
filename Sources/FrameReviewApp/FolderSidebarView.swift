@@ -30,7 +30,7 @@ struct FolderSidebarView: View {
                     ForEach(observesListings ? rows.browse.filter { $0.isExpanded } : []) { node in
                         let revision = workspace.browseFolderRevision
                         Color.clear.task(id: revision) {
-                            await monitorListing(.browse(node.id), version: .browse(revision),
+                            await monitorListing(.browse(node.id), version: .browse(revision), path: node.reference.path,
                                                  updates: workspace.browseFolderUpdates(node.reference, within: node.root))
                         }
                     }
@@ -38,7 +38,7 @@ struct FolderSidebarView: View {
                         let lease = tab.lease
                         let identity = ObjectIdentifier(lease)
                         Color.clear.task(id: identity) {
-                            await monitorListing(.open(tab.id), version: .open(identity),
+                            await monitorListing(.open(tab.id), version: .open(identity), path: lease.url.path,
                                                  updates: workspace.openFolderChildrenUpdates(lease))
                         }
                     }
@@ -319,6 +319,7 @@ struct FolderSidebarView: View {
     private func selectableRow<Content: View>(_ row: RowID, @ViewBuilder content: () -> Content) -> some View {
         content()
             .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: selection == row))
+            .reviewPhotoDrop(workspace: workspace, into: dropFolder(for: row))
             .tag(row)
             .listRowBackground(
                 RoundedRectangle(cornerRadius: 7)
@@ -326,6 +327,11 @@ struct FolderSidebarView: View {
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
             )
+    }
+
+    private func dropFolder(for row: RowID) -> URL? {
+        if case .open(let id) = row { return workspace.tabs.first { $0.id == id }?.lease.url }
+        return row.savedPath.map { URL(filePath: $0, directoryHint: .isDirectory) }
     }
 
     private func sectionHeader(_ section: FolderSection, configuresSelection: Bool) -> some View {
@@ -503,10 +509,14 @@ struct FolderSidebarView: View {
         }
     }
 
-    private func monitorListing(_ key: ListingKey, version: ListingVersion,
+    private func monitorListing(_ key: ListingKey, version: ListingVersion, path: String,
                                 updates: AsyncThrowingStream<[FolderReference], any Error>) async {
+        let job = UUID()
+        workspace.readingFolderListings[job] = path
+        defer { workspace.readingFolderListings.removeValue(forKey: job) }
         do {
             for try await children in updates {
+                workspace.readingFolderListings.removeValue(forKey: job)
                 guard !Task.isCancelled, !workspace.isQuitting, listingVersion(for: key) == version else { return }
                 listings[key] = FolderListing(version: version, content: .folders(children))
             }
@@ -539,7 +549,8 @@ struct FolderSidebarView: View {
             setOpenFolderExpanded(!folder.isExpanded, tab: tab)
         }
         return FolderSidebarRow(name: name, path: url.path,
-                                problem: problem, active: active, showsChildren: !folder.visibleChildren.isEmpty,
+                                problem: problem, active: active,
+                                includesSubfolders: tab.includesSubfolders,
                                 disclosure: disclosure, reorder: reordering(.open(tab.id)),
                                 openActions: [favorite, close],
                                 revealsActionsForKeyboard: listFocused && selection == .open(tab.id), activate: {
@@ -558,7 +569,8 @@ struct FolderSidebarView: View {
 
     private func openChildRow(_ child: FolderReference, of tab: ReviewTab) -> some View {
         FolderSidebarRow(name: child.name, path: child.path, problem: workspace.folderReconnectProblems[child.path],
-                         indent: indent(1), reservesDisclosureSpace: true, activate: {
+                         indent: indent(1), includesSubfolders: workspace.folderIncludesSubfolders(at: child.url),
+                         reservesDisclosureSpace: true, activate: {
             clickRow(.openChild(parent: tab.id, path: child.path)) { workspace.openSidebarChild(child, of: tab) }
         }) { EmptyView() }
     }
@@ -575,6 +587,7 @@ struct FolderSidebarView: View {
         let url = URL(filePath: reference.path, directoryHint: .isDirectory)
         let problem = savedProblem(at: reference.path)
         return FolderSidebarRow(name: reference.name, path: reference.path, problem: problem,
+                                includesSubfolders: workspace.folderIncludesSubfolders(at: url),
                                 reorder: reordering(.favorite(reference.path)), activate: {
             clickRow(.favorite(reference.path)) { openFavorite(reference) }
         }) {
@@ -663,8 +676,8 @@ struct FolderSidebarView: View {
         let path = node.reference.path
         let isFavorite = favoritePaths.contains(path)
         let problem = browseProblem(node)
-        let showsChildren = if node.isExpanded, case .folders(let children) = browseContent(node) { !children.isEmpty } else { false }
-        return FolderSidebarRow(name: name, path: path, problem: problem, indent: indent(node.depth), showsChildren: showsChildren,
+        return FolderSidebarRow(name: name, path: path, problem: problem, indent: indent(node.depth),
+                                includesSubfolders: workspace.folderIncludesSubfolders(at: node.reference.url),
                                 disclosure: FolderRowDisclosure(isExpanded: node.isExpanded) {
             setExpanded(!node.isExpanded, node: node)
         }, reorder: node.depth == 0 ? reordering(.browseRoot(path)) : nil, activate: {
@@ -691,12 +704,9 @@ struct FolderSidebarView: View {
     private func browseStatus(_ node: BrowseNode) -> some View {
         switch browseContent(node) {
         case nil:
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Reading folders…").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.leading, indent(node.depth + 1))
-            .selectionDisabled()
+            Text("Reading folders…").font(.caption).foregroundStyle(.secondary)
+                .padding(.leading, indent(node.depth + 1))
+                .selectionDisabled()
         case .folders(let children) where children.isEmpty:
             placeholder("No subfolders")
                 .padding(.leading, indent(node.depth + 1))
@@ -818,7 +828,7 @@ private struct FolderSidebarRow<Actions: View>: View {
     let problem: String?
     var active = false
     var indent: CGFloat = 0
-    var showsChildren = false
+    var includesSubfolders = false
     var disclosure: FolderRowDisclosure?
     var reservesDisclosureSpace = false
     var reorder: PaneReordering<FolderSidebarView.OrderItem>?
@@ -908,7 +918,7 @@ private struct FolderSidebarRow<Actions: View>: View {
 
     private var folderLabel: some View {
         HStack(spacing: 6) {
-            FolderSidebarGlyph(showsChildren: showsChildren)
+            FolderSidebarGlyph(includesSubfolders: includesSubfolders)
             Text(verbatim: name)
                 .font(SidebarTypography.item)
                 .lineLimit(1)
@@ -976,11 +986,11 @@ private struct FolderSidebarSelectionStyle: NSViewRepresentable {
 }
 
 private struct FolderSidebarGlyph: View {
-    let showsChildren: Bool
+    let includesSubfolders: Bool
 
     var body: some View {
         ZStack {
-            if showsChildren {
+            if includesSubfolders {
                 Image(systemName: "folder").offset(x: 2.5, y: -1.5)
                 // Clear the rear outline where it would cross the front folder.
                 Image(systemName: "folder.fill")
@@ -992,7 +1002,7 @@ private struct FolderSidebarGlyph: View {
                 Image(systemName: "folder")
             }
         }
-        .font(.system(size: showsChildren ? 10 : 12))
+        .font(.system(size: includesSubfolders ? 10 : 12))
         .symbolRenderingMode(.monochrome)
         .foregroundStyle(.secondary)
         .compositingGroup()

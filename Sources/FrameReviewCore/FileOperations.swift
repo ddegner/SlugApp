@@ -8,14 +8,25 @@ public struct RenameRecipe: Sendable {
     public let prefix: String
     public let start: Int
     public let padding: Int
+    public let exactStem: String?
 
-    public init(prefix: String, start: Int = 1, padding: Int = 4) {
+    public init(prefix: String, start: Int = 1, padding: Int = 4, exactStem: String? = nil) {
         self.prefix = prefix
         self.start = start
         self.padding = padding
+        self.exactStem = exactStem
     }
 
     public func filename(groupOffset: Int, extension fileExtension: String) throws -> String {
+        if let exactStem {
+            guard groupOffset == 0, !exactStem.isEmpty, !exactStem.hasPrefix("."),
+                  !exactStem.contains("/"), !exactStem.contains(":"), !exactStem.utf8.contains(0) else {
+                throw FileOperationError.invalidRecipe
+            }
+            let name = exactStem + (fileExtension.isEmpty ? "" : ".\(fileExtension)")
+            guard name.utf8.count <= Int(NAME_MAX) else { throw FileOperationError.invalidRecipe }
+            return name
+        }
         let (sequence, overflow) = start.addingReportingOverflow(groupOffset)
         guard !overflow, sequence >= 0, (1...12).contains(padding),
               !prefix.contains("/"), !prefix.contains(":"), !prefix.utf8.contains(0),
@@ -82,7 +93,8 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
         return destination.deletingLastPathComponent().appendingPathComponent(stageName)
     }
     fileprivate var plannedCopyBytes: Int64 {
-        copyMetadata?.plannedByteCount ?? copyImageMetadata?.savedJPEG?.outputByteCount ?? sourceVersion.byteCount
+        copyMetadata?.plannedByteCount ?? copyImageMetadata?.savedJPEG?.outputByteCount
+            ?? copyImageMetadata?.strictProjection?.byteCount ?? sourceVersion.byteCount
     }
     fileprivate var transformsCopy: Bool { copyMetadata != nil || copyImageMetadata != nil }
 
@@ -234,12 +246,13 @@ fileprivate struct PreparedCopyMetadata: Codable, Sendable {
         return bytes
     }
 
-    func planWithImageProjection() throws -> (sidecar: Self?, projection: MetadataProjectionRecipe) {
+    func planWithImageProjection(requiresAuthoritativeEmbedding: Bool = false) throws -> (sidecar: Self?, projection: MetadataProjectionRecipe) {
         try checkSources()
         let rendered = try XMPStore.renderCopyMetadata(
             patch, sourceSidecar: sidecar, sourceImage: image, fixedDateBirthClock: fixedDateBirthClock,
             variableCaptureDayFallback: variableCaptureDayFallback, variableCaptureShortDate: variableCaptureShortDate,
-            metadataReaderVersion: metadataReaderVersion ?? .current
+            metadataReaderVersion: metadataReaderVersion ?? .current,
+            requiresAuthoritativeEmbedding: requiresAuthoritativeEmbedding
         )
         try checkSources()
         guard let bytes = rendered.sidecar else {
@@ -273,6 +286,7 @@ fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
     let metadataSources: CopyMetadataSources
     var projection: MetadataProjectionRecipe?
     var savedJPEG: PreparedSavedJPEGCopy?
+    var strictProjection: PreparedStrictCopyProjection?
 
     func render(source: URL, expectedVersion: FileVersion) throws -> RenderedCopyMetadata {
         try metadataSources.check()
@@ -288,8 +302,15 @@ fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
             output = RenderedCopyMetadata(bytes: bytes)
         } else if let projection {
             do {
-                output = RenderedCopyMetadata(bytes: try XMPStore.renderMetadataProjection(projection, in: source))
-            } catch let error as XMPStoreError where error.isUnsupportedMetadataEmbedding {
+                let bytes = try XMPStore.renderMetadataProjection(projection, in: source)
+                if let strictProjection {
+                    guard let bytes, bytes.count == strictProjection.byteCount,
+                          PreparedCopyMetadata.digest(bytes) == strictProjection.digest else {
+                        throw FileOperationError.changed(source)
+                    }
+                }
+                output = RenderedCopyMetadata(bytes: bytes)
+            } catch let error as XMPStoreError where strictProjection == nil && error.isUnsupportedMetadataEmbedding {
                 output = RenderedCopyMetadata(issue: CopyMetadataIssue(reason: error.localizedDescription, isSkipped: true))
             }
         } else {
@@ -310,6 +331,11 @@ fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
         try sources.check()
         return bytes
     }
+}
+
+fileprivate struct PreparedStrictCopyProjection: Codable, Sendable {
+    let byteCount: Int64
+    let digest: String
 }
 
 fileprivate struct PreparedSavedJPEGCopy: Codable, Sendable {
@@ -1092,6 +1118,51 @@ public actor FileOperations {
         return job
     }
 
+    public func renameReviewFolder(_ source: URL, to destination: URL, identity: FolderScanRootIdentity) throws {
+        let parent = try JobDirectory(url: source.deletingLastPathComponent(), writable: true)
+        let oldLeaf = source.lastPathComponent
+        let newLeaf = destination.lastPathComponent
+        guard destination.deletingLastPathComponent() == source.deletingLastPathComponent(),
+              !newLeaf.isEmpty, !newLeaf.hasPrefix("."), !newLeaf.contains(":"), newLeaf.utf8.count <= Int(NAME_MAX),
+              let state = try parent.state(oldLeaf), state.st_mode & S_IFMT == S_IFDIR,
+              FolderScanRootIdentity.identity(at: source) == identity else {
+            throw FileOperationError.invalidRecipe
+        }
+        try checkCaptureOneProtectionAvailable()
+        let sourcePath = PhotoLibrary.identifierComponent(parent.url.appendingPathComponent(oldLeaf).path,
+                                                         caseSensitive: false)
+        if let reference = captureOneProtectedPaths?.folded.first(where: { $0.hasPrefix(sourcePath + "/") }) {
+            throw FileOperationError.captureOneReferencedOriginal(URL(fileURLWithPath: reference))
+        }
+        try parent.move(oldLeaf, to: newLeaf, expectedSource: FileIdentity(state))
+        guard FolderScanRootIdentity.identity(at: destination) == identity else {
+            throw FileOperationError.changed(destination)
+        }
+    }
+
+    /// A requested move can retire the originals only after proving every copy and source again.
+    public func trashVerifiedCopySources(_ completed: FileJob, groups: Set<Int>? = nil) throws {
+        guard completed.kind == .copy, completed.isComplete, !completed.items.isEmpty,
+              completed.items.allSatisfy({ !$0.transformsCopy && $0.role == .primary }) else {
+            throw FileOperationError.invalidRecipe
+        }
+        let originals = completed.items.filter { groups?.contains($0.group) ?? true }
+        guard !originals.isEmpty else { return }
+        try checkCaptureOneProtectionAvailable()
+        for item in originals {
+            try Task.checkCancellation()
+            let folder = try JobDirectory(url: item.source.deletingLastPathComponent(), writable: true)
+            try folder.checkCaptureOne()
+            try checkCaptureOneSource(item.source, in: folder)
+            try item.checkPhotoCopySourceVersion()
+            guard try item.ingestReceiptProof() != nil else { throw FileOperationError.changed(item.destination) }
+        }
+        for item in originals {
+            try item.checkPhotoCopySourceVersion()
+            try FileManager.default.trashItem(at: item.source, resultingItemURL: nil)
+        }
+    }
+
     public func planRename(groups: [[URL]], recipe: RenameRecipe) throws -> FileJob {
         let job = try previewRename(groups: groups, recipe: recipe)
         try persist(job)
@@ -1434,8 +1505,13 @@ public actor FileOperations {
                                     imageStem: source.0.deletingPathExtension().lastPathComponent,
                                     metadata: nil, imageMetadata: [:], expectedNoSidecar: group.expectedNoSidecar)
         }
-        let originalFiles = group.files.filter {
-            group.metadata == nil || PhotoFile.Kind.from(extension: $0.pathExtension) != .xmp
+        let strictEmbedding = group.metadata?.writePolicy.writesSidecar == false
+        var originalFiles = group.files.filter {
+            strictEmbedding || group.metadata == nil || PhotoFile.Kind.from(extension: $0.pathExtension) != .xmp
+        }
+        if strictEmbedding, let sidecar = group.metadata?.sidecar, !originalFiles.contains(sidecar),
+           try FileVersion.readIfPresent(resolveCopyPath(sidecar)) != nil {
+            originalFiles.append(sidecar)
         }
         guard !originalFiles.isEmpty else { return nil }
         let sources = try originalFiles.map { try readPlannedSource($0, seen: &seen, reviewed: reviewedFile(at: $0)) }
@@ -1445,6 +1521,7 @@ public actor FileOperations {
         }
         var members = files
         var preparedMetadata: PreparedCopyMetadata?
+        var deliveryMetadata: PreparedCopyMetadata?
         var imageMetadata: [URL: CopyImageMetadataPlan] = [:]
         var expectedNoSidecar = group.expectedNoSidecar
         let deliveryJPEG: (file: PhotoFile, path: URL, version: FileVersion, sidecar: URL)?
@@ -1530,7 +1607,30 @@ public actor FileOperations {
                 variableCaptureShortDate: variableCaptureShortDate,
                 readsContainerMetadata: true, metadataReaderVersion: .current
             )
-            if projectionSources.isEmpty {
+            if strictEmbedding {
+                do {
+                    let plan = try candidate.planWithImageProjection(requiresAuthoritativeEmbedding: true)
+                    if !plan.projection.isEmpty {
+                        guard projectionSources.contains(where: { $0.0 == image }) || deliveryJPEG?.path == image else {
+                            throw XMPStoreError.requiresAuthoritativeEmbedding(image.pathExtension)
+                        }
+                        for (source, _) in projectionSources {
+                            if let bytes = try XMPStore.renderMetadataProjection(plan.projection, in: source,
+                                                                                verifiesAuthority: source == image) {
+                                let proof = PreparedStrictCopyProjection(byteCount: Int64(bytes.count),
+                                                                         digest: PreparedCopyMetadata.digest(bytes))
+                                imageMetadata[source] = CopyImageMetadataPlan(prepared: PreparedCopyImageMetadata(
+                                    metadataSources: candidate.sources, projection: plan.projection, strictProjection: proof
+                                ))
+                            }
+                        }
+                        deliveryMetadata = plan.sidecar
+                    }
+                } catch let error as XMPStoreError {
+                    throw FileOperationError.unavailable(image, error.localizedDescription)
+                }
+                if sidecarVersion == nil { expectedNoSidecar = sidecar }
+            } else if projectionSources.isEmpty {
                 // Existing sidecars always contribute a destination. Resolve absent candidates to know whether to add one.
                 preparedMetadata = try candidate.sidecarVersion == nil ? candidate.plannedOutput() : candidate
             } else {
@@ -1540,8 +1640,10 @@ public actor FileOperations {
                     imageMetadata[source] = planCopyImageMetadata(plan.projection, for: source, metadataSources: candidate.sources)
                 }
             }
-            if preparedMetadata == nil { expectedNoSidecar = sidecar }
-            else { members.append(sidecar) }
+            if !strictEmbedding {
+                if preparedMetadata == nil { expectedNoSidecar = sidecar }
+                else { members.append(sidecar) }
+            }
         }
         if let deliveryJPEG {
             let sidecar = resolveCopyPath(deliveryJPEG.sidecar)
@@ -1553,11 +1655,12 @@ public actor FileOperations {
                 sidecarVersion = nil
                 expectedNoSidecar = sidecar
             }
-            let inputs = preparedMetadata?.sources
+            let template = deliveryMetadata ?? preparedMetadata
+            let inputs = template?.sources
                 ?? CopyMetadataSources(image: deliveryJPEG.path, imageVersion: deliveryJPEG.version,
                                        sidecar: sidecar, sidecarVersion: sidecarVersion)
-            if let bytes = try PreparedCopyImageMetadata.renderSavedJPEG(in: deliveryJPEG.file, sources: inputs, template: preparedMetadata) {
-                let saved = PreparedSavedJPEGCopy(template: preparedMetadata, outputByteCount: Int64(bytes.count),
+            if let bytes = try PreparedCopyImageMetadata.renderSavedJPEG(in: deliveryJPEG.file, sources: inputs, template: template) {
+                let saved = PreparedSavedJPEGCopy(template: template, outputByteCount: Int64(bytes.count),
                                                  outputDigest: PreparedCopyMetadata.digest(bytes))
                 imageMetadata[deliveryJPEG.path] = CopyImageMetadataPlan(
                     prepared: PreparedCopyImageMetadata(metadataSources: inputs, savedJPEG: saved)

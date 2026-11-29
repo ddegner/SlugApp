@@ -5,20 +5,27 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
     case sidecarAndJPEG
     case sidecarAndRAW
     case sidecarRAWAndJPEG
+    case jpeg
+    case raw
+    case rawAndJPEG
 
     public static let `default`: Self = .sidecarAndJPEG
 
-    public init(embedsJPEG: Bool, embedsRAW: Bool) {
-        self = switch (embedsJPEG, embedsRAW) {
-        case (false, false): .sidecar
-        case (true, false): .sidecarAndJPEG
-        case (false, true): .sidecarAndRAW
-        case (true, true): .sidecarRAWAndJPEG
+    public init(embedsJPEG: Bool, embedsRAW: Bool, writesSidecar: Bool = true) {
+        self = switch (writesSidecar, embedsJPEG, embedsRAW) {
+        case (_, false, false): .sidecar
+        case (true, true, false): .sidecarAndJPEG
+        case (true, false, true): .sidecarAndRAW
+        case (true, true, true): .sidecarRAWAndJPEG
+        case (false, true, false): .jpeg
+        case (false, false, true): .raw
+        case (false, true, true): .rawAndJPEG
         }
     }
 
-    public var embedsJPEG: Bool { self == .sidecarAndJPEG || self == .sidecarRAWAndJPEG }
-    public var embedsRAW: Bool { self == .sidecarAndRAW || self == .sidecarRAWAndJPEG }
+    public var writesSidecar: Bool { self != .jpeg && self != .raw && self != .rawAndJPEG }
+    public var embedsJPEG: Bool { self == .sidecarAndJPEG || self == .sidecarRAWAndJPEG || self == .jpeg || self == .rawAndJPEG }
+    public var embedsRAW: Bool { self == .sidecarAndRAW || self == .sidecarRAWAndJPEG || self == .raw || self == .rawAndJPEG }
 
     public var title: String {
         switch self {
@@ -26,6 +33,9 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
         case .sidecarAndJPEG: "Sidecar + JPEG"
         case .sidecarAndRAW: "Sidecar + RAW"
         case .sidecarRAWAndJPEG: "Sidecar + RAW + JPEG"
+        case .jpeg: "JPEG"
+        case .raw: "RAW"
+        case .rawAndJPEG: "RAW + JPEG"
         }
     }
 

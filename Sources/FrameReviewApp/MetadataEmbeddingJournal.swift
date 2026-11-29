@@ -2,6 +2,11 @@ import Foundation
 import FrameReviewCore
 
 struct PendingMetadataEmbedding: Codable, Sendable {
+    struct EditorialDraft: Codable, Sendable {
+        let source: PhotoFile
+        let writtenValue: XMPMetadata
+    }
+
     let id: UUID
     let folder: URL
     let captureID: String
@@ -10,6 +15,9 @@ struct PendingMetadataEmbedding: Codable, Sendable {
     var remaining: [CaptureMetadataProjection]
     var uncertain: Set<URL> = []
     var supersededReceipts: Set<UUID>?
+    var imageOnly: Bool?
+    var intendedImageVersions: [URL: XMPVersion]?
+    var editorialDraft: EditorialDraft?
 }
 
 actor MetadataEmbeddingJournal {

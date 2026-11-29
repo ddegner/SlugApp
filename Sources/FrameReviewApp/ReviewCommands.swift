@@ -1,8 +1,30 @@
 import AppKit
+import Combine
+import Observation
 import SwiftUI
+
+@MainActor @Observable
+final class ReviewMenuFocus {
+    private var revision = 0
+    @ObservationIgnored private var windowChanges: AnyCancellable?
+
+    var keyWindow: NSWindow? {
+        _ = revision
+        return NSApp?.keyWindow
+    }
+
+    init() {
+        let notifications = NotificationCenter.default
+        windowChanges = notifications.publisher(for: NSWindow.didBecomeKeyNotification)
+            .merge(with: notifications.publisher(for: NSWindow.didResignKeyNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.revision += 1 }
+    }
+}
 
 struct ReviewCommands: Commands {
     let workspace: Workspace
+    let menuFocus: ReviewMenuFocus
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.reviewToolbarWindow) private var focusedReviewWindow
     @FocusedValue(\.reviewSidePanes) private var reviewSidePanes
@@ -10,8 +32,16 @@ struct ReviewCommands: Commands {
     @FocusedValue(\.previewFilmstrip) private var previewFilmstrip
     @FocusedValue(\.previewFilmstripPosition) private var previewFilmstripPosition
 
+    private var activeReviewWindow: ReviewWindow? {
+        guard let key = NSApp?.keyWindow else { return nil }
+        if let focusedReviewWindow { return focusedReviewWindow }
+        if key === workspace.previewWindow { return .preview }
+        if key === workspace.contactSheetWindow { return .contactSheet }
+        return nil
+    }
+
     private var surfaceMode: ReviewMode {
-        if focusedReviewWindow != .preview { return .grid }
+        if activeReviewWindow != .preview { return .grid }
         return workspace.activeTab?.mode == .compare ? .compare : .preview
     }
 
@@ -54,7 +84,7 @@ struct ReviewCommands: Commands {
                 checked(.compareHorizontally, selected: surfaceMode == .compare && workspace.activeTab?.previewLayout == .horizontal)
                 checked(.compareVertically, selected: surfaceMode == .compare && workspace.activeTab?.previewLayout == .vertical)
             }
-            .disabled(focusedReviewWindow != .preview)
+            .disabled(activeReviewWindow != .preview)
             Menu("Zoom") {
                 item(.zoomIn)
                 item(.zoomOut)
@@ -66,10 +96,8 @@ struct ReviewCommands: Commands {
             }
             if surfaceMode == .compare {
                 checked(.linkZoom, selected: workspace.reviewShortcutSurfaces.isChecked(.linkZoom, in: .preview))
-            } else {
-                item(.linkZoom)
+                item(.pinReference)
             }
-            item(.pinReference)
             Divider()
             filterMenu
             sortMenu
@@ -82,7 +110,7 @@ struct ReviewCommands: Commands {
                 checked(.filmstripBottom, selected: previewFilmstripPosition?.wrappedValue == .bottom)
                 checked(.filmstripLeft, selected: previewFilmstripPosition?.wrappedValue == .left)
             }
-            .disabled(focusedReviewWindow != .preview)
+            .disabled(activeReviewWindow != .preview)
             item(.togglePanels, title: reviewLayoutCommands?.panelsAreHidden == true ? "Show Preview Panels" : "Hide Preview Panels")
             item(.resetLayout)
         }
@@ -91,8 +119,6 @@ struct ReviewCommands: Commands {
             item(.nextFrame)
             Divider()
             item(.toggleTag)
-            item(.tag, title: surfaceMode == .grid ? "Tag Selected in View" : "Tag Frame")
-            item(.untag, title: surfaceMode == .grid ? "Untag Selected in View" : "Untag Frame")
             Menu("Set Rating") {
                 ForEach(ShortcutCommand.ratingCommands, id: \.self) { item($0) }
             }
@@ -109,7 +135,7 @@ struct ReviewCommands: Commands {
             item(.copyMetadata)
             item(.pasteMetadata)
             Button("Import Metadata from Paired JPEG…") {
-                if let focusedReviewWindow { workspace.beginPairedJPEGMetadataImport(in: focusedReviewWindow) }
+                if let activeReviewWindow { workspace.beginPairedJPEGMetadataImport(in: activeReviewWindow) }
             }
             .disabled(!canUseReviewCommands || !workspace.canBeginPairedJPEGMetadataImport)
             Divider()
@@ -117,6 +143,16 @@ struct ReviewCommands: Commands {
             Menu("Embed Saved Metadata") {
                 ForEach(ShortcutCommand.embedCommands, id: \.self) { item($0) }
             }
+        }
+        CommandGroup(replacing: .windowSize) {
+            let window = menuFocus.keyWindow
+            let reviewWindow = window != nil && (window === workspace.contactSheetWindow || window === workspace.previewWindow)
+            let renameUsesMinimizeKey = reviewWindow && workspace.shortcutLibrary.binding(for: .rename) == .windowMinimize
+            Button("Minimize") { NSApp?.keyWindow?.performMiniaturize(nil) }
+                .keyboardShortcut(renameUsesMinimizeKey ? nil : ShortcutChord.windowMinimize.swiftUIShortcut)
+                .disabled(window?.standardWindowButton(.miniaturizeButton)?.isEnabled != true)
+            Button("Zoom") { NSApp?.keyWindow?.performZoom(nil) }
+                .disabled(window?.standardWindowButton(.zoomButton)?.isEnabled != true)
         }
         CommandGroup(after: .windowArrangement) {
             item(.showContactSheet)
@@ -146,24 +182,26 @@ struct ReviewCommands: Commands {
     }
 
     private var sortMenu: some View {
-        Menu("Sort By") {
-            ForEach(ShortcutCommand.sortCommands, id: \.self) { command in
-                checked(command, selected: command.sort == workspace.activeTab?.sort)
-            }
-            Menu("Custom Sorts") {
-                if let tab = workspace.activeTab {
-                    ForEach(workspace.saved.reviewSortPresets) { preset in
-                        Toggle(preset.name, isOn: Binding(
-                            get: { tab.sort == .custom && tab.customSortSlot == preset.slot },
+        let groups = workspace.sortMenuGroups
+        return Menu("Sort By") {
+            ForEach(groups.indices, id: \.self) { index in
+                if index > 0 { Divider() }
+                ForEach(groups[index]) { choice in
+                    if let command = choice.command {
+                        if let selected = choice.isChecked(in: workspace.activeTab) {
+                            checked(command, selected: selected)
+                        } else {
+                            item(command)
+                        }
+                    } else if let tab = workspace.activeTab, let preset = choice.preset {
+                        Toggle(choice.title, isOn: Binding(
+                            get: { choice.isChecked(in: tab) == true },
                             set: { _ in workspace.selectCustomSort(preset, in: tab) }
                         ))
+                        .disabled(!tab.canReviewPhotos || !canUseReviewCommands)
                     }
                 }
             }
-            .disabled(workspace.activeTab?.canReviewPhotos != true || !canUseReviewCommands)
-            item(.editCustomSorts)
-            item(.makeArrangement)
-            checked(.reverseSort, selected: workspace.activeTab?.reverse == true)
         }
     }
 
@@ -182,7 +220,7 @@ struct ReviewCommands: Commands {
     }
 
     private var canUseReviewCommands: Bool {
-        guard focusedReviewWindow != nil, let window = NSApp?.keyWindow else { return false }
+        guard let window = NSApp?.keyWindow else { return false }
         return workspace.permitsReviewCommands(in: window)
     }
 
@@ -199,40 +237,40 @@ struct ReviewCommands: Commands {
     }
 
     private func canUse(_ command: ShortcutCommand) -> Bool {
-        if command.scope == .application { return true }
-        guard canUseReviewCommands, let window = focusedReviewWindow else { return false }
+        if command.scope == .application || command == .openFolder { return true }
+        guard canUseReviewCommands, let window = activeReviewWindow else { return false }
+        if NSApp?.keyWindow?.firstResponder is NSTextView,
+           let binding = workspace.shortcutLibrary.binding(for: command),
+           binding.modifiers.intersection([.command, .control]).isEmpty {
+            return false
+        }
         if command.usesMetadataEditor && NSApp?.keyWindow?.firstResponder is NSTextView {
             return workspace.reviewShortcutSurfaces.acceptsMetadataTextShortcuts(in: window)
         }
         return true
     }
 
-    private func nativeShortcut(_ command: ShortcutCommand) -> KeyboardShortcut? {
-        guard let chord = workspace.shortcutLibrary.binding(for: command), command.usesNativeShortcut(chord) else { return nil }
+    private func menuShortcut(_ command: ShortcutCommand) -> KeyboardShortcut? {
         switch command.scope {
         case .application: break
-        case .contactSheet: guard focusedReviewWindow == .contactSheet else { return nil }
-        case .preview: guard focusedReviewWindow == .preview else { return nil }
-        case .review, .metadata: guard focusedReviewWindow != nil else { return nil }
+        case .contactSheet: guard activeReviewWindow == .contactSheet else { return nil }
+        case .preview: guard activeReviewWindow == .preview else { return nil }
+        case .review, .metadata:
+            guard activeReviewWindow != nil || command == .openFolder else { return nil }
         }
-        return chord.swiftUIShortcut
-    }
-
-    private func title(_ command: ShortcutCommand, override: String?) -> String {
-        let name = override ?? command.title
-        guard let chord = workspace.shortcutLibrary.binding(for: command), nativeShortcut(command) == nil else { return name }
-        return name + "  " + chord.displayLabel
+        return workspace.shortcutLibrary.binding(for: command)?.swiftUIShortcut
     }
 
     private func item(_ command: ShortcutCommand, title override: String? = nil) -> some View {
-        Button(title(command, override: override), action: { invoke(command) })
-            .keyboardShortcut(nativeShortcut(command))
+        Button(override ?? command.title, action: { invoke(command) })
+            .keyboardShortcut(menuShortcut(command))
+            .help(command == .rename ? workspace.renameSelectionProblem ?? command.title : command.title)
             .disabled(!available(command))
     }
 
     private func checked(_ command: ShortcutCommand, selected: Bool) -> some View {
-        Toggle(title(command, override: nil), isOn: Binding(get: { selected }, set: { _ in invoke(command) }))
-            .keyboardShortcut(nativeShortcut(command))
+        Toggle(command.title, isOn: Binding(get: { selected }, set: { _ in invoke(command) }))
+            .keyboardShortcut(menuShortcut(command))
             .disabled(!available(command))
     }
 }
@@ -245,12 +283,38 @@ struct FrameReviewHelpView: View {
                 Text("Choose File → Open Folder to browse a shoot, or File → Ingest to copy a card to a work drive.")
                 Text("Use Compare in the Contact Sheet or Preview toolbar to view two frames side by side or stacked.")
                 Text("Choose View → Filter Photos to narrow the results. Use Review to tag, rate, or label photos.")
-                Text("Edit captions in Details. Choose Metadata → Save Metadata to write an XMP sidecar.")
+                Text("Edit captions in Details. Save Metadata uses the write destinations selected in Settings.")
                 Text("Choose File → Copy Photos or Export Photos to hand off the selection. Window → Log shows the job history.")
                 Text("Use Help → Keyboard Shortcuts to see the active set, or Settings → Keyboard Shortcuts to change it.")
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+
+struct ReviewSortMenuChoice: Identifiable {
+    var command: ShortcutCommand? = nil
+    var preset: ReviewCustomSortPreset? = nil
+
+    var id: String { command.map { String(describing: $0) } ?? "custom-\(preset?.slot ?? 0)" }
+    var title: String { command?.title ?? preset?.name ?? "" }
+
+    @MainActor func isChecked(in tab: ReviewTab?) -> Bool? {
+        if let preset { return tab?.sort == .custom && tab?.customSortSlot == preset.slot }
+        if command == .reverseSort { return tab?.reverse == true }
+        if let sort = command?.sort { return tab?.sort == sort }
+        return nil
+    }
+}
+
+extension Workspace {
+    var sortMenuGroups: [[ReviewSortMenuChoice]] {
+        [
+            ShortcutCommand.sortCommands.map { ReviewSortMenuChoice(command: $0) },
+            saved.reviewSortPresets.map { ReviewSortMenuChoice(preset: $0) },
+            [.editCustomSorts, .makeArrangement, .reverseSort].map { ReviewSortMenuChoice(command: $0) }
+        ].filter { !$0.isEmpty }
     }
 }

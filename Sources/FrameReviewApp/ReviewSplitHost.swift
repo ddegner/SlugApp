@@ -179,7 +179,7 @@ final class ReviewPaneController: NSViewController {
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
-        let container = NSView()
+        let container = ReviewPhotoDropContainer()
         addChild(outer)
         let split = outer.view
         split.translatesAutoresizingMaskIntoConstraints = false
@@ -301,6 +301,7 @@ final class ReviewPaneController: NSViewController {
         }
         controller.trackingView.dragEnded = { [weak self, weak controller] before in
             guard let self, let controller else { return }
+            saveWidths(after: before, in: controller)
             for item in controller.splitViewItems {
                 item.minimumThickness = NSSplitViewItem.unspecifiedDimension
                 item.maximumThickness = NSSplitViewItem.unspecifiedDimension
@@ -308,7 +309,6 @@ final class ReviewPaneController: NSViewController {
             dragging = false
             presentation.isResizing = false
             if !configuration.isPreview { GridSurface.setSplitResizing(false, in: canvas.view) }
-            saveWidths(after: before, in: controller)
             controller.rememberGeometry()
         }
     }
@@ -407,6 +407,19 @@ private final class ReviewDividerController: NSSplitViewController {
         didLayout?()
     }
 
+    override func splitView(
+        _ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
+        forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int
+    ) -> NSRect {
+        let native = super.splitView(splitView, effectiveRect: proposedEffectiveRect,
+                                     forDrawnRect: drawnRect, ofDividerAt: dividerIndex)
+        guard !native.isEmpty, dividerIndex >= 0, dividerIndex + 1 < splitViewItems.count,
+              !splitViewItems[dividerIndex].isCollapsed, !splitViewItems[dividerIndex + 1].isCollapsed else {
+            return native
+        }
+        return trackingView.expandedDividerRect(native)
+    }
+
     func rememberGeometry() {
         measuredSize = splitView.bounds.size
         measuredPanes = trackingView.paneSizes
@@ -415,8 +428,17 @@ private final class ReviewDividerController: NSSplitViewController {
 
 @MainActor
 private final class ReviewDividerView: NSSplitView {
+    private struct Drag {
+        let divider: Int
+        let start: CGFloat
+        let position: CGFloat
+        let paneSizes: [CGSize]
+    }
+
     var dragStarted: (() -> Void)?
     var dragEnded: (([CGSize]) -> Void)?
+    private var drag: Drag?
+    private var mouseMonitor: Any?
 
     var paneSizes: [CGSize] { arrangedSubviews.map(\.frame.size) }
 
@@ -424,10 +446,64 @@ private final class ReviewDividerView: NSSplitView {
         ReviewTheme.isDark(effectiveAppearance) ? ReviewTheme.divider : super.dividerColor
     }
 
-    override func mouseDown(with event: NSEvent) {
-        let before = paneSizes
-        dragStarted?()
-        super.mouseDown(with: event)
-        dragEnded?(before)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+        mouseMonitor = nil
+        if let drag {
+            self.drag = nil
+            dragEnded?(drag.paneSizes)
+        }
+        guard window != nil else { return }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) {
+            [weak self] event in
+            self?.trackDivider(event) == true ? nil : event
+        }
     }
+
+    private func trackDivider(_ event: NSEvent) -> Bool {
+        guard let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return false }
+        let point = convert(event.locationInWindow, from: nil)
+        if event.type == .leftMouseDown {
+            guard let divider = divider(at: point) else { return false }
+            drag = Drag(divider: divider, start: coordinate(at: point),
+                        position: coordinate(at: dividerFrame(divider).origin), paneSizes: paneSizes)
+            dragStarted?()
+            return true
+        }
+        guard let drag else { return false }
+        let position = drag.position + coordinate(at: point) - drag.start
+        let minimum = minPossiblePositionOfDivider(at: drag.divider)
+        let maximum = maxPossiblePositionOfDivider(at: drag.divider)
+        if minimum <= maximum {
+            setPosition(min(maximum, max(minimum, position)), ofDividerAt: drag.divider)
+        }
+        if event.type == .leftMouseUp {
+            self.drag = nil
+            dragEnded?(drag.paneSizes)
+        }
+        return true
+    }
+
+    private func divider(at point: CGPoint) -> Int? {
+        guard bounds.contains(point) else { return nil }
+        return arrangedSubviews.indices.dropLast().first { index in
+            guard !arrangedSubviews[index].frame.isEmpty,
+                  !arrangedSubviews[index + 1].frame.isEmpty else { return false }
+            return expandedDividerRect(dividerFrame(index)).contains(point)
+        }
+    }
+
+    func expandedDividerRect(_ rect: CGRect) -> CGRect {
+        isVertical ? rect.insetBy(dx: -5, dy: 0) : rect.insetBy(dx: 0, dy: -5)
+    }
+
+    private func dividerFrame(_ index: Int) -> CGRect {
+        let view = arrangedSubviews[index].frame
+        return isVertical
+            ? CGRect(x: view.maxX, y: bounds.minY, width: dividerThickness, height: bounds.height)
+            : CGRect(x: bounds.minX, y: view.maxY, width: bounds.width, height: dividerThickness)
+    }
+
+    private func coordinate(at point: CGPoint) -> CGFloat { isVertical ? point.x : point.y }
 }

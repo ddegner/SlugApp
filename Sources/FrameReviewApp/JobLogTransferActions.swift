@@ -8,7 +8,7 @@ extension FileJob {
     var freshStartMessage: String? {
         guard kind == .copy else { return nil }
         if isPhotoCopy { return "Start a new Copy Photos job from the original selection." }
-        let action = autoIngestRuleID == nil ? "Start a new Ingest" : "Auto Ingest paused. Start a new manual Ingest"
+        let action = "Start a new Ingest"
         return "\(action) from the original card or folder. Choose an empty job folder if names are already in use."
     }
 

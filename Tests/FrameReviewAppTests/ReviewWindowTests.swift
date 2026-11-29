@@ -9,6 +9,79 @@ import os
 
 @MainActor
 struct ReviewWindowTests {
+    @Test func reviewSplitDividersProvideWideMouseTargetsAndPreserveDefaults() async throws {
+        let presentation = ReviewSplitPresentation()
+        let controller = ReviewPaneController(presentation: presentation, hasFilmstrip: true)
+        let window = NSWindow(contentViewController: controller)
+        var savedSizes: [ReviewResizablePane: CGFloat] = [:]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 1120, height: 720))
+        defer { window.close() }
+        controller.update(ReviewSplitHost(
+            configuration: .init(folders: 220, details: 240, filmstrip: 112, isPreview: true),
+            presentation: presentation, folders: AnyView(Color.clear), canvas: AnyView(Color.clear),
+            details: AnyView(Color.clear), filmstrip: AnyView(Color.clear), sizeChanged: { pane, size in savedSizes[pane] = size }
+        ), isEnabled: true)
+        controller.view.layoutSubtreeIfNeeded()
+        await Task.yield()
+        controller.view.layoutSubtreeIfNeeded()
+        let outer = try #require(controller.children.first as? NSSplitViewController)
+        let inner = try #require(outer.splitViewItems[1].viewController as? NSSplitViewController)
+
+        func check(_ split: NSSplitView, _ divider: Int) throws {
+            let view = split.arrangedSubviews[divider]
+            let line = split.isVertical
+                ? CGRect(x: view.frame.maxX, y: 0, width: split.dividerThickness, height: split.bounds.height)
+                : CGRect(x: 0, y: view.frame.maxY, width: split.bounds.width, height: split.dividerThickness)
+            let target = try #require(split.delegate?.splitView?(split, effectiveRect: line, forDrawnRect: line,
+                                                                 ofDividerAt: divider))
+            #expect(split.isVertical ? target.width >= 10 : target.height >= 10)
+        }
+
+        try check(outer.splitView, 0)
+        try check(outer.splitView, 1)
+        try check(inner.splitView, 0)
+        #expect(abs(outer.splitView.arrangedSubviews[0].frame.width - 220) <= 1)
+        #expect(abs(outer.splitView.arrangedSubviews[2].frame.width - 240) <= 1)
+        #expect(abs(inner.splitView.arrangedSubviews[1].frame.height - 112) <= 1)
+
+        func drag(_ split: NSSplitView, divider: Int, delta: CGFloat) throws {
+            let frame = split.arrangedSubviews[divider].frame
+            let start = split.isVertical
+                ? CGPoint(x: frame.maxX + split.dividerThickness / 2, y: split.bounds.midY)
+                : CGPoint(x: split.bounds.midX, y: frame.maxY + split.dividerThickness / 2)
+            let application = try #require(NSApp)
+            let events: [(NSEvent.EventType, CGFloat)] = [(.leftMouseDown, 0), (.leftMouseDragged, delta / 2), (.leftMouseUp, delta)]
+            for (kind, offset) in events {
+                let point = start.applying(CGAffineTransform(translationX: split.isVertical ? offset : 0,
+                                                               y: split.isVertical ? 0 : offset))
+                let event = try #require(NSEvent.mouseEvent(
+                    with: kind, location: split.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                ))
+                application.sendEvent(event)
+            }
+        }
+
+        try drag(outer.splitView, divider: 1, delta: -55)
+        try drag(outer.splitView, divider: 0, delta: 35)
+        try drag(inner.splitView, divider: 0, delta: -50)
+        #expect(abs((savedSizes[.details] ?? 0) - 295) <= 1)
+        #expect(abs((savedSizes[.folders] ?? 0) - 255) <= 1)
+        #expect(abs((savedSizes[.filmstripBottom] ?? 0) - 162) <= 1)
+
+        controller.update(ReviewSplitHost(
+            configuration: .init(folders: 255, details: 295, filmstrip: 144, position: .left, isPreview: true),
+            presentation: presentation, folders: AnyView(Color.clear), canvas: AnyView(Color.clear),
+            details: AnyView(Color.clear), filmstrip: AnyView(Color.clear), sizeChanged: { pane, size in savedSizes[pane] = size }
+        ), isEnabled: true)
+        await Task.yield()
+        controller.view.layoutSubtreeIfNeeded()
+        #expect(inner.splitView.isVertical)
+        try drag(inner.splitView, divider: 0, delta: 35)
+        #expect(abs((savedSizes[.filmstripLeft] ?? 0) - 179) <= 1)
+    }
+
     @Test func nativeCustomizationPalettesOfferEachCommandOnce() async throws {
         try await withReview { workspace, _, _ in
             let toolbars = [
@@ -489,7 +562,7 @@ struct ReviewWindowTests {
     }
 
     @Test(arguments: [UInt16(36), 49, 76])
-    func showingPreviewOpensTheSelectedFrameAndBareKeysDoNot(code: UInt16) async throws {
+    func previewOpensTheSelectedFrameFromTheMenuOrEnter(code: UInt16) async throws {
         try await withReview { workspace, tab, captures in
             tab.mode = .grid
             tab.choose(captures[0].id, extending: false, toggling: false)
@@ -502,13 +575,18 @@ struct ReviewWindowTests {
             let repeated = try keyEvent(code, characters: key, modifiers: keypadFlags, isRepeat: true)
             let shifted = try keyEvent(code, characters: key, modifiers: keypadFlags.union(.shift))
 
-            #expect(!workspace.handleReviewShortcut(repeated, surfaceMode: .grid))
+            let isEnter = code != 49
+            #expect(workspace.handleReviewShortcut(repeated, surfaceMode: .grid) == isEnter)
             #expect(!workspace.handleReviewShortcut(shifted, surfaceMode: .grid))
-            #expect(!workspace.handleReviewShortcut(press, surfaceMode: .grid))
             #expect(tab.mode == .grid)
             #expect(windows.isEmpty)
 
-            workspace.showPreview()
+            if isEnter {
+                #expect(workspace.handleReviewShortcut(press, surfaceMode: .grid))
+            } else {
+                #expect(!workspace.handleReviewShortcut(press, surfaceMode: .grid))
+                workspace.showPreview()
+            }
             #expect(tab.mode == .preview)
             #expect(tab.focused == captures[0])
             #expect(tab.selection == [captures[0].id])
@@ -593,15 +671,7 @@ struct ReviewWindowTests {
             workspace.moveFocus(by: 1, surfaceMode: .compare)
             #expect(tab.focused == candidate)
             #expect(tab.selection == batch)
-            #expect(!workspace.handleReviewShortcut(escape, surfaceMode: .compare))
-            #expect(tab.mode == .compare)
-            #expect(tab.contactSheetReveal == nil)
-
-            let sheet = NSWindow()
-            let preview = NSWindow()
-            workspace.contactSheetWindow = sheet
-            workspace.previewWindow = preview
-            withExtendedLifetime((sheet, preview)) { workspace.reviewWindowDidClose(.preview) }
+            #expect(workspace.handleReviewShortcut(escape, surfaceMode: .compare))
             #expect(tab.mode == .grid)
             #expect(tab.focused == candidate)
             #expect(tab.selection == batch)
@@ -643,12 +713,10 @@ struct ReviewWindowTests {
     }
 
     @Test func previewZoomStepsBetweenFitAndActualSize() {
-        #expect(PreviewMagnification.fit.stepped(by: -1) == .fit)
         #expect(PreviewMagnification.fit.stepped(by: 1) == .towardPixels(0.25))
         #expect(PreviewMagnification.towardPixels(0.25).stepped(by: -1) == .fit)
         #expect(PreviewMagnification.pixels.stepped(by: -1) == .towardPixels(0.75))
         #expect(PreviewMagnification.towardPixels(0.75).stepped(by: 1) == .pixels)
-        #expect(PreviewMagnification.pixels.stepped(by: 1) == .pixels)
     }
 
     @Test func contactSheetTagUsesFilteredSelectionAndPreviewTagUsesOnlyTheCurrentFrame() async throws {
@@ -735,6 +803,99 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func previewFilmstripPicksOneFrameAndKeepsAnInheritedBatchUntilAnAction() async throws {
+        try await withReview { workspace, tab, captures in
+            let batch: Set<PhotoCapture.ID> = [captures[0].id, captures[1].id]
+            tab.mode = .preview
+            tab.focus = captures[0].id
+            tab.selection = batch
+            workspace.preferences.autoAdvance = false
+
+            try await withPinchGrid(workspace, tab, filmstrip: true) { controller, _, filmstrip, _ in
+                controller.surfaceMode = .preview
+                controller.update(generation: tab.layoutGeneration, size: 106)
+                @MainActor func restoreBatch() {
+                    tab.focus = captures[0].id
+                    tab.selection = batch
+                }
+                #expect(!filmstrip.allowsMultipleSelection)
+                #expect(tab.selection == batch)
+                #expect(workspace.capturesForDragging(captures[0]).map(\.id) == Array(captures.prefix(2).map(\.id)))
+                filmstrip.selectAll(nil)
+                #expect(tab.selection == batch)
+                let selectAll = try keyEvent(0, characters: "a", modifiers: .command)
+                #expect(controller.handleFilmstripSelectionKey(selectAll))
+                #expect(tab.selection == batch)
+
+                let second = IndexPath(item: try #require(tab.position[captures[1].id]), section: 0)
+                controller.choose(at: second, modifiers: [.command, .shift])
+                #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+                controller.choose(at: second, modifiers: .command)
+                #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+
+                restoreBatch()
+                let arrow = try keyEvent(124, characters: "\u{F703}", modifiers: [.shift, .numericPad])
+                #expect(controller.handleFilmstripSelectionKey(arrow))
+                #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+
+                restoreBatch()
+                let menu = try #require(controller.contextMenu(at: second))
+                #expect(tab.focus == captures[0].id && tab.selection == batch)
+                let tag = menu.indexOfItem(withTitle: "Tag Frame")
+                try #require(tag >= 0)
+                menu.performActionForItem(at: tag)
+                #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+                #expect(workspace.saved.marks[captures[1].id]?.picked == true)
+                #expect(workspace.saved.marks[captures[0].id]?.picked != true)
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func pinnedPhotoMenuWaitsForPendingBatchMetadataDecision(filmstrip: Bool) async throws {
+        try await withReview { workspace, tab, captures in
+            let reference = captures[0], candidate = captures[1]
+            let batch: Set<PhotoCapture.ID> = [candidate.id, captures[2].id]
+            tab.reference = reference.id
+            tab.focus = candidate.id
+            tab.selection = batch
+            workspace.preferences.autoAdvance = false
+
+            workspace.refreshSelectionMetadata()
+            await workspace.selectionMetadataLoadTask?.value
+            let draft = try #require(workspace.selectionMetadataSession)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("Uncommitted headline"), in: draft.scope)
+            try #require(draft.isDirty)
+
+            try await withPinchGrid(workspace, tab, filmstrip: filmstrip) { controller, _, _, _ in
+                controller.surfaceMode = filmstrip ? .compare : .grid
+                controller.update(generation: tab.layoutGeneration, size: 106)
+                let pin = IndexPath(item: try #require(tab.position[reference.id]), section: 0)
+                let menu = try #require(controller.contextMenu(at: pin))
+                let tag = menu.indexOfItem(withTitle: "Tag Frame")
+                try #require(tag >= 0)
+                #expect(workspace.selectionMetadataState.departure == nil)
+                #expect(tab.focus == candidate.id && tab.selection == batch)
+
+                menu.performActionForItem(at: tag)
+                let cancelled = try #require(workspace.selectionMetadataState.departure)
+                #expect(tab.mode == .compare)
+                #expect(tab.focus == candidate.id && tab.selection == batch)
+                #expect(workspace.saved.marks[reference.id]?.picked != true)
+                workspace.resolveSelectionMetadataDeparture(cancelled, decision: .cancel)
+                #expect(tab.focus == candidate.id && tab.selection == batch && draft.isDirty)
+
+                menu.performActionForItem(at: tag)
+                let discarded = try #require(workspace.selectionMetadataState.departure)
+                workspace.resolveSelectionMetadataDeparture(discarded, decision: .discard)
+                #expect(!draft.isDirty)
+                #expect(tab.focus == reference.id && tab.selection == [reference.id])
+                #expect(workspace.saved.marks[reference.id]?.picked == true)
+                #expect(workspace.saved.marks[candidate.id]?.picked != true)
+            }
+        }
+    }
+
     @Test func compareFilmstripKeepsThePinDistinctAndTargetsItsOwnFileActions() async throws {
         try await withReview { workspace, tab, captures in
             let reference = captures[0]
@@ -752,16 +913,18 @@ struct ReviewWindowTests {
                 #expect(tab.selection == [candidate.id])
 
                 controller.choose(at: pin, modifiers: .command)
-                #expect(tab.selection == [candidate.id, reference.id])
+                #expect(tab.selection == [candidate.id])
                 #expect(tab.focused == candidate)
                 let menu = try #require(controller.contextMenu(at: pin))
                 #expect(tab.mode == .compare)
                 #expect(tab.focused == candidate)
+                #expect(tab.selection == [candidate.id])
                 let tagIndex = menu.indexOfItem(withTitle: "Tag Frame")
                 try #require(tagIndex >= 0)
                 menu.performActionForItem(at: tagIndex)
                 #expect(tab.mode == .preview)
                 #expect(tab.focused == reference)
+                #expect(tab.selection == [reference.id])
                 #expect(workspace.saved.marks[reference.id]?.picked == true)
                 #expect(workspace.saved.marks[candidate.id]?.picked != true)
 
@@ -1333,6 +1496,57 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func contactSheetWheelRevealsTheFolderShelfAboveTheFirstRow() async throws {
+        let names = (1...96).map { String(format: "Frame %03d.JPG", $0) }
+        try await withReview(photoNames: names) { workspace, tab, _ in
+            try await withPinchGrid(workspace, tab) { _, scroll, _, layout in
+                try #require(layout.collectionViewContentSize.height > scroll.documentVisibleRect.height)
+                try #require(scroll.documentVisibleRect.minY == 0)
+                scroll.scrollWheel(with: TestContactSheetWheelEvent(delta: 6, time: 0))
+                #expect(scroll.contentInsets.top == ContactSheetFolderShelfStyle.current.height)
+                #expect(abs(scroll.documentVisibleRect.minY + scroll.contentInsets.top) <= 1)
+                scroll.scrollWheel(with: TestContactSheetWheelEvent(delta: -6, time: 0.1))
+                #expect(scroll.contentInsets.top == 0)
+                #expect(scroll.documentVisibleRect.minY > 0)
+                scroll.scrollWheel(with: TestContactSheetWheelEvent(delta: 6, time: 0.2))
+                #expect(scroll.contentInsets.top == 0)
+            }
+        }
+    }
+
+    @Test func contactSheetPreloadsTheNextOffscreenRow() async throws {
+        let tileSize = CGSize(width: 64, height: 64)
+        let image = NSImage(size: tileSize, flipped: false) { bounds in
+            NSColor.systemTeal.setFill()
+            bounds.fill()
+            return true
+        }
+        let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        let names = (1...96).map { String(format: "Frame %03d.JPG", $0) }
+        try await withReview(photoNames: names, photoData: jpeg) { workspace, tab, _ in
+            try await withPinchGrid(workspace, tab) { _, scroll, _, layout in
+                let viewport = scroll.documentVisibleRect
+                let size = OriginalAspectGeometry.contactSheetColumns(width: viewport.width, preferredWidth: 176).side
+                let scale = try #require(scroll.window?.backingScaleFactor)
+                let pixels = max(128, Int(ceil(size * scale / 64)) * 64)
+                let candidates = layout.layoutAttributesForElements(in: CGRect(
+                    x: viewport.minX, y: viewport.maxY, width: viewport.width, height: viewport.height
+                ))
+                let next = try #require(candidates.first { $0.frame.minY >= viewport.maxY })
+                let index = try #require(next.indexPath)
+                let request = reviewRequest(tab.visible[index.item], representation: .thumbnail, pixels: pixels,
+                                            pairedJPEG: workspace.preferences.preferPairedJPEG)
+                for _ in 0..<100 {
+                    if workspace.media.peekCachedGridThumbnail(for: request) != nil { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(workspace.media.peekCachedGridThumbnail(for: request) != nil)
+                #expect(!scroll.documentVisibleRect.intersects(next.frame))
+            }
+        }
+    }
+
     @Test func contactSheetRoutesPinchThroughTheGridAndScrollView() async throws {
         try await withReview { workspace, tab, captures in
             try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
@@ -1471,8 +1685,30 @@ struct ReviewWindowTests {
         }
     }
 
+    private final class TestContactSheetWheelEvent: NSEvent {
+        private let delta: CGFloat
+        private let time: TimeInterval
+
+        init(delta: CGFloat, time: TimeInterval) {
+            self.delta = delta
+            self.time = time
+            super.init()
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override var type: NSEvent.EventType { .scrollWheel }
+        override var scrollingDeltaX: CGFloat { 0 }
+        override var scrollingDeltaY: CGFloat { delta }
+        override var hasPreciseScrollingDeltas: Bool { false }
+        override var phase: NSEvent.Phase { [] }
+        override var momentumPhase: NSEvent.Phase { [] }
+        override var timestamp: TimeInterval { time }
+    }
+
     private func withReview(
         photoNames: [String] = ["A.JPG", "B.JPG", "C.JPG", "D.JPG"],
+        photoData: Data = Data([1]),
         _ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
         let manager = FileManager.default
@@ -1481,7 +1717,7 @@ struct ReviewWindowTests {
         try manager.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }
         for name in photoNames {
-            try Data([1]).write(to: photos.appending(path: name))
+            try photoData.write(to: photos.appending(path: name))
         }
 
         let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))

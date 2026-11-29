@@ -2,11 +2,6 @@ import Foundation
 import FrameReviewCore
 import Observation
 
-enum SelectionMetadataMode: Hashable {
-    case thisPhoto
-    case selected
-}
-
 struct SelectionMetadataScope: Hashable {
     let tabID: UUID
     let leaseID: ObjectIdentifier
@@ -37,7 +32,7 @@ struct SelectionMetadataBaseline: Sendable {
     }
 
     let fields: [InspectorField: SelectionMetadataFieldState]
-    let targets: [String: Target]
+    var targets: [String: Target]
     let writeProblem: String?
 
     private static let fieldsToLoad = (InspectorMetadataField.allCases.map(InspectorField.metadata)
@@ -91,7 +86,6 @@ final class SelectionMetadataSession {
     fileprivate var canWrite = false
     fileprivate var readError: String?
     fileprivate var saveError: String?
-    fileprivate var previousDraft: SelectionMetadataSession?
     @ObservationIgnored fileprivate(set) var saveTask: Task<Void, Never>?
 
     init(scope: SelectionMetadataScope) {
@@ -106,21 +100,15 @@ final class SelectionMetadataSession {
     }
     var isDirty: Bool { !edits.isEmpty || paste != nil || hasInvalidKeywords }
     var message: String? {
-        if let previousDraft, previousDraft.isDirty {
-            let previousCount = previousDraft.scope.count.formatted()
-            return "There are unsaved metadata edits for a different selection of \(previousCount) frames."
-        }
-        return saveError ?? readError ?? baseline?.writeProblem
+        saveError ?? readError ?? baseline?.writeProblem
             ?? (!isLoading && !canWrite ? "Metadata edits need a writable APFS volume." : nil)
     }
     var canEdit: Bool { isReady && paste == nil && execution == nil }
     var canSave: Bool { isReady && isDirty && !hasInvalidKeywords && execution == nil }
     var canRetry: Bool { isReady && saveError == nil && execution?.result?.retryableIDs.isEmpty == false }
     var canStagePaste: Bool { canEdit && !isDirty }
-    var canDiscardPreviousDraft: Bool { previousDraft?.isDirty == true && previousDraft?.isSaving == false }
-
     private var isReady: Bool {
-        baseline != nil && baseline?.writeProblem == nil && canWrite && !isSaving && previousDraft?.isDirty != true
+        baseline != nil && baseline?.writeProblem == nil && canWrite && !isSaving
     }
 
     func value(for field: InspectorField) -> SelectionMetadataFieldState {
@@ -144,10 +132,20 @@ final class SelectionMetadataSession {
     }
 }
 
+@MainActor
+struct SelectionMetadataDeparture {
+    enum Decision { case save, discard, cancel }
+
+    let id = UUID()
+    let session: SelectionMetadataSession
+    let window: ReviewWindow
+    let resume: @MainActor () -> Void
+}
+
 @MainActor @Observable
 final class SelectionMetadataState {
+    fileprivate(set) var departure: SelectionMetadataDeparture?
     fileprivate var presentedScope: SelectionMetadataScope?
-    fileprivate var thisPhotoOverride: SelectionMetadataScope?
     fileprivate var sessions: [SelectionMetadataScope: SelectionMetadataSession] = [:]
     @ObservationIgnored fileprivate var loadTask: Task<Void, Never>?
     @ObservationIgnored fileprivate var loadGeneration = UUID()
@@ -161,15 +159,6 @@ extension Workspace {
         return SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visibleIDs)
     }
 
-    var selectionMetadataMode: SelectionMetadataMode {
-        selectionMetadataMode(for: selectionMetadataScope)
-    }
-
-    func selectionMetadataMode(for scope: SelectionMetadataScope?) -> SelectionMetadataMode {
-        guard let scope, selectionMetadataState.thisPhotoOverride != scope else { return .thisPhoto }
-        return .selected
-    }
-
     var selectionMetadataSession: SelectionMetadataSession? {
         selectionMetadataSession(for: selectionMetadataScope)
     }
@@ -180,23 +169,88 @@ extension Workspace {
 
     var selectionMetadataLoadTask: Task<Void, Never>? { selectionMetadataState.loadTask }
 
-    var canStageSelectionMetadataPaste: Bool {
-        activeTab?.canWrite == true && selectionMetadataMode == .selected && selectionMetadataSession?.canStagePaste == true
+    @discardableResult
+    func deferSelectionMetadataDeparture(
+        in tabID: UUID? = nil, when leaves: @autoclosure () -> Bool = true,
+        window: ReviewWindow? = nil, resume: @escaping @MainActor () -> Void
+    ) -> Bool {
+        let state = selectionMetadataState
+        if state.departure != nil { return true }
+        guard let session = state.sessions.values.first(where: {
+            (tabID == nil || $0.scope.tabID == tabID) && $0.isDirty
+        }), leaves() else { return false }
+        let departure = SelectionMetadataDeparture(session: session, window: window ?? keyReviewWindow, resume: resume)
+        state.departure = departure
+        if let save = session.saveTask { finishSelectionMetadataDeparture(departure, after: save) }
+        return true
     }
 
-    func setSelectionMetadataMode(_ mode: SelectionMetadataMode) {
-        synchronizeSelectionMetadataScope()
-        selectionMetadataState.thisPhotoOverride = mode == .thisPhoto ? selectionMetadataScope : nil
-        if mode == .thisPhoto {
-            cancelSelectionMetadataLoad()
-        } else {
-            refreshSelectionMetadata()
+    func canSaveSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture) -> Bool {
+        selectionMetadataScope == departure.session.scope
+            && (departure.session.canSave || departure.session.canRetry)
+    }
+
+    func selectionMetadataScopeChanges(
+        in tab: ReviewTab, scope: ReviewScope? = nil, selectedIDs: Set<String>? = nil,
+        ratings enabledRatings: Set<Int>? = nil, colors enabledColors: Set<LocalLabel>? = nil,
+        filenameQuery: String? = nil, marks projectedMarks: [String: LocalMark]? = nil
+    ) -> Bool {
+        let ids = selectedIDs ?? tab.selection
+        let captures = ids.compactMap { tab.byID[$0] }
+        let query = tab.makeFilenameFindQuery(filenameQuery ?? tab.filenameQuery)
+        let projection = ReviewProjection.calculate(
+            captures,
+            filters: .init(scope: scope ?? tab.scope, selectedIDs: ids,
+                           ratings: enabledRatings ?? tab.enabledRatings, colors: enabledColors ?? tab.enabledColors),
+            marks: projectedMarks ?? saved.marks, ratings: ratings,
+            labels: portableLabels, knownLabelIDs: knownLabelIDs,
+            query: query, names: query.isEmpty ? nil : captures.map(FilenameFindNames.init),
+            sort: .filename, dates: [:], orderedIDs: [], reverse: false
+        )
+        return Set(projection.captures.map(\.id)) != tab.visibleSelectionIDs
+    }
+
+    func resolveSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture, decision: SelectionMetadataDeparture.Decision) {
+        let state = selectionMetadataState
+        guard state.departure?.id == departure.id else { return }
+        let session = departure.session
+        switch decision {
+        case .cancel:
+            state.departure = nil
+        case .discard:
+            guard !session.isSaving else { return }
+            if selectionMetadataScope == session.scope { discardSelectionMetadataEdits(in: session.scope) }
+            else { state.sessions.removeValue(forKey: session.scope) }
+            state.departure = nil
+            departure.resume()
+        case .save:
+            guard canSaveSelectionMetadataDeparture(departure) else { return }
+            if session.canRetry { retrySelectionMetadata(in: session.scope) }
+            else { saveSelectionMetadata(in: session.scope) }
+            guard let save = session.saveTask else {
+                state.departure = nil
+                return
+            }
+            finishSelectionMetadataDeparture(departure, after: save)
         }
+    }
+
+    private func finishSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture, after save: Task<Void, Never>) {
+        Task { [weak self] in
+            await save.value
+            guard let self, selectionMetadataState.departure?.id == departure.id else { return }
+            selectionMetadataState.departure = nil
+            if !departure.session.isDirty { departure.resume() }
+        }
+    }
+
+    var canStageSelectionMetadataPaste: Bool {
+        activeTab?.canWrite == true && selectionMetadataSession?.canStagePaste == true
     }
 
     func refreshSelectionMetadata() {
         synchronizeSelectionMetadataScope()
-        guard selectionMetadataMode == .selected, let scope = selectionMetadataScope else { return }
+        guard let scope = selectionMetadataScope else { return }
         let state = selectionMetadataState
         let session: SelectionMetadataSession
         if let existing = state.sessions[scope] {
@@ -205,10 +259,7 @@ extension Workspace {
             session = SelectionMetadataSession(scope: scope)
             state.sessions[scope] = session
         }
-        let previousDraft = state.sessions.values.first {
-            $0.scope != scope && $0.scope.tabID == scope.tabID && $0.isDirty
-        }
-        if session.previousDraft !== previousDraft { session.previousDraft = previousDraft }
+        guard !state.sessions.values.contains(where: { $0.scope != scope && $0.isDirty }) else { return }
         guard state.loadTask == nil, !session.isSaving, session.readError == nil else { return }
         let captures = currentSelection
         if let baseline = session.baseline {
@@ -247,6 +298,25 @@ extension Workspace {
     func hasUncommittedSelectionMetadata(in tabID: UUID? = nil) -> Bool {
         selectionMetadataState.sessions.contains { scope, session in
             (tabID == nil || scope.tabID == tabID) && session.isDirty
+        }
+    }
+
+    func invalidateReadSelectionMetadata(for captureID: String) {
+        let state = selectionMetadataState
+        if state.presentedScope?.captureIDs.contains(captureID) == true { cancelSelectionMetadataLoad() }
+        for session in state.sessions.values where session.scope.captureIDs.contains(captureID) && !session.isDirty {
+            session.baseline = nil
+            session.readError = nil
+        }
+    }
+
+    func advanceSelectionBaselineForMark(
+        replacing previous: PhotoCapture, version: XMPVersion, with capture: PhotoCapture, version updated: XMPVersion
+    ) {
+        for session in selectionMetadataState.sessions.values {
+            guard let target = session.baseline?.targets[capture.id],
+                  target.capture == previous, target.version == version else { continue }
+            session.baseline?.targets[capture.id] = .init(capture: capture, version: updated)
         }
     }
 
@@ -295,13 +365,6 @@ extension Workspace {
             guard state.sessions[scope]?.isSaving == false else { continue }
             state.sessions.removeValue(forKey: scope)
         }
-    }
-
-    func discardPreviousSelectionMetadataEdits(in expectedScope: SelectionMetadataScope? = nil) {
-        guard let session = activeSelectionMetadataSession(in: expectedScope), session.canDiscardPreviousDraft,
-              let previous = session.previousDraft else { return }
-        selectionMetadataState.sessions.removeValue(forKey: previous.scope)
-        session.previousDraft = nil
     }
 
     func resetSelectionMetadataField(_ field: InspectorField, in expectedScope: SelectionMetadataScope? = nil) {
@@ -361,10 +424,14 @@ extension Workspace {
         let scope = selectionMetadataScope
         guard scope != state.presentedScope else { return }
         cancelSelectionMetadataLoad()
-        state.thisPhotoOverride = nil
-        if let previous = state.presentedScope, let session = state.sessions[previous],
-           !session.isDirty, !session.isSaving {
-            state.sessions.removeValue(forKey: previous)
+        if let previous = state.presentedScope, let session = state.sessions[previous] {
+            if session.isDirty {
+                deferSelectionMetadataDeparture(in: previous.tabID, resume: { [weak self] in
+                    self?.refreshSelectionMetadata()
+                })
+            } else if !session.isSaving {
+                state.sessions.removeValue(forKey: previous)
+            }
         }
         state.presentedScope = scope
     }
@@ -377,7 +444,7 @@ extension Workspace {
     }
 
     private func activeSelectionMetadataSession(in expectedScope: SelectionMetadataScope?) -> SelectionMetadataSession? {
-        guard selectionMetadataMode == .selected, let scope = selectionMetadataScope,
+        guard let scope = selectionMetadataScope,
               expectedScope == nil || expectedScope == scope else { return nil }
         return selectionMetadataState.sessions[scope]
     }
@@ -420,6 +487,9 @@ extension Workspace {
     private func performSelectionMetadataSave(_ session: SelectionMetadataSession, retrying prior: BatchTemplateResult?) {
         guard activeTab?.canWrite == true, let baseline = session.baseline else { return }
         let edit = session.batchEdit
+        let markWrites = baseline.targets.keys.compactMap { id in
+            requestedMarks[id] == nil ? nil : focusedMetadataWrites[id]
+        }
         session.isSaving = true
         session.saveError = nil
         session.saveTask = Task { [weak self] in
@@ -431,6 +501,8 @@ extension Workspace {
                 }
             }
             guard let self else { return }
+            for write in markWrites { await write.value }
+            guard let baseline = session.baseline else { return }
             do {
                 let execution = try await startSelectionMetadataBatch(
                     edit, scope: session.scope, baseline: baseline.targets, retrying: prior
@@ -443,7 +515,7 @@ extension Workspace {
                 session.paste = nil
                 session.execution = nil
                 session.baseline = nil
-                if selectionMetadataScope == session.scope, selectionMetadataMode == .selected {
+                if selectionMetadataScope == session.scope {
                     loadSelectionMetadata(session, captures: currentSelection)
                 } else if selectionMetadataScope != session.scope {
                     selectionMetadataState.sessions.removeValue(forKey: session.scope)
