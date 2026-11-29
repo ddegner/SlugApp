@@ -38,6 +38,64 @@ struct FileOperationsTests {
         }
     }
 
+    @Test func repeatCopyRejectsAReplacedDestinationBetweenBatches() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let contents = Data([1])
+        var groups: [PhotoCopyGroup] = []
+        var names: Set<String> = []
+        for index in 0..<33 {
+            let name = "Frame-\(index).JPG"
+            let source = try fixture.makeFile(name, bytes: contents)
+            try contents.write(to: fixture.output.appendingPathComponent(name))
+            groups.append(PhotoCopyGroup(files: [source]))
+            names.insert(name)
+        }
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)
+        #expect(preview.alreadyPresentFileCount == 33)
+        let plan = try await operations.confirmPhotoCopy(preview, after: nil)
+        let parked = fixture.root.appendingPathComponent("Original Output", isDirectory: true)
+        let result = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { progress in
+            guard progress.completedCount == 1, progress.failedCount == 0 else { return }
+            #expect(throws: Never.self) {
+                try FileManager.default.moveItem(at: fixture.output, to: parked)
+                try FileManager.default.createDirectory(at: fixture.output, withIntermediateDirectories: false)
+            }
+        }
+
+        #expect(result.job.completedCount == 32)
+        #expect(result.job.failedCount == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path).isEmpty)
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: parked.path)) == names)
+    }
+
+    @Test func stoppingCopyRecordsPreviouslyPublishedFilesBeforeReturning() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let first = try fixture.makeFile("First.JPG", bytes: Data([1]))
+        let second = try fixture.makeFile("Second.JPG", bytes: Data([2]))
+        let interrupted = try fixture.makeFile("Third.JPG", bytes: Data([3]))
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            guard item.source == interrupted, case .afterStageSync = checkpoint else { return }
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        let plan = try await operations.planCopy(groups: [[first], [second], [interrupted]], primary: fixture.output)
+        let running = Task {
+            try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }
+        }
+        await #expect(throws: CancellationError.self) { _ = try await running.value }
+
+        let recorded = try #require(try await operations.historyReader.job(id: plan.id))
+        #expect(recorded.items.map(\.status) == [.complete, .complete, .pending])
+        for (source, byte) in [(first, UInt8(1)), (second, UInt8(2))] {
+            let output = fixture.output.appendingPathComponent(source.lastPathComponent)
+            #expect(try Data(contentsOf: output) == Data([byte]))
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: fixture.output.path)
+        #expect(Set(names) == Set(["First.JPG", "Second.JPG"]))
+    }
+
     @Test func copyKeepsASubstitutedStageAndRecordsItsPath() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }

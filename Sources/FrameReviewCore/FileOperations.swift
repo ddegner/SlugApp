@@ -253,7 +253,7 @@ fileprivate struct PreparedCopyMetadata: Codable, Sendable {
     }
 
     static func digest(_ bytes: Data) -> String {
-        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        transferDigestHex(SHA256.hash(data: bytes))
     }
 }
 
@@ -1128,6 +1128,8 @@ public actor FileOperations {
         try run(jobID: jobID, callback: .updates(progress), stopOnCopyFailure: stopOnCopyFailure)
     }
 
+    private typealias VerifiedCopyCompletion = (index: Int, digest: String)
+
     private func run(
         jobID: UUID, callback: ProgressReporter.Callback, stopOnCopyFailure: Bool = false
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
@@ -1146,35 +1148,50 @@ public actor FileOperations {
             }
             let bySource = Dictionary(grouping: job.items.indices) { copyInput(job.items[$0]) }
             var seenSources = Set<CopyInputKey>()
-            var reviewedCompletions: [(index: Int, digest: String)] = []
-            for index in job.items.indices {
-                try Task.checkCancellation()
-                let input = copyInput(job.items[index])
-                guard seenSources.insert(input).inserted, let indexes = bySource[input] else { continue }
-                let item = job.items[index]
-                if indexes.count == 1, let reviewed = item.reviewedCopyOutput {
-                    guard item.status != .complete else { continue }
-                    do {
-                        let folder = try validatedDirectory(for: item)
-                        try verifyReviewedCopy(index, reviewed: reviewed, in: job, folder: folder, captures: &captures)
-                    } catch {
-                        try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
-                        try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
-                        if stopOnCopyFailure { break }
+            var copyDirectories: [URL: JobDirectory] = [:]
+            var reviewedCompletions: [VerifiedCopyCompletion] = []
+            var publishedCompletions: [VerifiedCopyCompletion] = []
+            var nextCompletionFlush = ContinuousClock.now.advanced(by: .milliseconds(150))
+            do {
+                for index in job.items.indices {
+                    try Task.checkCancellation()
+                    let input = copyInput(job.items[index])
+                    guard seenSources.insert(input).inserted, let indexes = bySource[input] else { continue }
+                    let item = job.items[index]
+                    if indexes.count == 1, let reviewed = item.reviewedCopyOutput {
+                        guard item.status != .complete else { continue }
+                        try finishCopyCompletions(&publishedCompletions, in: &job, reporter: &reporter)
+                        do {
+                            let folder = try validatedCopyDirectory(for: item, using: &copyDirectories)
+                            try verifyReviewedCopy(index, reviewed: reviewed, in: job, folder: folder, captures: &captures)
+                        } catch {
+                            try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
+                            try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                            if stopOnCopyFailure { break }
+                            continue
+                        }
+                        reviewedCompletions.append((index, reviewed.digest))
+                        if reviewedCompletions.count == 32 {
+                            try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
+                        }
                         continue
                     }
-                    reviewedCompletions.append((index, reviewed.digest))
-                    if reviewedCompletions.count == 32 {
-                        try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
+                    try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
+                    copyDirectories.removeAll(keepingCapacity: true)
+                    try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter,
+                                  stopOnFailure: stopOnCopyFailure, publishedCompletions: &publishedCompletions)
+                    if stopOnCopyFailure, indexes.contains(where: { job.items[$0].status == .failed }) { break }
+                    if publishedCompletions.count >= 32 || ContinuousClock.now >= nextCompletionFlush {
+                        try finishCopyCompletions(&publishedCompletions, in: &job, reporter: &reporter)
+                        nextCompletionFlush = .now.advanced(by: .milliseconds(150))
                     }
-                    continue
                 }
                 try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
-                try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter,
-                              stopOnFailure: stopOnCopyFailure)
-                if stopOnCopyFailure, indexes.contains(where: { job.items[$0].status == .failed }) { break }
+            } catch is CancellationError {
+                try finishCopyCompletions(&publishedCompletions, in: &job, reporter: &reporter)
+                throw CancellationError()
             }
-            try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
+            try finishCopyCompletions(&publishedCompletions, in: &job, reporter: &reporter)
         case .rename:
             let groups = Dictionary(grouping: job.items.indices, by: { job.items[$0].group })
             var captureOneCatalogs: [URL: Bool] = [:]
@@ -1636,7 +1653,7 @@ public actor FileOperations {
 
     private func runCopies(
         _ indexes: [Int], in job: inout FileJob, captures: inout DestinationCaptureIndex,
-        reporter: inout ProgressReporter, stopOnFailure: Bool
+        reporter: inout ProgressReporter, stopOnFailure: Bool, publishedCompletions: inout [VerifiedCopyCompletion]
     ) throws {
         var writers: [Int: CopyWriter] = [:]
         defer {
@@ -1810,8 +1827,13 @@ public actor FileOperations {
                 job.items[index].stageVerified = true
                 try journal.update(job.items[index], jobID: job.id)
                 try publishCopy(index, in: &job, folder: writer.folder, verifiedVersion: staged.version,
-                                captures: &captures, reporter: &reporter,
-                                revalidateProjectedImage: revalidatesProjectedImage)
+                                captures: &captures, revalidateProjectedImage: revalidatesProjectedImage)
+                if reporter.hasVerifiedPrimaryCapture {
+                    // The verified-stage receipt already supports recovery from a published file.
+                    publishedCompletions.append((index, digest))
+                } else {
+                    try markComplete(index, in: &job, reporter: &reporter)
+                }
                 writers[index] = nil
             } catch {
                 try recordFailure(error, at: index, in: &job, reporter: &reporter)
@@ -1855,8 +1877,8 @@ public actor FileOperations {
             guard staged.version.identity == identity, try staged.consume() == digest else {
                 throw FileOperationError.unverified(item.destination)
             }
-            try publishCopy(index, in: &job, folder: folder, verifiedVersion: staged.version,
-                            captures: &captures, reporter: &reporter)
+            try publishCopy(index, in: &job, folder: folder, verifiedVersion: staged.version, captures: &captures)
+            try markComplete(index, in: &job, reporter: &reporter)
             return true
         }
         return false
@@ -1876,11 +1898,17 @@ public actor FileOperations {
     }
 
     private func finishReviewedCopies(
-        _ verified: inout [(index: Int, digest: String)], in job: inout FileJob, reporter: inout ProgressReporter
+        _ verified: inout [VerifiedCopyCompletion], in job: inout FileJob, reporter: inout ProgressReporter
     ) throws {
         guard !verified.isEmpty else { return }
         try Task.checkCancellation()
-        // These completions leave the photo files untouched. Pending rows can be checked again.
+        try finishCopyCompletions(&verified, in: &job, reporter: &reporter)
+    }
+
+    private func finishCopyCompletions(
+        _ verified: inout [VerifiedCopyCompletion], in job: inout FileJob, reporter: inout ProgressReporter
+    ) throws {
+        guard !verified.isEmpty else { return }
         let completed = verified.map { index, digest in
             var item = job.items[index]
             item.status = .complete
@@ -1900,7 +1928,7 @@ public actor FileOperations {
 
     private func publishCopy(
         _ index: Int, in job: inout FileJob, folder: JobDirectory, verifiedVersion: FileVersion,
-        captures: inout DestinationCaptureIndex, reporter: inout ProgressReporter, revalidateProjectedImage: Bool = false
+        captures: inout DestinationCaptureIndex, revalidateProjectedImage: Bool = false
     ) throws {
         let item = job.items[index]
         try fault(item, .beforePublish)
@@ -1927,7 +1955,6 @@ public actor FileOperations {
         guard try folder.version(outputName)?.matchesAfterRename(verifiedVersion) == true else {
             throw FileOperationError.unverified(item.destination)
         }
-        try markComplete(index, in: &job, reporter: &reporter)
     }
 
     private func runRenames(
@@ -2052,6 +2079,27 @@ public actor FileOperations {
         guard folder.identity == item.folderIdentity, folder.volumeUUID == item.volumeUUID else {
             throw FileOperationError.changed(url)
         }
+        return folder
+    }
+
+    private func validatedCopyDirectory(for item: FileJobItem, using directories: inout [URL: JobDirectory]) throws -> JobDirectory {
+        let url = item.destination.deletingLastPathComponent()
+        if let folder = directories[url] {
+            guard folder.identity == item.folderIdentity, folder.volumeUUID == item.volumeUUID else {
+                throw FileOperationError.changed(url)
+            }
+            do {
+                try folder.checkPathIdentity()
+                try folder.checkWritableMount()
+                return folder
+            } catch {
+                directories[url] = nil
+            }
+        }
+
+        let folder = try validatedDirectory(for: item)
+        if directories.count == 8 { directories.removeAll(keepingCapacity: true) }
+        directories[url] = folder
         return folder
     }
 
@@ -2595,6 +2643,8 @@ private struct ProgressReporter {
     private var releasedCaptureIDs: Set<String>?
     private var updatedItems: [Int: FileJobItem] = [:]
 
+    var hasVerifiedPrimaryCapture: Bool { destinationIndex?.verifiedPrimaryDirectory != nil }
+
     init(job: FileJob, callback: Callback) {
         self.callback = callback
         if job.kind == .copy {
@@ -2994,6 +3044,12 @@ private final class JobDirectory {
         }
     }
 
+    func checkWritableMount() throws {
+        var fs = statfs()
+        guard fstatfs(descriptor, &fs) == 0 else { throw ioError(url) }
+        guard fs.f_flags & UInt32(MNT_RDONLY) == 0 else { throw FileOperationError.requiresAPFS(url) }
+    }
+
     func sync() throws {
         if let code = syncDirectoryDescriptor(descriptor) { throw ioError(url, code) }
     }
@@ -3018,6 +3074,18 @@ private final class JobDirectory {
         }
         return found
     }
+}
+
+private let transferHexDigits = Array("0123456789abcdef".utf8)
+
+private func transferDigestHex(_ digest: SHA256.Digest) -> String {
+    var bytes: [UInt8] = []
+    bytes.reserveCapacity(SHA256.byteCount * 2)
+    for byte in digest {
+        bytes.append(transferHexDigits[Int(byte >> 4)])
+        bytes.append(transferHexDigits[Int(byte & 0x0F)])
+    }
+    return String(decoding: bytes, as: UTF8.self)
 }
 
 private final class ReadFile {
@@ -3059,27 +3127,28 @@ private final class ReadFile {
         writers: [(index: Int, writer: CopyWriter)], failures: inout [Int: FileOperationError],
         stopOnFailure: Bool = false
     ) throws -> String {
-        var buffer = [UInt8](repeating: 0, count: 1_048_576)
+        let bufferSize = Int(min(1_048_576, max(4_096, version.byteCount)))
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: bufferSize, alignment: MemoryLayout<UInt64>.alignment)
+        defer { buffer.deallocate() }
+
         var hash = SHA256()
         var total: Int64 = 0
         while true {
             try Task.checkCancellation()
-            let count = buffer.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
+            let count = read(descriptor, buffer.baseAddress, buffer.count)
             if count < 0 {
                 if errno == EINTR { continue }
                 throw ioError(url)
             }
             if count == 0 { break }
-            try buffer.withUnsafeBytes { bytes in
-                let chunk = UnsafeRawBufferPointer(rebasing: bytes.prefix(count))
-                hash.update(bufferPointer: chunk)
-                for (index, writer) in writers where failures[index] == nil {
-                    do throws(FileOperationError) {
-                        try writer.write(chunk)
-                    } catch {
-                        if stopOnFailure { throw CopyWriteFailure(index: index, error: error) }
-                        failures[index] = error
-                    }
+            let chunk = UnsafeRawBufferPointer(start: buffer.baseAddress, count: count)
+            hash.update(bufferPointer: chunk)
+            for (index, writer) in writers where failures[index] == nil {
+                do throws(FileOperationError) {
+                    try writer.write(chunk)
+                } catch {
+                    if stopOnFailure { throw CopyWriteFailure(index: index, error: error) }
+                    failures[index] = error
                 }
             }
             total += Int64(count)
@@ -3090,7 +3159,7 @@ private final class ReadFile {
         guard total == version.byteCount, try FileVersion(state: state, url: url) == version else {
             throw FileOperationError.changed(url)
         }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return transferDigestHex(hash.finalize())
     }
 }
 
