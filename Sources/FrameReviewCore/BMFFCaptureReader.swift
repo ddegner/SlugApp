@@ -197,7 +197,7 @@ enum BMFFCaptureMetadata {
     }
 
     func storedEditorial(
-        from image: URL, includesAttribution: Bool, requiresReadablePacket: Bool = false
+        from image: URL, version: ImageMetadataReaderVersion = .current, includesAttribution: Bool, requiresReadablePacket: Bool = false
     ) throws -> StoredEditorial? {
         try BMFFCaptureReader.withFile(image) { reader in
             // A positional edit must distinguish an unreadable metadata graph from an absent packet.
@@ -205,8 +205,8 @@ enum BMFFCaptureMetadata {
                 ? reader.boxes(in: 0..<reader.length) : (try? reader.boxes(in: 0..<reader.length))
             guard let boxes else { return StoredEditorial() }
             let packet = try requiresReadablePacket
-                ? editorialPacket(in: reader, boxes: boxes, version: .current)
-                : (try? editorialPacket(in: reader, boxes: boxes, version: .current))
+                ? editorialPacket(in: reader, boxes: boxes, version: version)
+                : (try? editorialPacket(in: reader, boxes: boxes, version: version))
             var result = StoredEditorial(packet: packet)
             if includesAttribution, let tiff = try? attributionTIFF(in: reader, boxes: boxes) {
                 result.attribution = TIFFCaptureMetadata.attribution(inTIFF: tiff)

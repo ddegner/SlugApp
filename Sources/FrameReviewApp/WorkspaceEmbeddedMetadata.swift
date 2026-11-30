@@ -23,6 +23,9 @@ struct MetadataEmbeddingRequest {
         case .arw: " Each ARW must use a verified Sony camera layout."
         case .cr3: " Each CR3 must use a verified EOS R or EOS R6 Mark III layout."
         case .nef: " Each NEF must have an existing writable XMP packet in a verified Nikon camera layout."
+        case .cr2: " Each CR2 must be a standard full RAW from a Canon EOS 5D Mark IV with a writable XMP packet."
+        case .orf: " Each ORF must be a normal RAW from an OM-1 with a writable XMP packet."
+        case .pef: " Each PEF must be a standard 14-bit RAW from a Pentax K-3 Mark III."
         default: ""
         }
         return scope + compatibility + remaining + " The XMP sidecars stay with the photos."
@@ -67,6 +70,7 @@ struct InterruptedMetadataEmbedding {
 struct MetadataProjectionOutcome: Sendable {
     let capture: PhotoCapture
     let problem: String?
+    var usedSidecarFallback = false
 }
 
 struct ImageOnlyMetadataWriteFailure: LocalizedError {
@@ -410,6 +414,7 @@ extension Workspace {
         var current = capture
         var record = original
         var firstProblem: String?
+        var usedSidecarFallback = false
         let imageOnly = record.imageOnly == true
         do {
             let journal = metadataEmbeddingJournal
@@ -440,7 +445,9 @@ extension Workspace {
                     record.uncertain.insert(file.url)
                     throw XMPStoreError.conflict
                 }
-                if imageOnly || sidecarOnlyJPEGRevisions[file.url] != file.revision {
+                if !imageOnly, sidecarOnlyJPEGRevisions[file.url] == file.revision {
+                    usedSidecarFallback = true
+                } else {
                     let beforeExchange: (@Sendable (XMPVersion) throws -> Void)?
                     if imageOnly {
                         let previousRecord = record
@@ -468,12 +475,16 @@ extension Workspace {
                 if let intended = intendedVersion.withLock({ $0 }) { record.intendedImageVersions = [file.url: intended] }
                 let failure = error as? MetadataProjectionWriteFailure
                 let reason = failure?.underlyingError ?? error
-                if !imageOnly, failure?.publication != .uncertain, (reason as? XMPStoreError) == .unsupportedJPEG {
-                    sidecarOnlyJPEGRevisions[file.url] = file.revision
+                let storeError = reason as? XMPStoreError
+                if !imageOnly, failure?.publication != .uncertain, storeError?.usesMetadataSidecarFallback == true {
+                    usedSidecarFallback = true
+                    if storeError?.canCacheJPEGEmbeddingRejection == true { sidecarOnlyJPEGRevisions[file.url] = file.revision }
                     setMetadataEmbeddingIssue(nil, for: capture.id, file: file.url)
                     record.remaining.removeAll { $0.image.url == file.url }
-                    recordJobLog(jobID: jobID, workflow: workflow, step: "Saved in XMP",
-                                 message: "Metadata saved in the XMP sidecar because this JPEG layout cannot be embedded safely.",
+                    let detail = storeError == .unsupportedJPEG
+                        ? "Metadata saved in the XMP sidecar because this JPEG layout cannot be embedded safely."
+                        : "\(reason.localizedDescription) Metadata saved in the XMP sidecar."
+                    recordJobLog(jobID: jobID, workflow: workflow, step: "Saved in XMP", message: detail,
                                  affectedPath: file.url.path)
                 } else {
                     if failure?.publication == .uncertain { record.uncertain.insert(file.url) }
@@ -513,7 +524,7 @@ extension Workspace {
         } else {
             interruptedMetadataEmbeddings.removeValue(forKey: record.id)
         }
-        return MetadataProjectionOutcome(capture: current, problem: firstProblem)
+        return MetadataProjectionOutcome(capture: current, problem: firstProblem, usedSidecarFallback: usedSidecarFallback)
     }
 
     func metadataEmbeddingIssue(for capture: PhotoCapture, format: MetadataEmbeddingFormat) -> MetadataEmbeddingIssue? {
@@ -727,8 +738,11 @@ extension Workspace {
                         metadataErrors.removeValue(forKey: id)
                         refreshMetadataAfterImageOnlyRecovery(outcome.capture, review: try await metadata.readReviewMetadata(for: outcome.capture))
                     }
+                    let message = outcome.usedSidecarFallback
+                        ? "The XMP sidecar is saved. This JPEG layout cannot be embedded safely."
+                        : "Embedding verified."
                     showMetadataJobOutcome(JobStatus(id: jobID, workflow: .saveMetadata, phase: .done,
-                                                     destination: target.image.url.path, message: "Embedding verified."))
+                                                     destination: target.image.url.path, message: message))
                 }
             } catch {
                 reportMetadataSaveIssue(error.localizedDescription, at: capture.sidecar, jobID: jobID)

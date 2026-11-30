@@ -165,7 +165,7 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
         #expect(try Data(contentsOf: sidecar) == empty)
     }
 
-    @Test func alternateOrUnreadableJPEGXMPCannotBeShadowedByCreatorIdentityAppend() async throws {
+    @Test func creatorIdentityAppendInheritsValidatedExtendedXMPAndRefusesAmbiguousJPEGXMP() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -198,21 +198,31 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
         let photoshopSegment = try JPEGTestFixture.segment(0xed, payload: photoshopPayload)
         let withPhotoshopAuthority = try JPEGTestFixture.inserting([photoshopSegment], in: Data(contentsOf: image))
 
-        let fixtures: [(Data, [String]?)] = [
-            (withExtendedAuthority, nil), // Older ImageIO may return the extended IDs.
-            (withUnreadablePacket, [Operation.b, Operation.c]),
-            (withPhotoshopAuthority, [ordinaryID, Operation.b, Operation.c]),
+        let fixtures: [(Data, [String]?, Bool)] = [
+            (withExtendedAuthority, nil, true), // Older ImageIO may return the extended IDs.
+            (withUnreadablePacket, [Operation.b, Operation.c], false),
+            (withPhotoshopAuthority, [ordinaryID, Operation.b, Operation.c], false),
         ]
         let store = XMPStore()
-        for (original, priorIDs) in fixtures {
+        for (original, priorIDs, readsExtendedXMP) in fixtures {
             try original.write(to: image)
-            #expect(throws: XMPStoreError.unsupportedJPEG) {
-                try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image)
-            }
             let source = try #require(PhotoFile(url: image, kind: .raster))
             let before = try await store.read(sidecar)
-            await #expect(throws: XMPStoreError.unsupportedJPEG) {
-                try await store.apply(Operation.append.patch, to: sidecar, expected: before.version, inheritingKeywordsFrom: source)
+            if readsExtendedXMP {
+                let expected = IPTCValue.list([Operation.a, Operation.b, Operation.c])
+                let rendered = try #require(try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image))
+                #expect(try XMPPacket(rendered).metadata().iptc[.creatorIdentity] == expected)
+                let snapshot = try await store.apply(Operation.append.patch, to: sidecar, expected: before.version,
+                                                     inheritingKeywordsFrom: source)
+                #expect(snapshot.metadata.iptc[.creatorIdentity] == expected)
+                try FileManager.default.removeItem(at: sidecar)
+            } else {
+                #expect(throws: XMPStoreError.unsupportedJPEG) {
+                    try XMPStore.renderCopySidecar(Operation.append.patch, sourceSidecar: sidecar, sourceImage: image)
+                }
+                await #expect(throws: XMPStoreError.unsupportedJPEG) {
+                    try await store.apply(Operation.append.patch, to: sidecar, expected: before.version, inheritingKeywordsFrom: source)
+                }
             }
             let priorReaders: [ImageMetadataReaderVersion] = [
                 .creatorIdentityTemplateAppend, .supplementalCategoryPositions, .qualifiedEditorialInheritance,

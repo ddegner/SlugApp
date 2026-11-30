@@ -1659,11 +1659,17 @@ public actor FileOperations {
             let inputs = template?.sources
                 ?? CopyMetadataSources(image: deliveryJPEG.path, imageVersion: deliveryJPEG.version,
                                        sidecar: sidecar, sidecarVersion: sidecarVersion)
-            if let bytes = try PreparedCopyImageMetadata.renderSavedJPEG(in: deliveryJPEG.file, sources: inputs, template: template) {
-                let saved = PreparedSavedJPEGCopy(template: template, outputByteCount: Int64(bytes.count),
-                                                 outputDigest: PreparedCopyMetadata.digest(bytes))
+            do {
+                if let bytes = try PreparedCopyImageMetadata.renderSavedJPEG(in: deliveryJPEG.file, sources: inputs, template: template) {
+                    let saved = PreparedSavedJPEGCopy(template: template, outputByteCount: Int64(bytes.count),
+                                                     outputDigest: PreparedCopyMetadata.digest(bytes))
+                    imageMetadata[deliveryJPEG.path] = CopyImageMetadataPlan(
+                        prepared: PreparedCopyImageMetadata(metadataSources: inputs, savedJPEG: saved)
+                    )
+                }
+            } catch let error as XMPStoreError where !strictEmbedding && members.contains(sidecar) && error.usesJPEGSidecarFallback {
                 imageMetadata[deliveryJPEG.path] = CopyImageMetadataPlan(
-                    prepared: PreparedCopyImageMetadata(metadataSources: inputs, savedJPEG: saved)
+                    issue: CopyMetadataIssue(reason: error.localizedDescription, isSkipped: true)
                 )
             }
         }

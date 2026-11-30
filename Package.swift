@@ -10,11 +10,36 @@ let package = Package(
         .executable(name: "FrameReviewBenchmark", targets: ["FrameReviewBenchmark"]),
     ],
     targets: [
-        .target(name: "FrameReviewCore", resources: [.copy("Resources")], linkerSettings: [.linkedLibrary("sqlite3")]),
+        .target(
+            name: "CAdobeXMP",
+            path: "ThirdParty/AdobeXMPCore",
+            exclude: [
+                "LICENSE", "ORIGIN.md", "build", "public", "XMPCore/source/CoreObjectFactoryImpl.cpp",
+                "source/SafeStringAPIs.cpp", "source/UnicodeInlines.incl_cpp",
+            ],
+            sources: [
+                "FrameAdobeXMP.cpp",
+                "XMPCore/source",
+                "source",
+                "third-party/zuid/interfaces/MD5.cpp",
+            ],
+            publicHeadersPath: "include",
+            cxxSettings: [
+                .headerSearchPath("."),
+                .headerSearchPath("public/include"),
+                .define("MAC_ENV", to: "1"),
+                .define("XMP_StaticBuild", to: "1"),
+                .define("ENABLE_CPP_DOM_MODEL", to: "0"),
+                .define("BanAllEntityUsage", to: "1"),
+            ],
+            linkerSettings: [.linkedLibrary("expat"), .linkedFramework("CoreFoundation"), .linkedFramework("CoreServices")]
+        ),
+        .target(name: "FrameReviewCore", dependencies: ["CAdobeXMP"], resources: [.copy("Resources")], linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(name: "FrameReviewApp", dependencies: ["FrameReviewCore"]),
         .executableTarget(name: "FrameReviewBenchmark", dependencies: ["FrameReviewCore"]),
         .testTarget(name: "FrameReviewCoreTests", dependencies: ["FrameReviewCore"]),
         .testTarget(name: "FrameReviewAppTests", dependencies: ["FrameReviewApp", "FrameReviewCore"]),
     ],
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v6],
+    cxxLanguageStandard: .cxx17
 )

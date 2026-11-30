@@ -41,7 +41,7 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
 
     public func requestsProjection(of kind: PhotoFile.Kind, extension fileExtension: String) -> Bool {
         if kind == .raw { return embedsRAW }
-        return embedsJPEG && MetadataEmbeddingFormat(fileExtension: fileExtension, kind: kind) == .jpeg
+        return embedsJPEG && kind == .raster && PhotoFile.Kind.isJPEGExtension(fileExtension)
     }
 
     public func projectionTargets(in capture: PhotoCapture) -> [PhotoFile] {
@@ -58,6 +58,38 @@ public enum MetadataEmbeddingFormat: String, Codable, CaseIterable, Sendable {
     case arw = "Sony ARW"
     case cr3 = "Canon CR3"
     case nef = "Nikon NEF"
+    case cr2 = "Canon CR2"
+    case orf = "OM System ORF"
+    case pef = "Pentax PEF"
+
+    public static var allCases: [Self] {
+        [.jpeg, .dng, .arw, .cr3, .nef, .cr2, .orf, .pef].filter(\.isAvailable)
+    }
+
+    var isAvailable: Bool {
+        switch self {
+        case .cr2:
+            #if FRAME_REVIEW_QUALIFY_CR2_EMBEDDING
+            return true
+            #else
+            return false
+            #endif
+        case .orf:
+            #if FRAME_REVIEW_QUALIFY_ORF_EMBEDDING
+            return true
+            #else
+            return false
+            #endif
+        case .pef:
+            #if FRAME_REVIEW_QUALIFY_PEF_EMBEDDING
+            return true
+            #else
+            return false
+            #endif
+        default:
+            return true
+        }
+    }
 
     public init?(image: PhotoFile) {
         self.init(fileExtension: image.url.pathExtension, kind: image.kind)
@@ -65,13 +97,17 @@ public enum MetadataEmbeddingFormat: String, Codable, CaseIterable, Sendable {
 
     init?(fileExtension: String, kind: PhotoFile.Kind) {
         switch (kind, fileExtension.lowercased()) {
-        case (.raster, "jpg"), (.raster, "jpeg"): self = .jpeg
+        case (.raster, let ext) where PhotoFile.Kind.isJPEGExtension(ext): self = .jpeg
         case (.raw, "dng"): self = .dng
         case (.raw, "arw"): self = .arw
         case (.raw, "cr3"): self = .cr3
         case (.raw, "nef"): self = .nef
+        case (.raw, "cr2"): self = .cr2
+        case (.raw, "orf"): self = .orf
+        case (.raw, "pef"): self = .pef
         default: return nil
         }
+        guard isAvailable else { return nil }
     }
 
     public func member(of capture: PhotoCapture) -> PhotoFile? {

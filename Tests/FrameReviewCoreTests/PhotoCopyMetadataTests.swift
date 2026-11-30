@@ -65,6 +65,52 @@ struct PhotoCopyMetadataTests {
         #expect(repeated.alreadyPresentFileCount == 2)
     }
 
+    @Test(arguments: [false, true])
+    func protectedJPEGDeliveryCopiesTheSavedSidecar(applyTemplate: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewProtectedCopy-\(UUID())")
+        let source = root.appending(path: "Source")
+        let destination = root.appending(path: "Delivery")
+        for folder in [source, destination] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let jpeg = source.appending(path: "Frame.jpg")
+        let sidecar = source.appending(path: "Frame.xmp")
+        try writeJPEG(jpeg, date: "2023:07:04 12:17:40")
+        let protectedSegment = try JPEGTestFixture.segment(0xeb, payload: Data("JP".utf8))
+        let protectedJPEG = JPEGTestFixture.inserting([protectedSegment], in: try Data(contentsOf: jpeg))
+        try protectedJPEG.write(to: jpeg)
+        let store = XMPStore()
+        _ = try await store.apply(XMPPatch(rating: .set(4), caption: .set("Saved caption")),
+                                  to: sidecar, expected: store.read(sidecar).version)
+        let capture = PhotoCapture(id: jpeg.path, files: [
+            try #require(PhotoFile(url: jpeg, kind: .raster)), try #require(PhotoFile(url: sidecar, kind: .xmp))
+        ], directory: source, storageStem: "Frame", hasAmbiguousCompanions: false)
+        let template = applyTemplate ? PhotoCopyMetadata(
+            image: jpeg, sidecar: sidecar, patch: XMPPatch(caption: .set("Delivery caption")), writePolicy: .sidecarAndJPEG
+        ) : nil
+        let group = PhotoCopyGroup(files: [jpeg, sidecar], metadata: template, reviewedCapture: capture, embedSavedJPEG: true)
+        let operations = try FileOperations(journalURL: root.appending(path: "jobs.sqlite"))
+        if !applyTemplate {
+            let jpegOnly = PhotoCopyGroup(files: [jpeg], reviewedCapture: capture, embedSavedJPEG: true)
+            await #expect(throws: XMPStoreError.protectedJPEG) {
+                try await operations.previewPhotoCopy(groups: [jpegOnly], destination: destination, conflicts: .fail)
+            }
+        }
+        let preview = try await operations.previewPhotoCopy(groups: [group], destination: destination, conflicts: .fail)
+        let previewJPEG = try #require(preview.items.first { $0.source.pathExtension == "jpg" })
+        #expect(!previewJPEG.embedsMetadata)
+        #expect(previewJPEG.metadataIssue?.isSkipped == true)
+        #expect(previewJPEG.metadataIssue?.reason == XMPStoreError.protectedJPEG.localizedDescription)
+        let approved = try await operations.confirmPhotoCopy(preview, after: nil)
+        #expect(try await operations.run(jobID: approved.id).isComplete)
+        #expect(try Data(contentsOf: jpeg) == protectedJPEG)
+        #expect(try Data(contentsOf: destination.appending(path: "Frame.jpg")) == protectedJPEG)
+        let delivered = try await store.read(destination.appending(path: "Frame.xmp")).metadata
+        #expect(delivered.rating == 4)
+        #expect(delivered.caption == (applyTemplate ? "Delivery caption" : "Saved caption"))
+    }
+
     @Test func jpegDeliveryExportVerifiesTheStagedBytesAndCurrentSidecar() async throws {
         let source = FileManager.default.temporaryDirectory.appending(path: "FrameReviewJPEGExport-\(UUID())")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)

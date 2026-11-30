@@ -564,6 +564,99 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
+    func testReadsDeclaredLatin1AndPreservesItWhenAReplacementRequiresASidecar() async throws {
+        let designation = dataset(90, "\u{1b}-A", record: 1)
+        let caption = "Café près de Noël"
+        let creator = "André Faure"
+        let keyword = "Québec"
+        let legacy = designation + dataset(120, bytes: try XCTUnwrap(caption.data(using: .isoLatin1)))
+            + dataset(80, bytes: try XCTUnwrap(creator.data(using: .isoLatin1)))
+            + dataset(25, bytes: try XCTUnwrap(keyword.data(using: .isoLatin1)))
+        try await withJPEG(resources: resource(0x0404, data: legacy)) { image in
+            let store = XMPStore()
+            let original = try Data(contentsOf: image.url)
+            let metadata = try await store.readEmbedded(image.url)
+            XCTAssertEqual(metadata.caption, caption)
+            XCTAssertEqual(metadata.creator, creator)
+            XCTAssertEqual(metadata.keywords, [keyword])
+
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let append = XMPPatch(caption: .set(" updated"), captionPlacement: .append, keywords: .append(["News"]))
+            let delivery = try XCTUnwrap(XMPStore.renderCopySidecar(append, sourceSidecar: sidecar, sourceImage: image.url))
+            let delivered = try XMPPacket(delivery).metadata()
+            XCTAssertEqual(delivered.caption, caption + " updated")
+            XCTAssertEqual(delivered.keywords, [keyword, "News"])
+
+            let before = try await store.readJPEG(image)
+            do {
+                _ = try await store.embedJPEG(XMPPatch(caption: .set("Replacement")), in: image, expected: before.version)
+                XCTFail("Expected a replacement in the legacy APP13 to be refused")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .unsupportedLegacyIPTC("the JPEG character encoding"))
+            }
+            XCTAssertEqual(try Data(contentsOf: image.url), original)
+        }
+    }
+
+    func testDeclaredLatin1DoesNotDecodeShiftsOrPartiallyReadBadLists() throws {
+        let designation = dataset(90, "\u{1b}-A", record: 1)
+        let legacy = dataset(120, bytes: Data([0x41, 0xe9])) + dataset(25, "First")
+            + dataset(25, bytes: Data([0x1b, 0x4e, 0x65])) + dataset(80, bytes: Data([0x41, 0x85, 0x42]))
+        let metadata = try JPEGIPTC.metadata(inIIM: designation + legacy, includesAllMappedFields: true,
+                                             usesAuthoritativeLegacyFields: true)
+        XCTAssertEqual(metadata.fields.caption, "Aé")
+        XCTAssertNil(metadata.fields.creator)
+        XCTAssertEqual(metadata.fields.keywords, [])
+        XCTAssertEqual(metadata.unreadableDatasets, [25, 80])
+
+        let conflicting = designation + dataset(90, "\u{1b}%G", record: 1) + legacy
+        let ambiguous = try JPEGIPTC.metadata(inIIM: conflicting, includesAllMappedFields: true,
+                                              usesAuthoritativeLegacyFields: true)
+        XCTAssertNil(ambiguous.fields.caption)
+        XCTAssertTrue(ambiguous.unreadableDatasets.contains(120))
+    }
+
+    func testUpdatesJPEGXMPWithMultipleTrailingNULsWithoutChangingThePadding() async throws {
+        let packet = Data("""
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="2"/>
+        </rdf:RDF></x:xmpmeta>
+        """.utf8)
+        let padding = Data([0, 0])
+        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(packet + padding)]) { image in
+            let original = try Data(contentsOf: image.url)
+            XCTAssertEqual(try JPEGXMPLayout.readHeaderPacket(image.url), packet)
+            XCTAssertEqual(try JPEGXMPLayout.readHeaderPacket(image.url, version: .original), packet + Data([0]))
+            XCTAssertTrue(try JPEGXMPLayout(original).requiresStagedVerification(replacingWith: packet))
+
+            let store = XMPStore()
+            let before = try await store.readJPEG(image)
+            XCTAssertEqual(before.metadata.rating, 2)
+            let saved = try await store.embedJPEG(XMPPatch(rating: .set(4)), in: image, expected: before.version)
+            XCTAssertEqual(saved.snapshot.metadata.rating, 4)
+            let after = try splitXMP(from: Data(contentsOf: image.url))
+            XCTAssertEqual(after.packet.reversed().prefix(while: { $0 == 0 }).count, padding.count)
+            XCTAssertEqual(after.remainder, try splitXMP(from: original).remainder)
+            let embedded = try await store.readEmbedded(saved.image.url)
+            XCTAssertEqual(embedded.rating, 4)
+        }
+
+        var malformed = packet
+        malformed.insert(0, at: 4)
+        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(malformed + padding)]) { image in
+            let original = try Data(contentsOf: image.url)
+            let store = XMPStore()
+            let version = try await store.publishedImageVersion(for: image)
+            do {
+                _ = try await store.embedJPEG(XMPPatch(rating: .set(4)), in: image, expected: version)
+                XCTFail("An interior NUL must keep the original on the sidecar path")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .invalidStandardJPEGXMP)
+            }
+            XCTAssertEqual(try Data(contentsOf: image.url), original)
+        }
+    }
+
     func testAuthoritativeLegacyReaderKeepsEmptyAuthorAndTitlePositions() async throws {
         let legacy = dataset(0, "\u{0}\u{4}") + dataset(90, "\u{1b}%G", record: 1)
             + dataset(80, "") + dataset(85, "") + extendedDataset(80, "Second author") + extendedDataset(85, "Staff")
@@ -1922,6 +2015,201 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
+    func testScansAndReviewsJPEAndStereoMPOAndSavesMPOSidecar() async throws {
+        try await withJPEG(exif: Data()) { image in
+            let source = image.url.deletingLastPathComponent()
+            let jpe = source.appendingPathComponent("Single.JPE")
+            let mpo = source.appendingPathComponent("Stereo.MPO")
+            let original = try Data(contentsOf: image.url)
+            try original.write(to: jpe)
+            let jpegBytes = NSMutableData()
+            let encoder = try XCTUnwrap(CGImageDestinationCreateWithData(
+                jpegBytes, UTType.jpeg.identifier as CFString, 1, nil
+            ))
+            let second = try XCTUnwrap(CGContext(
+                data: nil, width: 8, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            let secondImage = try XCTUnwrap(second.makeImage())
+            CGImageDestinationAddImage(encoder, secondImage, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(encoder))
+            let stereo = try multiPictureJPEG(from: original, byteOrder: .little, secondView: jpegBytes as Data)
+            try stereo.write(to: mpo)
+
+            var captures: [PhotoCapture] = []
+            for try await batch in PhotoLibrary.scan(source, recursive: false) where batch.isComplete {
+                captures = batch.captures
+            }
+            let single = try XCTUnwrap(captures.first { $0.filename == "Single.JPE" })
+            let pair = try XCTUnwrap(captures.first { $0.filename == "Stereo.MPO" })
+            let media = MediaPipeline()
+            for capture in [single, pair] {
+                XCTAssertEqual(capture.primary.kind, .raster)
+                for representation in [ReviewImageRepresentation.thumbnail, .fit, .detail] {
+                    let request = await ReviewImageRequest(
+                        url: capture.primary.url, revision: capture.primary.revision, isRAW: false,
+                        representation: representation, maximumPixelSize: 32
+                    ).inspectionRequest()
+                    let displayed = try await media.image(for: request, priority: .visible)
+                    XCTAssertEqual(displayed.pixelWidth, 16)
+                    XCTAssertEqual(displayed.pixelHeight, 8)
+                }
+            }
+
+            let store = XMPStore()
+            let before = try await store.read(pair.sidecar)
+            let sidecar = try await store.apply(XMPPatch(caption: .set("Stereo caption")), to: pair.sidecar,
+                                               expected: before.version, sourceFiles: [pair.primary])
+            XCTAssertEqual(sidecar.metadata.caption, "Stereo caption")
+            XCTAssertNil(MetadataEmbeddingFormat(fileExtension: mpo.pathExtension, kind: .raster))
+            XCTAssertEqual(try Data(contentsOf: mpo), stereo)
+
+            let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: destination) }
+            let operations = try FileOperations(journalURL: destination.appendingPathComponent("Journal.sqlite"))
+            let ingest = try await operations.previewIngest(groups: [
+                IngestGroup(files: [single.primary.url]), IngestGroup(files: [pair.primary.url, pair.sidecar])
+            ], primary: destination)
+            XCTAssertEqual(Set(ingest.items.map(\.destination.lastPathComponent)), ["Single.JPE", "Stereo.MPO", "Stereo.xmp"])
+        }
+    }
+
+    func testRelocatesGaplessMultiPictureJPEGWithoutChangingItsImageData() async throws {
+        for byteOrder in [TIFFByteOrder.big, .little] {
+            try await withJPEG(exif: Data()) { image in
+                let fixture = try multiPictureJPEG(from: Data(contentsOf: image.url), byteOrder: byteOrder)
+                try fixture.write(to: image.url, options: .atomic)
+                let source = try XCTUnwrap(PhotoFile(url: image.url, kind: .raster))
+                let before = try multiPictureIndex(in: fixture, byteOrder: byteOrder)
+                let store = XMPStore()
+                let baseline = try await store.readJPEG(source)
+                let caption = "A longer caption for a JPEG containing two thumbnails"
+                if !JPEGXMPLayout.QualifiedWrites.enabled.contains(.relocatedMPF) {
+                    do {
+                        _ = try await store.embedJPEG(XMPPatch(caption: .set(caption)), in: source, expected: baseline.version)
+                        XCTFail("Expected the release gate to refuse an MPF relocation")
+                    } catch let error as XMPStoreError {
+                        XCTAssertEqual(error, .unqualifiedJPEGLayout("resizing an MPF thumbnail index"))
+                    }
+                    XCTAssertEqual(try Data(contentsOf: image.url), fixture)
+                    return
+                }
+                let saved = try await store.embedJPEG(XMPPatch(caption: .set(caption)), in: source,
+                                                      expected: baseline.version)
+                let result = try Data(contentsOf: image.url)
+                let after = try multiPictureIndex(in: result, byteOrder: byteOrder)
+
+                XCTAssertEqual(saved.snapshot.metadata.caption, caption)
+                XCTAssertEqual(result.count - fixture.count, after.primarySize - before.primarySize)
+                XCTAssertGreaterThan(after.primarySize, before.primarySize)
+                XCTAssertEqual(after.tiffStart, before.tiffStart)
+                XCTAssertEqual(after.auxiliaryOffsets, before.auxiliaryOffsets.map { $0 + result.count - fixture.count })
+                XCTAssertEqual(after.auxiliarySizes, before.auxiliarySizes)
+                XCTAssertEqual(after.auxiliaryOffsets.first, after.primarySize)
+                XCTAssertEqual(result.suffix(result.count - after.primarySize), fixture.suffix(fixture.count - before.primarySize))
+                let originalScan = try XCTUnwrap(fixture.range(of: Data([0xff, 0xda]))).lowerBound
+                let resultScan = try XCTUnwrap(result.range(of: Data([0xff, 0xda]))).lowerBound
+                XCTAssertEqual(result[resultScan...], fixture[originalScan...])
+                let readback = try await store.readJPEG(saved.image)
+                XCTAssertEqual(readback.metadata.caption, caption)
+                try assertDirectoryContainsOnlyJPEG(image.url)
+            }
+        }
+    }
+
+    func testPreservesOpaqueMultiPictureIndexAndImageBoundaries() async throws {
+        let gap = Data([0xf1, 0, 0x97, 0xc9, 0x26])
+        let trailer = Data([0x32, 0x18, 0xff, 0, 0x69])
+        let resources = resource(0x0404, data: dataset(120, "Old caption"))
+        for byteOrder in [TIFFByteOrder.big, .little] {
+            try await withJPEG(progressive: true, resources: resources) { image in
+                let fixture = try multiPictureJPEG(from: Data(contentsOf: image.url), byteOrder: byteOrder,
+                                                   gap: gap, trailer: trailer)
+                try fixture.write(to: image.url, options: .atomic)
+                let source = try XCTUnwrap(PhotoFile(url: image.url, kind: .raster))
+                let before = try multiPictureIndex(in: fixture, byteOrder: byteOrder)
+                let firstAuxiliary = try XCTUnwrap(before.auxiliaryOffsets.first)
+                let primaryEnd = firstAuxiliary - gap.count
+                let exifBefore = try XCTUnwrap(JPEGXMPLayout.readHeaderExifTIFF(image.url))
+                XCTAssertLessThan(before.primarySize, primaryEnd)
+                XCTAssertEqual(fixture[(primaryEnd - 2)..<primaryEnd], Data([0xff, 0xd9]))
+                XCTAssertEqual(fixture[primaryEnd..<firstAuxiliary], gap)
+
+                let store = XMPStore()
+                let baseline = try await store.readJPEG(source)
+                let caption = "A longer caption also written into the adjacent Photoshop IPTC segment"
+                let saved = try await store.embedJPEG(XMPPatch(caption: .set(caption)), in: source,
+                                                      expected: baseline.version)
+                let result = try Data(contentsOf: image.url)
+                let after = try multiPictureIndex(in: result, byteOrder: byteOrder)
+
+                XCTAssertEqual(saved.snapshot.metadata.caption, caption)
+                XCTAssertEqual(after.primarySize, before.primarySize)
+                XCTAssertEqual(after.tiffStart, before.tiffStart)
+                XCTAssertEqual(after.auxiliaryOffsets, before.auxiliaryOffsets)
+                XCTAssertEqual(after.auxiliarySizes, before.auxiliarySizes)
+                XCTAssertEqual(try JPEGXMPLayout.readHeaderExifTIFF(image.url), exifBefore)
+                XCTAssertEqual(result.range(of: exifBefore), fixture.range(of: exifBefore))
+                let scan = try XCTUnwrap(fixture.range(of: Data([0xff, 0xda]))).lowerBound
+                XCTAssertEqual(result[scan...], fixture[scan...])
+                XCTAssertEqual(result.suffix(trailer.count), trailer)
+                XCTAssertEqual(try splitLegacy(from: result).payload,
+                               Self.photoshopIdentifier + resource(0x0404, data: dataset(120, caption)))
+                let readback = try await store.readJPEG(saved.image)
+                XCTAssertEqual(readback.metadata.caption, caption)
+                try assertDirectoryContainsOnlyJPEG(image.url)
+            }
+        }
+    }
+
+    func testRefusesMultiPictureJPEGWithMalformedAuxiliaryBoundaries() async throws {
+        for combinesAuxiliaryImages in [false, true] {
+            try await withJPEG(exif: Data()) { image in
+                var fixture = try multiPictureJPEG(from: Data(contentsOf: image.url), byteOrder: .little,
+                                                   combineAuxiliaryImages: combinesAuxiliaryImages)
+                if !combinesAuxiliaryImages {
+                    XCTAssertEqual(fixture.suffix(2), Data([0xff, 0xd9]))
+                    fixture[fixture.count - 1] = 0
+                }
+                let store = XMPStore()
+                let baseline = try await store.readJPEG(image)
+                try fixture.write(to: image.url, options: .atomic)
+                let source = try XCTUnwrap(PhotoFile(url: image.url, kind: .raster))
+
+                do {
+                    _ = try await store.embedJPEG(XMPPatch(rating: .set(3)), in: source, expected: baseline.version)
+                    XCTFail("Expected the writer to reject a JPEG whose preview does not end at its indexed boundary")
+                } catch let error as XMPStoreError {
+                    XCTAssertEqual(error, .multiPictureJPEG)
+                }
+                XCTAssertEqual(try Data(contentsOf: image.url), fixture)
+                try assertDirectoryContainsOnlyJPEG(image.url)
+            }
+        }
+    }
+
+    func testRefusesMultiPictureJPEGWhenMetadataCannotFitWithoutMovingTheTrailer() async throws {
+        try await withJPEG { image in
+            let fixture = try multiPictureJPEG(from: Data(contentsOf: image.url), byteOrder: .little,
+                                               gap: Data([0x12, 0xff, 0x25]))
+            let store = XMPStore()
+            try fixture.write(to: image.url, options: .atomic)
+            let source = try XCTUnwrap(PhotoFile(url: image.url, kind: .raster))
+            let baseline = try await store.readJPEG(source)
+
+            do {
+                let patch = XMPPatch(caption: .set(String(repeating: "a", count: 3000)))
+                _ = try await store.embedJPEG(patch, in: source, expected: baseline.version)
+                XCTFail("Expected the writer to keep the original layout when metadata exceeds the available XMP space")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .multiPictureJPEGFixedOffsets)
+            }
+            XCTAssertEqual(try Data(contentsOf: image.url), fixture)
+            try assertDirectoryContainsOnlyJPEG(image.url)
+        }
+    }
+
     func testRefusesExtendedXMPMultiPictureAndProvenanceContainers() async throws {
         let extensionIdentifier = Data("http://ns.adobe.com/xmp/extension/\0".utf8)
         let extendedXMP = try JPEGTestFixture.segment(0xE1, payload: extensionIdentifier
@@ -1939,10 +2227,13 @@ final class JPEGXMPStoreTests: XCTestCase {
             + Data([0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00]))
         let provenance = try JPEGTestFixture.segment(0xEB, payload: Data([0x4A, 0x50, 0, 1, 0, 0, 0, 1, 0, 0, 0, 8])
             + Data("jumb".utf8))
-        for (format, segment) in [
-            ("extended XMP", extendedXMP), ("missing extended XMP", danglingExtension),
-            ("multi-picture", multiPicture), ("APP11 provenance", provenance)
-        ] {
+        let formats: [(String, Data, XMPStoreError)] = [
+            ("extended XMP", extendedXMP, .invalidExtendedJPEGXMP),
+            ("missing extended XMP", danglingExtension, .invalidExtendedJPEGXMP),
+            ("multi-picture", multiPicture, .multiPictureJPEG),
+            ("APP11 provenance", provenance, .protectedJPEG)
+        ]
+        for (format, segment, expectedError) in formats {
             try await withJPEG { ordinary in
                 let store = XMPStore()
                 let baseline = try await store.readJPEG(ordinary)
@@ -1954,13 +2245,14 @@ final class JPEGXMPStoreTests: XCTestCase {
                     _ = try await store.readJPEG(unsupported)
                     XCTFail("Expected the reader to reject a \(format) JPEG")
                 } catch let error as XMPStoreError {
-                    XCTAssertEqual(error, .unsupportedJPEG, format)
+                    XCTAssertEqual(error, expectedError, format)
                 }
                 do {
                     _ = try await store.embedJPEG(XMPPatch(rating: .set(3)), in: unsupported, expected: baseline.version)
                     XCTFail("Expected the writer to refuse a \(format) JPEG")
                 } catch let error as XMPStoreError {
-                    XCTAssertEqual(error, .unsupportedJPEG, format)
+                    XCTAssertEqual(error, expectedError, format)
+                    XCTAssertTrue(error.isUnsupportedMetadataEmbedding, format)
                 }
                 XCTAssertEqual(try Data(contentsOf: unsupported.url), edited)
                 try assertDirectoryContainsOnlyJPEG(unsupported.url)
@@ -1968,20 +2260,166 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
-    func testOversizedStandardPacketIsRefusedWithoutTouchingJPEG() async throws {
+    func testCreatesUpdatesAndCollapsesExtendedXMPInJPEGAndCleanMPF() async throws {
+        for hasMPF in [false, true] {
+            try await withJPEG(exif: Data()) { image in
+                var original = try Data(contentsOf: image.url)
+                if hasMPF {
+                    original = try multiPictureJPEG(from: original, byteOrder: .little)
+                    try original.write(to: image.url, options: .atomic)
+                }
+                let source = try XCTUnwrap(PhotoFile(url: image.url, kind: .raster))
+                let store = XMPStore()
+                let baseline = try await store.readJPEG(source)
+                let caption = String(repeating: "é", count: 70_000)
+                if !JPEGXMPLayout.QualifiedWrites.enabled.contains(.extendedXMP) {
+                    do {
+                        _ = try await store.embedJPEG(XMPPatch(caption: .set(caption)), in: source, expected: baseline.version)
+                        XCTFail("Expected the release gate to refuse Extended XMP")
+                    } catch let error as XMPStoreError {
+                        XCTAssertEqual(error, .unqualifiedJPEGLayout("Extended XMP"))
+                    }
+                    XCTAssertEqual(try Data(contentsOf: image.url), original)
+                    return
+                }
+                if hasMPF, !JPEGXMPLayout.QualifiedWrites.enabled.contains(.relocatedMPF) { return }
+                let write = try await store.embedJPEG(XMPPatch(caption: .set(caption)), in: source, expected: baseline.version)
+                let extended = try Data(contentsOf: image.url)
+                XCTAssertNotNil(extended.range(of: JPEGExtendedXMP.identifier))
+                let firstReadback = try await store.readJPEG(write.image)
+                XCTAssertEqual(firstReadback.metadata.caption, caption)
+                let headerReadback = try await store.readEmbedded(image.url)
+                XCTAssertEqual(headerReadback.caption, caption)
+
+                let updated = try await store.embedJPEG(XMPPatch(rating: .set(4)), in: write.image,
+                                                        expected: firstReadback.version)
+                let update = try await store.readJPEG(updated.image)
+                XCTAssertEqual(update.metadata.caption, caption)
+                XCTAssertEqual(update.metadata.rating, 4)
+
+                let collapsed = try await store.embedJPEG(XMPPatch(caption: .clear), in: updated.image,
+                                                          expected: update.version)
+                let collapsedBytes = try Data(contentsOf: image.url)
+                XCTAssertNil(collapsedBytes.range(of: JPEGExtendedXMP.identifier))
+                let final = try await store.readJPEG(collapsed.image)
+                XCTAssertNil(final.metadata.caption)
+                XCTAssertEqual(final.metadata.rating, 4)
+                let originalScan = try XCTUnwrap(original.range(of: Data([0xff, 0xda]))).lowerBound
+                let collapsedScan = try XCTUnwrap(collapsedBytes.range(of: Data([0xff, 0xda]))).lowerBound
+                XCTAssertEqual(original[originalScan...], collapsedBytes[collapsedScan...])
+                try assertDirectoryContainsOnlyJPEG(image.url)
+            }
+        }
+    }
+
+    func testRefusesExternalProvenanceManifestBeforePublication() async throws {
         try await withJPEG { image in
             let store = XMPStore()
             let baseline = try await store.readJPEG(image)
             let original = try Data(contentsOf: image.url)
-            let caption = String(repeating: "é", count: 33_000)
+            let manifest = image.url.deletingPathExtension().appendingPathExtension("c2pa")
+            try Data("manifest".utf8).write(to: manifest)
             do {
-                _ = try await store.embedJPEG(XMPPatch(caption: .set(caption)), in: image, expected: baseline.version)
-                XCTFail("Expected a write beyond the standard XMP APP1 size limit to be rejected")
+                _ = try await store.embedJPEG(XMPPatch(rating: .set(3)), in: image, expected: baseline.version)
+                XCTFail("Expected the writer to refuse a JPEG associated with an external provenance manifest")
             } catch let error as XMPStoreError {
-                XCTAssertEqual(error, .embeddedPacketTooLarge)
+                XCTAssertEqual(error, .protectedJPEG)
             }
             XCTAssertEqual(try Data(contentsOf: image.url), original)
-            try assertDirectoryContainsOnlyJPEG(image.url)
+        }
+    }
+
+    func testExtendedXMPValidatesCompleteCoverageAndPreservesQualifiedValues() throws {
+        let extensionPacket = Data("""
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+         <rdf:Description rdf:about="" xmlns:custom="https://example.test/xmp/custom/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <custom:record rdf:parseType="Resource"><custom:role>Interviewer</custom:role></custom:record>
+          <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Default</rdf:li><rdf:li xml:lang="fr-FR">Français</rdf:li></rdf:Alt></dc:description>
+          <custom:text>\(String(repeating: "large field ", count: 9000))</custom:text>
+         </rdf:Description>
+        </rdf:RDF></x:xmpmeta>
+        """.utf8)
+        let digest = Insecure.MD5.hash(data: extensionPacket).map { String(format: "%02X", $0) }.joined()
+        func standard(_ link: String) -> Data {
+            Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+             <rdf:Description rdf:about="" xmlns:xmpNote="http://ns.adobe.com/xmp/note/" xmpNote:HasExtendedXMP="\(link)"/>
+            </rdf:RDF></x:xmpmeta>
+            """.utf8)
+        }
+        let chunks = try JPEGExtendedXMP.payloads(extended: extensionPacket, linkDigest: digest)
+        XCTAssertEqual(chunks.count, 2)
+        let recovered = try XCTUnwrap(JPEGExtendedXMP.merge(standard: standard(digest), payloads: chunks.reversed()))
+        XCTAssertTrue(try JPEGExtendedXMP.equivalent(extensionPacket, recovered))
+
+        var overlap = chunks[1]
+        let offset = JPEGExtendedXMP.identifier.count + 36
+        overlap.replaceSubrange(offset..<(offset + 4), with: [0, 0, 0, 1])
+        var corrupted = chunks[1]
+        corrupted[corrupted.count - 1] ^= 1
+        for candidate in [[chunks[0]], [chunks[0], overlap], [chunks[0], corrupted], chunks + chunks] {
+            XCTAssertThrowsError(try JPEGExtendedXMP.merge(standard: standard(digest), payloads: candidate)) {
+                XCTAssertEqual($0 as? XMPStoreError, .invalidExtendedJPEGXMP)
+            }
+        }
+        let wrongDigest = String(repeating: "0", count: 32)
+        XCTAssertThrowsError(try JPEGExtendedXMP.merge(standard: standard(wrongDigest), payloads: chunks)) {
+            XCTAssertEqual($0 as? XMPStoreError, .invalidExtendedJPEGXMP)
+        }
+    }
+
+    func testJPEGRepackagingKeepsLanguageAlternativesOrUsesTheSidecar() async throws {
+        let thumbnails = """
+        <xmp:Thumbnails xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:img="http://ns.adobe.com/xap/1.0/g/img/">
+          <rdf:Alt><rdf:li rdf:parseType="Resource"><img:format>JPEG</img:format><img:image>AA==</img:image></rdf:li></rdf:Alt>
+        </xmp:Thumbnails>
+        """
+        func packet(with extra: String = "") -> Data {
+            Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:RDF><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:qt="https://example.test/xmp/">
+                <dc:description><rdf:Alt><rdf:li xml:lang="fr-fr">Français</rdf:li><rdf:li xml:lang="en-us">English</rdf:li><rdf:li xml:lang="x-default">Caption</rdf:li></rdf:Alt></dc:description>
+                <qt:large>\(String(repeating: "long field ", count: 9000))</qt:large>
+                \(extra)
+              </rdf:Description></rdf:RDF>
+            </x:xmpmeta>
+            """.utf8)
+        }
+        try await withJPEG { image in
+            let original = try Data(contentsOf: image.url)
+            let layout = try JPEGXMPLayout(original, qualifiedWrites: [.extendedXMP])
+            let edited = packet()
+            let repackaged = try XCTUnwrap(layout.replacingMetadata(edited, legacyFields: [:], in: original))
+            let reopened = try XCTUnwrap(JPEGXMPLayout(repackaged).packet(in: repackaged))
+            XCTAssertTrue(try JPEGExtendedXMP.equivalent(edited, reopened))
+            let xml = try XMPPacket(reopened)
+            XCTAssertEqual(try xml.metadata().caption, "Caption")
+            let alternateLanguages = try xml.document.nodes(forXPath: "//*[local-name()='description']/*[local-name()='Alt']/*/@xml:lang")
+            XCTAssertEqual(Set(alternateLanguages.compactMap { $0.stringValue?.lowercased() }), ["fr-fr", "en-us", "x-default"])
+
+            XCTAssertThrowsError(try layout.replacingMetadata(packet(with: thumbnails), legacyFields: [:], in: original)) { error in
+                XCTAssertEqual(error as? XMPStoreError, .jpegXMPRepackagingChangesMetadata)
+                XCTAssertTrue((error as? XMPStoreError)?.usesJPEGSidecarFallback == true)
+            }
+            XCTAssertEqual(try Data(contentsOf: image.url), original)
+        }
+    }
+
+    func testOrdinaryJPEGWithGainMapURLsInItsCaptionRemainsWritable() async throws {
+        let caption = "See http://ns.adobe.com/hdr-gain-map/1.0/ and urn:com:apple:photo:2020:aux:hdrgainmap."
+        let packet = Data("""
+        <x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:RDF><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:AppleHDR="http://ns.apple.com/HDRGainMap/1.0/">
+            <dc:description><rdf:Alt><rdf:li xml:lang="x-default">\(caption)</rdf:li></rdf:Alt></dc:description>
+          </rdf:Description></rdf:RDF>
+        </x:xmpmeta>
+        """.utf8)
+        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(packet)]) { image in
+            let store = XMPStore()
+            let before = try await store.readJPEG(image)
+            let edited = try await store.embedJPEG(XMPPatch(rating: .set(4)), in: image, expected: before.version)
+            XCTAssertEqual(edited.snapshot.metadata.rating, 4)
+            XCTAssertEqual(edited.snapshot.metadata.caption, caption)
         }
     }
 
@@ -2047,6 +2485,105 @@ final class JPEGXMPStoreTests: XCTestCase {
     }
 
     private static let photoshopIdentifier = Data("Photoshop 3.0\0".utf8)
+    private static let multiPictureIdentifier = Data("MPF\0".utf8)
+    private static let mpEntrySize = 16
+    private static let mpEntryTableOffset = 8 + 2 + 3 * 12 + 4
+
+    private func multiPictureJPEG(from jpeg: Data, byteOrder: TIFFByteOrder,
+                                  gap: Data = Data(), trailer: Data = Data(),
+                                  combineAuxiliaryImages: Bool = false, secondView: Data? = nil) throws -> Data {
+        let isFixedPosition = !gap.isEmpty || !trailer.isEmpty
+        let legacy = try splitLegacy(from: jpeg)
+        let legacySegment = try JPEGTestFixture.segment(0xed, payload: legacy.payload)
+        var packet = Data("""
+        <?xpacket begin="\u{FEFF}" id="W5M0MpCehiHzreSzNTczkc9d"?>
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about=""/>
+          </rdf:RDF>
+        </x:xmpmeta>
+        """.utf8)
+        if isFixedPosition { packet.append(Data(repeating: 0x20, count: 2048)) }
+        packet.append(Data("<?xpacket end=\"w\"?>".utf8))
+        let xmpSegment = try JPEGTestFixture.xmpSegment(packet)
+        let comment = try JPEGTestFixture.segment(0xfe, payload: Data("Distinguish the second thumbnail".utf8))
+        var firstThumbnail = legacy.remainder
+        if !isFixedPosition {
+            // Use a preview without app metadata for the case where it can be relocated.
+            var offset = 2
+            while offset + 4 <= firstThumbnail.count, firstThumbnail[offset] == 0xff,
+                  (0xe0...0xef).contains(firstThumbnail[offset + 1]) {
+                let length = Int(firstThumbnail[offset + 2]) << 8 | Int(firstThumbnail[offset + 3])
+                guard length >= 2, length <= firstThumbnail.count - offset - 2 else { throw JPEGFixtureError.invalidSegment }
+                offset += 2 + length
+            }
+            firstThumbnail.removeSubrange(2..<offset)
+        }
+        let secondThumbnail = JPEGTestFixture.inserting([comment], in: firstThumbnail)
+        let auxiliary = if let secondView { [secondView] }
+            else if combineAuxiliaryImages { [firstThumbnail + secondThumbnail] }
+            else { [firstThumbnail, secondThumbnail] }
+        let imageCount = 1 + auxiliary.count
+
+        let byteOrderMarker = byteOrder == .big ? "MM" : "II"
+        var tiff = Data(byteOrderMarker.utf8)
+        tiff.append(contentsOf: byteOrder.bytes(UInt16(42)))
+        tiff.append(contentsOf: byteOrder.bytes(UInt32(8)))
+        tiff.append(contentsOf: byteOrder.bytes(UInt16(3)))
+        func appendIFDTag(_ tag: UInt16, type: UInt16, count: UInt32, value: Data) {
+            tiff.append(contentsOf: byteOrder.bytes(tag))
+            tiff.append(contentsOf: byteOrder.bytes(type))
+            tiff.append(contentsOf: byteOrder.bytes(count))
+            tiff.append(value)
+        }
+        appendIFDTag(0xb000, type: 7, count: 4, value: Data("0100".utf8))
+        appendIFDTag(0xb001, type: 4, count: 1, value: Data(byteOrder.bytes(UInt32(imageCount))))
+        appendIFDTag(0xb002, type: 7, count: UInt32(Self.mpEntrySize * imageCount),
+                     value: Data(byteOrder.bytes(UInt32(Self.mpEntryTableOffset))))
+        tiff.append(contentsOf: byteOrder.bytes(UInt32(0)))
+        XCTAssertEqual(tiff.count, Self.mpEntryTableOffset)
+        func appendMPEntry(attributes: UInt32, size: Int, offset: Int) {
+            tiff.append(contentsOf: byteOrder.bytes(attributes))
+            tiff.append(contentsOf: byteOrder.bytes(UInt32(size)))
+            tiff.append(contentsOf: byteOrder.bytes(UInt32(offset)))
+            tiff.append(contentsOf: byteOrder.bytes(UInt32(0)))
+        }
+        let mpfOverhead = 4 + Self.multiPictureIdentifier.count
+        let mpfSize = mpfOverhead + Self.mpEntryTableOffset + Self.mpEntrySize * imageCount
+        let primarySize = jpeg.count + xmpSegment.count + mpfSize
+        let tiffStart = 2 + mpfOverhead + (isFixedPosition ? legacySegment.count + xmpSegment.count : 0)
+        appendMPEntry(attributes: 0x20030000, size: primarySize - (isFixedPosition ? 27 : 0), offset: 0)
+        var auxiliaryStart = primarySize + gap.count
+        for (index, photo) in auxiliary.enumerated() {
+            let attributes: UInt32 = secondView == nil ? 0x00010001 + UInt32(index) : 0x00020002
+            appendMPEntry(attributes: attributes, size: photo.count, offset: auxiliaryStart - tiffStart)
+            auxiliaryStart += photo.count
+        }
+
+        let mpfSegment = try JPEGTestFixture.segment(0xe2, payload: Self.multiPictureIdentifier + tiff)
+        let headers = isFixedPosition ? [legacySegment, xmpSegment, mpfSegment] : [mpfSegment, legacySegment, xmpSegment]
+        var image = JPEGTestFixture.inserting(headers, in: legacy.remainder)
+        XCTAssertEqual(image.count, primarySize)
+        image.append(gap)
+        for photo in auxiliary { image.append(photo) }
+        image.append(trailer)
+        return image
+    }
+
+    private func multiPictureIndex(in jpeg: Data, byteOrder: TIFFByteOrder) throws
+        -> (tiffStart: Int, primarySize: Int, auxiliaryOffsets: [Int], auxiliarySizes: [Int]) {
+        let tiffStart = try XCTUnwrap(jpeg.range(of: Self.multiPictureIdentifier)).upperBound
+        let table = tiffStart + Self.mpEntryTableOffset
+        guard table + 3 * Self.mpEntrySize <= jpeg.count else { throw JPEGFixtureError.invalidSegment }
+        return try jpeg.withUnsafeBytes { bytes in
+            let imageCount = Int(byteOrder.uint32(bytes, at: tiffStart + 30))
+            guard imageCount == 3 else { throw JPEGFixtureError.invalidSegment }
+            XCTAssertEqual(byteOrder.uint32(bytes, at: table + 8), 0)
+            let sizes = (0..<imageCount).map { Int(byteOrder.uint32(bytes, at: table + $0 * Self.mpEntrySize + 4)) }
+            let offsets = (1..<imageCount).map { tiffStart + Int(byteOrder.uint32(bytes, at: table + $0 * Self.mpEntrySize + 8)) }
+            return (tiffStart, sizes[0], offsets, Array(sizes.dropFirst()))
+        }
+    }
 
     private func bylinePacket(_ authors: [String], qualifiesSecond: Bool = false, caption: String? = nil) -> Data {
         let entries = authors.enumerated().map { index, author in
@@ -2075,8 +2612,11 @@ final class JPEGXMPStoreTests: XCTestCase {
     }
 
     private func dataset(_ id: UInt8, _ value: String, record: UInt8 = 2) -> Data {
-        let data = Data(value.utf8)
-        return Data([0x1C, record, id, UInt8(data.count >> 8), UInt8(truncatingIfNeeded: data.count)]) + data
+        dataset(id, bytes: Data(value.utf8), record: record)
+    }
+
+    private func dataset(_ id: UInt8, bytes: Data, record: UInt8 = 2) -> Data {
+        Data([0x1C, record, id, UInt8(bytes.count >> 8), UInt8(truncatingIfNeeded: bytes.count)]) + bytes
     }
 
     private func extendedDataset(_ id: UInt8, _ value: String) -> Data {

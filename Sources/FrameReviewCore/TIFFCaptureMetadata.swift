@@ -38,10 +38,15 @@ enum ImageMetadataReaderVersion: Int, Codable, Sendable {
     var usesCaptureMetadataWritePolicy: Bool { rawValue >= Self.captureMetadataWritePolicy.rawValue }
 }
 
-struct TIFFCaptureMetadata {
+struct TIFFCaptureMetadata: Equatable {
     let original: String
     let subseconds: String?
     let offset: String?
+
+    private static let rw2Header: [UInt8] = [
+        0x49, 0x49, 0x55, 0x00, 0x18, 0x00, 0x00, 0x00,
+        0x88, 0xe7, 0x74, 0xd8, 0xf8, 0x25, 0x1d, 0x4d, 0x94, 0x7a, 0x6e, 0x77, 0x82, 0x2b, 0x5d, 0x6a,
+    ]
 
     static func read(from image: URL, version: ImageMetadataReaderVersion = .current) -> Self? {
         readWithProvenance(from: image, version: version).clock
@@ -55,6 +60,13 @@ struct TIFFCaptureMetadata {
             let data = try? JPEGXMPLayout.readHeaderExifTIFF(image, version: version.jpegHeaders)
             return (data.flatMap { readTIFF($0) }, true)
         }
+        let fileExtension = image.pathExtension.lowercased()
+        switch fileExtension {
+        case "raf": return (RAFCameraJPEG.readClock(image), true)
+        case "crw": return (CRWCaptureTime.read(image), true)
+        case "x3f": return (X3FCaptureTime.read(image), true)
+        default: break
+        }
         if version != .original, let container = BMFFCaptureMetadata(image: image, version: version) {
             return (container.readClock(from: image, version: version), true)
         }
@@ -63,8 +75,15 @@ struct TIFFCaptureMetadata {
             func reading(_ range: Range<Int>) -> Data? {
                 try? file.read(UInt64(range.lowerBound)..<UInt64(range.upperBound))
             }
-            guard let header = directoryHeader({ readBytes($0, $1, size: Int(file.length), reading: reading) })
-            else { return nil }
+            let header: Header? = if fileExtension == "rw2",
+                                    reading(0..<rw2Header.count)?.elementsEqual(rw2Header) == true {
+                // Panasonic places IFD0 at byte 24 and keeps the TIFF offsets file-relative.
+                (.little, rw2Header.count)
+            } else {
+                directoryHeader({ readBytes($0, $1, size: Int(file.length), reading: reading) },
+                                allowsOlympusMagic: allowsOlympusMagic(for: image))
+            }
+            guard let header else { return nil }
             return (parse(size: Int(file.length), knownHeader: header, reading: reading), true)
         } ?? (nil, false)
     }
@@ -88,7 +107,10 @@ struct TIFFCaptureMetadata {
         }
         guard let (order, offset) = directoryHeader(read),
               let root = directory(at: offset, order: order, reading: read) else { return Attribution() }
+        return attribution(in: root, order: order, read: read)
+    }
 
+    private static func attribution(in root: Directory, order: TIFFByteOrder, read: ReadRange) -> Attribution {
         func ascii(_ tag: UInt16) -> String? {
             guard case .present(let row, 2, let count, let offset) = field(tag, in: root.entries, order: order),
                   (2...8192).contains(count) else { return nil }
@@ -110,7 +132,16 @@ struct TIFFCaptureMetadata {
 
     static func mayContainClassicTIFF(_ image: URL) -> Bool {
         let ext = image.pathExtension.lowercased()
+        if ext == "crw" || ext == "x3f" { return false }
         return PhotoFile.Kind.from(extension: ext) == .raw || ext == "tif" || ext == "tiff"
+    }
+
+    static func allowsOlympusMagic(for image: URL) -> Bool {
+        image.pathExtension.lowercased() == "orf"
+    }
+
+    static func acceptsDirectoryMagic(_ magic: UInt16, allowsOlympusMagic: Bool) -> Bool {
+        magic == 42 || (allowsOlympusMagic && (magic == 0x4f52 || magic == 0x5352))
     }
 
     static func readEditorialPacket(from image: URL, trimmingUTF8Padding: Bool = false) -> Data? {
@@ -134,6 +165,58 @@ struct TIFFCaptureMetadata {
         }
         try Task.checkCancellation()
         return try result?.get()
+    }
+
+    struct StoredRAWEditorial {
+        let packet: Data?
+        let hasXMPTag: Bool
+        let legacy: JPEGIPTC.Metadata?
+        let hasUnreadableIPTC: Bool
+        let attribution: Attribution
+    }
+
+    static func usesStoredRAWEditorial(for fileExtension: String) -> Bool {
+        ["cr2", "orf", "pef", "sr2", "srf"].contains(fileExtension)
+    }
+
+    static func readStoredRAWEditorial(from image: URL) -> StoredRAWEditorial? {
+        guard usesStoredRAWEditorial(for: image.pathExtension.lowercased()) else { return nil }
+        return withEditorialDirectory(image) { header, root, read in
+            guard let root else { return nil }
+            let xmp = editorialField(.xmp, root: root, order: header.order, read: read)?.data
+            let hasXMP = field(EditorialTag.xmp.rawValue, in: root.entries, order: header.order) != .absent
+            let hasIIM = field(EditorialTag.iptc.rawValue, in: root.entries, order: header.order) != .absent
+            let hasResources = field(EditorialTag.photoshop.rawValue, in: root.entries, order: header.order) != .absent
+            let legacy: JPEGIPTC.Metadata?
+            do {
+                let direct = try editorialField(.iptc, root: root, order: header.order, read: read).map { field in
+                    let wordEncoded = field.type == 4
+                    return try JPEGIPTC.metadata(inIIM: restoringIIMByteOrder(field.data, wordEncoded: wordEncoded),
+                        includesAllMappedFields: true, wordPadding: wordEncoded, usesAuthoritativeLegacyFields: true,
+                        preservesSupplementalCategoryPositions: true)
+                }
+                let resources = try editorialField(.photoshop, root: root, order: header.order, read: read).map { field in
+                    try JPEGIPTC.metadata(in: [Data(JPEGIPTC.photoshopIdentifier) + field.data],
+                        includesAllMappedFields: true, usesAuthoritativeLegacyFields: true,
+                        preservesSupplementalCategoryPositions: true)
+                }
+                let competingIPTC = if let direct, let resources, !resources.ownedDatasets.isEmpty || !resources.imageIORecordCounts.isEmpty {
+                    direct.fields != resources.fields || direct.creators != resources.creators
+                        || direct.ownedDatasets != resources.ownedDatasets || direct.unreadableDatasets != resources.unreadableDatasets
+                        || direct.imageIORecordCounts != resources.imageIORecordCounts
+                } else { false }
+                if (hasIIM && direct == nil) || (hasResources && resources == nil) || competingIPTC {
+                    legacy = nil
+                } else {
+                    legacy = direct ?? resources
+                }
+            } catch {
+                legacy = nil
+            }
+            return StoredRAWEditorial(packet: xmp.map(removingUTF8Padding), hasXMPTag: hasXMP, legacy: legacy,
+                                      hasUnreadableIPTC: (hasIIM || hasResources) && legacy == nil,
+                                      attribution: attribution(in: root, order: header.order, read: read))
+        }
     }
 
     // A result with no value distinguishes a recognized TIFF without an editorial date.
@@ -190,7 +273,7 @@ struct TIFFCaptureMetadata {
         return (type, data)
     }
 
-    private static func removingUTF8Padding(_ data: Data) -> Data {
+    static func removingUTF8Padding(_ data: Data) -> Data {
         guard data.last == 0, let last = data.lastIndex(where: { $0 != 0 }) else { return data }
         let packet = data[...last]
         return packet.contains(0) ? data : packet
@@ -218,7 +301,8 @@ struct TIFFCaptureMetadata {
                     try? file.read(UInt64($0.lowerBound)..<UInt64($0.upperBound))
                 }
             }
-            guard let header = directoryHeader(read) else { return nil }
+            guard let header = directoryHeader(read, allowsOlympusMagic: allowsOlympusMagic(for: image))
+            else { return nil }
             let root = directory(at: header.offset, order: header.order, reading: read)
             return extract(header, root, read)
         }
@@ -236,7 +320,7 @@ struct TIFFCaptureMetadata {
         return data
     }
 
-    private static func directoryHeader(_ read: ReadRange) -> Header? {
+    private static func directoryHeader(_ read: ReadRange, allowsOlympusMagic: Bool = false) -> Header? {
         guard let header = read(0, 8) else { return nil }
         let order: TIFFByteOrder
         switch (header[0], header[1]) {
@@ -245,7 +329,8 @@ struct TIFFCaptureMetadata {
         default: return nil
         }
         let rootOffset = header.withUnsafeBytes { bytes -> Int? in
-            guard order.uint16(bytes, at: 2) == 42 else { return nil }
+            guard acceptsDirectoryMagic(order.uint16(bytes, at: 2), allowsOlympusMagic: allowsOlympusMagic)
+            else { return nil }
             return Int(order.uint32(bytes, at: 4))
         }
         return rootOffset.map { (order, $0) }

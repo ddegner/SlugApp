@@ -28,6 +28,7 @@ enum JPEGIPTC {
     private static let emptyDigest = Data(Insecure.MD5.hash(data: Data()))
     private static let utf8Designation = Data([0x1b, 0x25, 0x47])
     private static let asciiDesignation = Data([0x1b, 0x28, 0x42])
+    private static let latin1Designation = Data([0x1b, 0x2d, 0x41])
 
     static func editorialFields(in payloads: [Data]) throws -> [IPTCField: IPTCValue] {
         try metadata(in: payloads, includesAllMappedFields: false).fields.iptc
@@ -75,7 +76,7 @@ enum JPEGIPTC {
         try metadata(inIIM: iim, includesAllMappedFields: false, wordPadding: wordPadding).fields.iptc
     }
 
-    private static func metadata(
+    static func metadata(
         inIIM iim: Data, includesAllMappedFields: Bool, wordPadding: Bool = false,
         usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false
     ) throws -> Metadata {
@@ -97,13 +98,24 @@ enum JPEGIPTC {
         func compatibleText(_ bytes: Data) -> Bool {
             charset == utf8Designation || ((charsets.isEmpty || charset == asciiDesignation) && isUnmarkedASCII(bytes))
         }
+        // The standalone ISO-IR 100 designation adds ISO-8859-1's right-hand characters.
+        // Decode its printable text without guessing encodings for unmarked data or interpreting shifts.
+        let readsLatin1 = usesAuthoritativeLegacyFields && charset == latin1Designation
+        func decodeText(_ bytes: Data) -> String? {
+            if readsLatin1 {
+                guard bytes.allSatisfy({ (0x20...0x7e).contains($0) || $0 >= 0xa0 || $0 == 9 || $0 == 10 || $0 == 13 })
+                else { return nil }
+                return String(data: bytes, encoding: .isoLatin1)
+            }
+            return compatibleText(bytes) ? String(data: bytes, encoding: .utf8) : nil
+        }
         var unreadableDatasets: Set<UInt8> = []
         func preservesPosition(_ id: UInt8) -> Bool {
             id == 80 || id == 85 || (id == 20 && preservesSupplementalCategoryPositions)
         }
         func decodedValues(_ id: UInt8) -> [String] {
             let stored = values(id)
-            let decoded = stored.compactMap { compatibleText($0) ? String(data: $0, encoding: .utf8) : nil }
+            let decoded = stored.compactMap(decodeText)
             let canRead = decoded.count == stored.count
                 && (!usesAuthoritativeLegacyFields || decoded.allSatisfy { $0.unicodeScalars.allSatisfy(XMPPacket.isXMLCharacter) })
             guard canRead else {

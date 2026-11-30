@@ -32,36 +32,37 @@ public struct CaptureImageFacts: Sendable {
     public let lens: String?
     public let serial: String?
 
-    fileprivate init(properties: [CFString: Any]) {
+    init(properties: [CFString: Any], fallback: RawPreviewService.Result? = nil) {
         let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
         let auxiliary = properties[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]
         let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
 
-        let pixelWidth = properties[kCGImagePropertyPixelWidth]
-        let pixelHeight = properties[kCGImagePropertyPixelHeight]
+        let pixelWidth = properties[kCGImagePropertyPixelWidth] ?? fallback.flatMap(\.width).map { $0 as Any }
+        let pixelHeight = properties[kCGImagePropertyPixelHeight] ?? fallback.flatMap(\.height).map { $0 as Any }
         width = Number(pixelWidth)?.decimal
         height = Number(pixelHeight)?.decimal
-        swapsDimensions = (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? 1)
+        swapsDimensions = (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? fallback?.orientation ?? 1)
         if let width = pixelWidth as? Int, width > 0, let height = pixelHeight as? Int, height > 0 {
             orientedPixelDimensions = swapsDimensions ? (height, width) : (width, height)
         } else {
             orientedPixelDimensions = nil
         }
 
-        exposureTime = Number(exif[kCGImagePropertyExifExposureTime])
-        aperture = Number(exif[kCGImagePropertyExifFNumber])
-        focalLength = Number(exif[kCGImagePropertyExifFocalLength])
+        exposureTime = Number(exif[kCGImagePropertyExifExposureTime]) ?? Number(fallback?.shutter)
+        aperture = Number(exif[kCGImagePropertyExifFNumber]) ?? Number(fallback?.aperture)
+        focalLength = Number(exif[kCGImagePropertyExifFocalLength]) ?? Number(fallback?.focalLength)
         exposureBias = Number(exif[kCGImagePropertyExifExposureBiasValue])
         let legacyISO = (exif[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first
         let sensitivities = [legacyISO, exif[kCGImagePropertyExifISOSpeed],
                              exif[kCGImagePropertyExifStandardOutputSensitivity],
                              exif[kCGImagePropertyExifRecommendedExposureIndex]].compactMap(Number.init)
-        iso = sensitivities.lazy.compactMap(\.decimal).first
-        positiveISO = sensitivities.lazy.compactMap(\.positive).first
+        iso = sensitivities.lazy.compactMap(\.decimal).first ?? Number(fallback?.iso)?.decimal
+        positiveISO = sensitivities.lazy.compactMap(\.positive).first ?? fallback?.iso
 
-        make = Self.text(tiff[kCGImagePropertyTIFFMake])
-        model = Self.text(tiff[kCGImagePropertyTIFFModel])
+        make = Self.text(tiff[kCGImagePropertyTIFFMake]) ?? fallback?.make
+        model = Self.text(tiff[kCGImagePropertyTIFFModel]) ?? fallback?.model
         lens = Self.text(exif[kCGImagePropertyExifLensModel]) ?? Self.text(auxiliary[kCGImagePropertyExifAuxLensModel])
+            ?? fallback?.lens
         serial = Self.text(exif[kCGImagePropertyExifBodySerialNumber]) ?? Self.text(auxiliary[kCGImagePropertyExifAuxSerialNumber])
     }
 
@@ -75,11 +76,39 @@ public struct CaptureImageFacts: Sendable {
 extension XMPStore {
     public static func readCameraFacts(for image: URL) -> CaptureImageFacts? {
         guard !Task.isCancelled else { return nil }
+        let properties = cameraFactProperties(for: image)
+        guard !Task.isCancelled else { return nil }
+        let apple = properties.map { CaptureImageFacts(properties: $0) }
+        if let file = rawCameraFactSource(for: image, apple: apple),
+           let fallback = RawPreviewService.read(file, preview: false) {
+            return CaptureImageFacts(properties: properties ?? [:], fallback: fallback)
+        }
+        return apple
+    }
+
+    public nonisolated(nonsending) static func loadCameraFacts(for image: URL) async -> CaptureImageFacts? {
+        guard !Task.isCancelled else { return nil }
+        let properties = cameraFactProperties(for: image)
+        guard !Task.isCancelled else { return nil }
+        let apple = properties.map { CaptureImageFacts(properties: $0) }
+        guard let file = rawCameraFactSource(for: image, apple: apple) else { return apple }
+        let fallback = await RawPreviewService.readFacts(file)
+        guard !Task.isCancelled else { return nil }
+        return fallback.map { CaptureImageFacts(properties: properties ?? [:], fallback: $0) } ?? apple
+    }
+
+    private static func cameraFactProperties(for image: URL) -> [CFString: Any]? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(image as CFURL, options),
-              CGImageSourceGetCount(source) > 0,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options)
-                as? [CFString: Any], !Task.isCancelled else { return nil }
-        return CaptureImageFacts(properties: properties)
+              CGImageSourceGetCount(source) > 0 else { return nil }
+        return CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options) as? [CFString: Any]
+    }
+
+    private static func rawCameraFactSource(for image: URL, apple: CaptureImageFacts?) -> PhotoFile? {
+        guard RawPreviewService.supports(image),
+              apple?.orientedPixelDimensions == nil || apple?.make == nil || apple?.model == nil
+                || apple?.exposureTime == nil || apple?.aperture == nil || apple?.focalLength == nil
+                || apple?.positiveISO == nil else { return nil }
+        return PhotoFile(url: image, kind: .raw)
     }
 }

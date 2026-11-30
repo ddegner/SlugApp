@@ -99,6 +99,8 @@ Filename patterns use `{job}`, `{date}`, `{original}`, and `{sequence}`. Subfold
 
 ## Metadata compatibility
 
+See the [JPEG and RAW qualification matrix](jpeg-raw-compatibility.md) for supported layouts, verification results, and release gates.
+
 Use `xmp:Label`, `xmp:Rating`, and standard IPTC/XMP fields. Read embedded and sidecar metadata. Save review and caption edits to sidecars during culling so a mark or caption does not require rewriting the image. Match color label text to the receiving application, preserve unknown label values and editorial fields, and keep IPTC Urgency independent. An explicit empty label takes precedence over an older embedded value. Migrate saved local colors where no portable label exists, and retire the local value after verified readback. Keep the binary pick independent. [Adobe XMP fields](https://developer.adobe.com/xmp/docs/xmp-namespaces/xmp/) · [Photo Mechanic color compatibility](https://docs.camerabits.com/support/solutions/articles/48000223643-star-ratings-color-classes-between-software) · [Capture One RAW+JPEG sidecars](https://support.captureone.com/hc/en-us/articles/30110560619165-Pairing-RAW-and-JPG-files-in-Capture-One)
 
 Frame Details and the template editors share the [Photo Mechanic field inventory](photo-mechanic/04-iptc-field-parity.md). Keep the common caption fields immediately available. Group the remaining fields by purpose, and give lists and structured records their own controls. Keep simple and structured locations independent. Preserve other languages, unknown namespaces and untouched record members. An explicit sidecar clear suppresses an older embedded value.

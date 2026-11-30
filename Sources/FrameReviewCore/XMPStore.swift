@@ -446,6 +446,20 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
     case readOnlyVolume
     case tooLarge
     case unsupportedJPEG
+    case malformedJPEG
+    case ambiguousJPEGXMP
+    case invalidStandardJPEGXMP
+    case unsupportedNamedJPEGXMPSubject
+    case ambiguousNamedJPEGXMPSubject
+    case invalidNamedJPEGXMPSubject
+    case unindexedJPEGTrailingData
+    case protectedJPEG
+    case unqualifiedJPEGLayout(String)
+    case invalidExtendedJPEGXMP
+    case jpegXMPRepackagingChangesMetadata
+    case unsupportedHDRJPEG
+    case multiPictureJPEG
+    case multiPictureJPEGFixedOffsets
     case unsupportedLegacyIPTC(String)
     case jpegTooLarge
     case unsupportedDNG
@@ -456,6 +470,8 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
     case cr3TooLarge
     case unsupportedNEF
     case nefTooLarge
+    case unsupportedRAWLayout(String)
+    case rawPacketDoesNotFit(String)
     case unsupportedMetadataProjection(String)
     case requiresAuthoritativeEmbedding(String)
     case sidecarOverridesEmbeddedMetadata
@@ -471,10 +487,37 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
     case io(String, Int32)
 
     public var isUnsupportedMetadataEmbedding: Bool {
-        switch self {
-        case .unsupportedJPEG, .unsupportedLegacyIPTC, .jpegTooLarge, .unsupportedDNG, .dngTooLarge,
+        if usesMetadataSidecarFallback { return true }
+        return switch self {
+        case .unsupportedLegacyIPTC, .unsupportedDNG, .dngTooLarge,
              .unsupportedARW, .arwTooLarge, .unsupportedCR3, .cr3TooLarge, .unsupportedNEF, .nefTooLarge,
-             .unsupportedMetadataProjection, .embeddedPacketTooLarge, .unsupportedProperty: true
+             .unsupportedMetadataProjection, .unsupportedProperty: true
+        default: false
+        }
+    }
+
+    public var usesJPEGSidecarFallback: Bool {
+        switch self {
+        case .unsupportedJPEG, .malformedJPEG, .ambiguousJPEGXMP, .invalidStandardJPEGXMP, .unsupportedNamedJPEGXMPSubject,
+             .ambiguousNamedJPEGXMPSubject, .invalidNamedJPEGXMPSubject, .unindexedJPEGTrailingData,
+             .protectedJPEG, .unqualifiedJPEGLayout, .invalidExtendedJPEGXMP, .jpegXMPRepackagingChangesMetadata, .unsupportedHDRJPEG,
+             .multiPictureJPEG, .multiPictureJPEGFixedOffsets, .jpegTooLarge, .embeddedPacketTooLarge: true
+        default: false
+        }
+    }
+
+    public var usesMetadataSidecarFallback: Bool {
+        switch self {
+        case .unsupportedRAWLayout, .rawPacketDoesNotFit: true
+        default: usesJPEGSidecarFallback
+        }
+    }
+
+    public var canCacheJPEGEmbeddingRejection: Bool {
+        switch self {
+        case .unsupportedJPEG, .malformedJPEG, .ambiguousJPEGXMP, .invalidStandardJPEGXMP, .unsupportedNamedJPEGXMPSubject,
+             .ambiguousNamedJPEGXMPSubject, .invalidNamedJPEGXMPSubject, .unindexedJPEGTrailingData,
+             .unsupportedHDRJPEG, .multiPictureJPEG, .jpegTooLarge: true
         default: false
         }
     }
@@ -489,6 +532,34 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
             "This XMP packet exceeds the 16 MiB limit."
         case .unsupportedJPEG:
             "This JPEG layout cannot be edited safely. Save its metadata in an XMP sidecar."
+        case .malformedJPEG:
+            "This JPEG contains truncated or invalid image data."
+        case .ambiguousJPEGXMP:
+            "This JPEG has multiple standard XMP packets or a standard packet outside its primary image header."
+        case .invalidStandardJPEGXMP:
+            "This JPEG’s embedded standard XMP packet is unreadable."
+        case .unsupportedNamedJPEGXMPSubject:
+            "This JPEG’s embedded XMP identifies the image with a named RDF subject. Frame Review keeps these edits in an XMP sidecar."
+        case .ambiguousNamedJPEGXMPSubject:
+            "This JPEG’s named XMP does not identify a single RDF image subject. Frame Review keeps these edits in an XMP sidecar."
+        case .invalidNamedJPEGXMPSubject:
+            "This JPEG’s named XMP subject is outside the supported UUID format. Frame Review keeps these edits in an XMP sidecar."
+        case .unindexedJPEGTrailingData:
+            "This JPEG contains unindexed data after the primary image."
+        case .protectedJPEG:
+            "This JPEG contains or refers to protected metadata that can bind to the original image."
+        case .unqualifiedJPEGLayout(let layout):
+            "JPEG metadata embedding for \(layout) is awaiting release qualification."
+        case .invalidExtendedJPEGXMP:
+            "Frame Review could not validate the JPEG’s standard and extended XMP packets."
+        case .jpegXMPRepackagingChangesMetadata:
+            "Repackaging this JPEG’s XMP would change unrelated metadata."
+        case .unsupportedHDRJPEG:
+            "Frame Review could not qualify this JPEG’s HDR gain map for metadata embedding."
+        case .multiPictureJPEG:
+            "This JPEG contains a Multi-Picture Format (MPF) index. Frame Review cannot safely update that index."
+        case .multiPictureJPEGFixedOffsets:
+            "This JPEG contains a Multi-Picture Format (MPF) index. The edit could not fit in place while preserving the camera data’s offsets."
         case .unsupportedLegacyIPTC(let field):
             "Legacy IPTC for \(field) cannot store the new value safely. Keep the saved XMP sidecar."
         case .jpegTooLarge:
@@ -509,6 +580,8 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
             "Frame Review couldn’t verify a writable XMP slot in this Nikon NEF. Keep its XMP sidecar."
         case .nefTooLarge:
             "The Nikon NEF exceeds the 128 MiB file limit or the new XMP exceeds the camera’s packet capacity."
+        case .unsupportedRAWLayout(let detail), .rawPacketDoesNotFit(let detail):
+            detail
         case .unsupportedMetadataProjection(let fileExtension):
             "Frame Review uses an XMP sidecar for \(fileExtension.uppercased()) files."
         case .requiresAuthoritativeEmbedding(let fileExtension):
@@ -734,13 +807,20 @@ public actor XMPStore {
     public func readReviewMetadata(
         for capture: PhotoCapture, requiresExistingSidecar: Bool = true
     ) throws -> XMPReviewMetadata {
+        try readReviewMetadata(for: capture, requiresExistingSidecar: requiresExistingSidecar, metadataReaderVersion: .current)
+    }
+
+    private func readReviewMetadata(
+        for capture: PhotoCapture, requiresExistingSidecar: Bool = true, metadataReaderVersion: ImageMetadataReaderVersion
+    ) throws -> XMPReviewMetadata {
         let sources = ReviewMetadataSources(capture, requiresExistingSidecar: requiresExistingSidecar)
         let contents = try reviewSidecarContents(for: sources)
-        let (packet, snapshot, sidecarWriteError) = try parseReviewPacket(contents)
-        let embedded = try Self.readEmbeddedReviewProjection(sources.primary)
+        let (packet, snapshot, sidecarWriteError) = try parseReviewPacket(contents, version: metadataReaderVersion)
+        let embedded = try Self.readEmbeddedReviewProjection(sources.primary, metadataReaderVersion: metadataReaderVersion)
         var values = packet.overlay(snapshot, on: embedded.values)
         let marks = try resolveReviewMarks(from: sources, sidecar: packet, readsLabel: true,
-                                           primaryTIFFPacket: embedded.tiffPacket, primaryNativeImage: embedded.nativeImage)
+                                           primaryTIFFPacket: embedded.tiffPacket, primaryNativeImage: embedded.nativeImage,
+                                           metadataReaderVersion: metadataReaderVersion)
         marks.apply(to: &values)
         try Task.checkCancellation()
         let blockedSidecarRevision: String?
@@ -800,8 +880,10 @@ public actor XMPStore {
         return (packet.overlay(snapshot, on: embedded), snapshot.version, sidecarWriteError)
     }
 
-    private func parseReviewPacket(_ current: MetadataFileContents) throws -> (XMPPacket, XMPSnapshot, XMPStoreError?) {
-        let packet = try XMPPacket(current.data)
+    private func parseReviewPacket(
+        _ current: MetadataFileContents, version: ImageMetadataReaderVersion = .current
+    ) throws -> (XMPPacket, XMPSnapshot, XMPStoreError?) {
+        let packet = try XMPPacket(current.data, metadataReaderVersion: version)
         do {
             return (packet, try packet.snapshot(version: current.version), nil)
         } catch let error as XMPStoreError {
@@ -925,20 +1007,24 @@ public actor XMPStore {
 
         var portableLabel: String? { label ?? classLabel }
 
-        func apply(to values: inout XMPMetadata) {
+        func applyRating(to values: inout XMPMetadata) {
             values.rating = rating?.integer
             if case .fractional(let text) = rating {
                 values.fractionalRating = text
             } else {
                 values.fractionalRating = nil
             }
+        }
+
+        func apply(to values: inout XMPMetadata) {
+            applyRating(to: &values)
             values.label = label.flatMap { $0.isEmpty ? nil : $0 }
         }
     }
 
     private func resolveReviewMarks(
         from sources: ReviewMetadataSources, sidecar: XMPPacket?, readsLabel: Bool, primaryTIFFPacket: XMPPacket? = nil,
-        primaryNativeImage: NativeReviewImage? = nil
+        primaryNativeImage: NativeReviewImage? = nil, metadataReaderVersion: ImageMetadataReaderVersion = .current
     ) throws -> ReviewMarks {
         try Task.checkCancellation()
         var marks = ReviewMarks(rating: try? sidecar?.imageRating())
@@ -953,14 +1039,15 @@ public actor XMPStore {
 
         let primary = try readEmbeddedReviewMarks(
             sources.primary, readsRating: needsRating, readsLabel: needsLabel, readsColorClass: needsLabel,
-            tiffPacket: primaryTIFFPacket, nativeImage: primaryNativeImage
+            tiffPacket: primaryTIFFPacket, nativeImage: primaryNativeImage, metadataReaderVersion: metadataReaderVersion
         )
         if needsRating { marks.rating = primary.rating }
         marks.label = marks.label ?? primary.label
         marks.classLabel = marks.classLabel ?? primary.classLabel
         if needsLabel, marks.label == nil, !primary.blocksLabelFallback, let pairedRaster = sources.pairedRaster {
             let paired = try readEmbeddedReviewMarks(
-                pairedRaster, readsRating: false, readsLabel: true, readsColorClass: marks.classLabel == nil
+                pairedRaster, readsRating: false, readsLabel: true, readsColorClass: marks.classLabel == nil,
+                metadataReaderVersion: metadataReaderVersion
             )
             marks.label = paired.label
             marks.classLabel = marks.classLabel ?? paired.classLabel
@@ -971,22 +1058,31 @@ public actor XMPStore {
 
     private func readEmbeddedReviewMarks(
         _ image: URL, readsRating: Bool, readsLabel: Bool, readsColorClass: Bool, tiffPacket: XMPPacket? = nil,
-        nativeImage: NativeReviewImage? = nil
+        nativeImage: NativeReviewImage? = nil, metadataReaderVersion: ImageMetadataReaderVersion = .current
     ) throws -> ReviewMarks {
         try Task.checkCancellation()
-        let container = BMFFCaptureMetadata(image: image)
+        let container = BMFFCaptureMetadata(image: image, version: metadataReaderVersion)
+        let jpegVersion = metadataReaderVersion.jpegHeaders
+        let isJPEG = JPEGXMPLayout.hasJPEGExtension(image)
         let packet: XMPPacket?
         if let container {
-            packet = try Self.storedContainerEditorial(container, image: image, includesAttribution: false).packet
-        } else if JPEGXMPLayout.hasJPEGExtension(image) {
-            packet = try? Self.standardJPEGPacket(JPEGXMPLayout.readHeaderPacket(image))
+            packet = try Self.storedContainerEditorial(container, image: image, includesAttribution: false,
+                                                       metadataReaderVersion: metadataReaderVersion).packet
+        } else if isJPEG {
+            packet = try? Self.standardJPEGPacket(JPEGXMPLayout.readHeaderPacket(image, version: jpegVersion),
+                                                  metadataReaderVersion: metadataReaderVersion)
         } else {
             // ImageIO can omit TIFF-based RAW marks even when their complete XMP packet is readable.
-            packet = tiffPacket ?? Self.storedTIFFReviewPacket(from: image)
+            packet = tiffPacket ?? Self.storedTIFFReviewPacket(from: image, version: metadataReaderVersion)
         }
         try Task.checkCancellation()
         var marks = ReviewMarks()
-        if readsRating { marks.rating = try? packet?.imageRating() }
+        if readsRating {
+            marks.rating = try? packet?.imageRating()
+            if marks.rating == nil {
+                marks.rating = Self.storedRAFRating(image, nativeImage: nativeImage, version: metadataReaderVersion)
+            }
+        }
         if readsLabel {
             marks.label = try? packet?.labelText()
             marks.blocksLabelFallback = marks.label != nil || packet?.owns(.label) == true
@@ -994,7 +1090,7 @@ public actor XMPStore {
         }
         let needsNativeRating = readsRating && marks.rating == nil && packet?.owns(.rating) != true
         let needsNativeLabel = readsLabel && !marks.blocksLabelFallback
-            && !(JPEGXMPLayout.hasJPEGExtension(image) && marks.classLabel != nil)
+            && !(isJPEG && marks.classLabel != nil)
         if container == nil, needsNativeRating || needsNativeLabel {
             try Self.fillImageIOReviewMarks(in: image, rating: &marks.rating, label: &marks.label,
                                            classLabel: &marks.classLabel, readsRating: needsNativeRating,
@@ -1016,6 +1112,7 @@ public actor XMPStore {
         private lazy var index = source.map(CGImageSourceGetPrimaryImageIndex) ?? 0
         lazy var metadata = source.flatMap { CGImageSourceCopyMetadataAtIndex($0, index, options) }
         lazy var properties = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, index, options) as? [String: Any] }
+        lazy var rafRatingPacket = RAFCameraJPEG.readRatingPacket(image)
 
         init(_ image: URL) { self.image = image }
     }
@@ -1054,7 +1151,7 @@ public actor XMPStore {
     ) throws -> (packet: XMPPacket?, attribution: TIFFCaptureMetadata.Attribution) {
         let stored: BMFFCaptureMetadata.StoredEditorial?
         do {
-            stored = try container.storedEditorial(from: image, includesAttribution: includesAttribution,
+            stored = try container.storedEditorial(from: image, version: metadataReaderVersion, includesAttribution: includesAttribution,
                                                   requiresReadablePacket: requiresReadablePacket)
         } catch let error as CancellationError {
             throw error
@@ -1074,23 +1171,41 @@ public actor XMPStore {
     private static func usesStoredTIFFReviewLabels(_ fileExtension: String) -> Bool {
         switch fileExtension {
         case "arw", "dng", "nef": true
-        default: false
+        default: TIFFCaptureMetadata.usesStoredRAWEditorial(for: fileExtension)
         }
     }
 
-    private static func storedTIFFReviewPacket(from image: URL) -> XMPPacket? {
+    private static func storedTIFFReviewPacket(from image: URL, version: ImageMetadataReaderVersion) -> XMPPacket? {
         guard usesStoredTIFFReviewLabels(image.pathExtension.lowercased()),
-              let data = TIFFCaptureMetadata.readEditorialPacket(from: image, trimmingUTF8Padding: true) else { return nil }
-        return try? XMPPacket(data)
+              let data = TIFFCaptureMetadata.readEditorialPacket(from: image, trimmingUTF8Padding: true)
+        else { return nil }
+        return try? XMPPacket(data, metadataReaderVersion: version)
     }
 
     private static func standardJPEGPacket(
         _ data: Data?, metadataReaderVersion: ImageMetadataReaderVersion = .current
     ) throws -> XMPPacket? {
         guard let data else { return nil }
-        let packet = try XMPPacket(data, metadataReaderVersion: metadataReaderVersion)
+        let packet = try XMPPacket(data, metadataReaderVersion: metadataReaderVersion,
+                                   jpegSubjectPolicy: readsNamedJPEGSubjects(metadataReaderVersion) ? .singleUUID : .ordinary)
         guard try !packet.referencesExtendedJPEGPacket() else { return nil }
         return packet
+    }
+
+    private static func storedRAFRating(
+        _ image: URL, nativeImage: NativeReviewImage?, version: ImageMetadataReaderVersion
+    ) -> XMPPacket.ImageRating? {
+        guard image.pathExtension.lowercased() == "raf" else { return nil }
+        let data: Data?
+        if let nativeImage { data = nativeImage.rafRatingPacket }
+        else { data = RAFCameraJPEG.readRatingPacket(image) }
+        guard let data, let packet = try? XMPPacket(data, metadataReaderVersion: version),
+              (try? packet.referencesExtendedJPEGPacket()) == false else { return nil }
+        return try? packet.imageRating()
+    }
+
+    private static func readsNamedJPEGSubjects(_ version: ImageMetadataReaderVersion) -> Bool {
+        version == .current && JPEGXMPLayout.QualifiedWrites.enabled.contains(.namedFixedPositionMPF)
     }
 
     private static func readJPEGEditorialHeader(
@@ -1165,6 +1280,13 @@ public actor XMPStore {
 
     private static func readEditorialEmbeddedSnapshot(_ image: URL) throws -> EditorialMetadataSnapshot {
         try Task.checkCancellation()
+        if let stored = TIFFCaptureMetadata.readStoredRAWEditorial(from: image) {
+            let projected = try readStoredRAWEditorial(stored, version: .current, requiresReadablePacket: true)
+            let legacyCreators = stored.legacy?.creators ?? []
+            let creators = legacyCreators.isEmpty ? projected.values.creator.map { [$0] } ?? [] : legacyCreators
+            let snapshot = EditorialMetadataSnapshot(values: projected.values, creators: creators)
+            return try projected.packet?.editorialSnapshot(over: snapshot) ?? snapshot
+        }
         let nativeImage: NativeReviewImage
         var values: XMPMetadata
         let jpeg: (header: JPEGXMPLayout.HeaderMetadata, packet: XMPPacket?)?
@@ -1211,30 +1333,38 @@ public actor XMPStore {
         return try packet?.editorialSnapshot(over: snapshot) ?? snapshot
     }
 
-    private static func readEmbeddedForReview(_ image: URL, requiresReadableMetadata: Bool = false) throws -> XMPMetadata {
-        try readEmbeddedReviewProjection(image, requiresReadableMetadata: requiresReadableMetadata).values
+    private static func readEmbeddedForReview(
+        _ image: URL, requiresReadableMetadata: Bool = false, metadataReaderVersion: ImageMetadataReaderVersion = .current
+    ) throws -> XMPMetadata {
+        try readEmbeddedReviewProjection(image, requiresReadableMetadata: requiresReadableMetadata,
+                                        metadataReaderVersion: metadataReaderVersion).values
     }
 
     private static func readEmbeddedReviewProjection(
-        _ image: URL, requiresReadableMetadata: Bool = false
+        _ image: URL, requiresReadableMetadata: Bool = false, metadataReaderVersion: ImageMetadataReaderVersion = .current
     ) throws -> (values: XMPMetadata, tiffPacket: XMPPacket?, nativeImage: NativeReviewImage) {
         try Task.checkCancellation()
         let nativeImage = NativeReviewImage(image)
+        if let stored = TIFFCaptureMetadata.readStoredRAWEditorial(from: image) {
+            let result = try readStoredRAWEditorial(stored, version: metadataReaderVersion,
+                                                    requiresReadablePacket: requiresReadableMetadata)
+            return (result.values, result.packet, nativeImage)
+        }
         let fileExtension = image.pathExtension.lowercased()
         let usesStoredLabels = usesStoredTIFFReviewLabels(fileExtension)
         var storedTIFFPacket: XMPPacket?
         var storedTIFFDate: TIFFCaptureMetadata.EditorialDate?
-        if BMFFCaptureMetadata(image: image) == nil,
+        if BMFFCaptureMetadata(image: image, version: metadataReaderVersion) == nil,
            TIFFCaptureMetadata.mayContainClassicTIFF(image) {
             storedTIFFDate = TIFFCaptureMetadata.readEditorialDate(from: image) { data in
-                let packet = try? XMPPacket(data)
+                let packet = try? XMPPacket(data, metadataReaderVersion: metadataReaderVersion)
                 if usesStoredLabels { storedTIFFPacket = packet }
                 return try? packet?.editorialValue(.dateCreated)
             }
         }
         // ImageIO can omit editorial data even when the RAW's on-disk XMP is readable.
         let storedSnapshot = storedTIFFPacket.flatMap { try? $0.snapshot(version: .missing) }
-        var result = try Self.readEmbeddedIfAvailable(image, requiresStoredJPEGDate: true,
+        var result = try Self.readEmbeddedIfAvailable(image, metadataReaderVersion: metadataReaderVersion, requiresStoredJPEGDate: true,
                                                        storedNikonPacket: fileExtension == "nef" ? storedTIFFPacket : nil,
                                                        requiresReadableMetadata: requiresReadableMetadata && storedSnapshot == nil,
                                                        nativeImage: nativeImage)
@@ -1262,7 +1392,8 @@ public actor XMPStore {
                                                storedNikonPacket: storedNikonPacket,
                                                requiresReadableMetadata: requiresReadableMetadata, nativeImage: nativeImage)
         } catch XMPStoreError.invalidLocation {
-            if requiresReadableMetadata || (metadataReaderVersion.usesStoredContainerEditorial && BMFFCaptureMetadata(image: image) != nil) {
+            if requiresReadableMetadata || (metadataReaderVersion.usesStoredContainerEditorial
+                && BMFFCaptureMetadata(image: image, version: metadataReaderVersion) != nil) {
                 throw XMPStoreError.invalidLocation
             }
             try Self.requireReadableImage(image)
@@ -1301,6 +1432,52 @@ public actor XMPStore {
         var requiresReadablePacket: Bool { supplementalCategoryPositions || !protectedAppends.isEmpty }
     }
 
+    private static func readStoredRAWEditorial(
+        _ stored: TIFFCaptureMetadata.StoredRAWEditorial, version: ImageMetadataReaderVersion,
+        requiresReadablePacket: Bool, inheriting: EmbeddedTemplateInheritance? = nil
+    ) throws -> (values: XMPMetadata, packet: XMPPacket?) {
+        try Task.checkCancellation()
+        let packet = stored.packet.flatMap { try? XMPPacket($0, metadataReaderVersion: version) }
+        if requiresReadablePacket, stored.hasXMPTag, packet == nil { throw XMPStoreError.invalidPacket }
+        if let packet, let inheriting {
+            try packet.validateJPEGInheritance(caption: inheriting.caption, keywords: inheriting.keywords,
+                                               editorial: inheriting.editorial)
+        }
+        if let inheriting {
+            let neededDatasets = Set(inheriting.editorial.compactMap { field in
+                packet?.ownsEditorialField(field) == true ? nil : field.descriptor.legacyDataset?.dataset
+            }).union(inheriting.caption && packet?.owns(.caption) != true ? [120] : [])
+                .union(inheriting.keywords && packet?.owns(.keywords) != true ? [25] : [])
+            let unreadable = (stored.legacy?.unreadableDatasets ?? [])
+                .union(stored.legacy?.imageIORecordCounts.keys.map { $0 } ?? [])
+            if !neededDatasets.isEmpty, stored.hasUnreadableIPTC || !neededDatasets.isDisjoint(with: unreadable) {
+                throw XMPStoreError.invalidPacket
+            }
+        }
+        let legacy = stored.legacy?.fields ?? XMPMetadata()
+        var values = packet?.readableAuthoritativeFields() ?? XMPMetadata()
+        if packet?.owns(.caption) != true { values.caption = legacy.caption ?? stored.attribution.caption }
+        if packet?.owns(.headline) != true { values.headline = legacy.headline }
+        if packet?.owns(.keywords) != true { values.keywords = legacy.keywords }
+        if packet?.owns(.creator) != true { values.creator = legacy.creator ?? stored.attribution.creator }
+        if packet?.owns(.credit) != true { values.credit = legacy.credit }
+        if packet?.owns(.copyright) != true { values.copyright = legacy.copyright ?? stored.attribution.copyright }
+        for (field, value) in legacy.iptc where packet?.ownsEditorialField(field) != true {
+            values.iptc[field] = value
+        }
+        if let packet, let inheriting {
+            if let addition = inheriting.creatorIdentityAppend {
+                values.iptc[.creatorIdentity] = try packet.creatorIdentity(beforeAppending: addition)
+            }
+            if inheriting.supplementalCategoryPositions, packet.ownsEditorialField(.supplementalCategories) {
+                values.iptc[.supplementalCategories] = try packet.editorialValue(.supplementalCategories, forEmbedding: true)
+            }
+            values.iptc.merge(try packet.inheritedEditorialAppends(inheriting.protectedAppends, version: version)) { _, stored in stored }
+        }
+        try Task.checkCancellation()
+        return (values, packet)
+    }
+
     private static func readEmbeddedValues(
         _ image: URL, metadataReaderVersion: ImageMetadataReaderVersion,
         requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil,
@@ -1312,7 +1489,12 @@ public actor XMPStore {
         let inheritsSupplemental = inheriting?.supplementalCategoryPositions == true
         let protectedAppends = inheriting?.protectedAppends ?? [:]
         let requiresReadablePacket = inheriting?.requiresReadablePacket == true
-        if metadataReaderVersion.usesStoredContainerEditorial, let container = BMFFCaptureMetadata(image: image) {
+        if let stored = TIFFCaptureMetadata.readStoredRAWEditorial(from: image) {
+            return try readStoredRAWEditorial(stored, version: metadataReaderVersion,
+                                              requiresReadablePacket: requiresReadablePacket || requiresReadableMetadata,
+                                              inheriting: inheriting).values
+        }
+        if metadataReaderVersion.usesStoredContainerEditorial, let container = BMFFCaptureMetadata(image: image, version: metadataReaderVersion) {
             let stored = try storedContainerEditorial(
                 container, image: image, includesAttribution: true,
                 metadataReaderVersion: metadataReaderVersion, requiresReadablePacket: requiresReadablePacket
@@ -1348,8 +1530,14 @@ public actor XMPStore {
         // A readable Nikon XMP packet survives missing or damaged image data.
         let storedNikonMetadata = try? storedNikonPacket?.metadata(normalizesEmptyLabel: false)
         let native = nativeImage ?? NativeReviewImage(image)
+        let rafRating = storedRAFRating(image, nativeImage: native, version: metadataReaderVersion)
         guard let source = native.source else {
             if let storedNikonMetadata { return storedNikonMetadata }
+            if let rafRating {
+                var metadata = XMPMetadata()
+                ReviewMarks(rating: rafRating).applyRating(to: &metadata)
+                return metadata
+            }
             throw XMPStoreError.invalidLocation
         }
         try Task.checkCancellation()
@@ -1445,8 +1633,11 @@ public actor XMPStore {
             }
         }
         try Task.checkCancellation()
+        if let rafRating {
+            ReviewMarks(rating: rafRating).applyRating(to: &result)
+        }
         let properties = native.properties
-        if properties == nil, jpegHeader == nil, storedNikonMetadata == nil,
+        if properties == nil, jpegHeader == nil, storedNikonMetadata == nil, rafRating == nil,
            requiresReadableMetadata ? !hasDecodedMetadata : CGImageSourceGetCount(source) == 0 {
             throw XMPStoreError.invalidLocation
         }
@@ -1777,7 +1968,9 @@ public actor XMPStore {
         let replacements = patch.iptc
         let variables = try patch.templateVariableReferences(version: metadataReaderVersion)
         let usesSidecarOwnership = metadataReaderVersion.usesAuthoritativeSidecarFields
-            || (metadataReaderVersion.usesAuthoritativeJPEGFields && sourceImage.map(JPEGXMPLayout.hasJPEGExtension) == true)
+            || (metadataReaderVersion.usesAuthoritativeJPEGFields && sourceImage.map {
+                JPEGXMPLayout.hasJPEGExtension($0)
+            } == true)
         func canInheritEditorial(_ field: IPTCField) -> Bool {
             !usesSidecarOwnership || !packet.ownsEditorialField(field)
         }
@@ -1924,7 +2117,8 @@ public actor XMPStore {
                 output.caption = .unchanged
             } else {
                 let inheritedCaption: String? = if inheritsNikonReviewCaption, let sourceImage {
-                    try readEmbeddedForReview(sourceImage, requiresReadableMetadata: true).caption
+                    try readEmbeddedForReview(sourceImage, requiresReadableMetadata: true,
+                                              metadataReaderVersion: metadataReaderVersion).caption
                 } else if inheritsCaption {
                     embedded?.caption
                 } else {
@@ -2045,30 +2239,37 @@ public actor XMPStore {
             guard let header = try? JPEGXMPLayout.readHeaderMetadata(
                 image, version: metadataReaderVersion.jpegHeaders, usesAuthoritativeLegacyFields: usesOwnership
             ) else { return nil }
-            let packet = try? standardJPEGPacket(header.packet)
+            let packet = try? standardJPEGPacket(header.packet, metadataReaderVersion: metadataReaderVersion)
             let date = try? packet?.editorialValue(.dateCreated)
             if usesOwnership, packet?.ownsEditorialField(.dateCreated) == true { return date }
             return date ?? header.legacyEditorial[.dateCreated]
         }
         if metadataReaderVersion != .original, let container = BMFFCaptureMetadata(image: image, version: metadataReaderVersion) {
-            return packetEditorialDate(container.editorialPacket(from: image, version: metadataReaderVersion))
+            return packetEditorialDate(container.editorialPacket(from: image, version: metadataReaderVersion), version: metadataReaderVersion)
+        }
+        if let stored = TIFFCaptureMetadata.readStoredRAWEditorial(from: image) {
+            let projection = try? readStoredRAWEditorial(stored, version: metadataReaderVersion, requiresReadablePacket: false)
+            return projection?.values.iptc[.dateCreated]
         }
         if TIFFCaptureMetadata.mayContainClassicTIFF(image) {
             // ImageIO synthesizes Photoshop DateCreated from EXIF for some RAWs and drops their original offset.
             if metadataReaderVersion.readsTIFFEditorialDate {
-                return TIFFCaptureMetadata.readEditorialDate(from: image, xmpDate: packetEditorialDate)?.value
+                return TIFFCaptureMetadata.readEditorialDate(from: image) {
+                    packetEditorialDate($0, version: metadataReaderVersion)
+                }?.value
             }
-            return packetEditorialDate(TIFFCaptureMetadata.readEditorialPacket(from: image))
+            return packetEditorialDate(TIFFCaptureMetadata.readEditorialPacket(from: image),
+                                       version: metadataReaderVersion)
         }
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(image as CFURL, options),
               let metadata = CGImageSourceCopyMetadataAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options),
               let data = CGImageMetadataCreateXMPData(metadata, nil) else { return nil }
-        return packetEditorialDate(data as Data)
+        return packetEditorialDate(data as Data, version: metadataReaderVersion)
     }
 
-    private static func packetEditorialDate(_ data: Data?) -> IPTCValue? {
-        guard let data, let packet = try? XMPPacket(data) else { return nil }
+    private static func packetEditorialDate(_ data: Data?, version: ImageMetadataReaderVersion) -> IPTCValue? {
+        guard let data, let packet = try? XMPPacket(data, metadataReaderVersion: version) else { return nil }
         return try? packet.editorialValue(.dateCreated)
     }
 
@@ -2730,12 +2931,12 @@ public actor XMPStore {
         return embedded
     }
 
-    /// Reads the writable standard XMP packet and captures the entire JPEG revision.
+    /// Reads the writable XMP packet and captures the entire JPEG revision.
     public func readJPEG(_ image: PhotoFile) throws -> XMPSnapshot {
         try readImageXMP(image, kind: .jpeg)
     }
 
-    /// Embeds standard XMP and synchronizes the same authored fields in supported legacy JPEG IPTC.
+    /// Embeds XMP and synchronizes the same authored fields in supported legacy JPEG IPTC.
     public func embedJPEG(
         _ patch: XMPPatch, in image: PhotoFile, expected: XMPVersion, sourceFiles: [PhotoFile] = [],
         expectedSidecar: (url: URL, version: XMPVersion)? = nil
@@ -2873,7 +3074,7 @@ public actor XMPStore {
             )
             if recordIntendedImageVersion != nil, image == capture.primary {
                 let updated = capture.replacingFile(image, with: result.image)
-                let review = try readReviewMetadata(for: updated)
+                let review = try readReviewMetadata(for: updated, metadataReaderVersion: recipe.readerVersion)
                 guard review.snapshot.version == projection.sidecarVersion, review.sidecarWriteError == nil else {
                     throw XMPStoreError.conflict
                 }
@@ -2899,12 +3100,12 @@ public actor XMPStore {
         guard projection.image.url == image.url, capture.files.contains(image),
               capture.reviewSidecar == projection.sidecar, try !PhotoLibrary.captureGroupHasChanged(capture),
               try publishedImageVersion(for: image) == expected else { throw XMPStoreError.sourceChanged }
-        let review = try readReviewMetadata(for: capture)
+        let review = try readReviewMetadata(for: capture, metadataReaderVersion: projection.recipe.readerVersion)
         guard review.snapshot.version == projection.sidecarVersion, review.sidecarWriteError == nil else {
             throw XMPStoreError.conflict
         }
         if capture.primary == image, let format = MetadataEmbeddingFormat(image: image) {
-            let embedded = try readImageXMP(image, kind: .init(format))
+            let embedded = try readImageXMP(image, kind: .init(format), readerVersion: projection.recipe.readerVersion)
             try Self.verifyEffectiveEmbedding(projection.recipe, embedded: embedded.metadata, effective: review.values)
         }
         guard try !PhotoLibrary.captureGroupHasChanged(capture) else { throw XMPStoreError.sourceChanged }
@@ -2916,12 +3117,12 @@ public actor XMPStore {
         guard let projections = plan.strictProjections, try !PhotoLibrary.captureGroupHasChanged(capture) else {
             throw XMPStoreError.sourceChanged
         }
-        let review = try readReviewMetadata(for: capture)
+        let review = try readReviewMetadata(for: capture, metadataReaderVersion: projections.first?.recipe.readerVersion ?? .current)
         guard review.snapshot.version == plan.expectedVersion, review.sidecarWriteError == nil else { throw XMPStoreError.conflict }
         var embedded: XMPSnapshot?
         if let primary = projections.first(where: { $0.image.url == capture.primary.url }),
            let format = MetadataEmbeddingFormat(image: capture.primary) {
-            let snapshot = try readImageXMP(capture.primary, kind: .init(format))
+            let snapshot = try readImageXMP(capture.primary, kind: .init(format), readerVersion: primary.recipe.readerVersion)
             try Self.verifyEffectiveEmbedding(primary.recipe, embedded: snapshot.metadata, effective: review.values)
             embedded = snapshot
         }
@@ -3016,9 +3217,9 @@ public actor XMPStore {
                 defer { try? FileManager.default.removeItem(at: directory) }
                 let staged = directory.appendingPathComponent(url.lastPathComponent)
                 try rendered.write(to: staged)
-                effective = try readEmbeddedForReview(staged)
+                effective = try readEmbeddedForReview(staged, metadataReaderVersion: readerVersion)
             } else {
-                effective = try readEmbeddedForReview(url)
+                effective = try readEmbeddedForReview(url, metadataReaderVersion: readerVersion)
             }
             try verifyEffectiveEmbedding(authorityRecipe, embedded: embedded, effective: effective)
         }
@@ -3041,11 +3242,13 @@ public actor XMPStore {
         let localized: [SavedLanguageProperty]
     }
 
-    private func readImageXMP(_ image: PhotoFile, kind: MetadataFileDirectory.Kind) throws -> XMPSnapshot {
+    private func readImageXMP(
+        _ image: PhotoFile, kind: MetadataFileDirectory.Kind, readerVersion: ImageMetadataReaderVersion = .current
+    ) throws -> XMPSnapshot {
         let directory = try MetadataFileDirectory(image.url, kind: kind)
         if kind.writesRAWPacket { try directory.checkForManifestSidecars() }
         let current = try directory.read()
-        let (_, packet, _) = try Self.readImageXMPContents(current, image: image, kind: kind)
+        let (_, packet, _) = try Self.readImageXMPContents(current, image: image, kind: kind, readerVersion: readerVersion)
         return try packet.snapshot(version: current.version)
     }
 
@@ -3058,7 +3261,7 @@ public actor XMPStore {
         beforeExchange: ((XMPVersion) throws -> Void)? = nil, verifiesOnDisk: Bool = false
     ) throws -> (snapshot: XMPSnapshot, image: PhotoFile) {
         let directory = try MetadataFileDirectory(image.url, kind: kind)
-        let checksManifestSidecars = kind.writesRAWPacket || resolvedReaderVersion != nil
+        let checksManifestSidecars = kind == .jpeg || kind.writesRAWPacket || resolvedReaderVersion != nil
         if expected == nil {
             guard image.isCurrent() else { throw XMPStoreError.sourceChanged }
             if checksManifestSidecars { try directory.checkForManifestSidecars() }
@@ -3112,10 +3315,37 @@ public actor XMPStore {
         } else {
             observeStagedFile = nil
         }
+        let verifyStaged: ((Data) throws -> Void)?
+        if case .qualifiedRAW(let format) = kind {
+            let version = resolvedReaderVersion ?? .current
+            verifyStaged = { staged in
+                let verifiedLayout = try QualifiedRAWXMPLayout(staged, as: format)
+                let verifiedPacket = try XMPPacket(verifiedLayout.packet(in: staged), metadataReaderVersion: version)
+                guard try verifiedPacket.snapshot(version: .missing) == rendered.packet.snapshot(version: .missing) else {
+                    throw XMPStoreError.invalidPacket
+                }
+            }
+        } else if case .jpeg(let jpeg) = layout,
+                  rendered.verifiesStagedJPEG || !["jpg", "jpeg"].contains(image.url.pathExtension.lowercased()) {
+            let version = resolvedReaderVersion ?? .current
+            verifyStaged = { staged in
+                let verifiedLayout = try JPEGXMPLayout(staged)
+                let verifiedPacket = try rendered.packet.reparsing(verifiedLayout.packet(in: staged), metadataReaderVersion: version)
+                if verifiedPacket.namedImageSubject != nil {
+                    try jpeg.verifyNamedFixedPositionRewrite(in: staged, replacing: data, layout: verifiedLayout)
+                }
+                guard try verifiedPacket.snapshot(version: .missing) == rendered.packet.snapshot(version: .missing),
+                      try JPEGExtendedXMP.equivalent(verifiedPacket, rendered.packet) else {
+                    throw XMPStoreError.invalidPacket
+                }
+            }
+        } else {
+            verifyStaged = nil
+        }
         let saved = try directory.publish(
             output, replacing: current, keepingData: verifiesOnDisk, willExchange: observeStagedFile, didPublish: didPublish,
             didRestoreDisplacedVersion: didRestoreDisplacedVersion, afterExchange: afterExchange,
-            beforeExchange: beforeExchange
+            beforeExchange: beforeExchange, verifyStaged: verifyStaged
         ) { [beforePublish] in
             try beforePublish?()
             try validateSources()
@@ -3143,7 +3373,7 @@ public actor XMPStore {
         _ patch: XMPPatch, data: Data, packet: XMPPacket, layout: ImageXMPLayout, before: XMPSnapshot,
         kind: MetadataFileDirectory.Kind, inheritsJPEGCreators: Bool, savedFields: SavedEmbeddingFields?,
         metadataReaderVersion: ImageMetadataReaderVersion, preservesKeywordEntries: Bool
-    ) throws -> (data: Data?, packet: XMPPacket) {
+    ) throws -> (data: Data?, packet: XMPPacket, verifiesStagedJPEG: Bool) {
         var creatorSequence = savedFields?.creatorSequence
         if case .jpeg(let jpeg) = layout, creatorSequence == nil, patch.creator != .unchanged,
            inheritsJPEGCreators, try !packet.hasExplicitCreator() {
@@ -3164,10 +3394,13 @@ public actor XMPStore {
             preservesKeywordEntries: preservesKeywordEntries
         )?.data
         let output: Data?
+        var verifiesStagedJPEG = false
         switch layout {
         case .jpeg(let jpeg):
             let legacyFields = try packet.legacyJPEGFields(authoredBy: patch, creatorSequence: legacyCreatorSequence)
-            output = try jpeg.replacingMetadata(replacement, legacyFields: legacyFields, in: data)
+            output = try jpeg.replacingMetadata(replacement, legacyFields: legacyFields, in: data,
+                                                namedImageSubject: packet.namedImageSubject)
+            verifiesStagedJPEG = packet.namedImageSubject != nil || jpeg.requiresStagedVerification(replacingWith: replacement)
         case .dng(let dng):
             output = try replacement.map { try dng.replacingPacket($0, in: data) }
         case .arw(let arw):
@@ -3176,8 +3409,11 @@ public actor XMPStore {
             output = try replacement.map { try cr3.replacingPacket($0, in: data) }
         case .nef(let nef):
             output = try replacement.map { try nef.replacingPacket($0, in: data) }
+        case .qualifiedRAW(let raw):
+            output = try replacement.map { try raw.replacingPacket($0, in: data) }
         }
-        return (output, try replacement.map { try XMPPacket($0, metadataReaderVersion: metadataReaderVersion) } ?? packet)
+        let renderedPacket = try replacement.map { try packet.reparsing($0, metadataReaderVersion: metadataReaderVersion) } ?? packet
+        return (output, renderedPacket, verifiesStagedJPEG)
     }
 
     private enum ImageXMPLayout {
@@ -3186,6 +3422,7 @@ public actor XMPStore {
         case arw(SonyARWXMPLayout)
         case cr3(CanonRAWXMPLayout)
         case nef(NikonRAWXMPLayout)
+        case qualifiedRAW(QualifiedRAWXMPLayout)
     }
 
     private static func readImageXMPContents(
@@ -3199,6 +3436,7 @@ public actor XMPStore {
         let embeddedPacket: Data?
         switch kind {
         case .jpeg:
+            guard PhotoFile.Kind.isJPEGExtension(image.url.pathExtension) else { throw XMPStoreError.unsupportedJPEG }
             let jpeg = try JPEGXMPLayout(data)
             layout = .jpeg(jpeg)
             embeddedPacket = jpeg.packet(in: data)
@@ -3218,11 +3456,34 @@ public actor XMPStore {
             let nef = try NikonRAWXMPLayout(data)
             layout = .nef(nef)
             embeddedPacket = nef.packet(in: data)
+        case .qualifiedRAW(let format):
+            let raw = try QualifiedRAWXMPLayout(data, as: format)
+            layout = .qualifiedRAW(raw)
+            embeddedPacket = raw.packet(in: data)
         case .sidecar:
             throw XMPStoreError.invalidLocation
         }
-        let packet = try XMPPacket(embeddedPacket, metadataReaderVersion: readerVersion)
+        let packet: XMPPacket
+        let subjectPolicy: XMPPacket.JPEGSubjectPolicy
+        if case .jpeg = layout {
+            subjectPolicy = readsNamedJPEGSubjects(readerVersion) ? .singleUUID : .reportUnsupported
+        } else {
+            subjectPolicy = .ordinary
+        }
+        do {
+            packet = try XMPPacket(embeddedPacket, metadataReaderVersion: readerVersion,
+                                   jpegSubjectPolicy: subjectPolicy)
+        } catch XMPStoreError.invalidPacket where kind == .jpeg {
+            throw XMPStoreError.invalidStandardJPEGXMP
+        } catch {
+            if case .qualifiedRAW(let format) = kind { throw format.unsupported }
+            throw error
+        }
+        if case .jpeg(let jpeg) = layout, packet.namedImageSubject != nil, !jpeg.allowsNamedFixedPositionWrite {
+            throw XMPStoreError.unsupportedNamedJPEGXMPSubject
+        }
         guard try !packet.referencesExtendedJPEGPacket() else { throw kind.formatError }
+        if kind == .jpeg, try packet.referencesC2PAManifest() { throw XMPStoreError.protectedJPEG }
         if kind.writesRAWPacket || checksManifestReferences, try packet.referencesC2PAManifest() { throw kind.formatError }
         return (data, packet, layout)
     }
@@ -3298,9 +3559,12 @@ public actor XMPStore {
             packet.preserveSupplementalCategorySpaces()
         }
         let data = forTIFF ? packet.tiffData() : packet.document.xmlData(options: [.nodePreserveAll])
-        let verified = try XMPPacket(data, metadataReaderVersion: metadataReaderVersion)
+        let verified = try packet.reparsing(data, metadataReaderVersion: metadataReaderVersion)
         guard try verified.snapshot(version: before.version) == intended else {
             throw XMPStoreError.invalidPacket
+        }
+        if packet.namedImageSubject != nil, try !JPEGExtendedXMP.equivalent(packet, verified) {
+            throw XMPStoreError.jpegXMPRepackagingChangesMetadata
         }
         if let creatorSequence {
             guard try verified.hasExplicitCreator(), try verified.creatorNames() == creatorSequence else {
@@ -3418,12 +3682,20 @@ struct XMPPacket {
     let document: XMLDocument
     private let rdf: XMLElement
     private let preservesSupplementalCategoryPositions: Bool
+    let namedImageSubject: String?
+
+    enum JPEGSubjectPolicy {
+        case ordinary
+        case reportUnsupported
+        case singleUUID
+    }
 
     static func readFile(_ url: URL) throws -> Data? {
         try MetadataFileDirectory.readSelectedXMP(url).data
     }
 
-    init(_ bytes: Data?, metadataReaderVersion: ImageMetadataReaderVersion = .current) throws {
+    init(_ bytes: Data?, metadataReaderVersion: ImageMetadataReaderVersion = .current,
+         jpegSubjectPolicy: JPEGSubjectPolicy = .ordinary) throws {
         let bytes = bytes ?? Self.empty
         preservesSupplementalCategoryPositions = metadataReaderVersion.preservesSupplementalCategoryPositions
         guard bytes.count <= Self.maxSize else { throw XMPStoreError.tooLarge }
@@ -3452,10 +3724,34 @@ struct XMPPacket {
         } else {
             throw XMPStoreError.invalidPacket
         }
-        guard Self.elements(rdf).isEmpty || !subjects.isEmpty else {
+        let rdfChildren = Self.elements(rdf)
+        let hasOrdinarySubject = rdfChildren.contains { Self.imageSubjectURI($0) == "" }
+        let hasNamedDescription = jpegSubjectPolicy != .ordinary && rdfChildren.contains {
+            !($0.attribute(forLocalName: "about", uri: Self.rdfNamespace)?.stringValue ?? "").isEmpty
+        }
+        if jpegSubjectPolicy == .singleUUID, !hasOrdinarySubject, hasNamedDescription {
+            guard rdfChildren.count == 1, let description = rdfChildren.first,
+                  let soleSubject = Self.imageSubjectURI(description) else {
+                throw XMPStoreError.ambiguousNamedJPEGXMPSubject
+            }
+            guard Self.isNamedImageUUID(soleSubject) else { throw XMPStoreError.invalidNamedJPEGXMPSubject }
+            guard !bytes.contains(0), String(data: bytes, encoding: .utf8) != nil else { throw XMPStoreError.invalidPacket }
+            namedImageSubject = soleSubject
+        } else {
+            namedImageSubject = nil
+        }
+        guard rdfChildren.isEmpty || hasOrdinarySubject || namedImageSubject != nil else {
+            if hasNamedDescription { throw XMPStoreError.unsupportedNamedJPEGXMPSubject }
             throw XMPStoreError.invalidPacket
         }
         document.characterEncoding = "UTF-8"
+    }
+
+    func reparsing(_ bytes: Data?, metadataReaderVersion: ImageMetadataReaderVersion) throws -> Self {
+        let packet = try Self(bytes, metadataReaderVersion: metadataReaderVersion,
+                              jpegSubjectPolicy: namedImageSubject == nil ? .ordinary : .singleUUID)
+        guard packet.namedImageSubject == namedImageSubject else { throw XMPStoreError.invalidPacket }
+        return packet
     }
 
     enum ImageRating {
@@ -3992,12 +4288,18 @@ struct XMPPacket {
     }
 
     private var subjects: [XMLElement] {
-        Self.elements(rdf).filter {
-            Self.matches($0, name: "Description", uri: Self.rdfNamespace)
-                && ($0.attribute(forLocalName: "about", uri: Self.rdfNamespace)?.stringValue ?? "").isEmpty
-                && $0.attribute(forLocalName: "nodeID", uri: Self.rdfNamespace) == nil
-                && $0.attribute(forLocalName: "ID", uri: Self.rdfNamespace) == nil
-        }
+        Self.elements(rdf).filter { Self.imageSubjectURI($0) == (namedImageSubject ?? "") }
+    }
+
+    private static func imageSubjectURI(_ node: XMLElement) -> String? {
+        guard matches(node, name: "Description", uri: rdfNamespace),
+              node.attribute(forLocalName: "nodeID", uri: rdfNamespace) == nil,
+              node.attribute(forLocalName: "ID", uri: rdfNamespace) == nil else { return nil }
+        return node.attribute(forLocalName: "about", uri: rdfNamespace)?.stringValue ?? ""
+    }
+
+    private static func isNamedImageUUID(_ value: String) -> Bool {
+        value.wholeMatch(of: /(?i:urn:uuid:|uuid:)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/) != nil
     }
 
     private static func elements(_ node: XMLNode) -> [XMLElement] {
@@ -4943,13 +5245,14 @@ private struct MetadataFileContents {
 }
 
 private final class MetadataFileDirectory: Sendable {
-    enum Kind: Sendable {
+    enum Kind: Equatable, Sendable {
         case sidecar
         case jpeg
         case dng
         case arw
         case cr3
         case nef
+        case qualifiedRAW(QualifiedRAWXMPLayout.Format)
 
         init(_ format: MetadataEmbeddingFormat) {
             self = switch format {
@@ -4958,6 +5261,9 @@ private final class MetadataFileDirectory: Sendable {
             case .arw: .arw
             case .cr3: .cr3
             case .nef: .nef
+            case .cr2: .qualifiedRAW(.cr2)
+            case .orf: .qualifiedRAW(.orf)
+            case .pef: .qualifiedRAW(.pef)
             }
         }
 
@@ -4967,7 +5273,7 @@ private final class MetadataFileDirectory: Sendable {
             switch self {
             case .sidecar: nil
             case .jpeg: .raster
-            case .dng, .arw, .cr3, .nef: .raw
+            case .dng, .arw, .cr3, .nef, .qualifiedRAW: .raw
             }
         }
 
@@ -4979,6 +5285,7 @@ private final class MetadataFileDirectory: Sendable {
             case .arw: .unsupportedARW
             case .cr3: .unsupportedCR3
             case .nef: .unsupportedNEF
+            case .qualifiedRAW(let format): format.unsupported
             }
         }
 
@@ -4990,6 +5297,7 @@ private final class MetadataFileDirectory: Sendable {
             case .arw: SonyARWXMPLayout.fileLimit
             case .cr3: TIFFXMPDirectory.fileLimit
             case .nef: NikonRAWXMPLayout.fileLimit
+            case .qualifiedRAW: QualifiedRAWXMPLayout.fileLimit
             }
         }
 
@@ -5001,6 +5309,7 @@ private final class MetadataFileDirectory: Sendable {
             case .arw: .arwTooLarge
             case .cr3: .cr3TooLarge
             case .nef: .nefTooLarge
+            case .qualifiedRAW(let format): format.fileTooLarge
             }
         }
     }
@@ -5013,11 +5322,12 @@ private final class MetadataFileDirectory: Sendable {
     init(_ url: URL, kind: Kind = .sidecar) throws {
         let supported = switch kind {
         case .sidecar: url.pathExtension.caseInsensitiveCompare("xmp") == .orderedSame
-        case .jpeg: JPEGXMPLayout.hasJPEGExtension(url)
+        case .jpeg: PhotoFile.Kind.isJPEGExtension(url.pathExtension)
         case .dng: url.pathExtension.caseInsensitiveCompare("dng") == .orderedSame
         case .arw: url.pathExtension.caseInsensitiveCompare("arw") == .orderedSame
         case .cr3: url.pathExtension.caseInsensitiveCompare("cr3") == .orderedSame
         case .nef: url.pathExtension.caseInsensitiveCompare("nef") == .orderedSame
+        case .qualifiedRAW(let format): url.pathExtension.lowercased() == format.rawValue
         }
         guard url.isFileURL, supported else { throw kind.formatError }
         self.kind = kind
@@ -5058,7 +5368,7 @@ private final class MetadataFileDirectory: Sendable {
             for suffix in [".c2pa", ".C2PA"] {
                 var state = stat()
                 if fstatat(descriptor, basename + suffix, &state, AT_SYMLINK_NOFOLLOW) == 0 {
-                    throw kind.formatError
+                    throw kind == .jpeg ? XMPStoreError.protectedJPEG : kind.formatError
                 }
                 let code = errno
                 // An overlong leaf cannot exist. The alternate filename may still fit.
@@ -5076,6 +5386,7 @@ private final class MetadataFileDirectory: Sendable {
         didRestoreDisplacedVersion: (() -> Void)? = nil,
         afterExchange: (@Sendable () -> Void)? = nil,
         beforeExchange: ((XMPVersion) throws -> Void)? = nil,
+        verifyStaged: ((Data) throws -> Void)? = nil,
         beforePublish: (@Sendable () throws -> Void)?
     ) throws -> MetadataFileContents {
         try requireWritableAPFS()
@@ -5091,10 +5402,14 @@ private final class MetadataFileDirectory: Sendable {
         try write(data, to: stage)
         if kind.imageKind != nil { try copyPermissionsAndAttributes(to: stage, expected: current.version) }
         guard fsync(stage) == 0 else { throw XMPStoreError.io("Sync XMP staging file", errno) }
-        let staged = try read(temporary, keepingData: false)
+        let staged = try read(temporary, keepingData: verifyStaged != nil)
         let newVersion = staged.version
         guard let stagedState = staged.state, newVersion.digest == Data(SHA256.hash(data: data)) else {
             throw XMPStoreError.conflict
+        }
+        if let verifyStaged {
+            guard let data = staged.data else { throw XMPStoreError.conflict }
+            try verifyStaged(data)
         }
         try beforeExchange?(newVersion)
         let checked = try checked(current.version, keepingData: false)

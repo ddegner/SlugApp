@@ -106,10 +106,10 @@ struct ReviewCustomSort: Sendable {
     }
     var needsCrop: Bool { variables.contains(.crop) }
 
-    func readCameraFacts(for capture: PhotoCapture) -> ReviewSortCameraFacts? {
+    func readCameraFacts(for capture: PhotoCapture) async -> ReviewSortCameraFacts? {
         guard needsCameraFacts else { return nil }
         let source = imageFactsSource(for: capture)
-        return ReviewSortCameraFacts.read(from: source.url, usesEXIFOrientation: stockSlot == 7 || stockSlot == 8)
+        return await ReviewSortCameraFacts.read(from: source.url, usesEXIFOrientation: stockSlot == 7 || stockSlot == 8)
     }
 
     private func imageFactsSource(for capture: PhotoCapture) -> PhotoFile {
@@ -124,8 +124,7 @@ struct ReviewCustomSort: Sendable {
         switch stockSlot {
         case 1, 2, 4, 7, 8, 9, 10:
             guard let raster = capture.raster else { return nil }
-            let ext = raster.url.pathExtension.lowercased()
-            return ext == "jpg" || ext == "jpeg" ? raster : nil
+            return PhotoFile.Kind.isJPEGExtension(raster.url.pathExtension) ? raster : nil
         default:
             return nil
         }
@@ -418,8 +417,8 @@ struct ReviewSortCameraFacts: Sendable {
 
     fileprivate subscript(field: ReviewSortVariable.Camera) -> ReviewSortValue? { values[field] }
 
-    fileprivate static func read(from url: URL, usesEXIFOrientation: Bool) -> Self? {
-        guard let facts = XMPStore.readCameraFacts(for: url) else { return nil }
+    fileprivate static func read(from url: URL, usesEXIFOrientation: Bool) async -> Self? {
+        guard let facts = await XMPStore.loadCameraFacts(for: url) else { return nil }
         let (width, height) = usesEXIFOrientation && facts.swapsDimensions ? (facts.height, facts.width) : (facts.width, facts.height)
         var values: [ReviewSortVariable.Camera: ReviewSortValue] = [:]
         values[.width] = width.map(ReviewSortValue.number)

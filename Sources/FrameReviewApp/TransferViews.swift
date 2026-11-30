@@ -271,7 +271,7 @@ struct TransferSheet: View {
             } ?? root
             let raster = capture.raster
             let useJPEG = options.components == .jpegOnly && capture.isPair
-                && ["jpg", "jpeg"].contains(raster?.url.pathExtension.lowercased() ?? "")
+                && PhotoFile.Kind.isJPEGExtension(raster?.url.pathExtension ?? "")
             let image = useJPEG ? raster?.url ?? capture.primary.url : capture.primary.url
             let stem = try options.outputStem(original: capture.storageStem, on: date, offset: 0)
             return outputExample(folder: folder, image: image, stem: stem)

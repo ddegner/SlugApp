@@ -76,10 +76,33 @@ struct CaptureInfoTests {
         header.replaceSubrange(0x58..<0x5c, with: bigEndian(UInt32(preview.count)))
         try (header + preview).write(to: raf)
         #expect(PhotoLibrary.originalCaptureText(for: raf) == "2024-02-29T23:02:57.0070+05:45")
+        #expect(PhotoLibrary.captureDateCreatedText(for: raf) == "2024-02-29T23:02:57.0070+05:45")
 
         header.replaceSubrange(0x58..<0x5c, with: bigEndian(.max))
         try (header + preview).write(to: raf)
         #expect(PhotoLibrary.originalCaptureText(for: raf) == nil)
+    }
+
+    @Test func readsX3FExifWithinTheIndexedCameraJPEG() throws {
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let jpeg = folder.appending(path: "Camera preview.jpg")
+        let x3f = folder.appending(path: "Raw fixture.x3f")
+        try writeJPEG(jpeg, withCaptureClock: true)
+        let preview = try Data(contentsOf: jpeg)
+        func word(_ value: UInt32) -> Data {
+            withUnsafeBytes(of: value.littleEndian) { Data($0) }
+        }
+        let header = Data("FOVb".utf8) + word(0x0004_0002) + Data(count: 32)
+        let cameraJPEG = Data("SECi".utf8) + word(0x0002_0000) + word(2) + word(18) + word(13) + word(9) + word(0) + preview
+        let directory = Data("SECd".utf8) + word(0x0002_0000) + word(1)
+            + word(UInt32(header.count)) + word(UInt32(cameraJPEG.count)) + Data("IMA2".utf8)
+        let contents = header + cameraJPEG + directory
+        try (contents + word(UInt32(header.count + cameraJPEG.count))).write(to: x3f)
+        #expect(PhotoLibrary.originalCaptureText(for: x3f) == "2024-02-29T23:02:57.0070+05:45")
+
+        try (contents + word(0)).write(to: x3f)
+        #expect(PhotoLibrary.originalCaptureText(for: x3f) == nil)
     }
 
     @Test func cancelledReadDoesNotProduceStaleFacts() async throws {

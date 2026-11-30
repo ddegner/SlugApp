@@ -1,0 +1,3436 @@
+{
+  "02_Nikon.NEF": {
+    "source": "https://raw.pixls.us/getfile.php/3581/nice/Nikon%20-%20Z%206%20-%2014bit%2014bit%20compressed%20%283%3A2%29.NEF",
+    "license": "CC0-1.0",
+    "sha256": "8ca94584578b35a422744c1a610174ce37df0691588edfdecaec3111b3fbbb02",
+    "camera": "Nikon Z 6",
+    "mode": "14-bit compressed 3:2",
+    "expected": "Existing NEF embedding",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2019-11-29T17:14:04.68+01:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    }
+  },
+  "03_Canon.CR3": {
+    "source": "https://raw.pixls.us/getfile.php/4611/nice/Canon%20-%20EOS%20R%20-%203%3A2.CR3",
+    "license": "CC0-1.0",
+    "sha256": "cfd118af4477ef37538eb953421572a7a5c80694e59764049223107cc0c9ae83",
+    "camera": "Canon EOS R",
+    "mode": "3:2 RAW",
+    "expected": "Existing CR3 embedding",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2021-05-10T16:58:14.40+01:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    }
+  },
+  "04_Sony.ARW": {
+    "source": "https://raw.pixls.us/getfile.php/2414/nice/Sony%20-%20ILCE-7M3%20-%2014bit%2014bit%20compressed%20%283%3A2%29.ARW",
+    "license": "CC0-1.0",
+    "sha256": "250784580ea527442c09004417bb0eead484f2bf3ee8f9121a776ac65bb50d0f",
+    "camera": "Sony ILCE-7M3",
+    "mode": "14-bit compressed 3:2",
+    "expected": "Existing ARW embedding",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2018-03-13T16:38:13+01:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    }
+  },
+  "05_Ricoh.DNG": {
+    "source": "https://raw.pixls.us/getfile.php/3115/nice/Ricoh%20-%20GR%20III%20-%2014bit%20%283%3A2%29.DNG",
+    "license": "CC0-1.0",
+    "sha256": "05513ee72f7cac4165534c9f64995412084f414a033c80c473c79fd94154292e",
+    "camera": "Ricoh GR III",
+    "mode": "14-bit 3:2",
+    "expected": "Existing DNG embedding",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2019-04-14T18:09:19"
+    }
+  },
+  "4677.PEF": {
+    "source": "https://raw.pixls.us/getfile.php/4677/nice/Pentax%20-%20K-3%20Mark%20III%20-%2014bit%20%283%3A2%29.PEF",
+    "license": "CC0-1.0",
+    "sha256": "351be88038b2dd28af39e11dbece6de74efd71119a9ef667d35cdf02dcff919f",
+    "camera": "Pentax K-3 Mark III",
+    "mode": "Standard 14-bit PEF",
+    "expected": "Candidate 16 KiB append and slot reuse; production sidecar",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "captureDate": "2021-05-17T12:27:57.114"
+    }
+  },
+  "5283.ORF": {
+    "source": "https://raw.pixls.us/getfile.php/5283/nice/OM%20System%20-%20OM-1%20-%2016bit%20%284%3A3%29.ORF",
+    "license": "CC0-1.0",
+    "sha256": "bf2eef6becc0851e48231617c3e2eac27a2cdb44c75b93035c561d837952c18b",
+    "camera": "OM System OM-1",
+    "mode": "Normal OM-1 RAW",
+    "expected": "Candidate 2301-byte slot; production sidecar",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "captureDate": "2022-03-05T15:47:24-05:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    }
+  },
+  "5284.ORF": {
+    "source": "https://raw.pixls.us/getfile.php/5284/nice/OM%20System%20-%20OM-1%20-%2016bit%20%284%3A3%29.ORF",
+    "license": "CC0-1.0",
+    "sha256": "f0301e1b49a4ffbb366ec9800ebe9210f421fb25e75dcdf7d63e4b05bc063caf",
+    "camera": "OM System OM-1",
+    "mode": "Handheld high resolution",
+    "expected": "Sidecar only",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true,
+      "captureDate": "2022-03-05T15:47:40-05:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    }
+  },
+  "5285.ORF": {
+    "source": "https://raw.pixls.us/getfile.php/5285/nice/OM%20System%20-%20OM-1%20-%2016bit%20%284%3A3%29.ORF",
+    "license": "CC0-1.0",
+    "sha256": "862dda54644400335633578ea3a37912fbe56429f755499fdbcab9e993543874",
+    "camera": "OM System OM-1",
+    "mode": "Tripod high resolution",
+    "expected": "Sidecar only",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true,
+      "captureDate": "2022-03-05T15:49:40-05:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    }
+  },
+  "5832.PEF": {
+    "source": "https://raw.pixls.us/getfile.php/5832/nice/Pentax%20-%20K-3%20Mark%20III%20-%2014bit%20%283%3A2%29.PEF",
+    "license": "CC0-1.0",
+    "sha256": "29714bc4cc754a81d2ab154a4ecf1eb5fa125d3901b10f3bd88d731c674f69c4",
+    "camera": "Pentax K-3 Mark III",
+    "mode": "Standard 14-bit PEF",
+    "expected": "Candidate 16 KiB append and slot reuse; production sidecar",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "captureDate": "2022-08-03T20:56:05.750"
+    }
+  },
+  "5833.PEF": {
+    "source": "https://raw.pixls.us/getfile.php/5833/nice/Pentax%20-%20K-3%20Mark%20III%20-%2014bit%20%283%3A2%29.PEF",
+    "license": "CC0-1.0",
+    "sha256": "dbcbd2848c0635c3bc035034b9860ef72c1de855b78e03749c65fd31e77e227e",
+    "camera": "Pentax K-3 Mark III",
+    "mode": "Pixel Shift with motion correction",
+    "expected": "Sidecar only",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "5834.PEF": {
+    "source": "https://raw.pixls.us/getfile.php/5834/nice/Pentax%20-%20K-3%20Mark%20III%20-%2014bit%20%283%3A2%29.PEF",
+    "license": "CC0-1.0",
+    "sha256": "babd6c58e5a95f0ae8396a908106a75b5d014bf0e9cb1cd315fd12fb8905815c",
+    "camera": "Pentax K-3 Mark III",
+    "mode": "Pixel Shift without motion correction",
+    "expected": "Sidecar only",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "5835.PEF": {
+    "source": "https://raw.pixls.us/getfile.php/5835/nice/Pentax%20-%20K-3%20Mark%20III%20-%2014bit%20%283%3A2%29.PEF",
+    "license": "CC0-1.0",
+    "sha256": "f90d749cb1a8aa02aad3645a2aa97ac548e240a00d2d4ce2b0674c5a407f581b",
+    "camera": "Pentax K-3 Mark III",
+    "mode": "HDR Advanced",
+    "expected": "Sidecar only",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "980.CR2": {
+    "source": "https://raw.pixls.us/getfile.php/980/nice/Canon%20-%20EOS%205D%20Mark%20IV%20-%20RAW%20%283%3A2%29.CR2",
+    "license": "CC0-1.0",
+    "sha256": "85bfec149261ffbae90797e45caae5e204e1e61ac62b92783925b5ee0f267d76",
+    "camera": "Canon EOS 5D Mark IV",
+    "mode": "Dual Pixel RAW",
+    "expected": "Sidecar only",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "981.CR2": {
+    "source": "https://raw.pixls.us/getfile.php/981/nice/Canon%20-%20EOS%205D%20Mark%20IV%20-%20sRAW2%20%28sRAW%29%20%283%3A2%29.CR2",
+    "license": "CC0-1.0",
+    "sha256": "25d928f9e9a65525ac796bdff13e93b7b36b627568d7a17338e12dc44424078a",
+    "camera": "Canon EOS 5D Mark IV",
+    "mode": "sRAW",
+    "expected": "Sidecar only",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "982.CR2": {
+    "source": "https://raw.pixls.us/getfile.php/982/nice/Canon%20-%20EOS%205D%20Mark%20IV%20-%20sRAW1%20%28mRAW%29%20%283%3A2%29.CR2",
+    "license": "CC0-1.0",
+    "sha256": "3ea2d03556747afcafa24f13fee69106f383dfaf3a2f436f8331f14518f20037",
+    "camera": "Canon EOS 5D Mark IV",
+    "mode": "mRAW",
+    "expected": "Sidecar only",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "983.CR2": {
+    "source": "https://raw.pixls.us/getfile.php/983/nice/Canon%20-%20EOS%205D%20Mark%20IV%20-%20RAW%20%283%3A2%29.CR2",
+    "license": "CC0-1.0",
+    "sha256": "02b23f9cc6dc4c99fb39aa4d1f65ac227804d06461ac1bd0f842aa2f3beb8fe4",
+    "camera": "Canon EOS 5D Mark IV",
+    "mode": "Full RAW",
+    "expected": "Candidate 8192-byte slot; production sidecar",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "captureDate": "2017-01-26T09:37:39.06",
+      "embeddedFields": {
+        "rating": 0
+      }
+    }
+  },
+  "986.CR2": {
+    "source": "https://raw.pixls.us/getfile.php/986/nice/Canon%20-%20EOS%205D%20Mark%20IV%20-%20RAW%20%283%3A2%29.CR2",
+    "license": "CC0-1.0",
+    "sha256": "041bce2db5e41239795a71ff540999a8cc17e3df4af34da6a947c36a12864b8a",
+    "camera": "Canon EOS 5D Mark IV",
+    "mode": "Multiple exposure",
+    "expected": "Sidecar only; Apple RAW Detail unavailable",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "unavailable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "Apple-iPhone-12-Pro-ProRAW.DNG": {
+    "source": "https://raw.pixls.us/getfile.php/4264/nice/Apple%20-%20iPhone%2012%20Pro%20-%208bit%20%284%3A3%29.DNG",
+    "license": "CC0-1.0",
+    "sha256": "e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2",
+    "camera": "Apple iPhone 12 Pro",
+    "mode": "12-bit linear ProRAW with semantic mask",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "DNG",
+      "verifiedIngest": true,
+      "captureDate": "2020-12-29T14:24:45.700-05:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 32,
+      "aperture": 1.6,
+      "exposureSeconds": 0.0001799856012,
+      "focalLengthMM": 4.2
+    }
+  },
+  "Apple-iPhone-16-Pro-JPEG-XL.DNG": {
+    "source": "https://github.com/darktable-org/darktable/issues/18791#issuecomment-3092276562",
+    "license": "Original photographer shared a public decoder-test sample. No redistribution license stated.",
+    "sha256": "7893bc8ca09a461f5f0cfd8bc5b38e01827a401fcae40485f2334d561843fb7a",
+    "camera": "Apple iPhone 16 Pro",
+    "mode": "10-bit linear ProRAW, DNG 1.7 with JPEG XL",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "DNG",
+      "verifiedIngest": true,
+      "captureDate": "2025-06-28T13:28:08.102+01:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 64,
+      "aperture": 1.779999971,
+      "exposureSeconds": 0.000252972426,
+      "focalLengthMM": 6.764999866
+    }
+  },
+  "Apple-iPhone-16-Pro-Warsaw.jpg": {
+    "layout": "Apple-produced Display P3 JPEG with two contiguous MPF-indexed images, a 2856×2142 grayscale gain map and auxiliary Apple and Adobe gain-map XMP; no ISO 21496-1",
+    "camera": "Apple iPhone 16 Pro",
+    "mode": "iOS 18.1.1; Apple JPEG with legacy and Adobe auxiliary XMP",
+    "source": "https://upload.wikimedia.org/wikipedia/commons/0/01/03-07-2025_Warszawa_S%C5%82omi%C5%84skiego%2C_remont_tor%C3%B3w_tramwajowych%2C_1.jpg",
+    "sourceGallery": "https://commons.wikimedia.org/wiki/File:03-07-2025_Warszawa_S%C5%82omi%C5%84skiego%2C_remont_tor%C3%B3w_tramwajowych%2C_1.jpg",
+    "license": "Cybularny, “03-07-2025 Warszawa Słomińskiego, remont torów tramwajowych, 1.jpg” on Wikimedia Commons. CC0 1.0.",
+    "licenseURL": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sha256": "ed97bdef851245fe1ce1dbc43c760c420d1fa5194e310b4cf30905b2ff5edbfd",
+    "expected": "Render the primary, read the stored capture clock and offset, save the XMP sidecar and verify JPEG and XMP Ingest with the complete HDR JPEG unchanged.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "renderedDimensions": {
+        "thumbnail": "384×288",
+        "fit": "1600×1200"
+      },
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "embeddedFields": {
+        "rating": null,
+        "caption": null,
+        "keywords": []
+      },
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "captureDate": "2025-07-03T18:30:23.992+02:00",
+      "embeddingRefusal": "Frame Review could not qualify this JPEG’s HDR gain map for metadata embedding."
+    }
+  },
+  "Apple-iPhone-17-Pro-Solar-Farm.jpg": {
+    "layout": "Apple-produced Display P3 JPEG with two contiguous MPF-indexed images, a 2856×2142 grayscale gain map, ISO 21496-1 APP2 signaling in both JPEGs and auxiliary Apple gain-map XMP",
+    "camera": "Apple iPhone 17 Pro",
+    "mode": "iOS 26.1; Apple JPEG with ISO 21496-1 and auxiliary Apple XMP",
+    "source": "https://upload.wikimedia.org/wikipedia/commons/7/75/Aerial_view_of_the_Uranquinty_Solar_Farm_02.jpg",
+    "sourceGallery": "https://commons.wikimedia.org/wiki/File:Aerial_view_of_the_Uranquinty_Solar_Farm_02.jpg",
+    "license": "Robert Myers (Bidgee), “Aerial view of the Uranquinty Solar Farm 02.jpg” from Wikimedia Commons. CC BY-SA 3.0 Australia.",
+    "licenseURL": "https://creativecommons.org/licenses/by-sa/3.0/au/",
+    "sha256": "181496c655836286dfc54a3da225faa910479f3437fa0725c0e15f950855974c",
+    "expected": "Render the primary, read the stored capture clock and offset, save the XMP sidecar and verify JPEG and XMP Ingest with the complete HDR JPEG unchanged.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "renderedDimensions": {
+        "thumbnail": "384×288",
+        "fit": "1600×1200"
+      },
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "embeddedFields": {
+        "rating": null,
+        "caption": null,
+        "keywords": []
+      },
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "captureDate": "2026-01-09T19:57:59.631+11:00",
+      "embeddingRefusal": "Frame Review could not qualify this JPEG’s HDR gain map for metadata embedding."
+    }
+  },
+  "C2PA-Adobe-C.jpg": {
+    "layout": "C2PA-signed JPEG",
+    "source": "https://github.com/c2pa-org/public-testfiles/blob/22beccc075707475b038d8789d0136c009e43143/legacy/1.4/image/jpeg/adobe-20220124-C.jpg",
+    "license": "CC-BY-SA-4.0 (Adobe make_test)",
+    "sha256": "75a8da33f6eaf1e16bf3b42cd78913b22b2e6a671fda217a508b1ba4230ce864",
+    "expected": "Readable primary; signed manifest refusal; sidecar",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "embeddingRefusal": "This JPEG contains or refers to protected metadata that can bind to the original image."
+    }
+  },
+  "Canon-EOS-10D.CRW": {
+    "source": "https://raw.pixls.us/getfile.php/2027/nice/Canon%20-%20EOS%2010D%20-%20RAW%20%283%3A2%29.CRW",
+    "license": "CC0-1.0",
+    "sha256": "b0730eb3a67cc2281a32e0b2ee104199246928d954a68b7e5b72366514c73d02",
+    "camera": "Canon EOS 10D",
+    "mode": "Canon CIFF CRW",
+    "expected": "Review and recorded camera clock, with explicit XMP save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "captureDate": "2008-12-06T14:33:42",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true,
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1536×1024",
+        "rawDetail": "2048×1366"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 on the SHA-256 checked original",
+      "width": 3072,
+      "height": 2048,
+      "iso": 200,
+      "focalLengthMM": 24
+    }
+  },
+  "Canon-EOS-D30.CRW": {
+    "source": "https://raw.pixls.us/getfile.php/1307/nice/Canon%20-%20EOS%20D30%20-%20RAW%20%283%3A2%29.CRW",
+    "license": "CC0-1.0",
+    "sha256": "4ee482f2b6f9f1a8d370703ea04e9f2abaa49356973a7f56b229af93a78e8a2e",
+    "camera": "Canon EOS D30",
+    "mode": "Canon CIFF CRW",
+    "expected": "Review and recorded camera clock, with explicit XMP save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "captureDate": "2016-12-23T17:05:30",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true,
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1440×960",
+        "rawDetail": "2048×1366"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 on the SHA-256 checked original",
+      "width": 2160,
+      "height": 1440,
+      "iso": 1600,
+      "focalLengthMM": 50
+    }
+  },
+  "Canon-EOS-D60.CRW": {
+    "source": "https://raw.pixls.us/getfile.php/2010/nice/Canon%20-%20EOS%20D60%20-%20RAW%20%283%3A2%29.CRW",
+    "license": "CC0-1.0",
+    "sha256": "2b98659ecff170af1dfe44f89b493139e75e995b2979686f6ff0847cfb56b97f",
+    "camera": "Canon EOS D60",
+    "mode": "Canon EOS D60",
+    "expected": "Apple thumbnail/Fit/RAW Detail; sidecar",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true,
+      "captureDate": "2016-07-03T17:14:34"
+    }
+  },
+  "Canon-EOS-R5-Mark-II-PB-01.jpg": {
+    "layout": "Canon firmware 0.4.0 baseline JPEG with a padded native XMP slot, an indexed MPF preview and an opaque 423-byte gap",
+    "source": "https://img.photographyblog.com/reviews/canon_eos_r5_mark_ii/sample_images/canon_eos_r5_mark_ii_01.jpg",
+    "sourceGallery": "https://www.photographyblog.com/reviews/canon_eos_r5_mark_ii_review",
+    "camera": "Canon EOS R5 Mark II",
+    "mode": "45 MP Fine JPEG, preproduction firmware 0.4.0",
+    "license": "Public camera-original JPEG published by Photography Blog for evaluation. Redistribution license unspecified. Used for local verification.",
+    "sha256": "f88cf810ded3e913f590e0b470da8310c349f168a493d99e53c7a7ba996ca0c8",
+    "expected": "Render primary Thumbnail and Fit, read EXIF time and offset, save editorial XMP and verified Ingest while keeping all non-XMP image bytes and previews intact.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "embeddedFields": {
+        "rating": 0,
+        "caption": null,
+        "keywords": []
+      },
+      "captureDate": "2024-07-12T15:42:53.21+00:00",
+      "renderedDimensions": {
+        "thumbnail": "256×384",
+        "fit": "1067×1600"
+      }
+    }
+  },
+  "Canon-EOS-R6-Mark-II-CRAW.CR3": {
+    "source": "https://raw.pixls.us/getfile.php/6409/nice/Canon%20-%20EOS%20R6%20Mark%20II%20-%203%3A2.cr3",
+    "license": "CC0-1.0",
+    "sha256": "409eb724212abde94e18fbd3170abf3264951fab13384c36cbf6fb4f22ea4201",
+    "camera": "Canon EOS R6 Mark II",
+    "mode": "Full-frame C-RAW",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Canon CR3",
+      "verifiedIngest": true,
+      "captureDate": "2023-02-19T14:34:36.25+01:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 6000,
+      "height": 4000,
+      "iso": 100,
+      "aperture": 10,
+      "exposureSeconds": 0.02,
+      "focalLengthMM": 50
+    }
+  },
+  "Canon-EOS-R6-Mark-II-Dual-Pixel-CRAW.CR3": {
+    "source": "https://raw.pixls.us/getfile.php/6406/nice/Canon%20-%20EOS%20R6%20Mark%20II%20-%203%3A2.cr3",
+    "license": "CC0-1.0",
+    "sha256": "18a3ce780ed5433dc9b078f94bb8bd87927b0877331cce9597078f0dd4313c9f",
+    "camera": "Canon EOS R6 Mark II",
+    "mode": "Full-frame Dual Pixel C-RAW",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Canon CR3",
+      "verifiedIngest": true,
+      "captureDate": "2023-02-19T14:33:51.58+01:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 6000,
+      "height": 4000,
+      "iso": 100,
+      "aperture": 10,
+      "exposureSeconds": 0.02,
+      "focalLengthMM": 50
+    }
+  },
+  "Canon-EOS-R6-Mark-III-Crop-CRAW.CR3": {
+    "source": "https://raw.pixls.us/getfile.php/8964/nice/Canon%20-%20EOS%20R6%20Mark%20III%20-%20CRAW%20%283%3A2%29.CR3",
+    "license": "CC0-1.0",
+    "sha256": "7e1a5d84297a52853b0bbe5a5c03a5d4f5b93e00b7020271523240f9cabfe50e",
+    "camera": "Canon EOS R6 Mark III",
+    "mode": "1.6× crop C-RAW",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Canon CR3",
+      "verifiedIngest": true,
+      "captureDate": "2026-01-22T15:41:52.26-08:00",
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067",
+        "rawDetail": "2048×1366"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 4320,
+      "height": 2880,
+      "iso": 100,
+      "aperture": 7.1,
+      "exposureSeconds": 0.05,
+      "focalLengthMM": 50
+    }
+  },
+  "Canon-EOS-R6-Mark-III-Crop-RAW.CR3": {
+    "source": "https://raw.pixls.us/getfile.php/8963/nice/Canon%20-%20EOS%20R6%20Mark%20III%20-%20RAW%20%283%3A2%29.CR3",
+    "license": "CC0-1.0",
+    "sha256": "1f533686b2230817dac98266a6cc8ffd960413c109965768b7efc05cc1ca96eb",
+    "camera": "Canon EOS R6 Mark III",
+    "mode": "1.6× crop RAW",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Canon CR3",
+      "verifiedIngest": true,
+      "captureDate": "2026-01-22T15:41:39.20-08:00",
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067",
+        "rawDetail": "2048×1366"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 4320,
+      "height": 2880,
+      "iso": 100,
+      "aperture": 7.1,
+      "exposureSeconds": 0.05,
+      "focalLengthMM": 50
+    }
+  },
+  "Canon-EOS-R6-Mark-III-Full-CRAW.CR3": {
+    "source": "https://raw.pixls.us/getfile.php/8962/nice/Canon%20-%20EOS%20R6%20Mark%20III%20-%20CRAW%20%283%3A2%29.CR3",
+    "license": "CC0-1.0",
+    "sha256": "1395adbae77aaf0ea344fbe2eb2eb7ff825ccae815177cc499fb65e55eaaa495",
+    "camera": "Canon EOS R6 Mark III",
+    "mode": "Full-frame C-RAW",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Canon CR3",
+      "verifiedIngest": true,
+      "captureDate": "2026-01-22T15:41:16.57-08:00",
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067",
+        "rawDetail": "2048×1366"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 6960,
+      "height": 4640,
+      "iso": 100,
+      "aperture": 7.1,
+      "exposureSeconds": 0.05,
+      "focalLengthMM": 50
+    }
+  },
+  "Canon-EOS-R6-Mark-III-Full-RAW.CR3": {
+    "source": "https://raw.pixls.us/getfile.php/8961/nice/Canon%20-%20EOS%20R6%20Mark%20III%20-%20RAW%20%283%3A2%29.CR3",
+    "license": "CC0-1.0",
+    "sha256": "e491e4bb960961b5fa299361bf698310a80cbe7b15d30d8dad3bb21bc5457dab",
+    "camera": "Canon EOS R6 Mark III",
+    "mode": "Full-frame RAW",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Canon CR3",
+      "verifiedIngest": true,
+      "captureDate": "2026-01-22T15:41:04.82-08:00",
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067",
+        "rawDetail": "2048×1366"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 6960,
+      "height": 4640,
+      "iso": 100,
+      "aperture": 7.1,
+      "exposureSeconds": 0.05,
+      "focalLengthMM": 50
+    }
+  },
+  "Canon-PowerShot-G5.CRW": {
+    "source": "https://raw.pixls.us/getfile.php/1746/nice/Canon%20-%20PowerShot%20G5%20-%20RAW%20%284%3A3%29.CRW",
+    "license": "CC0-1.0",
+    "sha256": "bb084223d714871b99de4f549eaf00513e30a7080feeead700252c2008060196",
+    "camera": "Canon PowerShot G5",
+    "mode": "Canon CIFF CRW",
+    "expected": "Review and recorded camera clock, with explicit XMP save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "captureDate": "2003-07-28T03:31:46",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true,
+      "renderedDimensions": {
+        "thumbnail": "384×288",
+        "fit": "640×480",
+        "rawDetail": "2048×1536"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 on the SHA-256 checked original",
+      "width": 2592,
+      "height": 1944,
+      "iso": 100,
+      "focalLengthMM": 7.1875
+    }
+  },
+  "DJI-Mavic-3-Pro-Cine.DNG": {
+    "source": "https://raw.pixls.us/getfile.php/7823/nice/DJI%20-%20FC4382%20-%2016bit%20%284%3A3%29.DNG",
+    "license": "CC0-1.0",
+    "sha256": "f33ddaf2a7fa70b395abced251faccea11100d2ab7e54ae0a6adbff043d72027",
+    "camera": "DJI Mavic 3 Pro Cine (FC4382)",
+    "mode": "16-bit CFA DNG",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "DNG",
+      "verifiedIngest": true,
+      "captureDate": "2025-05-06T18:47:49",
+      "embeddedFields": {
+        "caption": "default"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 250,
+      "aperture": 2.8,
+      "exposureSeconds": 0.008333333333,
+      "focalLengthMM": 19.35
+    }
+  },
+  "Eric-Chan-DisplayP3-ISO-HDR-02.jpg": {
+    "layout": "Adobe-authored Display P3 ISO 21496-1 JPEG with full-resolution RGB gain map, a clean big-endian MPF index, EXIF/IPTC/ICC, and primary non-HDR rights XMP",
+    "source": "https://people.csail.mit.edu/ericchan/hdr/gain_map_images_iso/02.jpg",
+    "sourceGallery": "https://people.csail.mit.edu/ericchan/hdr/jpeg-gain-map-iso.html",
+    "license": "Copyright 2014 by Eric Chan. Embedded XMP reserves all rights. Used for local verification.",
+    "sha256": "9770d716866c665c05e775ecaa87c290d512153eb6fcad0544b48a89b0323e97",
+    "expected": "Review the Display P3 primary, save editorial XMP, and keep the ISO-only gain-map JPEG byte-identical in all tested profiles.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "renderedDimensions": {
+        "thumbnail": "384×268",
+        "fit": "1600×1118"
+      },
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "embeddedFields": {
+        "rating": null,
+        "caption": null,
+        "keywords": []
+      },
+      "sidecar": "saved",
+      "embedding": "refused",
+      "embeddingRefusal": "Frame Review could not qualify this JPEG’s HDR gain map for metadata embedding.",
+      "verifiedIngest": true
+    }
+  },
+  "FinePix-REAL3D-W3-as-JPEG.jpg": {
+    "layout": "FinePix REAL 3D W3 stereo MPO with .jpg suffix",
+    "source": "https://www.dustandrust.com/2021/camera-obscure-huh-fujifilm-finepix-real-3d-w3/",
+    "license": "Public sample offered by the photographer for local testing. Redistribution license unspecified.",
+    "sha256": "ed7d87c3add130e5015d92e7b3a05cc4a97de4b3cc3631c1a8bb73851397a55f",
+    "expected": "Byte-identical copy of the FinePix REAL 3D W3 stereo original with a .jpg suffix. Review the first view and refuse embedded writes.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true
+    }
+  },
+  "FinePix-REAL3D-W3.MPO": {
+    "layout": "FinePix REAL 3D W3 stereo MPO",
+    "source": "https://www.dustandrust.com/2021/camera-obscure-huh-fujifilm-finepix-real-3d-w3/",
+    "license": "Public sample offered by the photographer for local testing. Redistribution license unspecified.",
+    "sha256": "ed7d87c3add130e5015d92e7b3a05cc4a97de4b3cc3631c1a8bb73851397a55f",
+    "expected": "Unmodified FinePix REAL 3D W3 stereo original. Show the first camera view and preserve both views on sidecar save and ingest.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "Fujifilm-X-T5-6122-Camera-JPEG.jpg": {
+    "camera": "Fujifilm X-T5",
+    "mode": "Camera JPEG from public RAF fixture 6122, with two trailing XMP NUL bytes",
+    "source": "https://raw.pixls.us/getfile.php/6122/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20compressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0. Camera preview JPEG extracted without modification from the public RAW.",
+    "sha256": "80f410d7f09c1d9fbd902c9c0bf52b859aa0ada585d8e6e17aa517d0b27daab4",
+    "sourceRAWSHA256": "b2a067e7fda16338f15c2532caa12b238b2415dc1c75a96a6d24d3445cfd0ae3",
+    "sourceOffset": 148,
+    "expected": "Render the extracted camera JPEG, read its stored metadata and publish the editorial edit without changing the XMP padding or image bytes.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067"
+      },
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embeddedFields": {
+        "caption": null,
+        "rating": 0,
+        "keywords": []
+      },
+      "captureDate": "2022-11-20T15:38:30+02:00",
+      "embedding": "published",
+      "verifiedIngest": true
+    }
+  },
+  "Fujifilm-X-T5-6122.RAF": {
+    "source": "https://raw.pixls.us/getfile.php/6122/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20compressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0",
+    "sha256": "b2a067e7fda16338f15c2532caa12b238b2415dc1c75a96a6d24d3445cfd0ae3",
+    "camera": "Fujifilm X-T5",
+    "mode": "14-bit lossless compressed RAF",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2022-11-20T15:38:30+02:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 125,
+      "aperture": 4,
+      "exposureSeconds": 0.00625,
+      "focalLengthMM": 18
+    }
+  },
+  "Fujifilm-X-T5-6123-Camera-JPEG.jpg": {
+    "camera": "Fujifilm X-T5",
+    "mode": "Camera JPEG from public RAF fixture 6123, with two trailing XMP NUL bytes",
+    "source": "https://raw.pixls.us/getfile.php/6123/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20compressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0. Camera preview JPEG extracted without modification from the public RAW.",
+    "sha256": "69cd98b08869b3b0c6a2168383287b45c47b003dc40926843489a533668f8923",
+    "sourceRAWSHA256": "cddd7ae0c43f9280876e5fdcbdf8878718972ebd3d034d8affc8cfc6752d33dc",
+    "sourceOffset": 148,
+    "expected": "Render the extracted camera JPEG, read its stored metadata and publish the editorial edit without changing the XMP padding or image bytes.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067"
+      },
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embeddedFields": {
+        "caption": null,
+        "rating": 0,
+        "keywords": []
+      },
+      "captureDate": "2022-11-20T15:38:58+02:00",
+      "embedding": "published",
+      "verifiedIngest": true
+    }
+  },
+  "Fujifilm-X-T5-6123.RAF": {
+    "source": "https://raw.pixls.us/getfile.php/6123/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20compressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0",
+    "sha256": "cddd7ae0c43f9280876e5fdcbdf8878718972ebd3d034d8affc8cfc6752d33dc",
+    "camera": "Fujifilm X-T5",
+    "mode": "14-bit lossy compressed RAF",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2022-11-20T15:38:58+02:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 125,
+      "aperture": 4,
+      "exposureSeconds": 0.00625,
+      "focalLengthMM": 18
+    }
+  },
+  "Fujifilm-X-T5-6124-Camera-JPEG.jpg": {
+    "camera": "Fujifilm X-T5",
+    "mode": "Camera JPEG from public RAF fixture 6124, with two trailing XMP NUL bytes",
+    "source": "https://raw.pixls.us/getfile.php/6124/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20uncompressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0. Camera preview JPEG extracted without modification from the public RAW.",
+    "sha256": "518525c93fdc478415314e865b8bc51c5e1b0eeb767004cb79110beaca87774f",
+    "sourceRAWSHA256": "8695176eec781eb0baa2d03cfcd4bf9b5884efb49b9455ab88406f14dda437fc",
+    "sourceOffset": 148,
+    "expected": "Render the extracted camera JPEG, read its stored metadata and publish the editorial edit without changing the XMP padding or image bytes.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067"
+      },
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embeddedFields": {
+        "caption": null,
+        "rating": 0,
+        "keywords": []
+      },
+      "captureDate": "2022-11-20T15:39:16+02:00",
+      "embedding": "published",
+      "verifiedIngest": true
+    }
+  },
+  "Fujifilm-X-T5-6124.RAF": {
+    "source": "https://raw.pixls.us/getfile.php/6124/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20uncompressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0",
+    "sha256": "8695176eec781eb0baa2d03cfcd4bf9b5884efb49b9455ab88406f14dda437fc",
+    "camera": "Fujifilm X-T5",
+    "mode": "14-bit uncompressed RAF",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2022-11-20T15:39:16+02:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 125,
+      "aperture": 4,
+      "exposureSeconds": 0.005555555556,
+      "focalLengthMM": 18
+    }
+  },
+  "Fujifilm-X100VI-7300-Uncompressed.RAF": {
+    "source": "https://raw.pixls.us/getfile.php/7300/nice/Fujifilm%20-%20X100VI%20-%2014bit%2014bit%20uncompressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0",
+    "sha256": "8e5e4d8d2e0a865ca79b3d40734b6abc2f4b00281afea8b9bd3d8c29808f2fb3",
+    "camera": "Fujifilm X100VI",
+    "mode": "14-bit uncompressed RAF",
+    "expected": "Review and full RAW Detail in recorded portrait orientation, original capture clock and camera facts, explicit XMP sidecar save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2024-03-02T17:00:29.84+00:00",
+      "renderedDimensions": {
+        "thumbnail": "256×384",
+        "fit": "1067×1600",
+        "rawDetail": "1366×2048"
+      },
+      "embeddedFields": {
+        "rating": 0
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 physical EXIF and RAF crop, with Orientation 8 applied",
+      "width": 5152,
+      "height": 7728,
+      "iso": 125,
+      "aperture": 2.5,
+      "exposureSeconds": 0.008333333333,
+      "focalLengthMM": 23
+    }
+  },
+  "Fujifilm-X100VI-7301-Lossless-Rated4-Probe.RAF": {
+    "source": "https://raw.pixls.us/getfile.php/7301/nice/Fujifilm%20-%20X100VI%20-%2014bit%2014bit%20lossless%20compressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0",
+    "sha256": "91135d46dc13ae08520c2a93c6072c64c162d29170b7ac966eadecfcd787cdbf",
+    "camera": "Fujifilm X100VI",
+    "mode": "14-bit lossless, synthetic embedded rating 4",
+    "expected": "Read the physically stored rating plus capture facts, preserve RAW bytes, save new edits to XMP only and verify Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2024-03-02T17:00:42.27+00:00",
+      "renderedDimensions": {
+        "thumbnail": "256×384",
+        "fit": "1067×1600",
+        "rawDetail": "1366×2048"
+      },
+      "embeddedFields": {
+        "rating": 4
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 physical EXIF and RAF crop, with Orientation 8 applied",
+      "width": 5152,
+      "height": 7728,
+      "iso": 125,
+      "aperture": 2.8,
+      "exposureSeconds": 0.009523809524,
+      "focalLengthMM": 23
+    },
+    "derivation": {
+      "source": "Fujifilm-X100VI-7301-Lossless.RAF",
+      "synthetic": "Fujifilm-X100VI-7301-Lossless-Rated4-Probe.RAF",
+      "embeddedJPEGPayload": [
+        148,
+        5673269
+      ],
+      "editedByteOffset": 65872,
+      "byteBefore": 48,
+      "byteAfter": 52,
+      "sha256Source": "e9709b98f4ff96b993dbe4ad20eff0accfa709a58559eb4219f59d1e7181934a",
+      "sha256Synthetic": "91135d46dc13ae08520c2a93c6072c64c162d29170b7ac966eadecfcd787cdbf",
+      "equalOutsideOneByte": true
+    }
+  },
+  "Fujifilm-X100VI-7301-Lossless.RAF": {
+    "source": "https://raw.pixls.us/getfile.php/7301/nice/Fujifilm%20-%20X100VI%20-%2014bit%2014bit%20lossless%20compressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0",
+    "sha256": "e9709b98f4ff96b993dbe4ad20eff0accfa709a58559eb4219f59d1e7181934a",
+    "camera": "Fujifilm X100VI",
+    "mode": "14-bit lossless compressed RAF",
+    "expected": "Review and full RAW Detail in recorded portrait orientation, original capture clock and camera facts, explicit XMP sidecar save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2024-03-02T17:00:42.27+00:00",
+      "renderedDimensions": {
+        "thumbnail": "256×384",
+        "fit": "1067×1600",
+        "rawDetail": "1366×2048"
+      },
+      "embeddedFields": {
+        "rating": 0
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 physical EXIF and RAF crop, with Orientation 8 applied",
+      "width": 5152,
+      "height": 7728,
+      "iso": 125,
+      "aperture": 2.8,
+      "exposureSeconds": 0.009523809524,
+      "focalLengthMM": 23
+    }
+  },
+  "Fujifilm-X100VI-7302-Lossy.RAF": {
+    "source": "https://raw.pixls.us/getfile.php/7302/nice/Fujifilm%20-%20X100VI%20-%2014bit%2014bit%20compressed%20%283%3A2%29.RAF",
+    "license": "CC0-1.0",
+    "sha256": "7f19c7c5914542b91829ac2e41c8d4c10e414b28b0f7a793001e1a979c8c6056",
+    "camera": "Fujifilm X100VI",
+    "mode": "14-bit lossy compressed RAF",
+    "expected": "Review and full RAW Detail in recorded portrait orientation, original capture clock and camera facts, explicit XMP sidecar save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2024-03-02T17:00:51.17+00:00",
+      "renderedDimensions": {
+        "thumbnail": "256×384",
+        "fit": "1067×1600",
+        "rawDetail": "1366×2048"
+      },
+      "embeddedFields": {
+        "rating": 0
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 physical EXIF and RAF crop, with Orientation 8 applied",
+      "width": 5152,
+      "height": 7728,
+      "iso": 125,
+      "aperture": 2.8,
+      "exposureSeconds": 0.009090909091,
+      "focalLengthMM": 23
+    }
+  },
+  "Fujifilm-X100VI-PB-01.jpg": {
+    "layout": "Fujifilm firmware 1.00 baseline JPEG with padded native XMP, an EXIF thumbnail and a FlashPix APP2 preview",
+    "source": "https://img.photographyblog.com/reviews/fujifilm_x100vi/sample_images/fujifilm_x100vi_01.jpg",
+    "sourceGallery": "https://www.photographyblog.com/reviews/fujifilm_x100vi_review",
+    "camera": "Fujifilm X100VI",
+    "mode": "40 MP Fine JPEG, firmware 1.00",
+    "license": "Public camera-original JPEG published by Photography Blog for evaluation. Redistribution license unspecified. Used for local verification.",
+    "sha256": "33acd8629c78d6a9d8051f4fdb62a2f23c18530d14eb40554f3c5f6ac3d12384",
+    "expected": "Render primary Thumbnail and Fit, read EXIF time and offset, save editorial XMP and verified Ingest while keeping all non-XMP image bytes and previews intact.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "embeddedFields": {
+        "rating": 0,
+        "caption": null,
+        "keywords": []
+      },
+      "captureDate": "2024-02-28T14:14:18.40+00:00",
+      "renderedDimensions": {
+        "thumbnail": "256×384",
+        "fit": "1067×1600"
+      }
+    }
+  },
+  "Hasselblad-H3D-39.3FR": {
+    "source": "https://raw.pixls.us/getfile.php/2851/nice/Hasselblad%20-%20H3D%20-%2016bit%20%284%3A3%29.3FR",
+    "license": "CC0-1.0",
+    "sha256": "34fdb93cb215e4f419ae0f7252c57b881fa381003124b4f9c143d27741f211b3",
+    "camera": "Hasselblad H3D",
+    "mode": "39 MP 3FR",
+    "expected": "Review where a camera preview or Apple RAW render is available, recorded camera facts and verified sidecar save and Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2018-11-10T11:15:13",
+      "renderedDimensions": {
+        "thumbnail": "320×240",
+        "fit": "320×240",
+        "rawDetail": "2048×1536"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 50,
+      "aperture": 4.8,
+      "exposureSeconds": 0.002,
+      "focalLengthMM": 150
+    }
+  },
+  "IPTC-PhotometadataRef-Std2025.1.jpg": {
+    "layout": "IPTC 2025.1 progressive JPEG reference with structured XMP, legacy IIM, and a deliberately stale IPTC digest",
+    "source": "https://iptc.org/std/photometadata/examples/IPTC-PhotometadataRef-Std2025.1.jpg",
+    "sourceGallery": "https://iptc.org/standards/photo-metadata/iptc-standard/",
+    "license": "Published by IPTC for interoperability verification. Embedded copyright notice attributes the image to IPTC; local test only.",
+    "sha256": "c5db0ba76bb4a495485334491d57b3b55cf8a151a79f0c7cc7865321fa3c0027",
+    "expected": "Read the standards body's reference values and safely embed caption, rating, and explicit keyword clear.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "verifiedIngest": true,
+      "embedding": "published",
+      "captureDate": "2025-11-03T00:25:01+00:00",
+      "renderedDimensions": {
+        "thumbnail": "384×192",
+        "fit": "1600×800"
+      },
+      "embeddedFields": {
+        "caption": "The description aka caption (ref2025.1)",
+        "rating": 1,
+        "keywords": [
+          "Keyword1ref2025.1",
+          "Keyword2ref2025.1",
+          "Keyword3ref2025.1"
+        ]
+      }
+    }
+  },
+  "Leaf-Aptus-22-Lossless.MOS": {
+    "source": "https://raw.pixls.us/getfile.php/3196/nice/Leaf%20-%20Aptus%2022%20-%2016bit%20%284%3A3%29.mos",
+    "license": "CC0-1.0",
+    "sha256": "8a1a101cb3940b0648af54a721d92e6fb8612dd29a0909036ea2753196a00ec2",
+    "camera": "Leaf Aptus 22",
+    "mode": "Lossless compressed MOS",
+    "expected": "Review where a camera preview or Apple RAW render is available, recorded camera facts and verified sidecar save and Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "unavailable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": null,
+      "renderedDimensions": {
+        "thumbnail": "244×332",
+        "fit": "244×332"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 embedded capture XMP on the SHA-256 checked original",
+      "iso": 25,
+      "focalLengthMM": 80
+    }
+  },
+  "Leaf-Aptus-22-Uncompressed.MOS": {
+    "source": "https://raw.pixls.us/getfile.php/3197/nice/Leaf%20-%20Aptus%2022%20-%2016bit%20%284%3A3%29.mos",
+    "license": "CC0-1.0",
+    "sha256": "2a54d6fb8da0f01a966aaa21b896a036428c83fb2009824bb2ba946b9216a81c",
+    "camera": "Leaf Aptus 22",
+    "mode": "Uncompressed MOS",
+    "expected": "Review where a camera preview or Apple RAW render is available, recorded camera facts and verified sidecar save and Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": null,
+      "renderedDimensions": {
+        "thumbnail": "244×332",
+        "fit": "244×332",
+        "rawDetail": "2048×1536"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 embedded capture XMP on the SHA-256 checked original",
+      "iso": 25,
+      "focalLengthMM": 80
+    }
+  },
+  "Nikon-Coolpix-P1000.NRW": {
+    "source": "https://raw.pixls.us/getfile.php/3381/nice/Nikon%20-%20COOLPIX%20P1000%20-%2012bit%2012bit%20uncompressed%20%284%3A3%29.NRW",
+    "license": "CC0-1.0",
+    "sha256": "1d9470ee083f914e51aa0be782161b432f27f87dbef551a59ec435f5dbc289dd",
+    "camera": "Nikon COOLPIX P1000",
+    "mode": "12-bit uncompressed NRW",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2019-07-07T05:25:06-05:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 100,
+      "aperture": 8,
+      "exposureSeconds": 0.01666666667,
+      "focalLengthMM": 89.9
+    }
+  },
+  "Nikon-Z6III-HE-Full.NEF": {
+    "source": "https://raw.pixls.us/getfile.php/7811/nice/Nikon%20-%20Z6_3%20-%208bit%20compressed%20%283%3A2%29.NEF",
+    "license": "CC0-1.0",
+    "sha256": "9ae7346adb3b16f011d1d3c11b4c7ae2ab0231c64111dff3fad8e28dd55353c8",
+    "camera": "Nikon Z6III",
+    "mode": "14-bit High Efficiency, full frame",
+    "expected": "Review including the recorded image area, RAW Detail, original camera facts and timestamp, explicit XMP-sidecar save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Nikon NEF",
+      "verifiedIngest": true,
+      "captureDate": "2024-06-29T15:38:36.66-04:00",
+      "embeddedFields": {
+        "rating": 0
+      },
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067",
+        "rawDetail": "2048×1366"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 physical EXIF and Nikon CropArea in the pinned RAW",
+      "width": 6048,
+      "height": 4032,
+      "iso": 200,
+      "aperture": 9,
+      "exposureSeconds": 0.01,
+      "focalLengthMM": 86
+    }
+  },
+  "Nikon-Z6III-HE-Square.NEF": {
+    "source": "https://raw.pixls.us/getfile.php/7808/nice/Nikon%20-%20Z6_3%20-%208bit%20compressed%20%281%3A1%29.NEF",
+    "license": "CC0-1.0",
+    "sha256": "da2fd1a263bb9985776d8c40aa2bdcb89dd7d8cc55bfa44dd851727c43709af8",
+    "camera": "Nikon Z6III",
+    "mode": "14-bit High Efficiency, 1:1",
+    "expected": "Review including the recorded image area, RAW Detail, original camera facts and timestamp, explicit XMP-sidecar save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Nikon NEF",
+      "verifiedIngest": true,
+      "captureDate": "2024-06-29T15:38:53.42-04:00",
+      "embeddedFields": {
+        "rating": 0
+      },
+      "renderedDimensions": {
+        "thumbnail": "384×384",
+        "fit": "1600×1600",
+        "rawDetail": "2048×2048"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 physical EXIF and Nikon CropArea in the pinned RAW",
+      "width": 4032,
+      "height": 4032,
+      "iso": 200,
+      "aperture": 9,
+      "exposureSeconds": 0.01,
+      "focalLengthMM": 86
+    }
+  },
+  "Nikon-Z6III-HE-Star-Full.NEF": {
+    "source": "https://raw.pixls.us/getfile.php/7815/nice/Nikon%20-%20Z6_3%20-%208bit%20compressed%20%283%3A2%29.NEF",
+    "license": "CC0-1.0",
+    "sha256": "10eea35531eb5427c171ab5158d064b79844a9fe039f8ca971b20c4f3be36cfd",
+    "camera": "Nikon Z6III",
+    "mode": "14-bit High Efficiency ★, full frame",
+    "expected": "Review including the recorded image area, RAW Detail, original camera facts and timestamp, explicit XMP-sidecar save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Nikon NEF",
+      "verifiedIngest": true,
+      "captureDate": "2024-06-29T15:37:42.51-04:00",
+      "embeddedFields": {
+        "rating": 0
+      },
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067",
+        "rawDetail": "2048×1366"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 physical EXIF and Nikon CropArea in the pinned RAW",
+      "width": 6048,
+      "height": 4032,
+      "iso": 200,
+      "aperture": 9,
+      "exposureSeconds": 0.01,
+      "focalLengthMM": 86
+    }
+  },
+  "Nikon-Z6III-Lossless-Full.NEF": {
+    "source": "https://raw.pixls.us/getfile.php/7819/nice/Nikon%20-%20Z6_3%20-%208bit%20compressed%20%283%3A2%29.NEF",
+    "license": "CC0-1.0",
+    "sha256": "17180e80555c149c5954a8a2f09459ede593b49731f1941f7094be105f3520e2",
+    "camera": "Nikon Z6III",
+    "mode": "14-bit lossless, full frame",
+    "expected": "Review including the recorded image area, RAW Detail, original camera facts and timestamp, explicit XMP-sidecar save and verified Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Nikon NEF",
+      "verifiedIngest": true,
+      "captureDate": "2024-06-29T15:36:48.82-04:00",
+      "embeddedFields": {
+        "rating": 0
+      },
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067",
+        "rawDetail": "2048×1366"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 physical EXIF and Nikon CropArea in the pinned RAW",
+      "width": 6048,
+      "height": 4032,
+      "iso": 200,
+      "aperture": 9,
+      "exposureSeconds": 0.01,
+      "focalLengthMM": 86
+    }
+  },
+  "Nikon-Z8-High-Efficiency-Star.NEF": {
+    "source": "https://raw.pixls.us/getfile.php/6618/nice/Nikon%20-%20Z%208%20-%208bit%208bit%20compressed%20%283%3A2%29.NEF",
+    "license": "CC0-1.0",
+    "sha256": "ea8b093cd11c946c5eeb501b775859e8e617ce1d79577abc41b233c339e4004c",
+    "camera": "Nikon Z8",
+    "mode": "14-bit High Efficiency ★ NEF",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Nikon NEF",
+      "verifiedIngest": true,
+      "captureDate": "2023-06-02T18:53:02.37+02:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 64,
+      "aperture": 8,
+      "exposureSeconds": 0.0125,
+      "focalLengthMM": 24
+    }
+  },
+  "Nikon-Z8-High-Efficiency.NEF": {
+    "source": "https://raw.pixls.us/getfile.php/6616/nice/Nikon%20-%20Z%208%20-%208bit%208bit%20compressed%20%283%3A2%29.NEF",
+    "license": "CC0-1.0",
+    "sha256": "82df041542b8d328738443bb5ff3373b396e406ecc8cbe7dc3b35252790c53e7",
+    "camera": "Nikon Z8",
+    "mode": "14-bit High Efficiency NEF",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Nikon NEF",
+      "verifiedIngest": true,
+      "captureDate": "2023-06-02T18:53:25.67+02:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 64,
+      "aperture": 8,
+      "exposureSeconds": 0.0125,
+      "focalLengthMM": 24
+    }
+  },
+  "Nikon-Z8-PB-01.jpg": {
+    "layout": "Nikon firmware 1.00 baseline JPEG with padded native XMP, two MPF previews and zero-filled alignment gaps",
+    "source": "https://img.photographyblog.com/reviews/nikon_z8/sample_images/nikon_z8_01.jpg",
+    "sourceGallery": "https://www.photographyblog.com/reviews/nikon_z8_review",
+    "camera": "Nikon Z8",
+    "mode": "45.7 MP Fine* JPEG, firmware 1.00",
+    "license": "Public camera-original JPEG published by Photography Blog for evaluation. Redistribution license unspecified. Used for local verification.",
+    "sha256": "154acf1b0c87f04a09bdd9a2039a6babef36d783ebc5337cad2ebdd619241c47",
+    "expected": "Render primary Thumbnail and Fit, read EXIF time and offset, save editorial XMP and verified Ingest while keeping all non-XMP image bytes and previews intact.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "embeddedFields": {
+        "rating": 0,
+        "caption": null,
+        "keywords": []
+      },
+      "captureDate": "2023-06-12T13:34:44.95+00:00",
+      "renderedDimensions": {
+        "thumbnail": "384×256",
+        "fit": "1600×1067"
+      }
+    }
+  },
+  "Panasonic-DC-G9-16x9.RW2": {
+    "source": "https://raw.pixls.us/getfile.php/3217/nice/Panasonic%20-%20DC-G9%20-%2016%3A9.RW2",
+    "license": "CC0-1.0",
+    "sha256": "d14e7823411f247ae3b95df30e68c7cc32f7e1d54b2e10396f406ed985579686",
+    "camera": "Panasonic DC-G9",
+    "mode": "12-bit RW2, archive 16:9 selection",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2019-06-18T08:20:38.429-05:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 200,
+      "aperture": 8,
+      "exposureSeconds": 0.01666666667,
+      "focalLengthMM": 28
+    }
+  },
+  "Panasonic-DC-G9-4x3.RW2": {
+    "source": "https://raw.pixls.us/getfile.php/3219/nice/Panasonic%20-%20DC-G9%20-%204%3A3.RW2",
+    "license": "CC0-1.0",
+    "sha256": "cfb015a89d7af92306328868e6d87ac7974c427612608016821dfb336e8e3faa",
+    "camera": "Panasonic DC-G9",
+    "mode": "12-bit RW2, 4:3",
+    "expected": "Apple thumbnail/Fit/RAW Detail, recorded EXIF and verified Ingest with explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2019-06-18T08:21:09.940-05:00",
+      "embeddedFields": {
+        "rating": 0
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 200,
+      "aperture": 8,
+      "exposureSeconds": 0.01666666667,
+      "focalLengthMM": 28
+    }
+  },
+  "Panasonic-DC-S1RM2-PB-01.jpg": {
+    "layout": "Panasonic LUMIX S1R II (DC-S1RM2) camera-original JPEG with EXIF, standard XMP, and MPF full-HD thumbnail",
+    "source": "https://img.photographyblog.com/reviews/panasonic_lumix_s1r_ii/sample_images/panasonic_lumix_s1r_ii_01.jpg",
+    "sourceGallery": "https://www.photographyblog.com/reviews/panasonic_lumix_s1r_ii_review",
+    "license": "Public unchanged camera sample from Photography Blog for local verification. Redistribution license unspecified.",
+    "sha256": "51bf89ceea4e9690c2deec278a6671eb12d10e036df4451464c0385c6bfa5d97",
+    "expected": "Review the primary and use a sidecar. The camera XMP uses a named RDF subject and the MPF APP2 includes an opaque suffix.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "captureDate": "2025-03-24T14:44:20.625+00:00",
+      "embeddingRefusal": "This JPEG’s embedded XMP identifies the image with a named RDF subject. Frame Review keeps these edits in an XMP sidecar."
+    },
+    "cameraFacts": {
+      "aperture": 8,
+      "exposureSeconds": 0.0125,
+      "focalLengthMM": 70,
+      "iso": 320,
+      "source": "ExifTool 13.55 on the SHA-256-checked camera original"
+    }
+  },
+  "Phase-One-P20-Plus-IIQ-S.IIQ": {
+    "source": "https://raw.pixls.us/getfile.php/4367/nice/Phase%20One%20-%20P20%2B%20-%20IIQ%20S%20%281%3A1%29.IIQ",
+    "license": "CC0-1.0",
+    "sha256": "912401b21d9c0fd5fb1fa4ff824c16ed789b49d6915c08c09ccde6a4e60a41a6",
+    "camera": "Phase One P20+",
+    "mode": "Square IIQ S",
+    "expected": "Review where a camera preview or Apple RAW render is available, recorded camera facts and verified sidecar save and Ingest",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "unavailable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "unavailable",
+      "verifiedIngest": true,
+      "captureDate": "2021-02-15T17:29:45",
+      "renderedDimensions": {
+        "thumbnail": "220×220",
+        "fit": "220×220"
+      }
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "iso": 50,
+      "aperture": 6.8,
+      "exposureSeconds": 0.008,
+      "focalLengthMM": 80
+    }
+  },
+  "Samsung-Galaxy-S24-Ultra-Paris-2024.jpg": {
+    "layout": "Native Samsung DCI-P3 JPEG with 4000×3000 primary, MPF-indexed 1000×750 gain map, Google XMP directory and a 256-byte Samsung SEFT trailer.",
+    "source": "https://upload.wikimedia.org/wikipedia/commons/6/64/2024_Summer_Olympics_men%27s_singles_tennis_tournament%27s_podium%2C_2024-08-04_%2811%29.jpg",
+    "sourceGallery": "https://commons.wikimedia.org/wiki/File:2024_Summer_Olympics_men%27s_singles_tennis_tournament%27s_podium%2C_2024-08-04_%2811%29.jpg",
+    "license": "Like tears in rain, “2024 Summer Olympics men’s singles tennis tournament’s podium, 2024-08-04 (11).jpg” from Wikimedia Commons. CC BY-SA 4.0.",
+    "licenseURL": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "sha256": "37be8662654cbde3eb85610f4a179a81168590e9dddee97b05e9334e5059ebda",
+    "iccSHA256": "d77bd8c4008f1813dca5e67762872667734f796a188b52123db65fd5fda262a9",
+    "camera": "Samsung Galaxy S24 Ultra",
+    "mode": "Samsung firmware S928BXXS3AXFE, XMP-only Ultra HDR",
+    "expected": "Review the primary, read the stored capture clock and offset, save and verify XMP and Ingest with the entire HDR JPEG and Samsung trailer unchanged.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "renderedDimensions": {
+        "thumbnail": "384×288",
+        "fit": "1600×1200"
+      },
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "embeddedFields": {
+        "rating": null,
+        "caption": null,
+        "keywords": []
+      },
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "embeddingRefusal": "Frame Review could not qualify this JPEG’s HDR gain map for metadata embedding.",
+      "captureDate": "2024-08-04T17:26:26.763+02:00"
+    }
+  },
+  "Samsung-Galaxy-S25-Ultra-Krakow-Market.jpg": {
+    "layout": "Native Samsung DCI-P3 JPEG with 4000×3000 primary, MPF-indexed 1000×750 gain map, Google XMP directory and a 256-byte Samsung SEFT trailer.",
+    "source": "https://upload.wikimedia.org/wikipedia/commons/9/95/2025_Krak%C3%B3w_jarmark_bo%C5%BConarodzeniowy_01.jpg",
+    "sourceGallery": "https://commons.wikimedia.org/wiki/File:2025_Krak%C3%B3w_jarmark_bo%C5%BConarodzeniowy_01.jpg",
+    "license": "Zala, “2025 Kraków jarmark bożonarodzeniowy 01.jpg” from Wikimedia Commons. CC BY-SA 4.0.",
+    "licenseURL": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "sha256": "698969fd90ee9989cd264d53d25bbef29eb3baff6d7c65933d3fa71c9807f0fc",
+    "iccSHA256": "d77bd8c4008f1813dca5e67762872667734f796a188b52123db65fd5fda262a9",
+    "camera": "Samsung Galaxy S25 Ultra",
+    "mode": "Samsung firmware S938BXXS7BYKS, XMP and ISO Ultra HDR",
+    "expected": "Review the primary, read the stored capture clock and offset, save and verify XMP and Ingest with the entire HDR JPEG and Samsung trailer unchanged.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "renderedDimensions": {
+        "thumbnail": "384×288",
+        "fit": "1600×1200"
+      },
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "embeddedFields": {
+        "rating": null,
+        "caption": null,
+        "keywords": []
+      },
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "embeddingRefusal": "Frame Review could not qualify this JPEG’s HDR gain map for metadata embedding.",
+      "captureDate": "2025-12-23T17:11:59.973+01:00"
+    }
+  },
+  "Sigma-DP0-Quattro.X3F": {
+    "camera": "Sigma dp0 Quattro",
+    "cameraFacts": {
+      "aperture": 6.3,
+      "exposureSeconds": 1.3,
+      "focalLengthMM": 14.0,
+      "height": 3616,
+      "iso": 100.0,
+      "source": "camera JPEG EXIF",
+      "width": 4816
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2017-02-03T16:07:55"
+    },
+    "embeddedPreviewSHA256": "2f3a24b22c42691237ef5d9dac49395a668ce3e3f7a55a45d0c2e992b7c6c200",
+    "expected": "LibRaw thumbnail and Fit with camera JPEG EXIF facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "dp0 Quattro",
+    "sha256": "9e3095dd20237d35117faaaf1c66e22d0c271ab931f60775b3538519b49f54aa",
+    "source": "https://raw.pixls.us/getfile.php/1111/nice/Sigma%20-%20DP0%20Quattro.X3F"
+  },
+  "Sigma-DP1-Merrill.X3F": {
+    "camera": "Sigma DP1 Merrill",
+    "cameraFacts": {
+      "aperture": 8.0,
+      "exposureSeconds": 0.00253,
+      "focalLengthMM": 19.0,
+      "height": 3136,
+      "iso": 200.0,
+      "source": "X3F properties",
+      "width": 4704
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2014-02-17T13:21:03"
+    },
+    "embeddedPreviewSHA256": "7dd9e3233af11b335227e4efd7e86a7893a40dc16de1ae18a959bf0329866c8e",
+    "expected": "LibRaw thumbnail and Fit with physical X3F camera facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "DP1 Merrill",
+    "sha256": "1392ea8149f8643e2654e4d0e3e79ea02a37fc6e7cf9209129718a357cad1d68",
+    "source": "https://raw.pixls.us/getfile.php/894/nice/Sigma%20-%20DP1%20Merrill%20-%203%3A2.X3F"
+  },
+  "Sigma-DP1.X3F": {
+    "source": "https://raw.pixls.us/getfile.php/1116/nice/Sigma%20-%20DP1%20-%203%3A2.X3F",
+    "license": "CC0-1.0",
+    "sha256": "44508f7df4191aacaecb6461e1841dae002e5b71a4f95a00aa3f52d1c6d6bc5f",
+    "camera": "Sigma DP1",
+    "mode": "Sigma DP1",
+    "expected": "LibRaw thumbnail/Fit/facts; sidecar; RAW Detail unavailable",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "unavailable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true,
+      "captureDate": "2010-02-01T08:27:32"
+    }
+  },
+  "Sigma-DP2-Merrill.X3F": {
+    "camera": "Sigma DP2 Merrill",
+    "cameraFacts": {
+      "aperture": 7.02501,
+      "exposureSeconds": 0.00301,
+      "focalLengthMM": 30.0,
+      "height": 3136,
+      "iso": 100.0,
+      "source": "X3F properties",
+      "width": 4704
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2014-07-16T14:02:02"
+    },
+    "embeddedPreviewSHA256": "a405c1116ddcb1c9ed7e46afc26668d0b803624f67cbefa8ca8165daf4070ec0",
+    "expected": "LibRaw thumbnail and Fit with physical X3F camera facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "DP2 Merrill",
+    "sha256": "6598fd78ac45f0d142e5685eff02b7b202be67ff6a51c7d857e8d17a70b4a9d5",
+    "source": "https://raw.pixls.us/getfile.php/853/nice/Sigma%20-%20SIGMA%20DP2%20Merrill%20-%203%3A2.X3F"
+  },
+  "Sigma-DP2-Quattro.X3F": {
+    "camera": "Sigma dp2 Quattro",
+    "cameraFacts": {
+      "aperture": 2.8,
+      "exposureSeconds": 0.01666666667,
+      "focalLengthMM": 30.0,
+      "height": 3616,
+      "iso": 100.0,
+      "source": "camera JPEG EXIF",
+      "width": 5424
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2022-05-25T16:06:15"
+    },
+    "embeddedPreviewSHA256": "08656ba25954704aad3a167396346e5943c7aa62226814d0e49b223b7f8b7524",
+    "expected": "LibRaw thumbnail and Fit with camera JPEG EXIF facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "dp2 Quattro",
+    "sha256": "e89f40df6881bbf60a83e56eee92d04f71b89e9ff55d6ff5d498afd4590cfcb3",
+    "source": "https://raw.pixls.us/getfile.php/5540/nice/Sigma%20-%20SIGMA%20dp2%20Quattro%20-%203%3A2.X3F"
+  },
+  "Sigma-DP3-Merrill.X3F": {
+    "camera": "Sigma DP3 Merrill",
+    "cameraFacts": {
+      "aperture": 4.0,
+      "exposureSeconds": 0.00063,
+      "focalLengthMM": 50.0,
+      "height": 3136,
+      "iso": 100.0,
+      "source": "X3F properties",
+      "width": 4704
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-17T10:36:17"
+    },
+    "embeddedPreviewSHA256": "23bf3a137586520daeff67abf221a5c79d67ba0e69e1b04e252f5e556910599f",
+    "expected": "LibRaw thumbnail and Fit with physical X3F camera facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "DP3 Merrill",
+    "sha256": "95b6f40addad470bda1b648371d2b002a6af7aa84401389c1b9700daa127b7ac",
+    "source": "https://raw.pixls.us/getfile.php/5759/nice/Sigma%20-%20DP3%20Merrill%20-%203%3A2.X3F"
+  },
+  "Sigma-SD-Quattro-H.X3F": {
+    "camera": "Sigma sd Quattro H",
+    "cameraFacts": {
+      "aperture": 2.8,
+      "exposureSeconds": 0.00025,
+      "focalLengthMM": 135.0,
+      "height": 4128,
+      "iso": 100.0,
+      "source": "camera JPEG EXIF",
+      "width": 6192
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2018-04-09T11:49:15"
+    },
+    "embeddedPreviewSHA256": "706e519670c4e86fcda027a8f591793c26c9e86afbfc97d45b12a9957ec88f7c",
+    "expected": "LibRaw thumbnail and Fit with camera JPEG EXIF facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "sd Quattro H",
+    "sha256": "c6823f88e7dae554d3ec951d2366aab4b9ba2f8d64ad2d93028b2f9c50c811f2",
+    "source": "https://raw.pixls.us/getfile.php/2494/nice/Sigma%20-%20sd%20Quattro%20H%20-%203%3A2.X3F"
+  },
+  "Sigma-SD-Quattro.X3F": {
+    "camera": "Sigma sd Quattro",
+    "cameraFacts": {
+      "aperture": 6.3,
+      "exposureSeconds": 0.00125,
+      "focalLengthMM": 30.0,
+      "height": 3616,
+      "iso": 100.0,
+      "source": "camera JPEG EXIF",
+      "width": 5424
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2023-08-14T14:55:27"
+    },
+    "embeddedPreviewSHA256": "78f83da785ddd2438dda45eef6b18695f41dfb8a66e29573efe38ae1c5298299",
+    "expected": "LibRaw thumbnail and Fit with camera JPEG EXIF facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "sd Quattro",
+    "sha256": "bf26469746e5937ca4f9cfb34a022891f9c8518febd676355930b805b9307b48",
+    "source": "https://raw.pixls.us/getfile.php/6756/nice/Sigma%20-%20sd%20Quattro%20-%203%3A2.X3F"
+  },
+  "Sigma-SD1-Merrill.X3F": {
+    "camera": "Sigma SD1 Merrill",
+    "cameraFacts": {
+      "aperture": 8.0,
+      "exposureSeconds": 0.01563,
+      "focalLengthMM": 105.0,
+      "height": 3136,
+      "iso": 100.0,
+      "source": "X3F properties",
+      "width": 4704
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2021-09-04T17:20:45"
+    },
+    "embeddedPreviewSHA256": "681a7faac974f49280ec3ea24069c70cde416cf60605689d2d4826fdf77d587e",
+    "expected": "LibRaw thumbnail and Fit with physical X3F camera facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "SD1 Merrill",
+    "sha256": "74c0421f53e82b6a37a9ed63c7963f7cf34e49b5a51e70ff0ea7b41f726b2141",
+    "source": "https://raw.pixls.us/getfile.php/4918/nice/Sigma%20-%20SIGMA%20SD1%20Merrill%20-%203%3A2.X3F"
+  },
+  "Sigma-SD14.X3F": {
+    "camera": "Sigma SD14",
+    "cameraFacts": {
+      "aperture": 6.44196,
+      "exposureSeconds": 0.001791,
+      "focalLengthMM": 95.0,
+      "height": 1760,
+      "iso": 100.0,
+      "source": "X3F properties",
+      "width": 2640
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2012-08-18T13:12:01"
+    },
+    "embeddedPreviewSHA256": "6395cb8a8ee48108fd6621039b3282d0aad5aef8ca57f7e02acc3cdb1268a07d",
+    "expected": "LibRaw thumbnail and Fit with physical X3F camera facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "SD14",
+    "sha256": "c32f247eb372c3e66ad3b433518ec11f898fdc317c8432ebe025b46d4917bcf3",
+    "source": "https://raw.pixls.us/getfile.php/4462/nice/Sigma%20-%20SIGMA%20SD14%20-%203%3A2.X3F"
+  },
+  "Sigma-SD15.X3F": {
+    "camera": "Sigma SD15",
+    "cameraFacts": {
+      "aperture": 4.0,
+      "exposureSeconds": 0.00301,
+      "focalLengthMM": 18.0,
+      "height": 1760,
+      "iso": 50.0,
+      "source": "X3F properties",
+      "width": 2640
+    },
+    "checks": {
+      "discovery": "raw",
+      "embedding": "sidecar-only",
+      "fit": "rendered",
+      "ingestDiscovery": true,
+      "metadata": "readable",
+      "rawDetail": "unavailable",
+      "sidecar": "saved",
+      "thumbnail": "rendered",
+      "verifiedIngest": true,
+      "captureDate": "2010-05-02T20:52:31"
+    },
+    "embeddedPreviewSHA256": "94e4c36f3ffd2910a99d7724d2ff9dd8766d22cf40ebb37126a5508f79f0231f",
+    "expected": "LibRaw thumbnail and Fit with physical X3F camera facts. Sidecar save. RAW Detail unavailable.",
+    "license": "CC0-1.0",
+    "mode": "SD15",
+    "sha256": "e9bf8ca29bb9c533b764a4af7830bcf029ee6792323bad3e4179d0e5c29389c0",
+    "source": "https://raw.pixls.us/getfile.php/1863/nice/Sigma%20-%20SIGMA%20SD15%20-%203%3A2.X3F"
+  },
+  "Sony-A7-IV-Lossless-L.ARW": {
+    "source": "https://raw.pixls.us/getfile.php/6929/nice/Sony%20-%20ILCE-7M4%20-%2014bit%20%284%3A3%29.ARW",
+    "license": "CC0-1.0",
+    "sha256": "851b43c2116c4139104a5036f83ac3b6a148789b2142214dd7192c13972b25b6",
+    "camera": "Sony α7 IV",
+    "mode": "Lossless compressed L",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Sony ARW",
+      "verifiedIngest": true,
+      "captureDate": "2023-10-19T16:13:48.776+02:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 7008,
+      "height": 4672,
+      "iso": 250,
+      "aperture": 5.6,
+      "exposureSeconds": 0.02,
+      "focalLengthMM": 50
+    }
+  },
+  "Sony-A7-IV-Lossless-M.ARW": {
+    "source": "https://raw.pixls.us/getfile.php/6930/nice/Sony%20-%20ILCE-7M4%20-%204%3A3.ARW",
+    "license": "CC0-1.0",
+    "sha256": "d453005714327addd75bcb99c1c6223173dc92f2a59542d82e6761ef0e0e7571",
+    "camera": "Sony α7 IV",
+    "mode": "Lossless compressed M",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Sony ARW",
+      "verifiedIngest": true,
+      "captureDate": "2023-10-19T16:14:16.647+02:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 4608,
+      "height": 3072,
+      "iso": 250,
+      "aperture": 5.6,
+      "exposureSeconds": 0.02,
+      "focalLengthMM": 50
+    }
+  },
+  "Sony-A7-IV-Lossless-S.ARW": {
+    "source": "https://raw.pixls.us/getfile.php/6931/nice/Sony%20-%20ILCE-7M4%20-%204%3A3.ARW",
+    "license": "CC0-1.0",
+    "sha256": "cbbd0930c7d8706dff84c68a2004454266e6fd0d8354f5f76a106b5d776e0223",
+    "camera": "Sony α7 IV",
+    "mode": "Lossless compressed S",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Sony ARW",
+      "verifiedIngest": true,
+      "captureDate": "2023-10-19T16:15:00.101+02:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 3504,
+      "height": 2336,
+      "iso": 250,
+      "aperture": 5.6,
+      "exposureSeconds": 0.02,
+      "focalLengthMM": 50
+    }
+  },
+  "Sony-A7-IV-Lossy.ARW": {
+    "source": "https://raw.pixls.us/getfile.php/6932/nice/Sony%20-%20ILCE-7M4%20-%2014bit%20%283%3A2%29.ARW",
+    "license": "CC0-1.0",
+    "sha256": "73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c",
+    "camera": "Sony α7 IV",
+    "mode": "Full-frame lossy compressed",
+    "expected": "Review, bounded RAW Detail, recorded EXIF and Ingest with an explicit XMP sidecar save",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "savePolicy": "sidecar",
+      "rawEmbeddingFormat": "Sony ARW",
+      "verifiedIngest": true,
+      "captureDate": "2023-10-19T16:15:24.428+02:00"
+    },
+    "cameraFacts": {
+      "source": "ExifTool 13.55 EXIF on the SHA-256 checked original",
+      "width": 7008,
+      "height": 4672,
+      "iso": 250,
+      "aperture": 5.6,
+      "exposureSeconds": 0.02,
+      "focalLengthMM": 50
+    }
+  },
+  "Sony-DSC-F828.SRF": {
+    "source": "https://raw.pixls.us/getfile.php/1351/nice/Sony%20-%20DSC-F828%20-%204%3A3.SRF",
+    "license": "CC0-1.0",
+    "sha256": "07739f94bcab0c7e198d418ac65172d0dce04bb84a7683ecffd0bfe4b32f6d79",
+    "camera": "Sony DSC-F828",
+    "mode": "Sony DSC-F828",
+    "expected": "Apple thumbnail/Fit/RAW Detail; sidecar",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "Sony-DSC-R1.SR2": {
+    "source": "https://raw.pixls.us/getfile.php/3221/nice/Sony%20-%20DSC-R1%20-%2014bit%2014bit%20uncompressed%20%283%3A2%29.SR2",
+    "license": "CC0-1.0",
+    "sha256": "921c5f2513dd1671a9089e73fc778fc3573bc4cb70a3a555d0414661d0e62274",
+    "camera": "Sony DSC-R1",
+    "mode": "Sony DSC-R1",
+    "expected": "Apple thumbnail/Fit/RAW Detail; sidecar",
+    "checks": {
+      "discovery": "raw",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "rendered",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "Sony-ILCE-1M2-PB-01.jpg": {
+    "layout": "Sony Alpha 1 II (ILCE-1M2) camera-original JPEG with EXIF, standard XMP, and MPF full-HD thumbnail",
+    "source": "https://img.photographyblog.com/reviews/sony_a1_ii/sample_images/sony_a1_ii_01.jpg",
+    "sourceGallery": "https://www.photographyblog.com/reviews/sony_a1_ii_review",
+    "license": "Public unchanged camera sample from Photography Blog for local verification. Redistribution license unspecified.",
+    "sha256": "8531900be4d385bb6e8de5b6309edd6d5b2b276f4a51e2e690ae05f7fdac4ae8",
+    "expected": "Write only in the existing XMP slot. Preserve every byte and file offset outside that APP1 segment.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2024-11-19T15:48:35.667+00:00"
+    },
+    "cameraFacts": {
+      "aperture": 8,
+      "exposureSeconds": 0.004,
+      "focalLengthMM": 43,
+      "iso": 200,
+      "source": "ExifTool 13.55 on the SHA-256-checked camera original"
+    }
+  },
+  "Sony-ILCE-7RM5-PB-67.jpg": {
+    "layout": "Sony Alpha 7R V (ILCE-7RM5) camera-original JPEG with EXIF, standard XMP, and MPF full-HD thumbnail",
+    "source": "https://img.photographyblog.com/reviews/sony_a7r_v/sample_images/sony_a7r_v_67.jpg",
+    "sourceGallery": "https://www.photographyblog.com/reviews/sony_a7r_v_review",
+    "license": "Public unchanged camera sample from Photography Blog for local verification. Redistribution license unspecified.",
+    "sha256": "9629d36756152bf0c00eab36eceafdcb709dc3e30948370e17e5d8d15a5239e4",
+    "expected": "Write only in the existing XMP slot. Preserve every byte and file offset outside that APP1 segment.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2022-10-25T08:20:22.812+00:00"
+    },
+    "cameraFacts": {
+      "aperture": 8,
+      "exposureSeconds": 0.00125,
+      "focalLengthMM": 400,
+      "iso": 65535,
+      "source": "ExifTool 13.55 on the SHA-256-checked camera original"
+    }
+  },
+  "Xiaomi-17-IMG_20260816_183557.jpg": {
+    "layout": "Xiaomi 17 original camera JPEG with Adobe XMP and ISO 21496-1 gain-map descriptors, an understated MPF primary length, and proprietary camera segments",
+    "source": "https://kurapov.ee/assets/files/IMG_20260816_183557.jpg",
+    "sourceGallery": "https://kurapov.ee/en/blog/tech/hdr-formats-and-xiaomi-17/",
+    "license": "Public camera original published by Artem Kurapov. No redistribution license identified. Used for local verification.",
+    "sha256": "3cc7f6b28bc9932b28a20d8deb84f323f190c65ea82bad897131bb34620a96d6",
+    "expected": "Read and render the 4096×3072 primary, save editorial XMP, refuse embedded edits in both tested profiles, and preserve original bytes and Ingest hashes.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "embeddingRefusal": "Frame Review could not qualify this JPEG’s HDR gain map for metadata embedding.",
+      "verifiedIngest": true
+    }
+  },
+  "ambiguous-xmp.jpg": {
+    "layout": "Conflicting standard XMP packets",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review",
+    "sha256": "1c25898f7e93e04f425897d765aabdf319cfba28d4da3f99c83ecea997307e11",
+    "expected": "Readable primary; conflicting standard XMP prevents embedding",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "best effort",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "embeddingRefusal": "This JPEG has multiple standard XMP packets or a standard packet outside its primary image header.",
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "android-dual.jpg": {
+    "layout": "Android Ultra HDR, XMP and ISO 21496-1",
+    "source": "https://github.com/google/libultrahdr/tree/v2.0.2",
+    "license": "Synthetic fixture encoded with libultrahdr v2.0.2",
+    "sha256": "16308a438fbb0e750fbf8cbed327f3c77d2153724a42842bff37b8690a50a416",
+    "expected": "XMP and ISO 21496-1 gain map; candidate update; production sidecar",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "jpegQualifiedEmbedding": "published"
+    }
+  },
+  "android-iso-only.jpg": {
+    "layout": "Two-image ISO 21496-1 HDR gain map with MPF and no XMP descriptors",
+    "source": "tools/compatibility/jpeg-advanced-fixtures.py, libultrahdr v2.0.2 with UHDR_WRITE_XMP=OFF and UHDR_WRITE_ISO=ON",
+    "license": "Synthetic fixture for Frame Review, generated with Apache-2.0 libultrahdr v2.0.2",
+    "sha256": "b566f208d7e5f6b861fab89b226e7b6f2a66c05dc31d283a25ba50afa7b14643",
+    "expected": "Readable 96×96 primary and saved editorial sidecar; preserve original bytes in both profiles",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "embeddingRefusal": "Frame Review could not qualify this JPEG’s HDR gain map for metadata embedding.",
+      "verifiedIngest": true
+    }
+  },
+  "android-xmp.jpg": {
+    "layout": "Android Ultra HDR, XMP only",
+    "source": "https://github.com/google/libultrahdr/tree/v2.0.2",
+    "license": "Synthetic fixture encoded with libultrahdr v2.0.2",
+    "sha256": "12403bdfe5bb8a480e378b3248d6df98a0f7cf6b64c6a11c6ea38eca5bea39af",
+    "expected": "XMP-only gain map; candidate update; production sidecar",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "jpegQualifiedEmbedding": "published"
+    }
+  },
+  "apple_gainmap_old.jpg": {
+    "layout": "Apple legacy gain map",
+    "source": "https://github.com/AOMediaCodec/libavif/blob/44a9df9b2d367021ac1d110b8f0cfa94f7569401/tests/data/apple_gainmap_old.jpg",
+    "license": "BSD-2-Clause",
+    "sha256": "2e4310a0dd37a98678e057e25d936bbc4f936bb6fe17380c0ce99e58ecaa603b",
+    "expected": "Review the primary; Apple legacy gain-map refusal; sidecar only",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true
+    }
+  },
+  "arithmetic-sequential.jpg": {
+    "layout": "Eight-bit sequential arithmetic coding",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic test image with a locally installed Apple ColorSync sRGB ICC profile.",
+    "sha256": "8d7ba564909146c64d441e99e5d64cf2cf95954741a7217a2590e1a7fcd914e8",
+    "iccSHA256": "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e",
+    "expected": "Render preview, read stored metadata and preserve source bytes. Save editorial XMP as a sidecar.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      },
+      "embeddingRefusal": "This JPEG layout cannot be edited safely. Save its metadata in an XMP sidecar.",
+      "renderedDimensions": {
+        "thumbnail": "131×203",
+        "fit": "131×203"
+      }
+    }
+  },
+  "c2pa-Adobe.JFIF": {
+    "layout": "C2PA JPEG with uppercase .JFIF suffix",
+    "source": "https://github.com/c2pa-org/public-testfiles/blob/22beccc075707475b038d8789d0136c009e43143/legacy/1.4/image/jpeg/adobe-20220124-C.jpg",
+    "license": "CC-BY-SA-4.0 (Adobe make_test)",
+    "sha256": "75a8da33f6eaf1e16bf3b42cd78913b22b2e6a671fda217a508b1ba4230ce864",
+    "expected": "Readable primary; signed manifest refusal; sidecar",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "embeddingRefusal": "This JPEG contains or refers to protected metadata that can bind to the original image."
+    },
+    "derivedFrom": "C2PA-Adobe-C.jpg"
+  },
+  "clean-mpf-extended.jpg": {
+    "layout": "Indexed MPF thumbnail and linked Extended XMP",
+    "source": "https://github.com/AOMediaCodec/libavif/blob/v1.3.0/tests/data/README.md#file-paris_extended_xmpjpg",
+    "license": "BSD-2-Clause plus generated MPF metadata",
+    "sha256": "b5fbf3fe7a62342e08ca7290bd03d7779d136c8f07a045ed4b7b9322737e4036",
+    "expected": "Read primary and linked XMP; candidate MPF resize; production sidecar",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "jpegQualifiedEmbedding": "published"
+    }
+  },
+  "clean-mpf.jpg": {
+    "layout": "Indexed MPF thumbnail",
+    "source": "https://github.com/AOMediaCodec/libavif/blob/v1.3.0/tests/data/README.md#file-paris_extended_xmpjpg",
+    "license": "BSD-2-Clause plus generated MPF metadata",
+    "sha256": "47b32d95d8295d66c2797c306628db64de55367b6fa686e531e5ea27c90874a7",
+    "expected": "Read primary; candidate relocates indexed thumbnail on grow; production sidecar",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "jpegQualifiedEmbedding": "published"
+    }
+  },
+  "cmyk-baseline.jpg": {
+    "layout": "Baseline CMYK with EXIF, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "7bd5a5eb1bf95dc54436fd78d48a8c4bc5ed35f6b89a63abd0e568458b52ad2d",
+    "iccProfile": "Generic CMYK Profile.icc",
+    "iccSHA256": "0c8a584b288a306eac9e1d3f1e68bc1b64331c717ceb051420e6257f17b3509a",
+    "expected": "Thumbnail and Fit; original IPTC and capture facts; sidecar and JPEG embedding",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "cmyk-multipart-icc.jpg": {
+    "layout": "Baseline CMYK with multi-segment ICC",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic test image with Artifex SWOP ICC from Ghostscript 10.08.0 (AGPL-3.0-or-later profile).",
+    "sha256": "5921e03f9bffb4cc97b5bd80b6c95c9730ec85e41d078462c89cf2d920eb6cf8",
+    "iccSHA256": "8472fa1493a024b800b67dee9424835ec0c41ab79490200ae8ec4a689fd1b9a9",
+    "expected": "Render and read stored EXIF and IPTC. Preserve ICC and compressed bytes in embedding.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      },
+      "renderedDimensions": {
+        "thumbnail": "131×203",
+        "fit": "131×203"
+      }
+    }
+  },
+  "cmyk-progressive.jpg": {
+    "layout": "Progressive CMYK with EXIF, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "cc1c0b05f52320a765926f2e175bc1991977acd16d652a99a1a070a3c4de477b",
+    "iccProfile": "Generic CMYK Profile.icc",
+    "iccSHA256": "0c8a584b288a306eac9e1d3f1e68bc1b64331c717ceb051420e6257f17b3509a",
+    "expected": "Thumbnail and Fit; original IPTC and capture facts; sidecar and JPEG embedding",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "dog_exif_extended_xmp_icc.jpg": {
+    "layout": "Linked single-segment Extended XMP with EXIF and ICC",
+    "source": "https://github.com/AOMediaCodec/libavif/blob/v1.3.0/tests/data/dog_exif_extended_xmp_icc.jpg",
+    "license": "BSD-2-Clause",
+    "sha256": "fc67748b1f04aba4ae38476adae70bd9c6157ee0d86db1e93c05aca5815b42e4",
+    "expected": "One linked Extended XMP segment with EXIF and ICC. Read the merged packet and save a sidecar under the default gate.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "jpegQualifiedEmbedding": "published",
+      "captureDate": "2020-10-01T17:08:26.250586-07:00"
+    }
+  },
+  "gray-baseline.jpg": {
+    "layout": "Baseline grayscale with EXIF, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "3887b40bf656c78efa8425eaaecf11c38aee21d5025b67919d579ee11707c0eb",
+    "iccProfile": "Generic Gray Gamma 2.2 Profile.icc",
+    "iccSHA256": "73d504558e7d03ef4ff2676ba62c7553ee5bd856b45da2d330e33e012ad61fb3",
+    "expected": "Thumbnail and Fit; original IPTC and capture facts; sidecar and JPEG embedding",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "gray-progressive.JFIF": {
+    "layout": "Progressive grayscale JPEG with uppercase .JFIF suffix",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "bec30daff72fa9eb35990975af33da9eb528581450e5edda6e2c0527789e6252",
+    "iccProfile": "Generic Gray Gamma 2.2 Profile.icc",
+    "iccSHA256": "73d504558e7d03ef4ff2676ba62c7553ee5bd856b45da2d330e33e012ad61fb3",
+    "expected": "Read EXIF and IPTC. Embed editorial XMP and preserve the scans and ICC profile.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      },
+      "renderedDimensions": {
+        "thumbnail": "128×192",
+        "fit": "128×192"
+      }
+    },
+    "derivedFrom": "gray-progressive.jpg"
+  },
+  "gray-progressive.jpg": {
+    "layout": "Progressive grayscale with EXIF, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "bec30daff72fa9eb35990975af33da9eb528581450e5edda6e2c0527789e6252",
+    "iccProfile": "Generic Gray Gamma 2.2 Profile.icc",
+    "iccSHA256": "73d504558e7d03ef4ff2676ba62c7553ee5bd856b45da2d330e33e012ad61fb3",
+    "expected": "Thumbnail and Fit; original IPTC and capture facts; sidecar and JPEG embedding",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "huffman-12bit-gray.jpg": {
+    "layout": "Single-component 12-bit extended sequential Huffman JPEG with a gray ICC profile, EXIF orientation 6, and stored IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic test image with a locally installed Apple ColorSync Generic Gray Gamma 2.2 ICC profile.",
+    "sha256": "a43702f47bcd3c64001f9b52d90c1ed4de0a16e0e71fcf77679b40c538fa203e",
+    "iccSHA256": "73d504558e7d03ef4ff2676ba62c7553ee5bd856b45da2d330e33e012ad61fb3",
+    "expected": "Render the rotated primary in Thumbnail and Fit, read stored EXIF and IPTC, and save editorial XMP with the original unchanged.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "renderedDimensions": {
+        "thumbnail": "131×203",
+        "fit": "131×203"
+      },
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "rating": null,
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      },
+      "sidecar": "saved",
+      "embedding": "refused",
+      "embeddingRefusal": "This JPEG layout cannot be edited safely. Save its metadata in an XMP sidecar.",
+      "verifiedIngest": true
+    }
+  },
+  "huffman-12bit-sequential.jpg": {
+    "layout": "12-bit extended sequential Huffman",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic test image with a locally installed Apple ColorSync sRGB ICC profile.",
+    "sha256": "afdb1e00f8abfbb5e7147be80d6a9c8a0cde42dce4e8703de7fcc544a5bb2739",
+    "iccSHA256": "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e",
+    "expected": "Render preview, read stored metadata and preserve source bytes. Save editorial XMP as a sidecar.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      },
+      "embeddingRefusal": "This JPEG layout cannot be edited safely. Save its metadata in an XMP sidecar.",
+      "renderedDimensions": {
+        "thumbnail": "131×203",
+        "fit": "131×203"
+      }
+    }
+  },
+  "huffman-lossless.jpg": {
+    "layout": "Eight-bit predictive Huffman lossless",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic test image with a locally installed Apple ColorSync sRGB ICC profile.",
+    "sha256": "4a7cf5b6031271405dee4a991a96c1e20864683e3f5353d674feff468031f244",
+    "iccSHA256": "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e",
+    "expected": "Render preview, read stored metadata and preserve source bytes. Save editorial XMP as a sidecar.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      },
+      "embeddingRefusal": "This JPEG layout cannot be edited safely. Save its metadata in an XMP sidecar.",
+      "renderedDimensions": {
+        "thumbnail": "131×203",
+        "fit": "131×203"
+      }
+    }
+  },
+  "invalid-jpe.jpe": {
+    "layout": "Invalid image with .jpe suffix",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review",
+    "sha256": "060d086b31ac1d8b9dffb7216e0fe8578bca6e5f95659161a53cde82bcadf4ee",
+    "expected": "No decode or image replacement",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "unavailable",
+      "fit": "unavailable",
+      "rawDetail": "not applicable",
+      "metadata": "best effort",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true
+    }
+  },
+  "iptc-declared-latin1.jpg": {
+    "layout": "Baseline RGB with explicitly declared ISO-8859-1 caption, keywords and byline",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic test image with a locally installed Apple ColorSync sRGB ICC profile.",
+    "sha256": "aa8240eeb5e0356f8f75e2f464a6511dc602fb69922cafe8e1015869d3d9ec7e",
+    "expected": "Read the declared caption, keywords and byline; save the editorial edit as XMP and preserve the image bytes.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "verifiedIngest": true,
+      "embedding": "refused",
+      "embeddingRefusal": "Legacy IPTC for the JPEG character encoding cannot store the new value safely. Keep the saved XMP sidecar.",
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "renderedDimensions": {
+        "thumbnail": "128×192",
+        "fit": "128×192"
+      },
+      "embeddedFields": {
+        "caption": "Café près de Noël",
+        "rating": null,
+        "keywords": [
+          "Québec",
+          "éclairage"
+        ]
+      }
+    }
+  },
+  "malformed-length.jpg": {
+    "layout": "Invalid JPEG segment length",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review",
+    "sha256": "09a50dedee5b201f75a53c7178c2150d5b454810934acedfe691699ad14c7575",
+    "expected": "Embedding refusal; sidecar if discoverable",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "unavailable",
+      "fit": "unavailable",
+      "rawDetail": "not applicable",
+      "metadata": "best effort",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "embeddingRefusal": "This JPEG contains truncated or invalid image data."
+    }
+  },
+  "malformed-xmp.jpg": {
+    "layout": "Malformed standard XMP",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture with a locally installed Apple ColorSync profile.",
+    "sha256": "54b1365c52e2554db97d4372bd58aac0297515b46c6dd8fdf7a3dc19c638b5e8",
+    "expected": "Readable RGB JPEG with malformed standard XMP. Preserve legacy metadata, save a sidecar, and explain the embedding refusal.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "embeddingRefusal": "This JPEG’s embedded standard XMP packet is unreadable.",
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "not-jpeg.jfif": {
+    "layout": "PNG with a .jfif suffix",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review",
+    "sha256": "b1344bca578e209f69dcfb08e1b106b5aa1ccfa09a4741ff70635c4d728268f6",
+    "expected": "Render a PNG preview and preserve original bytes. Save edits as XMP.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "embeddingRefusal": "This JPEG contains truncated or invalid image data.",
+      "renderedDimensions": {
+        "thumbnail": "32×24",
+        "fit": "32×24"
+      }
+    }
+  },
+  "ordinary.jfif": {
+    "layout": "Ordinary baseline RGB JPEG with .jfif suffix",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review",
+    "sha256": "ffcbb9635702ddab18f55b29a1a3f6942a3913c656e49631768811e377f2f7b3",
+    "expected": "Read EXIF and IPTC. Embed editorial XMP and preserve the scans and ICC profile.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      },
+      "renderedDimensions": {
+        "thumbnail": "128×192",
+        "fit": "128×192"
+      }
+    },
+    "derivedFrom": "ordinary.jpe"
+  },
+  "ordinary.jpe": {
+    "layout": "Baseline RGB with .jpe suffix",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review",
+    "sha256": "ffcbb9635702ddab18f55b29a1a3f6942a3913c656e49631768811e377f2f7b3",
+    "expected": "Same as ordinary RGB baseline JPEG",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "paris_extended_xmp.jpg": {
+    "layout": "Linked three-segment Extended XMP",
+    "source": "https://github.com/AOMediaCodec/libavif/blob/v1.3.0/tests/data/README.md#file-paris_extended_xmpjpg",
+    "license": "BSD-2-Clause",
+    "sha256": "c95592f9bbe4c84395db3b1d89b55f0419d289d5dea9fcfe2d988a620596ad64",
+    "expected": "Read linked three-segment XMP; candidate update; production sidecar",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "jpegQualifiedEmbedding": "published"
+    }
+  },
+  "paris_xmp_trailing_null.jpg": {
+    "layout": "Standard XMP with trailing NUL",
+    "source": "https://github.com/AOMediaCodec/libavif/blob/v1.3.0/tests/data/paris_xmp_trailing_null.jpg",
+    "license": "BSD-2-Clause",
+    "sha256": "9292501544eb6e44bc1188efff6d4d9d4e43926789317d5fa84883aad537c91c",
+    "expected": "Ordinary JPEG with a NUL-terminated XMP packet. Embed through the ordinary writer and retain the terminator.",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true
+    }
+  },
+  "pixel-01.jpg": {
+    "layout": "Pixel 6 Pro gain map with linked Extended XMP",
+    "source": "https://github.com/MishaalRahmanGH/Ultra_HDR_Samples/blob/de109721ca479b2b0f31cc709e70b614531b413f/Originals/Ultra_HDR_Samples_Originals_01.jpg",
+    "license": "CC-BY-4.0 (Mishaal Rahman)",
+    "sha256": "b52c5f4b9f7c8e831ebe78c3338d6ed1b9a4d3aa4b6c30be7a1851294e094403",
+    "expected": "Pixel 6 Pro XMP gain map and linked Extended XMP; candidate update; production sidecar",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "qualification-only",
+      "verifiedIngest": true,
+      "jpegQualifiedEmbedding": "refused",
+      "jpegQualifiedRefusal": "This JPEG contains a Multi-Picture Format (MPF) index. The edit could not fit in place while preserving the camera data’s offsets.",
+      "captureDate": "2023-10-06T19:25:15.144+02:00"
+    }
+  },
+  "rgb-adobe-baseline-odd.jpg": {
+    "layout": "Direct RGB baseline with Adobe APP14 transform 0; odd dimensions, EXIF orientation, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py --extra-layouts",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "102d9d219a09f8aa77555b911944b440d10d482e0395618462987ea219ee45f8",
+    "iccProfile": "sRGB Profile.icc",
+    "iccSHA256": "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e",
+    "expected": "Thumbnail and Fit at 131×203; original IPTC and capture facts; sidecar and JPEG embedding; verified Ingest",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "rgb-baseline.jpg": {
+    "layout": "Baseline RGB with EXIF, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "ffcbb9635702ddab18f55b29a1a3f6942a3913c656e49631768811e377f2f7b3",
+    "iccProfile": "sRGB Profile.icc",
+    "iccSHA256": "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e",
+    "expected": "Thumbnail and Fit; original IPTC and capture facts; sidecar and JPEG embedding",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "rgb-progressive.jpg": {
+    "layout": "Progressive RGB with EXIF, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "1489ff2f4f76a21aec0321f6e4aa15752efb99013d4f09af8cf37ee2beff08c0",
+    "iccProfile": "sRGB Profile.icc",
+    "iccSHA256": "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e",
+    "expected": "Thumbnail and Fit; original IPTC and capture facts; sidecar and JPEG embedding",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "stereo.mpo": {
+    "layout": "Synthetic stereo MPO",
+    "source": "https://github.com/AOMediaCodec/libavif/blob/v1.3.0/tests/data/README.md#file-paris_extended_xmpjpg",
+    "license": "BSD-2-Clause plus generated MPF metadata",
+    "sha256": "e092b616c05e5d062e81d83672b58187f1f797d6f4dc5571a61fd8bb4c91002a",
+    "expected": "Review primary and sidecar only",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "sidecar-only",
+      "verifiedIngest": true
+    }
+  },
+  "unknown-trailer.jpg": {
+    "layout": "JPEG with unindexed trailing data",
+    "source": "tools/compatibility/jpeg-fixtures.py",
+    "license": "Synthetic fixture for Frame Review",
+    "sha256": "56d7824202e11b824f37812c2e0075239efffad796663a3e14cf3d3834a35731",
+    "expected": "Readable primary; sidecar-only",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "refused",
+      "verifiedIngest": true,
+      "embeddingRefusal": "This JPEG contains unindexed data after the primary image.",
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "ycbcr-420-sequential-multiscan.jpg": {
+    "layout": "YCbCr 4:2:0 baseline with three component scans; odd dimensions, EXIF orientation, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py --extra-layouts",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "12dc74cea3816eda8b0ab5c8a7ed97700e09ebc02130b9b92fb06dcf6ea80ecc",
+    "iccProfile": "sRGB Profile.icc",
+    "iccSHA256": "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e",
+    "expected": "Thumbnail and Fit at 131×203; original IPTC and capture facts; sidecar and JPEG embedding; verified Ingest",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "ycbcr-422-progressive-restarts.jpg": {
+    "layout": "YCbCr 4:2:2 progressive with restart markers; odd dimensions, EXIF orientation, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py --extra-layouts",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "75246a7541b4aa53763012d5eed3ca251ed672eb9a6e3ae78fe13e3a40a78a6e",
+    "iccProfile": "sRGB Profile.icc",
+    "iccSHA256": "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e",
+    "expected": "Thumbnail and Fit at 131×203; original IPTC and capture facts; sidecar and JPEG embedding; verified Ingest",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "ycbcr-444-baseline-odd.jpg": {
+    "layout": "YCbCr 4:4:4 baseline; odd dimensions, EXIF orientation, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py --extra-layouts",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "cbd331c344fe9d821492b22e52f8d451e1864d0588aaf215bb496861bfd582dc",
+    "iccProfile": "sRGB Profile.icc",
+    "iccSHA256": "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e",
+    "expected": "Thumbnail and Fit at 131×203; original IPTC and capture facts; sidecar and JPEG embedding; verified Ingest",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  },
+  "ycck-adobe-progressive-odd.jpg": {
+    "layout": "Four-component Adobe YCCK progressive; odd dimensions, EXIF orientation, ICC, and IPTC",
+    "source": "tools/compatibility/jpeg-fixtures.py --extra-layouts",
+    "license": "Synthetic fixture for Frame Review; includes a locally installed Apple ColorSync profile",
+    "sha256": "203d22044e91c4dcaad3ed512acc104365f4f32a1774e06933784dff9432fbd0",
+    "iccProfile": "Generic CMYK Profile.icc",
+    "iccSHA256": "0c8a584b288a306eac9e1d3f1e68bc1b64331c717ceb051420e6257f17b3509a",
+    "expected": "Thumbnail and Fit at 131×203; original IPTC and capture facts; sidecar and JPEG embedding; verified Ingest",
+    "checks": {
+      "discovery": "raster",
+      "ingestDiscovery": true,
+      "thumbnail": "rendered",
+      "fit": "rendered",
+      "rawDetail": "not applicable",
+      "metadata": "readable",
+      "sidecar": "saved",
+      "embedding": "published",
+      "verifiedIngest": true,
+      "captureDate": "2020-08-20T15:17:12-04:00",
+      "embeddedFields": {
+        "caption": "Original IPTC caption",
+        "keywords": [
+          "original keyword"
+        ]
+      }
+    }
+  }
+}

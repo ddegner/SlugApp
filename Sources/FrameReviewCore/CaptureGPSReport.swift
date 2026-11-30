@@ -282,7 +282,8 @@ private enum StoredGPS {
         }
         guard TIFFCaptureMetadata.mayContainClassicTIFF(image) else { return nil }
         return try CaptureMetadataFile.withFile(image) { file in
-            try readTIFF(file.length, reading: file.read, isGPSDirectory: false)
+            try readTIFF(file.length, reading: file.read, isGPSDirectory: false,
+                         allowsOlympusMagic: TIFFCaptureMetadata.allowsOlympusMagic(for: image))
         }
     }
 
@@ -315,7 +316,9 @@ private enum StoredGPS {
         let secondByte: UInt8
     }
 
-    private static func readTIFF(_ length: UInt64, reading read: Read, isGPSDirectory: Bool) throws -> GPSReading? {
+    private static func readTIFF(
+        _ length: UInt64, reading read: Read, isGPSDirectory: Bool, allowsOlympusMagic: Bool = false
+    ) throws -> GPSReading? {
         guard length >= 8 else { return nil }
         let header = try read(0..<8)
         let order: TIFFByteOrder
@@ -324,7 +327,8 @@ private enum StoredGPS {
         case [0x4d, 0x4d]: order = .big
         default: return nil
         }
-        guard header.withUnsafeBytes({ order.uint16($0, at: 2) }) == 42 else { return nil }
+        let magic = header.withUnsafeBytes { order.uint16($0, at: 2) }
+        guard TIFFCaptureMetadata.acceptsDirectoryMagic(magic, allowsOlympusMagic: allowsOlympusMagic) else { return nil }
         let root = UInt64(header.withUnsafeBytes { order.uint32($0, at: 4) })
         var gpsOffset = root
         if !isGPSDirectory {

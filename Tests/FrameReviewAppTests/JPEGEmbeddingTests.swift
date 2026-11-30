@@ -9,11 +9,11 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct JPEGEmbeddingTests {
-    @Test(arguments: [false, true])
-    func defaultRatingEmbedsInJPEGAndPreservesRAW(paired: Bool) async throws {
+    @Test(arguments: [false, true], ["jpg", "JFIF"])
+    func defaultRatingEmbedsInJPEGAndPreservesRAW(paired: Bool, fileExtension: String) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let jpeg = try fixture.makeJPEG("A.jpg")
+        let jpeg = try fixture.makeJPEG("A.\(fileExtension)")
         let raw = paired ? try fixture.makeRAW("A.ARW") : nil
         let rawBytes = try raw.map { try Data(contentsOf: $0) }
         try await fixture.writeSidecar(XMPPatch(caption: .set("Sidecar caption")), for: jpeg)
@@ -60,6 +60,76 @@ struct JPEGEmbeddingTests {
         await workspace.jobLog.flush()
         let rows = await workspace.jobLog.snapshot(matching: .init(workflow: .saveMetadata)).entries
         #expect(rows.count { $0.step == "Saved in XMP" } == 1)
+        #expect(rows.contains { $0.step == "Saved in XMP" && $0.message.contains("Multi-Picture Format (MPF) index") })
+        #expect(rows.allSatisfy { $0.severity != .error })
+    }
+
+    enum JPEGSidecarRefusal: CaseIterable {
+        case truncatedSegment, duplicateXMP, unreadableXMP, namedXMPSubject, unindexedTrailer
+
+        var message: String {
+            switch self {
+            case .truncatedSegment: "truncated or invalid image data"
+            case .duplicateXMP: "multiple standard XMP packets"
+            case .unreadableXMP: "embedded standard XMP packet is unreadable"
+            case .namedXMPSubject: "identifies the image with a named RDF subject"
+            case .unindexedTrailer: "unindexed data after the primary image"
+            }
+        }
+
+        func replacing(_ baseline: Data) throws -> Data {
+            let identifier = Data("http://ns.adobe.com/xap/1.0/\0".utf8)
+            switch self {
+            case .truncatedSegment:
+                return baseline.prefix(2) + Data([0xff, 0xe1, 0xff, 0xff]) + baseline.dropFirst(2)
+            case .duplicateXMP:
+                let signature = try #require(baseline.range(of: identifier))
+                let lengthOffset = signature.lowerBound - 2
+                let length = Int(baseline[lengthOffset]) << 8 | Int(baseline[lengthOffset + 1])
+                return baseline.prefix(2) + baseline[(lengthOffset - 2)..<(lengthOffset + length)] + baseline.dropFirst(2)
+            case .unreadableXMP, .namedXMPSubject:
+                let signature = try #require(baseline.range(of: identifier))
+                let lengthOffset = signature.lowerBound - 2
+                let length = Int(baseline[lengthOffset]) << 8 | Int(baseline[lengthOffset + 1])
+                let xml = self == .unreadableXMP ? "<invalid-xmp />" : """
+                    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                      <rdf:Description rdf:about="uuid:8a412e0d-8812-4f58-b232-23048d4cd4b1"/>
+                    </rdf:RDF>
+                    """
+                let payload = identifier + Data(xml.utf8)
+                let payloadLength = payload.count + 2
+                var changed = baseline
+                changed.replaceSubrange(lengthOffset..<(lengthOffset + length),
+                                        with: Data([UInt8(payloadLength >> 8), UInt8(payloadLength & 0xff)]) + payload)
+                return changed
+            case .unindexedTrailer:
+                return baseline + Data("Unindexed camera bytes".utf8)
+            }
+        }
+    }
+
+    @Test(arguments: JPEGSidecarRefusal.allCases)
+    func jpegLayoutRefusalLeavesTheOriginalAndAllowsTheNextBatchImage(_ refusal: JPEGSidecarRefusal) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let refusedURL = try fixture.makeJPEG("A layout.jpg")
+        let healthyURL = try fixture.makeJPEG("B healthy.jpg")
+        let original = try refusal.replacing(Data(contentsOf: refusedURL))
+        try original.write(to: refusedURL)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        try await #require(workspace.rate(4)).value
+
+        #expect(try Data(contentsOf: refusedURL) == original)
+        #expect(try await workspace.metadata.read(fixture.sidecar(for: refusedURL)).metadata.rating == 4)
+        let healthy = try #require(PhotoFile(url: healthyURL, kind: .raster))
+        #expect(try await workspace.metadata.readJPEG(healthy).metadata.rating == 4)
+        await workspace.jobLog.flush()
+        let rows = await workspace.jobLog.snapshot(matching: .init(workflow: .saveMetadata)).entries
+        let fallback = rows.filter { $0.step == "Saved in XMP" }
+        #expect(fallback.count == 1)
+        #expect(fallback.first?.message.contains(refusal.message) == true)
         #expect(rows.allSatisfy { $0.severity != .error })
     }
 

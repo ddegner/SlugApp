@@ -39,7 +39,7 @@ struct CaptureInfo: Equatable, Sendable {
     private actor Reader {
         static let shared = Reader()
 
-        func read(_ url: URL, includeImageFacts: Bool) -> CaptureInfo {
+        func read(_ url: URL, includeImageFacts: Bool) async -> CaptureInfo {
             guard !Task.isCancelled, url.isFileURL,
                   let file = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   file.isRegularFile == true else { return .empty }
@@ -59,7 +59,7 @@ struct CaptureInfo: Equatable, Sendable {
             guard !Task.isCancelled else { return .empty }
             guard includeImageFacts else { return CaptureInfo(values: values) }
 
-            if let facts = XMPStore.readCameraFacts(for: url) {
+            if let facts = await XMPStore.loadCameraFacts(for: url) {
                 CaptureInfo.addImageFacts(facts, to: &values)
             }
 

@@ -136,11 +136,18 @@ public struct ReviewImage: Sendable {
     public let source: ReviewImageSource
     /// True when a detail decode matches the verified source dimensions.
     public let isNativeResolution: Bool
+    fileprivate let decoderBuild: String?
+    fileprivate let skipsDiskCache: Bool
 
-    fileprivate init(image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false) {
+    fileprivate init(
+        image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, decoderBuild: String? = nil,
+        skipsDiskCache: Bool = false
+    ) {
         self.image = image
         self.source = source
         self.isNativeResolution = isNativeResolution
+        self.decoderBuild = decoderBuild
+        self.skipsDiskCache = skipsDiskCache
     }
 
     public var pixelWidth: Int { image.width }
@@ -204,12 +211,13 @@ public actor MediaPipeline {
 
     private enum Lane: Sendable {
         case imageIO
+        case rawPreviewFallback
         case raw
     }
 
     private enum DecodeResult: Sendable {
         case image(ReviewImage, fromDisk: Bool)
-        case needsRawRender
+        case continueIn(Lane)
         case failed(ReviewMediaError)
     }
 
@@ -594,7 +602,7 @@ public actor MediaPipeline {
             evictDecodedImages(toFit: request.reservation)
             reservedCost += request.reservation
             let worker = UUID()
-            let decodeInterest = priority == .visible && request.representation == .thumbnail
+            let decodeInterest = job.lane == .rawPreviewFallback || (priority == .visible && request.representation == .thumbnail)
                 ? OSAllocatedUnfairLock(initialState: true) : nil
             job.worker = worker
             job.decodeInterest = decodeInterest
@@ -602,7 +610,7 @@ public actor MediaPipeline {
 
             let queue: DispatchQueue
             switch job.lane {
-            case .raw:
+            case .raw, .rawPreviewFallback:
                 rawWorkers += 1
                 queue = rawQueue
             case .imageIO:
@@ -631,7 +639,11 @@ public actor MediaPipeline {
                 let result: DecodeResult? = if decodeInterest?.withLock({ $0 }) == false {
                     nil
                 } else {
-                    autoreleasepool { Self.decode(request, lane: lane, disk: disk, rawRenderer: rawRenderer) }
+                    autoreleasepool {
+                        Self.decode(request, lane: lane, disk: disk, rawRenderer: rawRenderer) {
+                            decodeInterest?.withLock { $0 } != false
+                        }
+                    }
                 }
                 #if FRAME_REVIEW_PROFILE_PREVIEW
                 FitDecodeProfile.record(.workerReturned, request, startedAt: startedAt, count: priority.rawValue)
@@ -648,7 +660,7 @@ public actor MediaPipeline {
 
     private func canStart(lane: Lane, priority: ReviewImagePriority, useLocalGridParallelism: Bool) -> Bool {
         switch lane {
-        case .raw:
+        case .raw, .rawPreviewFallback:
             rawWorkers < 1
         case .imageIO:
             Self.canStartImageIO(
@@ -688,7 +700,7 @@ public actor MediaPipeline {
         #endif
         reservedCost -= request.reservation
         switch lane {
-        case .raw:
+        case .raw, .rawPreviewFallback:
             rawWorkers -= 1
         case .imageIO:
             imageIOWorkers -= 1
@@ -711,9 +723,10 @@ public actor MediaPipeline {
         }
 
         switch result {
-        case .needsRawRender:
-            job.lane = .raw
+        case let .continueIn(nextLane):
+            job.lane = nextLane
             job.worker = nil
+            job.decodeInterest = nil
             jobs[request] = job
         case let .failed(error):
             for subscriber in job.subscribers.values {
@@ -746,7 +759,7 @@ public actor MediaPipeline {
 
     private func persist(_ value: ReviewImage, for request: ReviewImageRequest) {
         // A disposable cache must never back-pressure review or retain a write backlog.
-        guard let disk, diskWriteCost == 0, request.representation != .detail,
+        guard let disk, !value.skipsDiskCache, diskWriteCost == 0, request.representation != .detail,
               value.cost <= 16 * 1024 * 1024,
               value.cost <= memoryLimit - reservedCost - memory.withLock({ $0.cost })
         else { return }
@@ -780,7 +793,9 @@ public actor MediaPipeline {
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary),
               image.width > 0, image.height > 0, max(image.width, image.height) <= pixelLimit,
+              image.bitsPerComponent <= 8,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, index, readOptions) as? [CFString: Any],
+              (properties[kCGImagePropertyDepth] as? Int ?? 8) <= 8,
               let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
               let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0
         else { return nil }
@@ -794,11 +809,22 @@ public actor MediaPipeline {
         return ReviewImage(image: image, source: .raster)
     }
 
+    fileprivate static func hasJPEGStart(at url: URL) -> Bool? {
+        CaptureMetadataFile.readFile(url) { file in
+            try file.read(0..<3).elementsEqual([0xff, 0xd8, 0xff])
+        }
+    }
+
+    private static func supportsRawPreviewFallback(_ url: URL) -> Bool {
+        LeafMOSPreview.supports(url) || RawPreviewService.supports(url)
+    }
+
     private static func decode(
         _ request: ReviewImageRequest,
         lane: Lane,
         disk: ReviewPreviewDiskCache?,
-        rawRenderer: ReviewRAWRenderer
+        rawRenderer: ReviewRAWRenderer,
+        interested: () -> Bool
     ) -> DecodeResult {
         let interval = signposter.beginInterval("Decode preview", id: signposter.makeSignpostID())
         defer { signposter.endInterval("Decode preview", interval) }
@@ -816,6 +842,9 @@ public actor MediaPipeline {
             guard let source = CGImageSourceCreateWithURL(
                 request.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
             ), CGImageSourceGetCount(source) > 0 else {
+                if request.isRAW, request.representation != .detail, supportsRawPreviewFallback(request.url) {
+                    return .continueIn(request.representation == .fit ? .raw : .rawPreviewFallback)
+                }
                 return .failed(.imageUnavailable)
             }
 
@@ -831,17 +860,69 @@ public actor MediaPipeline {
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceThumbnailMaxPixelSize: request.maximumPixelSize
             ]
-            if let image = CGImageSourceCreateThumbnailAtIndex(
+            if let decoded = CGImageSourceCreateThumbnailAtIndex(
                 source, index, options as CFDictionary
             ) {
+                var image = decoded
+                var highDepthJPEG = false
+                if request.representation != .detail, !request.isRAW, decoded.bitsPerComponent > 8,
+                   JPEGXMPLayout.hasJPEGExtension(request.url) {
+                    guard let file = PhotoFile(url: request.url, kind: .raster), file.revision == request.revision else {
+                        return .failed(.imageUnavailable)
+                    }
+                    // ImageIO can identify its high-depth JPEG decode as HEIC and ignore orientation
+                    // until it reads the source properties. Detail already reads those properties.
+                    highDepthJPEG = hasJPEGStart(at: request.url) == true
+                    if highDepthJPEG, interested(), decoded.bytesPerRow * decoded.height <= request.reservation,
+                       let properties = CGImageSourceCopyPropertiesAtIndex(
+                           source, index, [kCGImageSourceShouldCache: false] as CFDictionary
+                       ) as? [CFString: Any],
+                       let orientation = properties[kCGImagePropertyOrientation] as? Int, (2...8).contains(orientation),
+                       let retry = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary),
+                       retry.bytesPerRow * retry.height <= request.reservation,
+                       retry.bitsPerComponent == decoded.bitsPerComponent, retry.bitsPerPixel == decoded.bitsPerPixel,
+                       let colorSpace = decoded.colorSpace, let retryColorSpace = retry.colorSpace,
+                       CFEqual(colorSpace, retryColorSpace) {
+                        image = retry
+                    }
+                    guard file.isCurrent() else { return .failed(.imageUnavailable) }
+                }
                 let isNative = !request.isRAW && nativeDimensions?.matches(image) == true
-                return .image(ReviewImage(image: image, source: provenance, isNativeResolution: isNative), fromDisk: false)
+                return .image(ReviewImage(image: image, source: provenance, isNativeResolution: isNative,
+                                          skipsDiskCache: highDepthJPEG), fromDisk: false)
             }
             if request.isRAW {
-                return request.representation == .fit
-                    ? .needsRawRender : .failed(.embeddedPreviewUnavailable)
+                if request.representation == .fit { return .continueIn(.raw) }
+                if request.representation != .detail, supportsRawPreviewFallback(request.url) {
+                    return .continueIn(.rawPreviewFallback)
+                }
+                return .failed(.embeddedPreviewUnavailable)
             }
             return .failed(.imageUnavailable)
+        case .rawPreviewFallback:
+            guard let source = PhotoFile(url: request.url, kind: .raw), source.revision == request.revision else {
+                return .failed(.imageUnavailable)
+            }
+            let isLeafMOS = LeafMOSPreview.supports(request.url)
+            let decoderBuild = isLeafMOS ? LeafMOSPreview.decoderBuild : RawPreviewService.decoderBuild
+            if let cached = disk?.image(for: request, source: .embeddedRAW, decoderBuild: decoderBuild) {
+                return source.isCurrent() ? .image(cached, fromDisk: true) : .failed(.imageUnavailable)
+            }
+            guard interested(), !Task.isCancelled else { return .failed(.embeddedPreviewUnavailable) }
+            let image: CGImage?
+            if isLeafMOS, let preview = LeafMOSPreview.read(source.url) {
+                image = rawRenderer.embeddedPreview(preview.jpeg, orientation: preview.orientation, for: request,
+                                                    expectedDimensions: LeafMOSPreview.previewDimensions)
+            } else if !isLeafMOS, let preview = RawPreviewService.read(source, preview: true, interested: interested),
+                      let jpeg = preview.jpeg {
+                image = rawRenderer.embeddedPreview(jpeg, orientation: preview.orientation, for: request)
+            } else {
+                image = nil
+            }
+            if let image, source.isCurrent() {
+                return .image(ReviewImage(image: image, source: .embeddedRAW, decoderBuild: decoderBuild), fromDisk: false)
+            }
+            return .failed(.embeddedPreviewUnavailable)
         case .raw:
             if request.representation != .detail, let cached = disk?.image(for: request, source: .renderedRAW) {
                 return .image(cached, fromDisk: true)
@@ -853,6 +934,9 @@ public actor MediaPipeline {
             do {
                 return .image(try rawRenderer.image(for: request), fromDisk: false)
             } catch {
+                if request.representation == .fit && supportsRawPreviewFallback(request.url) {
+                    return .continueIn(.rawPreviewFallback)
+                }
                 return .failed(error)
             }
         }
@@ -862,6 +946,16 @@ public actor MediaPipeline {
 private final class ReviewRAWRenderer: @unchecked Sendable {
     // The renderer is only called by MediaPipeline's serial RAW queue.
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
+
+    func embeddedPreview(
+        _ data: Data, orientation: Int?, for request: ReviewImageRequest,
+        expectedDimensions: (width: Int, height: Int)? = nil
+    ) -> CGImage? {
+        RawPreviewService.decodeJPEG(
+            data, fallbackOrientation: orientation, maximumPixelSize: request.maximumPixelSize,
+            expectedDimensions: expectedDimensions, context: context
+        )
+    }
 
     func image(for request: ReviewImageRequest) throws(ReviewMediaError) -> ReviewImage {
         guard let filter = CIRAWFilter(imageURL: request.url) else { throw .rawRenderUnavailable }
@@ -924,13 +1018,13 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         self.limit = limit
     }
 
-    func image(for request: ReviewImageRequest, source: ReviewImageSource) -> ReviewImage? {
+    func image(for request: ReviewImageRequest, source: ReviewImageSource, decoderBuild: String? = nil) -> ReviewImage? {
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let startedAt = FitDecodeProfile.start(request)
         var found = false
         defer { FitDecodeProfile.record(.diskRead, request, startedAt: startedAt, count: found ? 1 : 0) }
         #endif
-        let path = fileURL(for: request, source: source)
+        let path = fileURL(for: request, source: source, decoderBuild: decoderBuild)
         guard let decoder = CGImageSourceCreateWithURL(
             path as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
         ), let properties = CGImageSourceCopyPropertiesAtIndex(decoder, 0, nil) as? [CFString: Any],
@@ -941,6 +1035,11 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
                 decoder, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
               )
         else { return nil }
+        // Old PNG renditions can contain the untransformed extended-precision JPEG.
+        if source == .raster, image.bitsPerComponent > 8, JPEGXMPLayout.hasJPEGExtension(request.url),
+           MediaPipeline.hasJPEGStart(at: request.url) != false {
+            return nil
+        }
 
         #if FRAME_REVIEW_PROFILE_PREVIEW
         found = true
@@ -951,9 +1050,9 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         if request.representation == .fit,
            let type = CGImageSourceGetType(decoder), CFEqual(type, UTType.png.identifier as CFString),
            let bitmap = Self.materializedBitmap(image, maximumBytes: min(16 * 1024 * 1024, request.reservation / 2)) {
-            return ReviewImage(image: bitmap, source: source)
+            return ReviewImage(image: bitmap, source: source, decoderBuild: decoderBuild)
         }
-        return ReviewImage(image: image, source: source)
+        return ReviewImage(image: image, source: source, decoderBuild: decoderBuild)
     }
 
     private static func materializedBitmap(_ image: CGImage, maximumBytes: Int) -> CGImage? {
@@ -998,7 +1097,7 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
             loadInventory(manager)
         }
 
-        let path = fileURL(for: request, source: image.source)
+        let path = fileURL(for: request, source: image.source, decoderBuild: image.decoderBuild)
         let data = NSMutableData()
         guard let encoder = CGImageDestinationCreateWithData(
             data, UTType.png.identifier as CFString, 1, nil
@@ -1045,11 +1144,12 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         }
     }
 
-    private func fileURL(for request: ReviewImageRequest, source: ReviewImageSource) -> URL {
-        let fields = [
+    private func fileURL(for request: ReviewImageRequest, source: ReviewImageSource, decoderBuild: String?) -> URL {
+        var fields = [
             request.url.path, request.revision, request.representation.rawValue,
             String(request.maximumPixelSize), source.rawValue, ProcessInfo.processInfo.operatingSystemVersionString
         ]
+        if let decoderBuild { fields.append(decoderBuild) }
         let digest = SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(Self.prefix + hex + ".png")

@@ -282,7 +282,7 @@ extension Workspace {
     ) throws -> [PhotoCopyGroup] {
         try captures.enumerated().map { offset, capture in
             try Task.checkCancellation()
-            let isJPEGPair = capture.isPair && ["jpg", "jpeg"].contains(capture.raster?.url.pathExtension.lowercased() ?? "")
+            let isJPEGPair = capture.isPair && PhotoFile.Kind.isJPEGExtension(capture.raster?.url.pathExtension ?? "")
             let selection = isJPEGPair ? options.components : .both
             let members = capture.files.filter { file in
                 switch file.kind {

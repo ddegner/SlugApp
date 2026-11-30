@@ -8,9 +8,11 @@ public struct PhotoFile: Codable, Hashable, Sendable {
 
         public var isImage: Bool { self == .raw || self == .raster }
 
+        static let jpegExtensions = ["jpg", "jpeg", "jpe", "jfif"]
+
         private static let kindsByExtension = Dictionary(uniqueKeysWithValues: [
-            (Self.raw, ["arw", "cr2", "cr3", "dng", "nef", "nrw", "raf", "orf", "rw2", "pef", "srw", "3fr", "iiq", "mos"]),
-            (.raster, ["jpg", "jpeg", "heic", "heif", "hif", "tiff", "tif", "png", "webp", "avif", "jxl", "psd"]),
+            (Self.raw, ["arw", "cr2", "cr3", "crw", "dng", "nef", "nrw", "raf", "orf", "rw2", "pef", "sr2", "srf", "srw", "x3f", "3fr", "iiq", "mos"]),
+            (.raster, jpegExtensions + ["mpo", "heic", "heif", "hif", "tiff", "tif", "png", "webp", "avif", "jxl", "psd"]),
             (.xmp, ["xmp"]), (.adjustment, ["acr"]), (.audio, ["wav"]),
         ].flatMap { kind, extensions in extensions.map { ($0, kind) } })
 
@@ -18,6 +20,10 @@ public struct PhotoFile: Codable, Hashable, Sendable {
 
         public static func from(extension ext: String) -> Self? {
             kindsByExtension[ext.lowercased()]
+        }
+
+        public static func isJPEGExtension(_ ext: String) -> Bool {
+            jpegExtensions.contains(ext.lowercased())
         }
     }
 

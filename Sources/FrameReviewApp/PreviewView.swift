@@ -1081,7 +1081,12 @@ private struct PreviewPane: View {
                 let signpost = workspace.signposter.beginInterval("PreviewDecodeTask", id: workspace.signposter.makeSignpostID())
                 defer { workspace.signposter.endInterval("PreviewDecodeTask", signpost) }
                 do {
-                    let image = try await workspace.media.image(for: request, priority: acceptsKeys ? .preview : .visible)
+                    let image: ReviewImage
+                    if let exact {
+                        image = exact
+                    } else {
+                        image = try await workspace.media.image(for: request, priority: acceptsKeys ? .preview : .visible)
+                    }
                     guard !Task.isCancelled else { return }
                     #if FRAME_REVIEW_PROFILE_PREVIEW
                     if acceptsKeys { ReviewLatencyProfile.record("preview_task_ready", index: profileIndex, key: request.hashValue) }

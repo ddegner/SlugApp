@@ -17,7 +17,7 @@
       productRefGroup = F00000000000000000000006;
       projectDirPath = "";
       projectRoot = "";
-      targets = (F00000000000000000000004);
+      targets = (F00000000000000000000004, F00000000000000000000016);
     };
     F00000000000000000000002 = {
       isa = XCConfigurationList;
@@ -27,15 +27,15 @@
     };
     F00000000000000000000003 = {
       isa = PBXGroup;
-      children = (F00000000000000000000005, F00000000000000000000012, F00000000000000000000013, F00000000000000000000006);
+      children = (F00000000000000000000005, F00000000000000000000012, F00000000000000000000013, F00000000000000000000018, F00000000000000000000019, F00000000000000000000024, F00000000000000000000006);
       sourceTree = "<group>";
     };
     F00000000000000000000004 = {
       isa = PBXNativeTarget;
       buildConfigurationList = F00000000000000000000007;
-      buildPhases = (F00000000000000000000008, F00000000000000000000009, F00000000000000000000015);
+      buildPhases = (F00000000000000000000008, F00000000000000000000009, F00000000000000000000015, F00000000000000000000020);
       buildRules = ();
-      dependencies = ();
+      dependencies = (F00000000000000000000022);
       fileSystemSynchronizedGroups = (F00000000000000000000005);
       name = FrameReview;
       packageProductDependencies = (F0000000000000000000000E);
@@ -50,7 +50,7 @@
     };
     F00000000000000000000006 = {
       isa = PBXGroup;
-      children = (F0000000000000000000000A);
+      children = (F0000000000000000000000A, F00000000000000000000017);
       name = Products;
       sourceTree = "<group>";
     };
@@ -142,6 +142,113 @@
       buildActionMask = 2147483647;
       files = (F00000000000000000000014);
       runOnlyForDeploymentPostprocessing = 0;
+    };
+    F00000000000000000000016 = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = F0000000000000000000001A;
+      buildPhases = (F0000000000000000000001D, F0000000000000000000001E, F0000000000000000000001F);
+      buildRules = ();
+      dependencies = ();
+      fileSystemSynchronizedGroups = (F00000000000000000000018);
+      name = FrameReviewRawPreviewService;
+      productName = FrameReviewRawPreviewService;
+      productReference = F00000000000000000000017;
+      productType = "com.apple.product-type.xpc-service";
+    };
+    F00000000000000000000017 = {
+      isa = PBXFileReference;
+      explicitFileType = wrapper.xpc;
+      includeInIndex = 0;
+      path = FrameReviewRawPreviewService.xpc;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    F00000000000000000000018 = {
+      isa = PBXFileSystemSynchronizedRootGroup;
+      path = Sources/FrameReviewRawPreviewService;
+      sourceTree = "<group>";
+    };
+    F00000000000000000000019 = {
+      isa = PBXFileReference;
+      lastKnownFileType = text.xcconfig;
+      path = Config/FrameReviewRawPreviewService.xcconfig;
+      sourceTree = "<group>";
+    };
+    F0000000000000000000001A = {
+      isa = XCConfigurationList;
+      buildConfigurations = (F0000000000000000000001B, F0000000000000000000001C);
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    F0000000000000000000001B = {
+      isa = XCBuildConfiguration;
+      baseConfigurationReference = F00000000000000000000019;
+      buildSettings = {};
+      name = Debug;
+    };
+    F0000000000000000000001C = {
+      isa = XCBuildConfiguration;
+      baseConfigurationReference = F00000000000000000000019;
+      buildSettings = {};
+      name = Release;
+    };
+    F0000000000000000000001D = {
+      isa = PBXShellScriptBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      inputPaths = ("$(SRCROOT)/tools/build_raw_preview_libraw.sh", "$(SRCROOT)/ThirdParty/LibRaw/LibRaw-0.22.3.tar.gz");
+      name = "Build pinned LibRaw";
+      outputPaths = ("$(DERIVED_FILE_DIR)/LibRaw/LibRaw-0.22.3/lib/libraw.a", "$(DERIVED_FILE_DIR)/LibRaw/LibRaw-0.22.3/libraw/libraw.h");
+      runOnlyForDeploymentPostprocessing = 0;
+      shellPath = /bin/sh;
+      shellScript = "/bin/sh \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" \"$DERIVED_FILE_DIR/LibRaw\"\n";
+    };
+    F0000000000000000000001E = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    F0000000000000000000001F = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (F00000000000000000000025);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    F00000000000000000000020 = {
+      isa = PBXCopyFilesBuildPhase;
+      buildActionMask = 2147483647;
+      dstPath = Contents/XPCServices;
+      dstSubfolderSpec = 1;
+      files = (F00000000000000000000021);
+      name = "Embed XPC Services";
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    F00000000000000000000021 = {
+      isa = PBXBuildFile;
+      fileRef = F00000000000000000000017;
+      settings = { ATTRIBUTES = (RemoveHeadersOnCopy); };
+    };
+    F00000000000000000000022 = {
+      isa = PBXTargetDependency;
+      target = F00000000000000000000016;
+      targetProxy = F00000000000000000000023;
+    };
+    F00000000000000000000023 = {
+      isa = PBXContainerItemProxy;
+      containerPortal = F00000000000000000000001;
+      proxyType = 1;
+      remoteGlobalIDString = F00000000000000000000016;
+      remoteInfo = FrameReviewRawPreviewService;
+    };
+    F00000000000000000000024 = {
+      isa = PBXFileReference;
+      lastKnownFileType = folder;
+      path = ThirdParty/LibRaw;
+      sourceTree = "<group>";
+    };
+    F00000000000000000000025 = {
+      isa = PBXBuildFile;
+      fileRef = F00000000000000000000024;
     };
   };
   rootObject = F00000000000000000000001;
