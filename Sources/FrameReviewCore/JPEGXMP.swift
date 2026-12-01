@@ -356,6 +356,8 @@ struct JPEGXMPLayout {
         return try JPEGIPTC.metadata(in: photoshop.map { jpeg.subdata(in: $0.payload) }, includesAllMappedFields: true).creators
     }
 
+    var containsMultiplePictures: Bool { mpIndex != nil }
+
     var allowsNamedFixedPositionWrite: Bool {
         guard qualifiedWrites.contains(.namedFixedPositionMPF), usesBaselineCoding, hdr == nil, extendedRanges.isEmpty,
               packetRange != nil, let mpIndex, !mpIndex.previews.isEmpty, mpIndex.declaredPrimarySize == mpIndex.primaryEnd
@@ -379,17 +381,24 @@ struct JPEGXMPLayout {
     }
 
     /// An absent packet preserves existing XMP values. Empty legacy values clear the corresponding datasets.
-    func replacingMetadata(_ packet: Data?, legacyFields: [UInt8: JPEGIPTC.FieldEdit], in jpeg: Data,
-                           namedImageSubject: String? = nil) throws -> Data? {
+    func replacingMetadata(
+        _ packet: Data?, legacyFields: [UInt8: JPEGIPTC.FieldEdit], storedLegacyFields: [UInt8: JPEGIPTC.FieldEdit]? = nil,
+        in jpeg: Data, namedImageSubject: String? = nil
+    ) throws -> Data? {
         var edits: [MetadataEdit] = []
-        var reconciledIPTC: [Int: Data] = [:]
-        if packet != nil || !legacyFields.isEmpty {
-            if !legacyFields.isEmpty, ambiguousIPTC { throw XMPStoreError.unsupportedJPEG }
-            reconciledIPTC = try JPEGIPTC.replacing(legacyFields, in: photoshop.map { jpeg.subdata(in: $0.payload) })
-            for (index, payload) in reconciledIPTC {
-                let length = payload.count + 2
-                let segment = Data([0xff, 0xed, UInt8(length >> 8), UInt8(length & 0xff)]) + payload
-                edits.append(MetadataEdit(originalRange: photoshop[index].whole, segment: segment))
+        var reconciledIPTC = JPEGIPTC.Reconciliation()
+        let changesIPTC = !legacyFields.isEmpty || storedLegacyFields?.isEmpty == false
+        if packet != nil || changesIPTC {
+            if changesIPTC, ambiguousIPTC { throw XMPStoreError.unsupportedJPEG }
+            reconciledIPTC = try JPEGIPTC.replacing(
+                legacyFields, storedFields: storedLegacyFields, in: photoshop.map { jpeg.subdata(in: $0.payload) }
+            )
+            for (index, payload) in reconciledIPTC.existing {
+                edits.append(MetadataEdit(originalRange: photoshop[index].whole, segment: Self.app13(payload)))
+            }
+            if let payload = reconciledIPTC.added {
+                let position = photoshop.last?.whole.upperBound ?? replacementRange.upperBound
+                edits.append(MetadataEdit(originalRange: position..<position, segment: Self.app13(payload)))
             }
         }
         guard packet != nil || !edits.isEmpty else { return nil }
@@ -451,7 +460,9 @@ struct JPEGXMPLayout {
             }
             edits.append(contentsOf: changes)
         }
-        edits.sort { $0.originalRange.lowerBound < $1.originalRange.lowerBound }
+        edits.sort {
+            ($0.originalRange.lowerBound, $0.originalRange.upperBound) < ($1.originalRange.lowerBound, $1.originalRange.upperBound)
+        }
 
         var output = Data()
         output.reserveCapacity(outputSize)
@@ -474,9 +485,12 @@ struct JPEGXMPLayout {
         } else if actualPacket != expectedPacket {
             throw XMPStoreError.invalidPacket
         }
-        guard readback.photoshop.count == photoshop.count,
-              reconciledIPTC.allSatisfy({ output[readback.photoshop[$0.key].payload] == $0.value })
+        guard readback.photoshop.count == photoshop.count + (reconciledIPTC.added == nil ? 0 : 1),
+              reconciledIPTC.existing.allSatisfy({ output[readback.photoshop[$0.key].payload] == $0.value })
         else { throw XMPStoreError.invalidPacket }
+        if let added = reconciledIPTC.added, let last = readback.photoshop.last, output[last.payload] != added {
+            throw XMPStoreError.invalidPacket
+        }
         guard readback.hdr == hdr else { throw XMPStoreError.unsupportedHDRJPEG }
         if let mpIndex, let declaredPrimarySize {
             guard let rewritten = readback.mpIndex, rewritten.declaredPrimarySize == declaredPrimarySize,
@@ -617,6 +631,11 @@ struct JPEGXMPLayout {
         var segment = Data([0xff, 0xe1, UInt8(length >> 8), UInt8(length & 0xff)])
         segment.append(payload)
         return segment
+    }
+
+    private static func app13(_ payload: Data) -> Data {
+        let length = 2 + payload.count
+        return Data([0xff, 0xed, UInt8(length >> 8), UInt8(length & 0xff)]) + payload
     }
 
     private static func verifyUneditedBytes(original: Data, output: Data, edits: [MetadataEdit]) throws {

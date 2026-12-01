@@ -461,6 +461,7 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
     case multiPictureJPEG
     case multiPictureJPEGFixedOffsets
     case unsupportedLegacyIPTC(String)
+    case legacyIPTCRoutingFieldTooLong(String, limit: Int)
     case jpegTooLarge
     case unsupportedDNG
     case dngTooLarge
@@ -489,7 +490,7 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
     public var isUnsupportedMetadataEmbedding: Bool {
         if usesMetadataSidecarFallback { return true }
         return switch self {
-        case .unsupportedLegacyIPTC, .unsupportedDNG, .dngTooLarge,
+        case .unsupportedLegacyIPTC, .legacyIPTCRoutingFieldTooLong, .unsupportedDNG, .dngTooLarge,
              .unsupportedARW, .arwTooLarge, .unsupportedCR3, .cr3TooLarge, .unsupportedNEF, .nefTooLarge,
              .unsupportedMetadataProjection, .unsupportedProperty: true
         default: false
@@ -562,6 +563,8 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
             "This JPEG contains a Multi-Picture Format (MPF) index. The edit could not fit in place while preserving the camera data’s offsets."
         case .unsupportedLegacyIPTC(let field):
             "Legacy IPTC for \(field) cannot store the new value safely. Keep the saved XMP sidecar."
+        case .legacyIPTCRoutingFieldTooLong(let field, let limit):
+            "\(field) exceeds the \(limit)-byte UTF-8 limit for legacy IPTC. XMP can keep the full value."
         case .jpegTooLarge:
             "This JPEG exceeds the 128 MiB limit for embedding metadata."
         case .unsupportedDNG:
@@ -3032,24 +3035,30 @@ public actor XMPStore {
     }
 
     /// Renders a reviewed saved sidecar into a deliverable without exchanging the source JPEG.
-    static func renderSavedJPEGMetadata(from sidecar: URL, in image: PhotoFile) throws -> Data? {
+    static func renderSavedJPEGMetadata(
+        from sidecar: URL, in image: PhotoFile, readerVersion: ImageMetadataReaderVersion = .current
+    ) throws -> Data? {
         let directory = try MetadataFileDirectory(sidecar)
         let contents = try directory.read()
-        let output = try renderSavedJPEGMetadata(packet: contents.data, in: image)
+        let output = try renderSavedJPEGMetadata(packet: contents.data, in: image, readerVersion: readerVersion)
         _ = try directory.checked(contents.version, keepingData: false)
         return output
     }
 
     /// The packet may also be the already-reviewed output of a transfer template.
-    static func renderSavedJPEGMetadata(packet bytes: Data?, in image: PhotoFile) throws -> Data? {
+    static func renderSavedJPEGMetadata(
+        packet bytes: Data?, in image: PhotoFile, readerVersion: ImageMetadataReaderVersion = .current
+    ) throws -> Data? {
         guard MetadataEmbeddingFormat(image: image) == .jpeg else { throw XMPStoreError.invalidLocation }
-        guard let (patch, fields) = try savedEmbedding(bytes) else { return nil }
-        return try renderMetadataProjection(patch, in: image, fields: fields, readerVersion: .current)
+        guard let (patch, fields) = try savedEmbedding(bytes, readerVersion: readerVersion) else { return nil }
+        return try renderMetadataProjection(patch, in: image, fields: fields, readerVersion: readerVersion)
     }
 
-    private static func savedEmbedding(_ bytes: Data?) throws -> (XMPPatch, SavedEmbeddingFields)? {
+    private static func savedEmbedding(
+        _ bytes: Data?, readerVersion: ImageMetadataReaderVersion = .current
+    ) throws -> (XMPPatch, SavedEmbeddingFields)? {
         guard let bytes else { return nil }
-        let sourcePacket = try XMPPacket(bytes)
+        let sourcePacket = try XMPPacket(bytes, metadataReaderVersion: readerVersion)
         let saved = try sourcePacket.snapshot(version: .missing, forEmbedding: true)
         let localized = try sourcePacket.languagesForEmbedding()
         var patch = saved.embeddingPatch
@@ -3420,18 +3429,31 @@ public actor XMPStore {
                 legacyCreatorSequence = nil
             }
         }
-        let replacement = try replacementPacket(
+        let updatedXMP = try replacementPacket(
             patch, packet: packet, before: before, forTIFF: kind.writesRAWPacket,
             fractionalRating: savedFields?.fractionalRating, creatorSequence: creatorSequence,
             localized: savedFields?.localized ?? [], metadataReaderVersion: metadataReaderVersion,
             preservesKeywordEntries: preservesKeywordEntries
-        )?.data
+        )
+        let replacement = updatedXMP?.data
         let output: Data?
         var verifiesStagedJPEG = false
         switch layout {
         case .jpeg(let jpeg):
             let legacyFields = try packet.legacyJPEGFields(authoredBy: patch, creatorSequence: legacyCreatorSequence)
-            output = try jpeg.replacingMetadata(replacement, legacyFields: legacyFields, in: data,
+            let reconcilesStoredFields = savedFields != nil || !legacyFields.isEmpty
+                || (replacement != nil && !jpeg.containsMultiplePictures)
+            let storedFields: [UInt8: JPEGIPTC.FieldEdit]?
+            if !metadataReaderVersion.writesMissingJPEGLegacyFields {
+                storedFields = nil
+            } else if packet.namedImageSubject == nil, reconcilesStoredFields {
+                let stored = (updatedXMP?.snapshot ?? before).embeddingPatch
+                let creators = try packet.creatorNames()
+                storedFields = try packet.legacyJPEGFields(authoredBy: stored, creatorSequence: creators.isEmpty ? nil : creators)
+            } else {
+                storedFields = [:]
+            }
+            output = try jpeg.replacingMetadata(replacement, legacyFields: legacyFields, storedLegacyFields: storedFields, in: data,
                                                 namedImageSubject: packet.namedImageSubject)
             verifiesStagedJPEG = packet.namedImageSubject != nil || jpeg.requiresStagedVerification(replacingWith: replacement)
         case .dng(let dng):
@@ -3586,14 +3608,19 @@ public actor XMPStore {
             metadata: after, version: before.version,
             hasExplicitKeywords: packet.hasExplicitKeywords(), hasExplicitLabel: packet.hasExplicitLabel()
         )
-        guard before != intended || changedByline || changedLanguages else { return nil }
+        let routingFields = metadataReaderVersion.writesMissingJPEGLegacyFields ? IPTCField.jpegRoutingIdentifiers : []
+        func matchesRoutingIdentifiers(_ snapshot: XMPSnapshot) -> Bool {
+            routingFields.allSatisfy { $0.hasSameLiteralValue(snapshot.metadata.iptc[$0], after.iptc[$0]) }
+        }
+        guard before != intended || changedByline || changedLanguages || !matchesRoutingIdentifiers(before) else { return nil }
         if metadataReaderVersion.preservesSupplementalCategoryPositions,
            case .list(let categories) = after.iptc[.supplementalCategories], categories.contains(SupplementalCategorySlot.blank) {
             packet.preserveSupplementalCategorySpaces()
         }
         let data = forTIFF ? packet.tiffData() : packet.document.xmlData(options: [.nodePreserveAll])
         let verified = try packet.reparsing(data, metadataReaderVersion: metadataReaderVersion)
-        guard try verified.snapshot(version: before.version) == intended else {
+        let readback = try verified.snapshot(version: before.version)
+        guard readback == intended, matchesRoutingIdentifiers(readback) else {
             throw XMPStoreError.invalidPacket
         }
         if packet.namedImageSubject != nil, try !JPEGExtendedXMP.equivalent(packet, verified) {
@@ -4627,7 +4654,8 @@ struct XMPPacket {
             if field == .photoMechanicColorClass, Int(text).map({ (0...8).contains($0) }) != true { throw key.unsupported }
             if field == .photoMechanicTag, !["true", "false"].contains(text.lowercased()) { throw key.unsupported }
         }
-        guard current != replacement else { return current }
+        let literalComparison = metadataReaderVersion.writesMissingJPEGLegacyFields
+        guard literalComparison ? !field.hasSameLiteralValue(current, replacement) : current != replacement else { return current }
         var owner: XMLElement?
         if let parent = descriptor.parent {
             let parentKey = XMPProperty(parent)
@@ -4646,7 +4674,8 @@ struct XMPPacket {
         default:
             try setScalar(replacement, key: key, kind: field.kind, owner: owner)
         }
-        guard let saved = try editorialValue(field), saved == replacement else { throw key.unsupported }
+        guard let saved = try editorialValue(field),
+              literalComparison ? field.hasSameLiteralValue(saved, replacement) : saved == replacement else { throw key.unsupported }
         return saved
     }
 

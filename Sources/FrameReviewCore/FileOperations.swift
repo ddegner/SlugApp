@@ -294,7 +294,10 @@ fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
         let output: RenderedCopyMetadata
         if let savedJPEG {
             guard let image = PhotoFile(url: source, kind: .raster),
-                  let bytes = try Self.renderSavedJPEG(in: image, sources: metadataSources, template: savedJPEG.template),
+                  let bytes = try Self.renderSavedJPEG(
+                    in: image, sources: metadataSources, template: savedJPEG.template,
+                    readerVersion: savedJPEG.readerVersion ?? .captureMetadataWritePolicy
+                  ),
                   Int64(bytes.count) == savedJPEG.outputByteCount,
                   PreparedCopyMetadata.digest(bytes) == savedJPEG.outputDigest else {
                 throw FileOperationError.changed(source)
@@ -321,12 +324,15 @@ fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
         return output
     }
 
-    static func renderSavedJPEG(in image: PhotoFile, sources: CopyMetadataSources, template: PreparedCopyMetadata?) throws -> Data? {
+    static func renderSavedJPEG(
+        in image: PhotoFile, sources: CopyMetadataSources, template: PreparedCopyMetadata?,
+        readerVersion: ImageMetadataReaderVersion
+    ) throws -> Data? {
         try sources.check()
         let bytes = if let template {
-            try XMPStore.renderSavedJPEGMetadata(packet: template.render(), in: image)
+            try XMPStore.renderSavedJPEGMetadata(packet: template.render(), in: image, readerVersion: readerVersion)
         } else {
-            try XMPStore.renderSavedJPEGMetadata(from: sources.sidecar, in: image)
+            try XMPStore.renderSavedJPEGMetadata(from: sources.sidecar, in: image, readerVersion: readerVersion)
         }
         try sources.check()
         return bytes
@@ -342,6 +348,7 @@ fileprivate struct PreparedSavedJPEGCopy: Codable, Sendable {
     let template: PreparedCopyMetadata?
     let outputByteCount: Int64
     let outputDigest: String
+    let readerVersion: ImageMetadataReaderVersion?
 }
 
 fileprivate struct RenderedCopyMetadata {
@@ -1768,9 +1775,11 @@ public actor FileOperations {
                 ?? CopyMetadataSources(image: deliveryJPEG.path, imageVersion: deliveryJPEG.version,
                                        sidecar: sidecar, sidecarVersion: sidecarVersion)
             do {
-                if let bytes = try PreparedCopyImageMetadata.renderSavedJPEG(in: deliveryJPEG.file, sources: inputs, template: template) {
+                if let bytes = try PreparedCopyImageMetadata.renderSavedJPEG(
+                    in: deliveryJPEG.file, sources: inputs, template: template, readerVersion: .current
+                ) {
                     let saved = PreparedSavedJPEGCopy(template: template, outputByteCount: Int64(bytes.count),
-                                                     outputDigest: PreparedCopyMetadata.digest(bytes))
+                                                     outputDigest: PreparedCopyMetadata.digest(bytes), readerVersion: .current)
                     imageMetadata[deliveryJPEG.path] = CopyImageMetadataPlan(
                         prepared: PreparedCopyImageMetadata(metadataSources: inputs, savedJPEG: saved)
                     )

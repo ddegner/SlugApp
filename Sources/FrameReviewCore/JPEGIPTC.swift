@@ -200,17 +200,32 @@ enum JPEGIPTC {
         return String(data: value, encoding: .utf8)
     }
 
+    struct Reconciliation {
+        var existing: [Int: Data] = [:]
+        var added: Data?
+    }
+
     /// Check for competing XMP and reconcile one IPTC resource across complete Photoshop APP13 segments.
-    static func replacing(_ fields: [UInt8: FieldEdit], in payloads: [Data]) throws -> [Int: Data] {
+    /// A nil storedFields retains the previous writer for already accepted transfer recipes.
+    static func replacing(
+        _ fields: [UInt8: FieldEdit], storedFields: [UInt8: FieldEdit]?, in payloads: [Data]
+    ) throws -> Reconciliation {
+        let changesIPTC = !fields.isEmpty || storedFields?.isEmpty == false
         var iptc: Resource?
+        var placeholder: Resource?
+        var placeholderDigests: [Resource] = []
         var digest: Resource?
         for (segmentIndex, payload) in payloads.enumerated() {
             let resources = try readResources(payload, segmentIndex: segmentIndex)
-            let containsEmptyPlaceholder = !fields.isEmpty && resources.contains { $0.id == metadataResource && $0.value.isEmpty }
+            let containsEmptyPlaceholder = changesIPTC && resources.contains { $0.id == metadataResource && $0.value.isEmpty }
                 && !resources.contains { $0.id == metadataResource && !$0.value.isEmpty }
+            if containsEmptyPlaceholder, placeholder == nil {
+                placeholder = resources.first { $0.id == metadataResource && $0.value.isEmpty }
+                placeholderDigests = resources.filter { $0.id == digestResource && payload[$0.value] == emptyDigest }
+            }
             for resource in resources {
                 guard resource.id != xmpResource else { throw XMPStoreError.unsupportedJPEG }
-                if fields.isEmpty { continue }
+                if !changesIPTC { continue }
                 switch resource.id {
                 case metadataResource:
                     guard !resource.value.isEmpty else { continue }
@@ -225,13 +240,19 @@ enum JPEGIPTC {
                 }
             }
         }
-        guard let iptc else { return [:] }
-        let payload = payloads[iptc.segmentIndex]
-        let original = payload.subdata(in: iptc.value)
-        guard let updated = try replacingDatasets(fields, in: original) else { return [:] }
+        guard iptc != nil || storedFields != nil else { return Reconciliation() }
+        let target = iptc ?? placeholder
+        let original = target.map { payloads[$0.segmentIndex].subdata(in: $0.value) } ?? Data()
+        guard let updated = try replacingDatasets(fields, storedFields: storedFields, in: original) else {
+            return Reconciliation()
+        }
 
-        var output: [Int: Data] = [:]
-        if let digest {
+        var result = Reconciliation()
+        if iptc == nil, placeholderDigests.count + (digest == nil ? 0 : 1) > 1 {
+            // Once the placeholder becomes active, its digest can no longer be ignored.
+            throw XMPStoreError.unsupportedJPEG
+        }
+        if let digest = iptc == nil ? placeholderDigests.first ?? digest : digest {
             guard digest.value.count == 16 else { throw XMPStoreError.unsupportedJPEG }
             let digestPayload = payloads[digest.segmentIndex]
             let oldDigest = Data(Insecure.MD5.hash(data: original))
@@ -240,19 +261,34 @@ enum JPEGIPTC {
             if digestPayload[digest.value] == oldDigest {
                 var editedDigest = digestPayload
                 editedDigest.replaceSubrange(digest.value, with: Data(Insecure.MD5.hash(data: updated)))
-                output[digest.segmentIndex] = editedDigest
+                result.existing[digest.segmentIndex] = editedDigest
             }
         }
-        // The digest write is length-preserving, so the IPTC resource's offsets are still valid.
-        var edited = output[iptc.segmentIndex] ?? payload
         var body = Data()
         appendInteger(UInt32(updated.count), to: &body)
         body.append(updated)
         if !updated.count.isMultiple(of: 2) { body.append(0) }
-        edited.replaceSubrange(iptc.lengthOffset..<iptc.end, with: body)
-        guard edited.count <= Int(UInt16.max) - 2 else { throw XMPStoreError.unsupportedLegacyIPTC("the JPEG metadata segment") }
-        output[iptc.segmentIndex] = edited
-        return output
+        let maximumPayload = Int(UInt16.max) - 2
+        if let target {
+            // The digest write is length-preserving, so the IPTC resource's offsets are still valid.
+            var edited = result.existing[target.segmentIndex] ?? payloads[target.segmentIndex]
+            edited.replaceSubrange(target.lengthOffset..<target.end, with: body)
+            guard edited.count <= maximumPayload else { throw XMPStoreError.unsupportedLegacyIPTC("the JPEG metadata segment") }
+            result.existing[target.segmentIndex] = edited
+        } else {
+            var resource = Data(resourceSignature)
+            appendInteger(metadataResource, to: &resource)
+            resource.append(contentsOf: [0, 0]) // Empty Pascal name with alignment byte.
+            resource.append(body)
+            if let index = payloads.indices.last(where: { payloads[$0].count + resource.count <= maximumPayload }) {
+                result.existing[index] = (result.existing[index] ?? payloads[index]) + resource
+            } else {
+                let payload = Data(photoshopIdentifier) + resource
+                guard payload.count <= maximumPayload else { throw XMPStoreError.unsupportedLegacyIPTC("the JPEG metadata segment") }
+                result.added = payload
+            }
+        }
+        return result
     }
 
     private struct Resource {
@@ -291,7 +327,9 @@ enum JPEGIPTC {
         let byteLimit: Int
         var format: IPTCLegacyDataset.Format = .text
         var allowsLineBreaks = false
+        var addsMultilineSupport = false
         var keepsLaterValues = false
+        var isRoutingIdentifier = false
 
         static let byID: [UInt8: Self] = {
             var fields: [UInt8: Self] = [
@@ -307,17 +345,22 @@ enum JPEGIPTC {
                 for legacy in [descriptor.legacyDataset, descriptor.secondaryLegacyDataset].compactMap({ $0 }) {
                     let title = legacy.format == .time ? "Time Created" : descriptor.title
                     fields[legacy.dataset] = Field(title: title, byteLimit: legacy.maximumBytes, format: legacy.format,
-                                                   keepsLaterValues: field == .creatorJobTitle)
+                                                   addsMultilineSupport: field == .instructions,
+                                                   keepsLaterValues: field == .creatorJobTitle,
+                                                   isRoutingIdentifier: IPTCField.jpegRoutingIdentifiers.contains(field))
                 }
             }
             return fields
         }()
 
-        func bytes(for value: String) throws -> Data {
+        func bytes(for value: String, writesMissingFields: Bool = false) throws -> Data {
             let bytes = Data(value.utf8)
+            if writesMissingFields, isRoutingIdentifier, bytes.count > byteLimit {
+                throw XMPStoreError.legacyIPTCRoutingFieldTooLong(title, limit: byteLimit)
+            }
             guard bytes.count <= byteLimit, value.unicodeScalars.allSatisfy({ scalar in
                 switch scalar.value {
-                case 10, 13: allowsLineBreaks
+                case 10, 13: allowsLineBreaks || (writesMissingFields && addsMultilineSupport)
                 case 0...31, 127...159: false
                 default: true
                 }
@@ -371,15 +414,29 @@ enum JPEGIPTC {
         return datasets
     }
 
-    private static func replacingDatasets(_ fields: [UInt8: FieldEdit], in data: Data) throws -> Data? {
+    private static func replacingDatasets(
+        _ fields: [UInt8: FieldEdit], storedFields: [UInt8: FieldEdit]?, in data: Data
+    ) throws -> Data? {
         let datasets = try readDatasets(data)
         let application = Dictionary(grouping: datasets.filter { $0.record == 2 }, by: \.id)
+        let writesMissingFields = storedFields != nil
+        let stored = storedFields ?? [:]
         let charsets = datasets.filter(\.designatesCharset)
         let charset = charsets.count == 1 ? data[charsets[0].value] : nil
         var updates: [Range<Int>: DatasetEdit] = [:]
-        for id in fields.keys.sorted() {
-            guard let field = Field.byID[id], let edit = fields[id] else { continue }
-            guard var oldDatasets = application[id] else {
+        var additions: [(id: UInt8, value: Data)] = []
+        for id in Set(fields.keys).union(stored.keys).sorted() {
+            let authored = fields[id]
+            guard let field = Field.byID[id], var edit = authored ?? stored[id] else { continue }
+            var oldDatasets = application[id] ?? []
+            // A new legacy byline can carry the full XMP sequence. Existing titles keep their author positions.
+            if id == 80, oldDatasets.isEmpty, let byline = stored[id] {
+                edit = byline
+            } else if id == 80, authored == nil, case .creatorSequence(let names) = edit {
+                guard let first = names.first else { continue }
+                edit = .values([first])
+            }
+            if !writesMissingFields, oldDatasets.isEmpty {
                 if let sibling = temporalSibling(of: field.format), fields[sibling] != nil,
                    let anchor = application[sibling]?.last, case .values(let requested) = edit, !requested.isEmpty {
                     guard requested.count == 1 else { throw XMPStoreError.unsupportedLegacyIPTC(field.title) }
@@ -388,14 +445,17 @@ enum JPEGIPTC {
                 }
                 continue
             }
-            if field.format == .subjectReference {
-                try updateSubjectReferences(edit, field: field, datasets: oldDatasets, in: data, updates: &updates)
-                continue
-            }
-            if field.format == .objectAttribute {
+            if field.format == .subjectReference, !oldDatasets.isEmpty {
+                if try updateSubjectReferences(edit, field: field, datasets: oldDatasets, in: data, updates: &updates) { continue }
+                if !writesMissingFields { continue }
+                oldDatasets = []
+            } else if field.format == .objectAttribute {
                 oldDatasets = try genreDatasets(oldDatasets, field: field, in: data)
-                if oldDatasets.isEmpty { continue }
+                if !writesMissingFields, oldDatasets.isEmpty { continue }
             }
+            // Leave unrepresentable inherited values alone and keep new optional values in XMP.
+            // An identifier must round-trip unchanged even if it is the first value in the IIM record.
+            let allowsOmission = writesMissingFields && !field.isRoutingIdentifier && (authored == nil || oldDatasets.isEmpty)
             let requested: [String]
             var keepsLaterValues = field.keepsLaterValues
             switch edit {
@@ -408,19 +468,48 @@ enum JPEGIPTC {
             case .captionWriters(let literal):
                 requested = captionWriters(literal, matching: oldDatasets.map { data[$0.value] })
             case .unrepresentable:
+                if allowsOmission { continue }
                 throw XMPStoreError.unsupportedLegacyIPTC(field.title)
             }
             if keepsLaterValues, requested.isEmpty, oldDatasets.count > 1 {
                 throw XMPStoreError.unsupportedLegacyIPTC(field.title)
             }
             let representsSingleValue = field.format != .text
-            if representsSingleValue {
-                guard requested.count <= 1, Set(oldDatasets.map { data[$0.value] }).count == 1 else {
+            if representsSingleValue, field.format != .subjectReference {
+                guard requested.count <= 1, oldDatasets.isEmpty || Set(oldDatasets.map { data[$0.value] }).count == 1 else {
+                    if allowsOmission { continue }
                     throw XMPStoreError.unsupportedLegacyIPTC(field.title)
                 }
             }
-            let wireValues = field.format == .objectAttribute ? requested.map { "000:\($0)" } : requested
-            let replacement = try wireValues.map(field.bytes(for:))
+            let wireValues: [String]
+            switch field.format {
+            case .objectAttribute: wireValues = requested.map { "000:\($0)" }
+            case .subjectReference:
+                guard requested.allSatisfy({ isSubjectCode($0.utf8) }) else {
+                    if authored == nil { continue }
+                    throw XMPStoreError.unsupportedLegacyIPTC(field.title)
+                }
+                var seen = Set<String>()
+                wireValues = requested.filter { seen.insert($0).inserted }.map { "IPTC:\($0)" }
+            default: wireValues = requested
+            }
+            let replacement: [Data]
+            do {
+                replacement = try wireValues.map { try field.bytes(for: $0, writesMissingFields: writesMissingFields) }
+            } catch let error as XMPStoreError {
+                if allowsOmission { continue }
+                throw error
+            }
+            if oldDatasets.isEmpty {
+                guard !replacement.isEmpty else { continue }
+                let newDatasets = replacement.map { (id: id, value: $0) }
+                if let sibling = temporalSibling(of: field.format), let anchor = application[sibling]?.last {
+                    updates[anchor.whole, default: DatasetEdit()].appended += newDatasets
+                } else {
+                    additions += newDatasets
+                }
+                continue
+            }
             if case .creatorSequence = edit, let firstByline = oldDatasets.first {
                 let existing = oldDatasets.map { data.subdata(in: $0.value) }
                 let trustworthyByline = charset == utf8Designation
@@ -456,14 +545,24 @@ enum JPEGIPTC {
             updates[first.whole, default: DatasetEdit()].replacement = replacement
             for dataset in replaced.dropFirst() { updates[dataset.whole, default: DatasetEdit()].replacement = [] }
         }
-        guard !updates.isEmpty else { return nil }
+        guard !updates.isEmpty || !additions.isEmpty else { return nil }
 
-        let insertUTF8 = try needsUTF8Designation(updates, charset: charset, hasDesignation: !charsets.isEmpty,
+        // Keep new application datasets before the later IIM records, retaining their original data and order.
+        if !additions.isEmpty, let anchor = datasets.last(where: { $0.record <= 2 }) {
+            updates[anchor.whole, default: DatasetEdit()].appended += additions
+            additions.removeAll()
+        }
+        let writtenValues = updates.values.flatMap(\.values) + additions.map(\.value)
+        let insertUTF8 = try needsUTF8Designation(writtenValues, updates: updates, charset: charset, hasDesignation: !charsets.isEmpty,
                                                  datasets: datasets, in: data)
         var output = Data()
-        if insertUTF8 {
+        if insertUTF8 || data.isEmpty {
             appendDataset(record: 1, id: 90, value: utf8Designation, to: &output)
         }
+        if data.isEmpty {
+            appendDataset(record: 2, id: 0, value: Data([0, 4]), to: &output)
+        }
+        for addition in additions { appendDataset(record: 2, id: addition.id, value: addition.value, to: &output) }
         for dataset in datasets {
             let edit = updates[dataset.whole]
             if let replacement = edit?.replacement {
@@ -472,7 +571,7 @@ enum JPEGIPTC {
                 output.append(data[dataset.whole])
             }
             if let edit {
-                for addition in edit.appended { appendDataset(record: dataset.record, id: addition.id, value: addition.value, to: &output) }
+                for addition in edit.appended { appendDataset(record: 2, id: addition.id, value: addition.value, to: &output) }
             }
         }
         return output
@@ -512,11 +611,11 @@ enum JPEGIPTC {
 
     private static func updateSubjectReferences(
         _ edit: FieldEdit, field: Field, datasets: [Dataset], in data: Data, updates: inout [Range<Int>: DatasetEdit]
-    ) throws {
+    ) throws -> Bool {
         let managed = try datasets.compactMap { dataset -> (dataset: Dataset, code: String)? in
             try subjectCode(data[dataset.value], field: field).map { (dataset, $0) }
         }
-        guard let last = managed.last else { return }
+        guard let last = managed.last else { return false }
         guard case .values(let requested) = edit, requested.allSatisfy({ isSubjectCode($0.utf8) }) else {
             throw XMPStoreError.unsupportedLegacyIPTC(field.title)
         }
@@ -534,13 +633,14 @@ enum JPEGIPTC {
         let added = try requested.compactMap { code in
             try pending.remove(code).map { try field.bytes(for: "IPTC:\($0)") }
         }
-        guard !added.isEmpty else { return }
+        guard !added.isEmpty else { return true }
         // Preserve every byte of a retained entry, including its optional subject names and length encoding.
         if let firstRemoved = removed.first {
             updates[firstRemoved.whole, default: DatasetEdit()].replacement = added
         } else {
             updates[last.dataset.whole, default: DatasetEdit()].appended = added.map { (last.dataset.id, $0) }
         }
+        return true
     }
 
     private static func subjectCode(_ value: Data, field: Field) throws -> String? {
@@ -580,9 +680,8 @@ enum JPEGIPTC {
     }
 
     private static func needsUTF8Designation(
-        _ updates: [Range<Int>: DatasetEdit], charset: Data?, hasDesignation: Bool, datasets: [Dataset], in data: Data
+        _ values: [Data], updates: [Range<Int>: DatasetEdit], charset: Data?, hasDesignation: Bool, datasets: [Dataset], in data: Data
     ) throws -> Bool {
-        let values = updates.values.flatMap(\.values)
         guard !values.isEmpty else { return false }
         let needsUTF8 = values.contains { !isASCII($0) }
         if charset == utf8Designation || (charset == asciiDesignation && !needsUTF8) { return false }

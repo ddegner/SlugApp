@@ -111,7 +111,7 @@ struct PhotoCopyMetadataTests {
         #expect(delivered.caption == (applyTemplate ? "Delivery caption" : "Saved caption"))
     }
 
-    @Test func jpegDeliveryExportVerifiesTheStagedBytesAndCurrentSidecar() async throws {
+    @Test func standaloneCopyAndExportEmbedSavedEditorialMetadataInBothRecords() async throws {
         let source = FileManager.default.temporaryDirectory.appending(path: "FrameReviewJPEGExport-\(UUID())")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: source) }
@@ -119,15 +119,33 @@ struct PhotoCopyMetadataTests {
         let sidecar = source.appending(path: "Frame.xmp")
         try writeJPEG(jpeg, date: "2023:07:04 12:17:40")
         let store = XMPStore()
-        let first = try await store.apply(
-            XMPPatch(rating: .set(4), caption: .set("Ready for delivery")), to: sidecar, expected: store.read(sidecar).version
+        let captions = XMPPatch(
+            rating: .set(4), caption: .set("Alex Rivera photographs the opening."), keywords: .replace(["Portrait"]),
+            creator: .set("Alex Rivera"), credit: .set("Alex Rivera/The Guardian"),
+            iptc: [.source: .set(.text("The Guardian")), .dateCreated: .set(.text("2024-11-20T19:31:19Z")),
+                   .instructions: .set(.text("Use with the commissioned story.")), .personsShown: .set(.list(["Morgan Chen"])),
+                   .rightsUsageTerms: .set(.text("For the commissioned article."))]
         )
+        let first = try await store.apply(captions, to: sidecar, expected: store.read(sidecar).version)
         let original = try Data(contentsOf: jpeg)
+        let savedSidecar = try Data(contentsOf: sidecar)
         let capture = PhotoCapture(id: jpeg.path, files: [
             try #require(PhotoFile(url: jpeg, kind: .raster)), try #require(PhotoFile(url: sidecar, kind: .xmp))
         ], directory: source, storageStem: "Frame", hasAmbiguousCompanions: false)
         let descriptor = ExportPluginDescriptor(identifier: "test.jpeg-only", displayName: "JPEG", destinationLabel: "Folder",
                                                 destinationKind: .folder, acceptedFileKinds: [.raster])
+        let destination = source.appending(path: "Copy")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let group = PhotoCopyGroup(files: [jpeg], reviewedCapture: capture, embedSavedJPEG: true)
+        let journal = source.appending(path: "jobs.sqlite")
+        let operations = try FileOperations(journalURL: journal)
+        let preview = try await operations.previewPhotoCopy(groups: [group], destination: destination, conflicts: .fail)
+        #expect(preview.items.count == 1 && preview.items.first?.embedsMetadata == true)
+        let approved = try await operations.confirmPhotoCopy(preview, after: nil)
+        let reopened = try FileOperations(journalURL: journal)
+        #expect(try await reopened.run(jobID: approved.id).isComplete)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path) == ["Frame.jpg"])
+
         let jobID = UUID()
         let jobs = source.appending(path: "Jobs")
         let staged = try await ExportJobStager.prepare(
@@ -138,17 +156,52 @@ struct PhotoCopyMetadataTests {
         let outputURL = jobs.appending(path: jobID.uuidString).appending(path: member.path)
         let output = try #require(PhotoFile(url: outputURL, kind: .raster))
         #expect(output.bytes == member.byteCount && output.bytes != original.count)
-        #expect(try await store.readJPEG(output).metadata.caption == "Ready for delivery")
-        #expect(try await store.readJPEG(output).metadata.rating == 4)
+        #expect(staged.manifest.captures.first?.files.count == 1)
+        for url in [destination.appending(path: "Frame.jpg"), outputURL] {
+            let file = try #require(PhotoFile(url: url, kind: .raster))
+            let metadata = try await store.readJPEG(file).metadata
+            let legacy = try #require(try JPEGXMPLayout.readHeaderMetadata(url, includesAllLegacyFields: true)).legacy
+            #expect(metadata == first.metadata)
+            #expect(legacy.caption == metadata.caption && legacy.keywords == metadata.keywords)
+            #expect(legacy.creator == metadata.creator && legacy.credit == metadata.credit)
+            #expect(legacy.iptc[.source] == .text("The Guardian"))
+            #expect(legacy.iptc[.dateCreated] == .text("2024-11-20T19:31:19+00:00"))
+            #expect(legacy.iptc[.instructions] == metadata.iptc[.instructions])
+            #expect(legacy.iptc[.personsShown] == nil && legacy.iptc[.rightsUsageTerms] == nil)
+            let delivered = try Data(contentsOf: url)
+            let scan = Data([0xff, 0xda])
+            let originalScan = try #require(original.range(of: scan)).lowerBound
+            let outputScan = try #require(delivered.range(of: scan)).lowerBound
+            #expect(delivered[outputScan...] == original[originalScan...])
+        }
         #expect(try Data(contentsOf: jpeg) == original)
+        #expect(try Data(contentsOf: sidecar) == savedSidecar)
         try staged.revalidate()
-        _ = try await store.apply(XMPPatch(caption: .set("Later edit")), to: sidecar, expected: first.version)
+        let overlength = String(repeating: "0", count: 31) + "é"
+        let updated = try await store.apply(XMPPatch(iptc: [.jobIdentifier: .set(.text(overlength))]),
+                                            to: sidecar, expected: first.version)
         await #expect(throws: ExportJobStagingError.changedCapture("Frame.jpg")) {
             try await ExportJobStager.prepare(
                 captures: [capture], descriptor: descriptor, destination: "/target", options: [:],
                 jobID: UUID(), jobsRoot: jobs, embedSavedJPEG: true
             )
         }
+        let changedCapture = PhotoCapture(id: jpeg.path, files: [
+            try #require(PhotoFile(url: jpeg, kind: .raster)), try #require(PhotoFile(url: sidecar, kind: .xmp))
+        ], directory: source, storageStem: "Frame", hasAmbiguousCompanions: false)
+        let limit = XMPStoreError.legacyIPTCRoutingFieldTooLong("Job Identifier", limit: 32)
+        let newGroup = PhotoCopyGroup(files: [jpeg], reviewedCapture: changedCapture, embedSavedJPEG: true)
+        await #expect(throws: limit) {
+            try await operations.previewPhotoCopy(groups: [newGroup], destination: destination, conflicts: .fail)
+        }
+        await #expect(throws: ExportJobStagingError.jpegMetadata("Frame.jpg", limit.localizedDescription)) {
+            try await ExportJobStager.prepare(
+                captures: [changedCapture], descriptor: descriptor, destination: "/target", options: [:],
+                jobID: UUID(), jobsRoot: jobs, embedSavedJPEG: true
+            )
+        }
+        #expect(updated.metadata.iptc[.jobIdentifier] == .text(overlength))
+        #expect(try await store.read(sidecar) == updated)
     }
 
     @Test(arguments: Transfer.allCases, MetadataWritePolicy.allCases.filter(\.writesSidecar))

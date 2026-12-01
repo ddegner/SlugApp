@@ -185,6 +185,15 @@ public enum IPTCField: String, CaseIterable, Codable, CodingKeyRepresentable, Se
     // The catalog is initialized from every case before the first lookup.
     var descriptor: IPTCFieldDescriptor { Self.descriptors[self]! }
 
+    static let jpegRoutingIdentifiers: [Self] = [.source, .jobIdentifier]
+
+    func hasSameLiteralValue(_ lhs: IPTCValue?, _ rhs: IPTCValue?) -> Bool {
+        if Self.jpegRoutingIdentifiers.contains(self), case .text(let left)? = lhs, case .text(let right)? = rhs {
+            return left.utf8.elementsEqual(right.utf8)
+        }
+        return lhs == rhs
+    }
+
     private func makeDescriptor() -> IPTCFieldDescriptor {
         switch self {
         case .objectTitle:

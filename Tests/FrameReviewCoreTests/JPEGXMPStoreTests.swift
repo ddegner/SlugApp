@@ -36,8 +36,11 @@ final class JPEGXMPStoreTests: XCTestCase {
             let originalWithoutLegacy = try splitLegacy(from: original).remainder
             let savedXMP = try splitXMP(from: savedBytes)
             XCTAssertEqual(try splitLegacy(from: savedXMP.remainder).remainder, originalWithoutLegacy)
-            XCTAssertEqual(try splitLegacy(from: savedBytes).payload,
-                           Self.photoshopIdentifier + resource(0x0404, data: dataset(25, "portrait") + dataset(25, "concert")))
+            let charset = dataset(90, "\u{1b}%G", record: 1)
+            let byline = dataset(80, "Photographer") + dataset(105, "Opening night") + dataset(110, "News desk")
+            let otherFields = byline + dataset(116, "© 2026") + dataset(120, "Rehearsal in Zürich & backstage")
+            let allFields = charset + dataset(25, "portrait") + dataset(25, "concert") + otherFields
+            XCTAssertEqual(try splitLegacy(from: savedBytes).payload, Self.photoshopIdentifier + resource(0x0404, data: allFields))
             let readback = try await XMPStore().readJPEG(saved.image)
             XCTAssertEqual(readback, saved.snapshot)
             let renderedMetadata = try await store.readEmbedded(image.url)
@@ -55,7 +58,8 @@ final class JPEGXMPStoreTests: XCTestCase {
             XCTAssertEqual(persisted.metadata.caption, saved.snapshot.metadata.caption)
             let clearedBytes = try Data(contentsOf: image.url)
             XCTAssertEqual(try splitLegacy(from: splitXMP(from: clearedBytes).remainder).remainder, originalWithoutLegacy)
-            XCTAssertEqual(try splitLegacy(from: clearedBytes).payload, Self.photoshopIdentifier + resource(0x0404, data: Data()))
+            XCTAssertEqual(try splitLegacy(from: clearedBytes).payload,
+                           Self.photoshopIdentifier + resource(0x0404, data: charset + otherFields))
             let renderedClear = try await store.readEmbeddedLabel(image.url)
             XCTAssertEqual(renderedClear, "")
             let persistedKeywords = try await store.readEmbedded(image.url).keywords
@@ -72,6 +76,121 @@ final class JPEGXMPStoreTests: XCTestCase {
             XCTAssertEqual(finalAttributes[.creationDate] as? Date, originalCreationDate)
             XCTAssertEqual(finalAttributes[.modificationDate] as? Date, originalModificationDate)
             try assertDirectoryContainsOnlyJPEG(image.url)
+        }
+    }
+
+    func testCleanJPEGCreatesLegacyEditorialMetadataAlongsideXMP() async throws {
+        try await withJPEG(includeLegacy: false) { image in
+            let original = try Data(contentsOf: image.url)
+            let store = XMPStore()
+            let saved = try await store.embedJPEG(
+                XMPPatch(caption: .set("Élodie visits a café in Montréal."), keywords: .replace(["Culture", "Montréal"]),
+                         creator: .set("Alex Rivera"), credit: .set("Getty Images"), iptc: [
+                            .source: .set(.text("Getty Images Europe")), .jobIdentifier: .set(.text("008001234")),
+                            .dateCreated: .set(.text("2024-11-20T14:31:19-05:00")),
+                            .instructions: .set(.text("Embargo until release.\nEditorial use only.")),
+                            .personsShown: .set(.list(["Élodie Example"])),
+                            .rightsUsageTerms: .set(.text("For the commissioned article."))
+                         ]),
+                in: image, expected: store.readJPEG(image).version
+            )
+            let legacy = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(image.url, includesAllLegacyFields: true))
+            XCTAssertEqual(legacy.legacy.caption, saved.snapshot.metadata.caption)
+            XCTAssertEqual(legacy.legacy.keywords, saved.snapshot.metadata.keywords)
+            XCTAssertEqual(legacy.legacy.creator, saved.snapshot.metadata.creator)
+            XCTAssertEqual(legacy.legacy.credit, saved.snapshot.metadata.credit)
+            for field in [IPTCField.source, .jobIdentifier, .dateCreated, .instructions] {
+                XCTAssertEqual(legacy.legacy.iptc[field], saved.snapshot.metadata.iptc[field])
+            }
+            XCTAssertEqual(saved.snapshot.metadata.iptc[.jobIdentifier], .text("008001234"))
+            XCTAssertEqual(saved.snapshot.metadata.iptc[.personsShown], .list(["Élodie Example"]))
+            XCTAssertEqual(saved.snapshot.metadata.iptc[.rightsUsageTerms], .text("For the commissioned article."))
+            XCTAssertNil(legacy.legacy.iptc[.personsShown])
+            XCTAssertNil(legacy.legacy.iptc[.rightsUsageTerms])
+            let written = try splitLegacy(from: splitXMP(from: Data(contentsOf: image.url)).remainder)
+            XCTAssertEqual(written.remainder, original)
+            XCTAssertNotNil(written.payload.range(of: dataset(90, "\u{1b}%G", record: 1)))
+            XCTAssertNotNil(written.payload.range(of: dataset(0, "\u{0}\u{4}")))
+        }
+    }
+
+    func testEditorialSaveReconcilesStoredXMPWithMissingAndStaleLegacyFields() async throws {
+        let packet = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+            xmlns:dc="http://purl.org/dc/elements/1.1/" photoshop:Source="NYT-004821"
+            photoshop:TransmissionReference="0000412" photoshop:DateCreated="2024-11-20T14:31:19-05:00"
+            photoshop:Instructions="File for the picture desk.">
+            <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Current caption.</rdf:li></rdf:Alt></dc:description>
+            <dc:creator><rdf:Seq><rdf:li>Alex Rivera</rdf:li><rdf:li>Morgan Chen</rdf:li></rdf:Seq></dc:creator>
+          </rdf:Description>
+        </rdf:RDF>
+        """.utf8)
+        let keep = dataset(200, "Unrelated data", record: 5)
+        let stale = dataset(103, "9999999") + dataset(120, "Stale caption.") + keep
+        let photoshopOnly = resource(0x0f01, data: Data([1, 0xf1, 3]))
+        let placeholder = resource(0x0404, data: Data())
+            + resource(0x0425, data: Data(Insecure.MD5.hash(data: Data())))
+        let inputs: [Data?] = [nil, photoshopOnly, placeholder, resource(0x0404, data: stale)]
+        for resources in inputs {
+            var segments = [try JPEGTestFixture.xmpSegment(packet)]
+            if let resources { segments.append(try JPEGTestFixture.segment(0xed, payload: Self.photoshopIdentifier + resources)) }
+            try await withJPEG(segments: segments, includeLegacy: false) { image in
+                let original = try splitXMP(from: Data(contentsOf: image.url)).remainder
+                let store = XMPStore()
+                let patch = XMPPatch(rating: .set(4))
+                let saved = try await store.embedJPEG(patch, in: image, expected: store.readJPEG(image).version)
+                let legacy = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(image.url, includesAllLegacyFields: true))
+                XCTAssertEqual(legacy.legacy.caption, "Current caption.")
+                XCTAssertEqual(legacy.legacyCreators, ["Alex Rivera", "Morgan Chen"])
+                XCTAssertEqual(legacy.legacy.iptc[.source], .text("NYT-004821"))
+                XCTAssertEqual(legacy.legacy.iptc[.jobIdentifier], .text("0000412"))
+                XCTAssertEqual(legacy.legacy.iptc[.dateCreated], .text("2024-11-20T14:31:19-05:00"))
+                XCTAssertEqual(legacy.legacy.iptc[.instructions], .text("File for the picture desk."))
+                let written = try Data(contentsOf: image.url)
+                let payload = try splitLegacy(from: written).payload
+                if resources == photoshopOnly { XCTAssertNotNil(payload.range(of: photoshopOnly)) }
+                if resources == placeholder { XCTAssertNil(payload.range(of: Data(Insecure.MD5.hash(data: Data())))) }
+                if resources == resource(0x0404, data: stale) {
+                    let lastApplicationField = try XCTUnwrap(payload.range(of: dataset(115, "NYT-004821")))
+                    let otherRecord = try XCTUnwrap(payload.range(of: keep))
+                    XCTAssertLessThan(lastApplicationField.lowerBound, otherRecord.lowerBound)
+                }
+                let originalWithoutIPTC = resources == nil ? original : try splitLegacy(from: original).remainder
+                XCTAssertEqual(try splitLegacy(from: splitXMP(from: written).remainder).remainder, originalWithoutIPTC)
+                let repeated = try await store.embedJPEG(patch, in: saved.image, expected: saved.snapshot.version)
+                XCTAssertEqual(repeated.image, saved.image)
+            }
+        }
+    }
+
+    func testRoutingIdentifiersPreserveExactUnicodeAndRejectOverlengthWithoutPublishing() async throws {
+        try await withJPEG(includeLegacy: false) { image in
+            let store = XMPStore()
+            let prefix = String(repeating: "0", count: 29)
+            let composed = prefix + "é"
+            let decomposed = prefix + "e\u{0301}"
+            let first = try await store.embedJPEG(
+                XMPPatch(iptc: [.source: .set(.text(composed))]), in: image, expected: store.readJPEG(image).version
+            )
+            let edited = try await store.embedJPEG(
+                XMPPatch(iptc: [.source: .set(.text(decomposed))]), in: first.image, expected: first.snapshot.version
+            )
+            let legacy = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(image.url, includesAllLegacyFields: true))
+            for value in [edited.snapshot.metadata.iptc[.source], legacy.legacy.iptc[.source]] {
+                guard case .text(let actual) = value else { return XCTFail("Missing Source") }
+                XCTAssertEqual(Data(actual.utf8), Data(decomposed.utf8))
+            }
+            let written = try Data(contentsOf: image.url)
+            let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+            let overlength = decomposed + "1"
+            let saved = try await store.apply(XMPPatch(iptc: [.jobIdentifier: .set(.text(overlength))]),
+                                              to: sidecar, expected: store.read(sidecar).version)
+            XCTAssertEqual(saved.metadata.iptc[.jobIdentifier], .text(overlength))
+            XCTAssertThrowsError(try XMPStore.renderSavedJPEGMetadata(from: sidecar, in: edited.image)) {
+                XCTAssertEqual($0 as? XMPStoreError, .legacyIPTCRoutingFieldTooLong("Job Identifier", limit: 32))
+            }
+            XCTAssertEqual(try Data(contentsOf: image.url), written)
         }
     }
 
@@ -263,18 +382,19 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
-    func testLegacyTaxonomySkipsDatasetsOwnedByAnotherVocabulary() async throws {
+    func testLegacyTaxonomyAddsManagedValuesWhilePreservingOtherVocabularies() async throws {
         let foreign = extendedDataset(12, "ıptc:15000000:Agency's own vocabulary") + extendedDataset(4, "004:Foreign kind")
         try await withJPEG(resources: resource(0x0404, data: foreign)) { image in
             let store = XMPStore()
             let before = try await store.readJPEG(image)
-            let original = try splitLegacy(from: Data(contentsOf: image.url)).payload
             let patch = XMPPatch(iptc: [.subjectCodes: .set(.list(["15000000"])),
                                         .intellectualGenre: .set(.text("Fixture genre"))])
             let result = try await store.embedJPEG(patch, in: image, expected: before.version)
             XCTAssertEqual(result.snapshot.metadata.iptc[.subjectCodes], .list(["15000000"]))
             XCTAssertEqual(result.snapshot.metadata.iptc[.intellectualGenre], .text("Fixture genre"))
-            XCTAssertEqual(try splitLegacy(from: Data(contentsOf: image.url)).payload, original)
+            let own = dataset(4, "000:Fixture genre") + dataset(12, "IPTC:15000000")
+            XCTAssertEqual(try splitLegacy(from: Data(contentsOf: image.url)).payload,
+                           Self.photoshopIdentifier + resource(0x0404, data: foreign + own))
         }
     }
 
@@ -882,7 +1002,8 @@ final class JPEGXMPStoreTests: XCTestCase {
                 of: #"<rdf:li(?:\s[^>]*)?> </rdf:li>"#, options: .regularExpression
             ))
             let actualBytes = try Data(contentsOf: embedded.url)
-            let expectedIIM = preamble + expected.reduce(into: Data()) { $0.append(dataset(20, $1)) } + sentinel
+            let expectedIIM = preamble + expected.reduce(into: Data()) { $0.append(dataset(20, $1)) }
+                + sentinel + dataset(110, "New credit")
             XCTAssertEqual(try splitLegacy(from: actualBytes).payload,
                            Self.photoshopIdentifier + resource(0x0404, data: expectedIIM))
             XCTAssertEqual(try splitXMP(from: splitLegacy(from: actualBytes).remainder).remainder,
@@ -1182,7 +1303,7 @@ final class JPEGXMPStoreTests: XCTestCase {
             XCTAssertEqual(result.snapshot.metadata.rating, 5)
             XCTAssertEqual(result.snapshot.metadata.caption, "Final")
             let rewritten = try splitXMP(from: Data(contentsOf: image.url))
-            XCTAssertEqual(rewritten.remainder, original.remainder)
+            XCTAssertEqual(try splitLegacy(from: rewritten.remainder).remainder, try splitLegacy(from: original.remainder).remainder)
             XCTAssertEqual(rewritten.packet.last, 0)
             let document = try XMLDocument(data: rewritten.packet.dropLast(), options: [.nodeLoadExternalEntitiesNever])
             XCTAssertEqual(try document.nodes(forXPath: "//@*[local-name() = 'Opaque']").first?.stringValue, "Preserve")
@@ -1731,7 +1852,9 @@ final class JPEGXMPStoreTests: XCTestCase {
             XCTAssertNotEqual(updated.revision, image.revision)
             let split = try splitXMP(from: Data(contentsOf: image.url))
             XCTAssertEqual(try authorNames(in: split.packet), authors)
-            XCTAssertEqual(split.remainder, original)
+            let legacy = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(image.url, includesAllLegacyFields: true))
+            XCTAssertEqual(legacy.legacyCreators, authors)
+            XCTAssertEqual(try splitLegacy(from: split.remainder).remainder, try splitLegacy(from: original).remainder)
             XCTAssertEqual(try Data(contentsOf: sidecar), sidecarBytes)
         }
     }
@@ -2444,6 +2567,7 @@ final class JPEGXMPStoreTests: XCTestCase {
 
     private func withJPEG(
         segments: [Data] = [], progressive: Bool = false, resources: Data? = nil, exif: Data? = nil,
+        includeLegacy: Bool = true,
         _ body: (PhotoFile) async throws -> Void
     ) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReview-JPEG-\(UUID().uuidString)", isDirectory: true)
@@ -2477,9 +2601,14 @@ final class JPEGXMPStoreTests: XCTestCase {
         let frameMarker: UInt8 = progressive ? 0xC2 : 0xC0
         XCTAssertNotNil(base.range(of: Data([0xFF, frameMarker])))
         XCTAssertNotNil(base.range(of: Data([0xFF, 0xDA])))
-        let photoshopResource = Self.photoshopIdentifier + (resources ?? resource(0x0404, data: dataset(25, "music")))
-        let iptcSegment = try JPEGTestFixture.segment(0xED, payload: photoshopResource)
-        try JPEGTestFixture.inserting(segments + [iptcSegment], in: base).write(to: url)
+        var metadataSegments = segments
+        if includeLegacy {
+            let photoshopResource = Self.photoshopIdentifier + (resources ?? resource(0x0404, data: dataset(25, "music")))
+            metadataSegments.append(try JPEGTestFixture.segment(0xED, payload: photoshopResource))
+        } else {
+            while base.range(of: Self.photoshopIdentifier) != nil { base = try splitLegacy(from: base).remainder }
+        }
+        try JPEGTestFixture.inserting(metadataSegments, in: base).write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: url.path)
         try await body(XCTUnwrap(PhotoFile(url: url, kind: .raster)))
     }
