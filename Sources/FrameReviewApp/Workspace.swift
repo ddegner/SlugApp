@@ -228,6 +228,9 @@ final class Workspace {
     var transferStopRequested = false
     var jobOutcomes: [JobStatus] = []
     private let reviewOpenedAt = Date()
+    var activityDetailsWindow: ReviewWindow?
+    @ObservationIgnored private weak var activityReturnResponder: NSView?
+    @ObservationIgnored private var activityKeyboardDismissal: ReviewWindow?
     private(set) var footerErrors: [JobLogEvent] = []
     private(set) var footerLogStorageError: String?
     @ObservationIgnored private var footerIssuesTask: Task<Void, Never>?
@@ -258,7 +261,6 @@ final class Workspace {
     @ObservationIgnored var presentReviewWindow: ((ReviewWindow) -> Void)?
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
     @ObservationIgnored var presentExportWindow: (() -> Void)?
-    @ObservationIgnored var dismissExportWindow: (() -> Void)?
     @ObservationIgnored var presentJobLogWindow: (() -> Void)?
     var jobLogRequest = JobLogRequest(jobID: nil)
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
@@ -267,7 +269,6 @@ final class Workspace {
     @ObservationIgnored weak var previewCandidateView: PreviewScroll?
     @ObservationIgnored var lastPresentedPreviewTarget: PreviewMarkTarget?
     var previewMarkNotice: UUID?
-    @ObservationIgnored weak var exportWindow: NSWindow?
     @ObservationIgnored weak var jobLogWindow: NSWindow?
     @ObservationIgnored weak var transferReconnectOwner: NSWindow?
     private(set) var transferReconnectKeyRevision = 0
@@ -1203,6 +1204,15 @@ final class Workspace {
     }
 
     func activate(_ tab: ReviewTab) {
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        let started = DispatchTime.now().uptimeNanoseconds
+        defer {
+            ReviewLatencyProfile.record(
+                "folder_tab_activate", index: tab.focus.flatMap { tab.position[$0] } ?? -1,
+                duration: DispatchTime.now().uptimeNanoseconds - started, count: tab.visible.count
+            )
+        }
+        #endif
         guard tabs.contains(where: { $0 === tab }) else { return }
         if activeID != tab.id, deferSelectionMetadataDeparture(resume: { [weak self, weak tab] in
             guard let tab else { return }
@@ -1319,14 +1329,36 @@ final class Workspace {
         }
     }
 
+    func presentActivityDetails(in role: ReviewWindow) {
+        if activityDetailsWindow != role {
+            let window = role == .preview ? previewWindow : contactSheetWindow
+            activityReturnResponder = window?.firstResponder as? NSView
+            if activityReturnResponder == nil, let tab = activeTab {
+                activityReturnResponder = role == .preview ? previewCandidateView : GridSurface.find(in: window?.contentView, for: tab)
+            }
+            activityKeyboardDismissal = nil
+        }
+        activityDetailsWindow = role
+    }
+
+    func restoreActivityFocusAfterClose(in role: ReviewWindow) {
+        guard activityKeyboardDismissal == role else { return }
+        activityKeyboardDismissal = nil
+        let owner = role == .preview ? previewWindow : contactSheetWindow
+        // Let AppKit finish its default key-view selection before restoring the caller.
+        DispatchQueue.main.async { [weak self, weak owner, weak responder = activityReturnResponder] in
+            guard let self, activityDetailsWindow == nil, let owner, owner.isKeyWindow,
+                  let responder, responder.window === owner else { return }
+            owner.makeFirstResponder(responder)
+        }
+    }
+
     private func monitorFooterIssues() {
-        footerIssuesTask = Task { [weak self, jobLog] in
-            for await _ in jobLog.changes() {
-                let snapshot = await jobLog.snapshot()
+        footerIssuesTask = Task { [weak self, jobLog, reviewOpenedAt] in
+            for await summary in jobLog.footerSummaries(since: reviewOpenedAt) {
                 guard !Task.isCancelled, let self else { return }
-                let errors = snapshot.currentErrors(since: reviewOpenedAt)
-                if errors != footerErrors { footerErrors = errors }
-                if snapshot.storageError != footerLogStorageError { footerLogStorageError = snapshot.storageError }
+                if summary.errors != footerErrors { footerErrors = summary.errors }
+                if summary.storageError != footerLogStorageError { footerLogStorageError = summary.storageError }
             }
         }
     }
@@ -2062,6 +2094,14 @@ final class Workspace {
     func handleReviewShortcut(_ event: NSEvent, verticalGridStep: Int? = nil, surfaceMode: ReviewMode) -> Bool {
         guard !isQuitting, !hasReviewModal else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 53, modifiers.isEmpty,
+           activityDetailsWindow == (surfaceMode == .grid ? ReviewWindow.contactSheet : .preview) {
+            if !event.isARepeat {
+                activityKeyboardDismissal = activityDetailsWindow
+                activityDetailsWindow = nil
+            }
+            return true
+        }
         if event.keyCode == 53, modifiers.isEmpty, surfaceMode == .grid,
            let tab = activeTab, tab.canReviewPhotos, tab.showsFilenameFind {
             if !event.isARepeat { closeFilenameFind(in: tab) }
@@ -2089,6 +2129,15 @@ final class Workspace {
         if canReviewPhotos, (modifiers.isEmpty || modifiers == .shift), event.keyCode == 125 || event.keyCode == 126 {
             let direction = event.keyCode == 125 ? 1 : -1
             let step = surfaceMode == .grid ? verticalGridStep ?? direction : direction
+            #if FRAME_REVIEW_PROFILE_PREVIEW
+            let started = DispatchTime.now().uptimeNanoseconds
+            defer {
+                if surfaceMode != .grid, let tab = activeTab, let id = tab.focus, let index = tab.position[id] {
+                    ReviewLatencyProfile.record("preview_key_handled", index: index,
+                                                duration: DispatchTime.now().uptimeNanoseconds - started)
+                }
+            }
+            #endif
             if step != 0 { moveFocus(by: step, extend: modifiers == .shift, surfaceMode: surfaceMode) }
             return true
         }

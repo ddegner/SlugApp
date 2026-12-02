@@ -792,4 +792,79 @@ struct CaptionTemplateInterchangeTests {
         #expect(editing.saved == imported)
         #expect(!editing.hasChanges)
     }
+
+    @Test func templateEditorFileDialogsSnapshotExactXMPBytesAndGuardDirtyDraftReplacement() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "frame-review-template-dialogs-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(TemplateEditorFile.defaultFilename == "Caption Template")
+        #expect(TemplateEditorFile.contentType.preferredFilenameExtension == "xmp"
+                || TemplateEditorFile.contentType == .data)
+        #expect(RawDataFileDocument.readableContentTypes.contains(TemplateEditorFile.contentType))
+
+        var draft = CaptionTemplate(caption: "Evening assignment", headline: "Opening night")
+        draft.setKeywords(["Cambridge, MA", "Arts"])
+        draft.setAction(.append, for: .keywords)
+        let expectedBytes = try PhotoMechanicTemplate.encode(draft.interchangePatch)
+
+        var dialogs = TemplateEditorFileDialogs()
+        // Empty draft cannot start export.
+        try dialogs.beginExport(for: CaptionTemplate())
+        #expect(!dialogs.isActive)
+
+        try dialogs.beginExport(for: draft)
+        #expect(dialogs.isActive)
+        #expect(dialogs.showsExportPanel)
+        let exportedDocument = try #require(dialogs.pendingExport)
+        #expect(exportedDocument.data == expectedBytes)
+
+        // Panel ownership blocks concurrent open while export is active.
+        dialogs.beginOpen()
+        #expect(!dialogs.showsOpenPanel)
+
+        // Mutating the draft after export preparation preserves the pre-dialog snapshot bytes.
+        draft.caption = "Edited after dialog opened"
+        #expect(dialogs.pendingExport?.data == expectedBytes)
+
+        let xmpURL = root.appending(path: "Assignment.xmp")
+        try exportedDocument.data.write(to: xmpURL, options: .atomic)
+        #expect(dialogs.finishExport(.success(xmpURL)) == .exported("Exported Assignment.xmp"))
+        #expect(!dialogs.isActive)
+
+        // Cancel and userCancelled errors do not report failure; real write errors do.
+        try dialogs.beginExport(for: draft)
+        dialogs.cancelExport()
+        #expect(!dialogs.isActive)
+        try dialogs.beginExport(for: draft)
+        #expect(dialogs.finishExport(.failure(CocoaError(.userCancelled))) == nil)
+        #expect(!dialogs.isActive)
+        try dialogs.beginExport(for: draft)
+        if case .failed(let message) = dialogs.finishExport(.failure(CocoaError(.fileWriteNoPermission))) {
+            #expect(!message.isEmpty)
+        } else {
+            Issue.record("Expected export failure outcome")
+        }
+        #expect(!dialogs.isActive)
+
+        // Asynchronous read returns the exact imported template; dirty draft triggers replace confirmation.
+        let loaded = try await Task.detached(priority: .userInitiated) {
+            try TemplateEditorFile.read(from: xmpURL)
+        }.value
+        #expect(try PhotoMechanicTemplate.encode(loaded.interchangePatch) == expectedBytes)
+
+        var session = CaptionTemplateEditSession(saved: CaptionTemplate(caption: "Saved"))
+        session.draft.caption = "Unsaved local edit"
+        #expect(session.hasChanges)
+        #expect(session.differs(from: loaded))
+        session.draft = loaded
+        #expect(!session.differs(from: loaded))
+
+        let brokenURL = root.appending(path: "Broken.xmp")
+        try Data("not valid xmp".utf8).write(to: brokenURL)
+        #expect(throws: (any Error).self) {
+            _ = try TemplateEditorFile.read(from: brokenURL)
+        }
+    }
 }

@@ -283,7 +283,6 @@ struct InspectorFieldChooser: View {
     @Binding var layout: InspectorLayout
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @State private var drag = PaneDragController<InspectorField>()
     @State private var availableHeight: CGFloat = 720
 
     var body: some View {
@@ -296,12 +295,22 @@ struct InspectorFieldChooser: View {
             }
             if !shown.isEmpty {
                 Text("Shown Fields").font(.subheadline.weight(.semibold))
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(shown) { field in shownRow(field) }
+                List {
+                    ForEach(shown) { field in
+                        shownRow(field)
+                            .listRowInsets(EdgeInsets(top: 1, leading: 5, bottom: 1, trailing: 5))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+                    .onMove { offsets, destination in
+                        layout.moveFields(fromOffsets: offsets, toOffset: destination, in: section)
                     }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, 25)
                 .frame(height: shownHeight)
+                .accessibilityLabel("Shown Fields")
             }
             Divider()
             TextField("Find a field", text: $query, prompt: Text("Find a field"))
@@ -321,7 +330,6 @@ struct InspectorFieldChooser: View {
                minHeight: 460, idealHeight: 720, maxHeight: 1_100)
         .presentationSizing(.fitted.sticky())
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { availableHeight = $0 }
-        .onDisappear { drag.cancel() }
     }
 
     private var shown: [InspectorField] { layout.fields(in: section) }
@@ -333,26 +341,11 @@ struct InspectorFieldChooser: View {
     }
 
     private func shownRow(_ field: InspectorField) -> some View {
-        let order = shown
-        let reorder = PaneReordering(item: field, drag: drag, moveUp: order.first != field ? {
-            if let index = order.firstIndex(of: field), index > 0 {
-                layout.moveField(field, before: order[index - 1], in: section)
-            }
-        } : nil, moveDown: order.last != field ? {
-            if let index = order.firstIndex(of: field) {
-                let next = index + 2
-                layout.moveField(field, before: order.indices.contains(next) ? order[next] : nil, in: section)
-            }
-        } : nil) { source, edge in
-            guard let index = shown.firstIndex(of: field), source != field else { return }
-            let insertion = edge == .top ? index : index + 1
-            layout.moveField(source, before: shown.indices.contains(insertion) ? shown[insertion] : nil, in: section)
-        }
-        return HStack {
+        HStack {
             Image(systemName: "line.3.horizontal")
                 .foregroundStyle(.secondary)
                 .frame(width: 24, height: 24)
-                .overlay { reorder.surface(help: "Drag to reorder \(field.title)", onClick: {}) }
+                .help("Drag to reorder \(field.title)")
                 .accessibilityHidden(true)
             Text(field.title)
             Spacer()
@@ -371,10 +364,27 @@ struct InspectorFieldChooser: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
         }
-        .padding(.horizontal, 5)
         .frame(height: 25)
-        .modifier(reorder)
-        .accessibilityActions { reorder.moveActions }
+        .contextMenu { moveActions(for: field) }
+        .accessibilityActions { moveActions(for: field) }
+    }
+
+    @ViewBuilder
+    private func moveActions(for field: InspectorField) -> some View {
+        let order = shown
+        if let index = order.firstIndex(of: field) {
+            if index > 0 {
+                Button("Move Up", systemImage: "chevron.up") {
+                    layout.moveField(field, before: order[index - 1], in: section)
+                }
+            }
+            if index + 1 < order.count {
+                Button("Move Down", systemImage: "chevron.down") {
+                    let next = index + 2
+                    layout.moveField(field, before: order.indices.contains(next) ? order[next] : nil, in: section)
+                }
+            }
+        }
     }
 
     @ViewBuilder

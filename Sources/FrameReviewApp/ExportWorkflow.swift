@@ -154,6 +154,7 @@ final class ExportWorkflow {
     private var loadingPluginDraftID: UUID?
     private var jobIssues: [UUID: Issue] = [:]
     var windowVisible = false
+    private(set) var pendingWindowDismissalID: UUID?
     @ObservationIgnored private var task: Task<Void, Never>?
 
     init(root: URL, jobLog: JobLog) {
@@ -161,6 +162,10 @@ final class ExportWorkflow {
         self.jobLog = jobLog
     }
 
+    var isPreparing: Bool {
+        if case .preparing = activity { return true }
+        return false
+    }
     var isWorking: Bool { activity != nil }
     var canPerformJobAction: Bool { !isWorking && checkingResultID == nil }
     var loadingPlugins: Bool { draft != nil && loadingPluginDraftID == draft?.id }
@@ -241,6 +246,7 @@ final class ExportWorkflow {
                 return
             }
         }
+        pendingWindowDismissalID = nil
         activity = .preparing(jobID, completed: 0, total: draft.captures.count)
         draft.error = nil
         draft.pendingResendWarning = nil
@@ -302,6 +308,7 @@ final class ExportWorkflow {
                 }
                 self.draft = nil
                 activity = .sending(jobID, stopRequested: false)
+                pendingWindowDismissalID = jobID
                 onAccepted(record)
                 do {
                     try await launch(plugin, jobID: jobID, runPlugin: runPlugin) {
@@ -434,8 +441,19 @@ final class ExportWorkflow {
         }
     }
 
+    func consumePendingWindowDismissal(_ id: UUID) -> Bool {
+        guard pendingWindowDismissalID == id, !isPreparing else { return false }
+        pendingWindowDismissalID = nil
+        return true
+    }
+
+    func clearPendingWindowDismissal() {
+        pendingWindowDismissalID = nil
+    }
+
     func windowClosed() {
         windowVisible = false
+        pendingWindowDismissalID = nil
         if !isWorking { draft = nil }
     }
 }
@@ -453,6 +471,7 @@ extension Workspace {
             else { openJobLog(jobID: activity.jobID) }
             return
         }
+        exports.clearPendingWindowDismissal()
         if exports.draft == nil, let tab = activeTab {
             exports.draft = ExportDraft(source: tab.lease, captures: currentSelection,
                                         embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
@@ -497,11 +516,6 @@ extension Workspace {
             recordJobLog(jobID: record.id, workflow: .export, step: "Start",
                          message: "Prepared \(record.manifest.captures.count) photos for \(record.exporterName).",
                          affectedPath: record.manifest.destination)
-            if let exportWindow {
-                exportWindow.close()
-            } else {
-                dismissExportWindow?()
-            }
         }, onOutcome: { [weak self] record in
             self?.finishExportJob(record)
         })

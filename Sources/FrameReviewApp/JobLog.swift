@@ -76,6 +76,11 @@ struct JobLogQuery: Equatable, Sendable {
     }
 }
 
+struct JobLogFooterSummary: Equatable, Sendable {
+    let errors: [JobLogEvent]
+    let storageError: String?
+}
+
 struct JobLogSnapshot: Sendable {
     struct Job: Identifiable, Sendable {
         let id: UUID
@@ -89,6 +94,10 @@ struct JobLogSnapshot: Sendable {
     let storageError: String?
 
     func currentErrors(since sessionStart: Date) -> [JobLogEvent] {
+        Self.currentErrors(in: entries, since: sessionStart)
+    }
+
+    static func currentErrors(in newestFirst: [JobLogEvent], since sessionStart: Date) -> [JobLogEvent] {
         struct Key: Hashable {
             let workflow: JobLogWorkflow
             let path: String?
@@ -98,7 +107,7 @@ struct JobLogSnapshot: Sendable {
         var seen = Set<Key>()
         var resolved = Set<UUID>()
         var errors: [JobLogEvent] = []
-        for row in entries {
+        for row in newestFirst {
             if let job = row.jobID, row.severity == .info, row.step == "Done" {
                 resolved.insert(job)
             }
@@ -179,6 +188,37 @@ final class JobLog: @unchecked Sendable {
 
     private func removeObserver(_ id: UUID) {
         queue.async { [weak self] in self?.observers[id] = nil }
+    }
+
+    func footerSummaries(since start: Date) -> AsyncStream<JobLogFooterSummary> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task.detached(priority: .utility) { [self] in
+                var previous: JobLogFooterSummary?
+                for await _ in changes() {
+                    let summary = await footerSummary(since: start)
+                    guard !Task.isCancelled else { break }
+                    if previous != summary {
+                        previous = summary
+                        continuation.yield(summary)
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func footerSummary(since start: Date) async -> JobLogFooterSummary {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                var error = self.writingError
+                do { try self.file.loadIfNeeded() }
+                catch let failure { error = failure.localizedDescription }
+                continuation.resume(returning: JobLogFooterSummary(
+                    errors: self.file.currentErrors(since: start), storageError: error
+                ))
+            }
+        }
     }
 
     func snapshot(matching query: JobLogQuery = .init()) async -> JobLogSnapshot {
@@ -290,6 +330,28 @@ final class JobLog: @unchecked Sendable {
         private var needsRewrite = false
         private var loaded = false
 
+        // Only errors and successful resolutions can change the footer. An ordinary
+        // append reuses the previous summary without traversing retained diagnostics.
+        private var footerCache: (start: Date, errors: [JobLogEvent])?
+
+        private static func affectsFooter(_ event: JobLogEvent) -> Bool {
+            event.severity == .error || (event.jobID != nil && event.severity == .info && event.step == "Done")
+        }
+
+        mutating func currentErrors(since start: Date) -> [JobLogEvent] {
+            if let footerCache, footerCache.start == start { return footerCache.errors }
+            // Equal timestamps use reverse insertion order, just like the newest-first log.
+            let relevant = entries.lazy.map(\.event).enumerated()
+                .filter { $0.element.timestamp >= start && Self.affectsFooter($0.element) }
+                .sorted { first, second in
+                    if first.element.timestamp == second.element.timestamp { return first.offset > second.offset }
+                    return first.element.timestamp > second.element.timestamp
+                }
+            let errors = JobLogSnapshot.currentErrors(in: relevant.map(\.element), since: start)
+            footerCache = (start, errors)
+            return errors
+        }
+
         init(url: URL, limits: Limits) {
             self.url = url
             self.limits = limits
@@ -308,6 +370,7 @@ final class JobLog: @unchecked Sendable {
 
         mutating func loadIfNeeded() throws {
             guard !loaded else { return }
+            footerCache = nil
             let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
             if descriptor < 0, errno == ENOENT {
                 loaded = true
@@ -356,6 +419,7 @@ final class JobLog: @unchecked Sendable {
                     try output.write(contentsOf: bytes(of: newLines))
                     diskBytes += count
                     entries.append(contentsOf: newLines)
+                    if events.contains(where: Self.affectsFooter) { footerCache = nil }
                 }
             } catch {
                 // A partial append or an outside file replacement must be reread before a later write.
@@ -411,6 +475,7 @@ final class JobLog: @unchecked Sendable {
             try output.close()
             guard rename(temporary.path, url.path) == 0 else { throw errorAt(url, code: errno) }
             entries = retained
+            footerCache = nil
             diskBytes = used
             needsRewrite = false
         }

@@ -129,7 +129,7 @@ struct ReviewWindowSurface: ViewModifier {
     }
 }
 
-private struct ReviewUtilityWindowTheme: ViewModifier {
+struct ReviewUtilityWindowTheme: ViewModifier {
     func body(content: Content) -> some View {
         content
             .modifier(ReviewWindowSurface())
@@ -385,7 +385,6 @@ private struct ReviewScene: ViewModifier {
                 workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
                 workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
                 workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
-                workspace.dismissExportWindow = { [dismissWindow] in dismissWindow(id: "export") }
                 workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
                 workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
                 workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }

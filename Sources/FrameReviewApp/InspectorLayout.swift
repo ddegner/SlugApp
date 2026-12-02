@@ -142,6 +142,24 @@ struct InspectorLayout: Codable, Equatable {
         }
     }
 
+    mutating func moveFields(fromOffsets source: IndexSet, toOffset destination: Int, in section: InspectorSection) {
+        switch section {
+        case .photoInfo:
+            Self.moveFields(fromOffsets: source, toOffset: destination, in: &photoInfoFields)
+        case .metadata:
+            Self.moveFields(fromOffsets: source, toOffset: destination, in: &metadataFields)
+        default:
+            break
+        }
+    }
+
+    private static func moveFields(fromOffsets source: IndexSet, toOffset destination: Int, in fields: inout [InspectorField]) {
+        let valid = IndexSet(source.filter { fields.indices.contains($0) })
+        guard !valid.isEmpty else { return }
+        let clamped = max(0, min(destination, fields.count))
+        fields.move(fromOffsets: valid, toOffset: clamped)
+    }
+
     func canPin(_ field: InspectorField) -> Bool {
         photoInfoFields.contains(field) && (summaryFields.contains(field) || summaryFields.count < Self.maximumSummaryFields)
     }

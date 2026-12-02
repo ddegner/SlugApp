@@ -64,6 +64,51 @@ struct JobLogTests {
         }
     }
 
+    @Test func compactFooterMatchesRetainedNewestFirstLogAcrossChanges() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path, limits: .init(entries: 6))
+            let start = Date(timeIntervalSince1970: 10_000)
+            let job = UUID()
+            func compare() async {
+                let snapshot = await log.snapshot()
+                let footer = await log.footerSummary(since: start)
+                #expect(footer.errors == snapshot.currentErrors(since: start))
+                #expect(footer.storageError == snapshot.storageError)
+            }
+            let done = JobLogEvent(jobID: job, workflow: .saveMetadata, step: "Done", message: "Saved", timestamp: start)
+            let error = JobLogEvent(jobID: job, workflow: .saveMetadata, severity: .error, step: "Save",
+                                    message: "Read-only", timestamp: start)
+            // Out-of-order delivery and a timestamp tie. The later insertion wins the tie.
+            for event in [done, error, JobLogEvent(jobID: nil, workflow: .application, severity: .error,
+                                                   step: "Old", message: "Earlier session", timestamp: start.addingTimeInterval(-1))] {
+                log.record(event)
+            }
+            await log.flush()
+            await compare()
+            #expect(await log.footerSummary(since: start).errors == [error])
+            log.record(done)
+            await log.flush()
+            await compare()
+            #expect(await log.footerSummary(since: start).errors.isEmpty)
+            log.record(.init(jobID: nil, workflow: .application, severity: .error, step: "Unresolved",
+                             message: "Keep until evicted", timestamp: start))
+            await log.flush()
+            #expect(await log.footerSummary(since: start).errors.count == 1)
+            for index in 0..<9 {
+                log.record(.init(jobID: nil, workflow: .application, step: "Progress", message: String(index)))
+                await log.flush()
+                await compare()
+            }
+            #expect(await log.footerSummary(since: start).errors.isEmpty)
+            log.record(error)
+            await log.flush()
+            await compare()
+            try await log.clear()
+            await compare()
+            #expect(await log.footerSummary(since: start).errors.isEmpty)
+        }
+    }
+
     @MainActor @Test func activityClockHonorsEachJobStartAndReusesTheMetadataDelay() {
         let clock = ReviewJobActivityClock()
         let ordinary = JobStatus(id: UUID(), workflow: .ingest, phase: .running)
@@ -175,7 +220,9 @@ struct JobLogTests {
             let log = JobLog(fileURL: path)
             log.record(.init(jobID: UUID(), workflow: .export, step: "Finish", message: "Logged"))
             await log.flush()
-            #expect(await log.snapshot().storageError != nil)
+            let storageError = await log.snapshot().storageError
+            #expect(storageError != nil)
+            #expect(await log.footerSummary(since: .distantPast).storageError == storageError)
             await #expect(throws: (any Error).self) { try await log.openFile() }
             let after = try Data(contentsOf: original)
             #expect(after == bytes)
@@ -240,6 +287,106 @@ struct JobLogTests {
             #expect(workspace.transferReconnectOwner == nil)
         }
         #expect(raises == 5)
+    }
+
+    @MainActor @Test func saveLogSheetDrainsEventsEnqueuedWhileOpenEvenWhenHiddenByUIFilters() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-save-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let log = JobLog(fileURL: root.appending(path: "Jobs.log"),
+                         limits: .init(pending: 32, entries: 64, bytes: 65_536, coalescingMilliseconds: 10_000))
+        let window = SheetOwnerWindow(contentRect: NSRect(x: -2000, y: -2000, width: 480, height: 320),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let destination = root.appending(path: "Exported.jsonl")
+        let uiFilter = JobLogQuery(workflow: .export, errorsOnly: true)
+        var presentedWindow: NSWindow?
+        var presentedTitle: String?
+        var presentedFilename: String?
+        var confirmHandler: (@MainActor (URL?) -> Void)?
+        var reportedError: String?
+        var completed = false
+        var saved = false
+
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+
+        JobLogView.beginSaveLog(
+            in: window,
+            log: log,
+            onError: { reportedError = $0 },
+            presentSheet: { owner, title, filename, completion in
+                presentedWindow = owner
+                presentedTitle = title
+                presentedFilename = filename
+                confirmHandler = completion
+                window.stubAttachedSheet = sheet
+            },
+            onComplete: { didSave in
+                saved = didSave
+                completed = true
+            }
+        )
+
+        #expect(presentedWindow === window)
+        #expect(presentedTitle == "Save Log")
+        #expect(presentedFilename == "Frame Review Log.jsonl")
+        #expect(window.attachedSheet === sheet)
+
+        // Duplicate invocation while a sheet is attached is ignored.
+        var duplicateOpened = false
+        JobLogView.beginSaveLog(in: window, log: log, onError: { _ in }, presentSheet: { _, _, _, _ in
+            duplicateOpened = true
+        })
+        #expect(!duplicateOpened)
+
+        // Enqueue a unique info event while the sheet is open; UI filters hide it, and the coalescing timer has not fired.
+        let token = "while-sheet-open-\(UUID().uuidString)"
+        log.record(.init(jobID: UUID(), workflow: .ingest, severity: .info, step: "Live Step", message: token))
+
+        // Confirm the sheet to trigger confirm-time queue drain and export.
+        window.stubAttachedSheet = nil
+        confirmHandler?(destination)
+        for _ in 0..<40 where !completed {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(completed)
+        #expect(saved)
+        #expect(reportedError == nil)
+
+        let exportedText = try String(contentsOf: destination, encoding: .utf8)
+        let matchingLines = exportedText.split(separator: "\n").filter { $0.contains(token) }
+        #expect(matchingLines.count == 1)
+        #expect(await log.snapshot(matching: uiFilter).entries.isEmpty)
+
+        // Canceling writes nothing to a fresh destination.
+        let canceledDestination = root.appending(path: "Canceled.jsonl")
+        completed = false
+        saved = true
+        JobLogView.beginSaveLog(
+            in: window,
+            log: log,
+            onError: { reportedError = $0 },
+            presentSheet: { _, _, _, completion in completion(nil) },
+            onComplete: { didSave in
+                saved = didSave
+                completed = true
+            }
+        )
+        #expect(completed)
+        #expect(!saved)
+        #expect(!FileManager.default.fileExists(atPath: canceledDestination.path))
+    }
+
+    @MainActor
+    private final class SheetOwnerWindow: NSWindow {
+        var stubAttachedSheet: NSWindow?
+        override var attachedSheet: NSWindow? { stubAttachedSheet ?? super.attachedSheet }
     }
 
     private func withLogPath(_ body: (URL) async throws -> Void) async throws {

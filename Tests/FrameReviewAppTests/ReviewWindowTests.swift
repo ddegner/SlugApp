@@ -671,6 +671,11 @@ struct ReviewWindowTests {
             workspace.moveFocus(by: 1, surfaceMode: .compare)
             #expect(tab.focused == candidate)
             #expect(tab.selection == batch)
+            workspace.activityDetailsWindow = .preview
+            #expect(workspace.handleReviewShortcut(escape, surfaceMode: .compare))
+            #expect(workspace.activityDetailsWindow == nil)
+            #expect(tab.mode == .compare)
+            #expect(tab.focused == candidate)
             #expect(workspace.handleReviewShortcut(escape, surfaceMode: .compare))
             #expect(tab.mode == .grid)
             #expect(tab.focused == candidate)
@@ -1737,5 +1742,72 @@ struct ReviewWindowTests {
         try await body(workspace, tab, tab.captures)
         await workspace.writeTask?.value
         await workspace.focusedMetadataTask?.value
+    }
+
+    @Test func utilityWindowThemePreservesDarkTitlebarSeparatorAndBothAppearances() async throws {
+        _ = NSApplication.shared
+        let host = NSHostingController(rootView: Text("Utility").modifier(ReviewUtilityWindowTheme()))
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 480, height: 320))
+        window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.orderBack(nil)
+        defer { window.close() }
+        host.view.layoutSubtreeIfNeeded()
+
+        #expect(window.titlebarSeparatorStyle == .none)
+        #expect(window.backgroundColor == ReviewTheme.toolbar)
+
+        window.appearance = NSAppearance(named: .aqua)
+        host.view.layoutSubtreeIfNeeded()
+
+        #expect(window.titlebarSeparatorStyle == .automatic)
+        #expect(window.backgroundColor == .windowBackgroundColor)
+    }
+
+    @Test func customSortShortcutsDoNotStealPlainSInTextEditorsAndRetainDownArrowInPreview() async throws {
+        try await withReview { workspace, tab, captures in
+            let custom = try workspace.shortcutLibrary.duplicatePreset(ShortcutPreset.defaultID, name: "Sort Keys")
+            try workspace.shortcutLibrary.setBinding(ShortcutChord(key: "s"), for: .reverseSort, in: custom.id)
+            try workspace.shortcutLibrary.setBinding(ShortcutChord(key: "s", modifiers: [.command, .option]),
+                                                     for: .sortRating, in: custom.id)
+            try workspace.shortcutLibrary.selectPreset(custom.id)
+
+            let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 480, height: 320),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.orderBack(nil)
+            defer { window.close() }
+            workspace.contactSheetWindow = window
+
+            // Plain S while editing in FilenameFindTextField or NSTextView must not trigger review shortcuts.
+            let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+            window.contentView?.addSubview(editor)
+            try #require(window.makeFirstResponder(editor))
+            #expect(!workspace.permitsReviewShortcuts(in: window, surfaceMode: .grid))
+
+            // On the Contact Sheet canvas, plain S toggles reverse once and updates sort-menu checkmarks.
+            _ = window.makeFirstResponder(nil)
+            tab.mode = .grid
+            let initialReverse = tab.reverse
+            let plainS = try keyEvent(1, characters: "s", modifiers: [])
+            #expect(workspace.handleReviewShortcut(plainS, surfaceMode: .grid))
+            #expect(tab.reverse == !initialReverse)
+            #expect(ReviewSortMenuChoice(command: .reverseSort).isChecked(in: tab) == !initialReverse)
+
+            let ratingChord = try keyEvent(1, characters: "s", modifiers: [.command, .option])
+            #expect(workspace.handleReviewShortcut(ratingChord, surfaceMode: .grid))
+            #expect(tab.sort == .rating)
+            #expect(ReviewSortMenuChoice(command: .sortRating).isChecked(in: tab) == true)
+
+            // Down arrow in Preview still advances to the next photo in visible order.
+            tab.mode = .preview
+            try #require(tab.visible.count >= 2)
+            tab.choose(tab.visible[0].id, extending: false, toggling: false)
+            let down = try keyEvent(125, characters: "\u{F701}", modifiers: [])
+            #expect(workspace.handleReviewShortcut(down, surfaceMode: .preview))
+            #expect(tab.focused == tab.visible[1])
+        }
     }
 }

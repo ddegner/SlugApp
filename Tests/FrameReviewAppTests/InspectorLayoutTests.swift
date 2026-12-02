@@ -172,4 +172,75 @@ struct InspectorLayoutTests {
         #expect(InspectorField.iptc(.licensors).value(captureInfo: .empty, metadata: draft)
                 == "\(licensorName): First\n\(licensorName): Second")
     }
+
+    @Test(arguments: [InspectorSection.photoInfo, .metadata])
+    func fieldChooserOffsetMovesPreserveOrderNoOpsPinsAndPersistence(section: InspectorSection) throws {
+        var layout = InspectorLayout()
+        if section == .metadata {
+            layout.setShown(true, field: .metadata(.creator), section: .metadata)
+        }
+        let original = layout.fields(in: section)
+        try #require(original.count >= 4)
+
+        // No-op moves and out-of-range offsets leave order untouched.
+        layout.moveFields(fromOffsets: IndexSet(integer: 1), toOffset: 1, in: section)
+        layout.moveFields(fromOffsets: IndexSet(integer: 1), toOffset: 2, in: section)
+        layout.moveFields(fromOffsets: IndexSet(integer: 99), toOffset: 0, in: section)
+        #expect(layout.fields(in: section) == original)
+
+        // Move first to end, then last back to start.
+        layout.moveFields(fromOffsets: IndexSet(integer: 0), toOffset: original.count + 5, in: section)
+        #expect(layout.fields(in: section).last == original[0])
+        layout.moveFields(fromOffsets: IndexSet(integer: original.count - 1), toOffset: -2, in: section)
+        #expect(layout.fields(in: section) == original)
+
+        // Move index 2 before index 0 and verify persistence round-trip & Summary pin preservation.
+        layout.moveFields(fromOffsets: IndexSet(integer: 2), toOffset: 0, in: section)
+        let reordered = layout.fields(in: section)
+        #expect(reordered[0] == original[2])
+        if section == .photoInfo {
+            #expect(layout.summaryFields == [.capture(.captureDate), .capture(.captureTime)])
+            layout.setShown(false, field: .capture(.captureDate), section: .photoInfo)
+            #expect(layout.summaryFields == [.capture(.captureTime)])
+        }
+
+        var preferences = ReviewPreferences()
+        preferences.inspectorLayout = layout
+        let restored = try JSONDecoder().decode(ReviewPreferences.self, from: JSONEncoder().encode(preferences))
+        #expect(restored.inspectorLayout?.fields(in: section) == layout.fields(in: section))
+    }
+
+    @MainActor @Test(arguments: [InspectorSection.photoInfo, .metadata])
+    func fieldChooserRendersNativeReorderableListAtCompactRowDensity(section: InspectorSection) async throws {
+        _ = NSApplication.shared
+        var layout = InspectorLayout()
+        let binding = Binding(get: { layout }, set: { layout = $0 })
+        let host = NSHostingController(rootView: InspectorFieldChooser(section: section, layout: binding))
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 720, height: 640))
+        window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func findTable(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap(findTable(in:)).first
+        }
+
+        var table: NSTableView?
+        for _ in 0..<25 {
+            host.view.layoutSubtreeIfNeeded()
+            if let found = findTable(in: host.view), found.numberOfRows == layout.fields(in: section).count {
+                table = found
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let foundTable = try #require(table)
+        #expect(foundTable.numberOfRows == layout.fields(in: section).count)
+        #expect(foundTable.enclosingScrollView != nil)
+        let firstRowHeight = foundTable.rect(ofRow: 0).height
+        #expect(firstRowHeight >= 24 && firstRowHeight <= 32)
+    }
 }

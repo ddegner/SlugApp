@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import FrameReviewCore
+import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
@@ -201,8 +202,7 @@ struct ExportWorkflowTests {
         #expect(durable.pending == 3)
     }
 
-    @Test(arguments: [false, true])
-    func exportKeepsItsOriginalBatchAndClosesSetupAfterAcceptance(nativeWindow: Bool) async throws {
+    @Test func exportKeepsItsOriginalBatchAndClosesSetupAfterAcceptance() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, source) = try await openBatch(in: fixture)
@@ -216,10 +216,6 @@ struct ExportWorkflowTests {
         draft.select(draft.plugins.first?.id)
         draft.destinationText = "/chosen/output"
         workspace.exports.windowVisible = true
-        let window = ClosingWindow()
-        if nativeWindow { workspace.exportWindow = window }
-        var closeCount = 0
-        workspace.dismissExportWindow = { closeCount += 1 }
 
         workspace.select(second.id, surfaceMode: .grid)
         #expect(workspace.currentSelection == [second])
@@ -241,19 +237,137 @@ struct ExportWorkflowTests {
         })
         try await waitForExport(workspace)
 
+        let record = try #require(workspace.exports.records.first)
         #expect(draft.error == nil)
         #expect(workspace.exports.draft == nil)
-        #expect(closeCount == (nativeWindow ? 0 : 1))
-        #expect(window.closeCount == (nativeWindow ? 1 : 0))
-        #expect(workspace.exports.records.first?.accepted == 1)
+        #expect(workspace.exports.pendingWindowDismissalID == record.id)
+        #expect(workspace.exports.consumePendingWindowDismissal(record.id))
+        #expect(!workspace.exports.consumePendingWindowDismissal(record.id))
+        #expect(record.accepted == 1)
         #expect(try Data(contentsOf: source.appending(path: "First.JPG")) == Data("First.JPG".utf8))
         await workspace.writeTask?.value
     }
 
-    private final class ClosingWindow: NSWindow {
-        private(set) var closeCount = 0
+    @Test func exportWindowViewStaysNonDismissibleWhilePreparingDismissesOnceAfterAcceptanceAndReopensFresh() async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        let plugin = try makeSetupPlugin(in: fixture, folderDestination: false)
 
-        override func close() { closeCount += 1 }
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.beginExport()
+        let firstDraft = try #require(workspace.exports.draft)
+        firstDraft.plugins = [plugin]
+        firstDraft.select(plugin.id)
+        firstDraft.destinationText = "/chosen/output"
+
+        var dismissCount = 0
+        var closeButtonEnabledAtDismissal: Bool?
+        var isPreparingAtDismissal: Bool?
+        var hostWindow: NSWindow?
+
+        let host = NSHostingController(rootView: ExportWindowView(workspace: workspace) {
+            dismissCount += 1
+            isPreparingAtDismissal = workspace.exports.isPreparing
+            closeButtonEnabledAtDismissal = hostWindow?.standardWindowButton(.closeButton)?.isEnabled
+        })
+        host.sceneBridgingOptions = .all
+        let window = NSWindow(contentViewController: host)
+        hostWindow = window
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 560, height: 380))
+        window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+        window.orderBack(nil)
+        defer { window.close() }
+
+        for _ in 0..<20 where !workspace.exports.windowVisible {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        // Let the initial `.task(id: workflow.draft?.id) { loadPlugins() }` settle before installing the synthetic plugin.
+        for _ in 0..<30 where workspace.exports.loadingPlugins {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        firstDraft.plugins = [plugin]
+        firstDraft.select(plugin.id)
+        firstDraft.destinationText = "/chosen/output"
+        #expect(workspace.exports.windowVisible)
+        #expect(firstDraft.canStart)
+
+        // Hold preparation open until SwiftUI evaluates `.windowDismissBehavior(.disabled)`.
+        var releasePreparation: CheckedContinuation<Void, Never>?
+        workspace.exports.start(
+            firstDraft,
+            runPlugin: { _, manifestURL, resultURL, verifyStage in
+                try verifyStage()
+                let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+                let capture = try #require(manifest.captures.first)
+                let receipt = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier,
+                                              captures: [.init(id: capture.id, status: .accepted, outputIdentifier: "First.JPG")])
+                try JSONEncoder().encode(receipt).write(to: resultURL, options: .atomic)
+            },
+            prepareMetadata: {
+                await withCheckedContinuation { continuation in
+                    releasePreparation = continuation
+                }
+            }
+        )
+
+        for _ in 0..<30 where releasePreparation == nil {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        host.view.layoutSubtreeIfNeeded()
+        #expect(workspace.exports.isPreparing)
+        #expect(workspace.exports.pendingWindowDismissalID == nil)
+        #expect(dismissCount == 0)
+
+        releasePreparation?.resume()
+        releasePreparation = nil
+        try await waitForExport(workspace)
+
+        for _ in 0..<40 where dismissCount == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(dismissCount == 1)
+        #expect(isPreparingAtDismissal == false)
+        #expect(workspace.exports.draft == nil)
+        #expect(workspace.exports.pendingWindowDismissalID == nil)
+        _ = closeButtonEnabledAtDismissal
+
+        // Simulate scene closing and reopening for a fresh draft.
+        workspace.exports.windowClosed()
+        workspace.select(tab.captures[1].id, surfaceMode: .grid)
+        workspace.beginExport()
+        workspace.exports.windowVisible = true
+        let secondDraft = try #require(workspace.exports.draft)
+        #expect(secondDraft.id != firstDraft.id)
+        #expect(secondDraft.captures == [tab.captures[1]])
+        #expect(workspace.exports.pendingWindowDismissalID == nil)
+
+        // Wait for the fresh draft's `.task(id: draft.id)` plugin load to settle.
+        for _ in 0..<30 where workspace.exports.loadingPlugins {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        try await Task.sleep(for: .milliseconds(30))
+
+        // Cancel during preparation keeps setup open and does not dismiss.
+        secondDraft.plugins = [plugin]
+        secondDraft.select(plugin.id)
+        secondDraft.destinationText = "/chosen/output"
+        workspace.exports.start(
+            secondDraft,
+            runPlugin: { _, _, _, _ in Issue.record("Canceled preparation should not launch") },
+            prepareMetadata: { throw CancellationError() }
+        )
+        try await waitForExport(workspace)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(dismissCount == 1)
+        #expect(workspace.exports.draft === secondDraft)
+        #expect(secondDraft.error == "Export preparation stopped.")
+        #expect(workspace.exports.pendingWindowDismissalID == nil)
     }
 
     @Test func changedExporterIsRejectedInSetupBeforeStaging() async throws {
@@ -269,11 +383,11 @@ struct ExportWorkflowTests {
         draft.select(plugin.id)
         draft.destinationText = "/chosen/output"
         workspace.exports.windowVisible = true
-        workspace.dismissExportWindow = { Issue.record("A rejected setup closed.") }
         try Data("#!/bin/sh\nexit 1\n".utf8).write(to: plugin.executable)
         workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("A changed exporter launched.") })
         try await waitForExport(workspace)
         #expect(workspace.exports.draft === draft)
+        #expect(workspace.exports.pendingWindowDismissalID == nil)
         #expect(draft.error?.contains("changed") == true)
         #expect(workspace.exports.records.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: workspace.exports.store.jobsRoot.path))
@@ -390,7 +504,6 @@ struct ExportWorkflowTests {
         draft.select(draft.plugins.first?.id)
         draft.destinationText = "/chosen/output"
         workspace.exports.windowVisible = true
-        workspace.dismissExportWindow = { Issue.record("A rejected export closed setup.") }
 
         workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("A rejected export launched its exporter.") })
         guard case .preparing(let jobID, _, _) = workspace.exports.activity else {
@@ -406,6 +519,7 @@ struct ExportWorkflowTests {
         try await waitForExport(workspace)
 
         #expect(workspace.exports.draft === draft)
+        #expect(workspace.exports.pendingWindowDismissalID == nil)
         #expect(draft.error?.contains(dirty ? "Save the metadata draft for First.JPG" : "Wait for the metadata save for First.JPG") == true)
         #expect(try await workspace.exports.store.recent().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: workspace.exports.store.jobDirectory(jobID).path))
@@ -457,7 +571,6 @@ struct ExportWorkflowTests {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
         try draft.setDestinationFolder(destination)
         workspace.exports.windowVisible = true
-        workspace.dismissExportWindow = { Issue.record("A rejected setup closed.") }
         if replaceDestination {
             try FileManager.default.moveItem(at: destination, to: fixture.root.appending(path: "Old Output"))
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
@@ -469,6 +582,7 @@ struct ExportWorkflowTests {
         try await waitForExport(workspace)
 
         #expect(workspace.exports.draft === draft)
+        #expect(workspace.exports.pendingWindowDismissalID == nil)
         #expect(draft.error?.contains(replaceDestination ? "destination changed" : "First.JPG") == true)
         #expect(workspace.exports.records.isEmpty)
         await workspace.focusedMetadataTask?.value

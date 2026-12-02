@@ -233,65 +233,33 @@ struct FolderSidebarTests {
         #expect(workspace.tabs.count == 2)
     }
 
-    @Test func sidebarDropsUseRowEdgesAndStayInTheSameGroup() {
-        typealias Item = FolderSidebarView.OrderItem
-        let open = Item.section(.open)
-        let browse = Item.section(.browse)
-        let first = Item.open(UUID())
-        let second = Item.open(UUID())
-        let favorite = Item.favorite("/Favorite")
-        let rows = [(open, CGRect(x: 8, y: 224, width: 180, height: 24)),
-                    (browse, CGRect(x: 8, y: 180, width: 180, height: 24)),
-                    (first, CGRect(x: 8, y: 132, width: 16, height: 24)),
-                    (second, CGRect(x: 8, y: 88, width: 16, height: 24)),
-                    (favorite, CGRect(x: 8, y: 44, width: 16, height: 24))]
-
-        func target(_ source: Item, at y: CGFloat) -> PaneDragController<Item>.Target? {
-            PaneDragController.dropTarget(for: source, at: y, in: rows) { $0.group == $1.group }
-        }
-        let folder = target(second, at: 148)
-        #expect(folder?.item == first)
-        #expect(folder?.edge == .top)
-        let section = target(browse, at: 232)
-        #expect(section?.item == open)
-        #expect(section?.edge == .bottom)
-        #expect(target(second, at: 56) == nil)
-        #expect(target(second, at: 100) == nil)
-        #expect(target(second, at: 168) == nil)
+    @Test func sectionReorderingRespectsDestinationEdges() {
+        #expect(FolderSidebarView.reorderedSections([.open, .favorites], moving: .favorites, onto: .open, edge: .top) == [.favorites, .open])
+        #expect(FolderSidebarView.reorderedSections([.open, .favorites], moving: .open, onto: .favorites, edge: .bottom) == [.favorites, .open])
+        #expect(FolderSidebarView.reorderedSections([.favorites, .open], moving: .open, onto: .favorites, edge: .top) == [.open, .favorites])
+        #expect(FolderSidebarView.reorderedSections([.open, .favorites], moving: .open, onto: .open, edge: .top) == nil)
+        #expect(FolderSidebarView.reorderedSections([.open, .favorites], moving: .favorites, onto: .favorites, edge: .bottom) == nil)
+        #expect(FolderSidebarView.reorderedSections([.open, .favorites], moving: .favorites, onto: .open, edge: .bottom) == nil)
+        #expect(FolderSidebarView.reorderedSections([.open, .favorites], moving: .open, onto: .favorites, edge: .top) == nil)
     }
 
-    @Test func sidebarSectionDropsSnapAroundTheWholeSection() {
-        typealias Item = FolderSidebarView.OrderItem
-        let open = Item.section(.open)
-        let favorites = Item.section(.favorites)
-        let browse = Item.section(.browse)
-        let first = Item.open(UUID())
-        let last = Item.open(UUID())
-        let regions = [
-            (first, CGRect(x: 8, y: 240, width: 180, height: 30)),
-            (last, CGRect(x: 8, y: 180, width: 180, height: 30)),
-            (open, CGRect(x: 8, y: 180, width: 180, height: 120)),
-            (favorites, CGRect(x: 8, y: 110, width: 180, height: 60)),
-            (browse, CGRect(x: 8, y: 10, width: 180, height: 90))
-        ]
-
-        func target(_ source: Item, at y: CGFloat) -> PaneDragController<Item>.Target? {
-            PaneDragController.dropTarget(for: source, at: y, in: regions, snapToSectionEdges: source.group == nil) {
-                $0.group == $1.group
-            }
+    @Test func nativeMoveTargetMapsListOffsetsToSidebarInsertionOrder() throws {
+        let initial = ["A", "B", "C", "D"]
+        func moved(_ offsets: IndexSet, to destination: Int) throws -> [String] {
+            var result = initial
+            let move = try #require(FolderSidebarView.moveTarget(from: offsets, to: destination, in: result))
+            _ = result.moveSidebarItems(move.moving, before: move.before, by: \.self)
+            return result
         }
-        #expect(target(browse, at: 254)?.item == open)
-        #expect(target(browse, at: 254)?.edge == .top)
-        #expect(target(browse, at: 196)?.item == open)
-        #expect(target(browse, at: 196)?.edge == .bottom)
-        #expect(target(browse, at: 178)?.item == open)
-        #expect(target(browse, at: 178)?.edge == .bottom)
-        #expect(target(open, at: 4)?.item == browse)
-        #expect(target(open, at: 4)?.edge == .bottom)
-        #expect(target(open, at: 197) == nil)
 
-        #expect(target(last, at: 254)?.item == first)
-        #expect(target(last, at: 230) == nil)
+        #expect(try moved(IndexSet(integer: 2), to: 0) == ["C", "A", "B", "D"])
+        #expect(try moved(IndexSet(integer: 0), to: 3) == ["B", "C", "A", "D"])
+        #expect(try moved(IndexSet(integer: 0), to: 4) == ["B", "C", "D", "A"])
+        #expect(try moved(IndexSet(integer: 1), to: 1) == initial)
+        #expect(try moved(IndexSet(integer: 1), to: 2) == initial)
+        #expect(try moved(IndexSet([0, 2]), to: 3) == ["B", "A", "C", "D"])
+        #expect(try moved(IndexSet([0, 2]), to: 4) == ["B", "D", "A", "C"])
+        #expect(FolderSidebarView.moveTarget(from: IndexSet(), to: 0, in: initial) == nil)
     }
 
     @Test func clearingFiltersKeepsSortSelectionAndPinnedFrame() async throws {
