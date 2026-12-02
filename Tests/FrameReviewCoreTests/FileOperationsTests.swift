@@ -233,6 +233,8 @@ struct FileOperationsTests {
         let firstReady = try #require(firstRun.updates.first { $0.verifiedPrimaryDirectory != nil })
         #expect(firstReady.primary.completed == 2)
         #expect(firstReady.releasedCaptureIDs.isEmpty)
+        #expect(firstReady.newlyVerifiedPrimaryDirectories.isEmpty)
+        #expect(firstRun.updates.flatMap(\.newlyVerifiedPrimaryDirectories) == [fixture.output])
         #expect(firstRun.releases == [captureIDs[4]])
         #expect(partial.destinations.waitingCaptureIDs == waiting)
         #expect(partial.job.items.map(\.status) == [.complete, .complete, .failed, .complete, .complete])
@@ -256,6 +258,7 @@ struct FileOperationsTests {
         try alreadyComplete.expectReplay(from: complete.job, through: unchanged.job, destinations: unchanged.destinations)
         #expect(alreadyComplete.updates.first?.initialWaitingCaptureIDs == [])
         #expect(alreadyComplete.updates.flatMap(\.updatedItems).isEmpty)
+        #expect(alreadyComplete.updates.flatMap(\.newlyVerifiedPrimaryDirectories) == [fixture.output])
     }
 
     @Test func progressResumesCanceledIngestFromTheLastVerifiedState() async throws {
@@ -286,6 +289,7 @@ struct FileOperationsTests {
         #expect(partial.items.map(\.status) == [.complete, .failed, .complete, .pending])
         let secondFolder = fixture.output.appendingPathComponent("Second", isDirectory: true)
         #expect(firstRun.updates.last?.verifiedPrimaryDirectory == secondFolder)
+        #expect(firstRun.updates.flatMap(\.newlyVerifiedPrimaryDirectories) == [secondFolder])
         try firstRun.expectReplay(from: plan, through: partial, destinations: partial.copyDestinations)
 
         let resume = TransferProgressTrace()
@@ -293,6 +297,11 @@ struct FileOperationsTests {
         try resume.expectReplay(from: partial, through: complete.job, destinations: complete.destinations)
         #expect(resume.updates.first?.verifiedPrimaryDirectory == secondFolder)
         #expect(resume.updates.first?.primary.completed == 2)
+        #expect(resume.updates.first?.newlyVerifiedPrimaryDirectories == [secondFolder])
+        #expect(resume.updates.flatMap(\.newlyVerifiedPrimaryDirectories) == [
+            secondFolder, fixture.output.appendingPathComponent("First", isDirectory: true),
+            fixture.output.appendingPathComponent("Last", isDirectory: true),
+        ])
         #expect(resume.updates.first?.failedCount == 1)
         #expect(resume.updates.last?.verifiedPrimaryDirectory == fixture.output.appendingPathComponent("First", isDirectory: true))
         #expect(Set(resume.updates.flatMap(\.updatedItems).map(\.id)) == [plan.items[1].id, plan.items[3].id])
@@ -311,6 +320,19 @@ struct FileOperationsTests {
         try trace.expectReplay(from: plan, through: complete.job, destinations: complete.destinations)
         #expect(complete.job.isComplete)
         #expect(complete.job.items.map(\.destination.lastPathComponent) == ["Selected-0001.ARW", "Selected-0001.JPG"])
+        #expect(trace.updates.flatMap(\.newlyVerifiedPrimaryDirectories).isEmpty)
+    }
+
+    @Test func companionOnlyOutputDoesNotAnnounceACullablePrimaryFolder() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let sidecar = try fixture.makeFile("Orphan.xmp", bytes: Data([1]))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let plan = try await service.planCopy(groups: [[sidecar]], primary: fixture.output)
+        let trace = TransferProgressTrace()
+        let complete = try await service.runReportingProgress(jobID: plan.id, progress: trace.record)
+        #expect(complete.job.isComplete)
+        #expect(trace.updates.flatMap(\.newlyVerifiedPrimaryDirectories).isEmpty)
     }
 
     @Test func restartReconcilesVerifiedPublishAndDoesNotNeedSourceAgain() async throws {

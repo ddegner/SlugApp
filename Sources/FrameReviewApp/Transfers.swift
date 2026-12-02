@@ -79,6 +79,7 @@ final class TransferProgressMailbox: Sendable {
         var releasedCaptureIDs: Set<String> = []
         var itemsByID: [UUID: FileJobItem] = [:]
         var firstVerifiedPrimaryDirectory: URL?
+        var newlyVerifiedPrimaryDirectories: [URL] = []
     }
 
     private let pending = OSAllocatedUnfairLock(initialState: Batch())
@@ -88,6 +89,7 @@ final class TransferProgressMailbox: Sendable {
             batch.progress = LiveTransferProgress(update)
             if let initial = update.initialWaitingCaptureIDs { batch.initialWaitingCaptureIDs = initial }
             batch.releasedCaptureIDs.formUnion(update.releasedCaptureIDs)
+            batch.newlyVerifiedPrimaryDirectories.append(contentsOf: update.newlyVerifiedPrimaryDirectories)
             for item in update.updatedItems { batch.itemsByID[item.id] = item }
             if batch.firstVerifiedPrimaryDirectory == nil {
                 batch.firstVerifiedPrimaryDirectory = update.verifiedPrimaryDirectory
@@ -408,7 +410,7 @@ extension Workspace {
     }
 
     @discardableResult
-    func commitTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
+    func commitTransfer(_ draft: TransferDraft, activatingIngestIfUnchanged revision: UUID? = nil) -> Task<Void, Never>? {
         guard let operations, !isQuitting, !runningTransfer, !exports.isWorking, !draft.committing, !hasTransferPicker(for: draft),
               transferCommitTask == nil, captureOneCatalogStatus == nil else { return nil }
         if draft.purpose == .copyPhotos { return commitCopyPhotos(draft, operations: operations) }
@@ -416,7 +418,9 @@ extension Workspace {
             draft.error = "Wait for the current metadata saves to finish, then start the transfer."
             return nil
         }
-        if draft.purpose == .ingest, draft.ingestPreview != nil { return commitIngest(draft, operations: operations) }
+        if draft.purpose == .ingest, draft.ingestPreview != nil {
+            return commitIngest(draft, operations: operations, activationRevision: revision ?? ingestTabActivationRevision)
+        }
         if draft.rename { return commitRename(draft, operations: operations) }
         guard let job = draft.plan else { return nil }
         return startConfirmedTransfer(draft, job: job)
@@ -513,7 +517,7 @@ extension Workspace {
 
     func launchConfirmedIngest(
         _ job: FileJob, sources: [FolderLease], primary: FolderLease, backup: FolderLease?,
-        ejectWhenComplete: Bool
+        ejectWhenComplete: Bool, activationRevision: UUID
     ) throws {
         if let block = transferPlanBlock(for: job) { throw HandoffAdmissionError(reason: block) }
         let roots = [primary, backup].compactMap { $0 }
@@ -523,7 +527,18 @@ extension Workspace {
         } else {
             Set<IngestEjectVolume>()
         }
-        transferTask = start(job: job, leases: sources + roots, firstRun: false, onFirstPrimary: { _ in }) { [weak self] latest, _ in
+        var openedFirstOutput = false
+        transferTask = start(job: job, leases: sources + roots, firstRun: false, onFirstPrimary: { _ in },
+                             onPrimaryDirectories: { [weak self] folders in
+            guard let self else { return }
+            for folder in folders {
+                openIngestFolder(folder, inBackground: true, root: primary)
+                if !openedFirstOutput {
+                    openedFirstOutput = true
+                    activateFirstIngestFolder(folder, ifUnchanged: activationRevision)
+                }
+            }
+        }) { [weak self] latest, _ in
             guard let self, latest.isComplete else { return }
             ejectCompletedIngestVolumes(ejectVolumes)
         }
@@ -733,6 +748,7 @@ extension Workspace {
     private func start(
         job: FileJob, leases: [FolderLease], firstRun: Bool, renameOrigin: ReviewTab? = nil,
         onFirstPrimary: @escaping @MainActor (URL) -> Void,
+        onPrimaryDirectories: @escaping @MainActor ([URL]) -> Void = { _ in },
         onCompletion: @escaping @MainActor (FileJob, CopyDestinations) -> Void
     ) -> Task<Void, Never>? {
         guard let operations else { return nil }
@@ -818,6 +834,9 @@ extension Workspace {
                         self.recordJobLog(jobID: job.id, workflow: logWorkflow, step: "First files verified",
                                           message: "Verified the first primary capture.", affectedPath: folder.path)
                         onFirstPrimary(folder)
+                    }
+                    if !batch.newlyVerifiedPrimaryDirectories.isEmpty {
+                        onPrimaryDirectories(batch.newlyVerifiedPrimaryDirectories)
                     }
                 }
             }

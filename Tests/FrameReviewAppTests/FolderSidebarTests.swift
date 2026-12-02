@@ -5,6 +5,11 @@ import Testing
 
 @MainActor
 struct FolderSidebarTests {
+    @Test func legacySectionOrderKeepsOpenAndFavoritesWithoutShowingBrowse() {
+        #expect(FolderSidebarView.visibleSections(storedOrder: "browse,favorites,open,browse") == [.favorites, .open])
+        #expect(FolderSidebarView.visibleSections(storedOrder: "browse,unknown") == [.open, .favorites])
+    }
+
     @Test func reconnectKeepsTheSameTabAndItsFilteredReviewState() async throws {
         let fixture = try FolderFixture()
         defer { fixture.remove() }

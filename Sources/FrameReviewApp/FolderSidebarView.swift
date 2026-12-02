@@ -214,8 +214,13 @@ struct FolderSidebarView: View {
     }
 
     private var sectionOrder: [FolderSection] {
-        let saved = storedSectionOrder.split(separator: ",").compactMap { FolderSection(rawValue: String($0)) }
-        return (saved + FolderSection.allCases).reduce(into: []) { order, section in
+        Self.visibleSections(storedOrder: storedSectionOrder)
+    }
+
+    static func visibleSections(storedOrder: String) -> [FolderSection] {
+        let saved = storedOrder.split(separator: ",").compactMap { FolderSection(rawValue: String($0)) }
+        return (saved + [.open, .favorites]).reduce(into: []) { order, section in
+            guard section != .browse else { return }
             if !order.contains(section) { order.append(section) }
         }
     }
@@ -225,8 +230,7 @@ struct FolderSidebarView: View {
             OpenFolderRows(id: tab.id, tab: tab, children: openChildren(of: tab),
                            isExpanded: expandedOpenFolders.contains(tab.id))
         } : []
-        return SidebarRows(open: open, favorites: favoritesExpanded ? workspace.favorites : [],
-                           browse: browseExpanded && !workspace.isQuitting ? browseNodes : [])
+        return SidebarRows(open: open, favorites: favoritesExpanded ? workspace.favorites : [], browse: [])
     }
 
     private func folderList(_ rows: SidebarRows, visibleIDs: Set<RowID>) -> some View {
@@ -918,7 +922,7 @@ private struct FolderSidebarRow<Actions: View>: View {
 
     private var folderLabel: some View {
         HStack(spacing: 6) {
-            FolderSidebarGlyph(includesSubfolders: includesSubfolders)
+            FolderSidebarIcon(includesSubfolders: includesSubfolders)
             Text(verbatim: name)
                 .font(SidebarTypography.item)
                 .lineLimit(1)
@@ -935,7 +939,7 @@ private struct FolderSidebarRow<Actions: View>: View {
     private var folderHelp: String { problem.map { "\(path)\n\($0)" } ?? path }
 }
 
-private struct FolderRowHoverTracking: NSViewRepresentable {
+struct FolderRowHoverTracking: NSViewRepresentable {
     let onHover: (Bool) -> Void
 
     func makeNSView(context: Context) -> HoverView { HoverView() }
@@ -982,31 +986,5 @@ private struct FolderSidebarSelectionStyle: NSViewRepresentable {
                 ancestor = view.superview
             }
         }
-    }
-}
-
-private struct FolderSidebarGlyph: View {
-    let includesSubfolders: Bool
-
-    var body: some View {
-        ZStack {
-            if includesSubfolders {
-                Image(systemName: "folder").offset(x: 2.5, y: -1.5)
-                // Clear the rear outline where it would cross the front folder.
-                Image(systemName: "folder.fill")
-                    .foregroundStyle(.white)
-                    .offset(x: -1.5, y: 1.5)
-                    .blendMode(.destinationOut)
-                Image(systemName: "folder").offset(x: -1.5, y: 1.5)
-            } else {
-                Image(systemName: "folder")
-            }
-        }
-        .font(.system(size: includesSubfolders ? 10 : 12))
-        .symbolRenderingMode(.monochrome)
-        .foregroundStyle(.secondary)
-        .compositingGroup()
-        .frame(width: 16, height: 15)
-        .accessibilityHidden(true)
     }
 }

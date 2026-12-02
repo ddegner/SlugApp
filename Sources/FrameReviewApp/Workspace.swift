@@ -118,9 +118,11 @@ final class Workspace {
     @ObservationIgnored private let usesTargetedFolderRefresh: Bool
 
     var tabs: [ReviewTab] = []
+    @ObservationIgnored var ingestTabActivationRevision = UUID()
     var activeID: UUID? {
         didSet {
             guard activeID != oldValue else { return }
+            ingestTabActivationRevision = UUID()
             lastPresentedPreviewTarget = nil
             previewMarkNotice = nil
             if let previous = tabs.first(where: { $0.id == oldValue }) { cancelCustomSort(in: previous) }
@@ -913,6 +915,53 @@ final class Workspace {
         }
     }
 
+    var canAcceptFolderMove: Bool {
+        canAcceptPhotoDrop && operations != nil && folderRenameTask == nil
+            && !exports.isWorking && captureOneCatalogTask == nil && dialog == nil
+    }
+
+    @discardableResult
+    func moveDroppedFolders(_ drop: ReviewFolderDrop) -> Bool {
+        guard canAcceptFolderMove, let operations, folderMoveBlock(drop.moves) == nil else { return false }
+        // Recheck the exact proposal shown by the cursor, including all directory identities.
+        guard drop.moves.allSatisfy({
+            (try? FileOperations.previewReviewFolderMove($0.source, into: drop.destination.url)) == $0
+        }) else { return false }
+        let id = UUID()
+        dropJobStatus = JobStatus(id: id, workflow: .application, phase: .preparing,
+                                  destination: drop.destination.url.path, titleOverride: "Moving Folders")
+        dropTransferTask = Task {
+            defer {
+                folderRenameInProgress = false
+                dropJobStatus = nil
+                dropTransferTask = nil
+                withExtendedLifetime(drop) {}
+            }
+            do {
+                try await awaitMetadataForDelivery(folderMoveCaptures(drop.moves))
+                guard !isQuitting, !hasReviewModal, !runningTransfer, !exports.isWorking,
+                      captureOneCatalogTask == nil, dialog == nil else { return }
+                if let block = folderMoveBlock(drop.moves) { throw HandoffAdmissionError(reason: block) }
+                folderRenameInProgress = true
+                for (index, move) in drop.moves.enumerated() {
+                    let canonicalSource = reviewDirectory(for: move.source)
+                    let caseSensitive = PhotoLibrary.caseSensitiveNames(at: canonicalSource)
+                    try await operations.moveReviewFolder(move)
+                    let lease = FolderLease(move.destination, parent: drop.destination)
+                    relocateReviewFolder(from: drop.sources[index].url, into: lease,
+                                         canonicalSource: canonicalSource, caseSensitive: caseSensitive)
+                }
+                showJobOutcome(JobStatus(id: id, workflow: .application, phase: .done,
+                                         destination: drop.destination.url.path, titleOverride: "Folders Moved"))
+            } catch {
+                showJobOutcome(JobStatus(id: id, workflow: .application, phase: .failed,
+                                         destination: drop.destination.url.path,
+                                         message: error.localizedDescription, titleOverride: "Move Folders"))
+            }
+        }
+        return true
+    }
+
     func renameFolderInline(_ tab: ReviewTab, name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let source = tab.lease.url
@@ -962,76 +1011,90 @@ final class Workspace {
                     throw HandoffAdmissionError(reason: block)
                 }
                 let canonicalSource = reviewDirectory(for: source)
-                let oldRoot = canonicalSource.path
                 let oldCase = PhotoLibrary.caseSensitiveNames(at: canonicalSource)
                 folderRenameInProgress = true
                 defer { folderRenameInProgress = false }
                 try await operations.renameReviewFolder(source, to: destination, identity: identity)
                 let newLease = FolderLease(destination, parent: parent)
-                let canonicalDestination = reviewDirectory(for: destination)
-                access.relocateReferences(from: source, into: newLease)
-                access.remember(newLease, asRecent: true)
-                func relocatedPath(_ path: String, from old: String, to new: String) -> String? {
-                    if path == old { return new }
-                    return path.hasPrefix(old + "/") ? new + path.dropFirst(old.count) : nil
-                }
-                let oldIDRoot = PhotoLibrary.captureID(for: canonicalSource.appendingPathComponent("identifier-placeholder.jpg"),
-                                                       caseSensitive: oldCase)
-                    .dropLast("/identifier-placeholder".count)
-                let newIDRoot = PhotoLibrary.captureID(for: canonicalDestination.appendingPathComponent("identifier-placeholder.jpg"),
-                                                       caseSensitive: oldCase)
-                    .dropLast("/identifier-placeholder".count)
-                func relocatedID(_ id: String) -> String {
-                    relocatedPath(id, from: String(oldIDRoot), to: String(newIDRoot)) ?? id
-                }
-                let markKeys = saved.marks.keys.filter { relocatedID($0) != $0 }
-                for id in markKeys { saved.marks[relocatedID(id)] = saved.marks.removeValue(forKey: id) }
-                if let folders = saved.foldersIncludingSubfolders {
-                    saved.foldersIncludingSubfolders = Set(folders.map { relocatedPath($0, from: source.path, to: destination.path) ?? $0 })
-                }
-                reviewSessions = reviewSessions.map { session in
-                    guard let path = relocatedPath(session.folderPath, from: source.path, to: destination.path) else { return session }
-                    var position = session.position
-                    if let id = position?.captureID { position?.captureID = relocatedID(id) }
-                    return SavedReviewSession(folderPath: path, scope: session.scope, sort: session.sort, reverse: session.reverse,
-                                              enabledRatings: session.enabledRatings, enabledColors: session.enabledColors,
-                                              query: session.query, position: position,
-                                              selectedIDs: session.selectedIDs.map { Set($0.map(relocatedID)) },
-                                              customSortSlot: session.customSortSlot)
-                }
-                reviewSessionsDirty = true
-                _ = writeReviewSessions()
-                for opened in tabs {
-                    opened.selection = Set(opened.selection.map(relocatedID))
-                    if let focus = opened.focus { opened.focus = relocatedID(focus) }
-                    if let anchor = opened.anchor { opened.anchor = relocatedID(anchor) }
-                    if let reference = opened.reference { opened.reference = relocatedID(reference) }
-                    guard let path = relocatedPath(opened.lease.url.path, from: source.path, to: destination.path) else {
-                        if opened.includesSubfolders, oldRoot.hasPrefix(opened.lease.url.path + "/") { scan(opened) }
-                        continue
-                    }
-                    let lease = path == destination.path ? newLease : FolderLease(URL(filePath: path, directoryHint: .isDirectory), parent: newLease)
-                    opened.relocateLease(lease)
-                    opened.isLoading = true
-                    resetArrangement(in: opened)
-                    resetMetadataReadsAfterReauthorization(in: opened)
-                    cancelCustomSort(in: opened, clearResult: true)
-                    opened.scanRootIdentity = nil
-                    opened.scanDirectoryRevision = nil
-                    watchFolder(in: opened)
-                    if let stale = opened.scanTask {
-                        opened.pendingFolderRefresh = .fullScan
-                        stale.cancel()
-                    } else { scan(opened) }
-                }
-                if !markKeys.isEmpty { saveTagChanges() } else { saveWorkspace() }
-                browseFolderRevision += 1
-                syncReferences()
+                relocateReviewFolder(from: source, into: newLease,
+                                     canonicalSource: canonicalSource, caseSensitive: oldCase)
             } catch {
                 showJobOutcome(JobStatus(id: UUID(), workflow: .rename, phase: .failed, destination: source.path,
                                          message: error.localizedDescription, titleOverride: "Rename Folder"))
             }
         }
+    }
+
+    func relocateReviewFolder(from source: URL, into newLease: FolderLease,
+                              canonicalSource: URL, caseSensitive oldCase: Bool) {
+        let destination = newLease.url
+        let oldRoot = canonicalSource.path
+        let canonicalDestination = reviewDirectory(for: destination)
+        access.relocateReferences(from: source, into: newLease)
+        if canonicalSource.path != source.path { access.relocateReferences(from: canonicalSource, into: newLease) }
+        access.remember(newLease, asRecent: true)
+        func relocatedPath(_ path: String, from old: String, to new: String) -> String? {
+            if path == old { return new }
+            return path.hasPrefix(old + "/") ? new + path.dropFirst(old.count) : nil
+        }
+        func relocatedFolderPath(_ path: String) -> String? {
+            relocatedPath(path, from: source.path, to: destination.path)
+                ?? relocatedPath(path, from: canonicalSource.path, to: destination.path)
+        }
+        let oldIDRoot = PhotoLibrary.captureID(for: canonicalSource.appendingPathComponent("identifier-placeholder.jpg"),
+                                               caseSensitive: oldCase)
+            .dropLast("/identifier-placeholder".count)
+        let newIDRoot = PhotoLibrary.captureID(for: canonicalDestination.appendingPathComponent("identifier-placeholder.jpg"),
+                                               caseSensitive: oldCase)
+            .dropLast("/identifier-placeholder".count)
+        func relocatedID(_ id: String) -> String {
+            relocatedPath(id, from: String(oldIDRoot), to: String(newIDRoot)) ?? id
+        }
+        let markKeys = saved.marks.keys.filter { relocatedID($0) != $0 }
+        for id in markKeys { saved.marks[relocatedID(id)] = saved.marks.removeValue(forKey: id) }
+        if let folders = saved.foldersIncludingSubfolders {
+            saved.foldersIncludingSubfolders = Set(folders.map { relocatedFolderPath($0) ?? $0 })
+        }
+        reviewSessions = reviewSessions.map { session in
+            guard let path = relocatedFolderPath(session.folderPath) else { return session }
+            var position = session.position
+            if let id = position?.captureID { position?.captureID = relocatedID(id) }
+            return SavedReviewSession(folderPath: path, scope: session.scope, sort: session.sort, reverse: session.reverse,
+                                      enabledRatings: session.enabledRatings, enabledColors: session.enabledColors,
+                                      query: session.query, position: position,
+                                      selectedIDs: session.selectedIDs.map { Set($0.map(relocatedID)) },
+                                      customSortSlot: session.customSortSlot)
+        }
+        reviewSessionsDirty = true
+        _ = writeReviewSessions()
+        for opened in tabs {
+            opened.selection = Set(opened.selection.map(relocatedID))
+            if let focus = opened.focus { opened.focus = relocatedID(focus) }
+            if let anchor = opened.anchor { opened.anchor = relocatedID(anchor) }
+            if let reference = opened.reference { opened.reference = relocatedID(reference) }
+            guard let path = relocatedFolderPath(opened.lease.url.path) else {
+                let prefix = reviewDirectory(for: opened.lease.url).path + "/"
+                if opened.includesSubfolders,
+                   oldRoot.hasPrefix(prefix) || canonicalDestination.path.hasPrefix(prefix) { scan(opened) }
+                continue
+            }
+            let lease = path == destination.path ? newLease : FolderLease(URL(filePath: path, directoryHint: .isDirectory), parent: newLease)
+            opened.relocateLease(lease)
+            opened.isLoading = true
+            resetArrangement(in: opened)
+            resetMetadataReadsAfterReauthorization(in: opened)
+            cancelCustomSort(in: opened, clearResult: true)
+            opened.scanRootIdentity = nil
+            opened.scanDirectoryRevision = nil
+            watchFolder(in: opened)
+            if let stale = opened.scanTask {
+                opened.pendingFolderRefresh = .fullScan
+                stale.cancel()
+            } else { scan(opened) }
+        }
+        if !markKeys.isEmpty { saveTagChanges() } else { saveWorkspace() }
+        browseFolderRevision += 1
+        syncReferences()
     }
 
     func openDroppedFolders(_ leases: [FolderLease]) {

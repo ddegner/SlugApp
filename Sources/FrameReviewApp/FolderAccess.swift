@@ -143,7 +143,37 @@ struct BrowseFolderObservation: Sendable {
 final class FolderAccess {
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        migrateBrowseFoldersToFavorites()
+    }
+
+    private func migrateBrowseFoldersToFavorites() {
+        let migrationKey = "reviewBrowseFoldersMigratedToFavorites"
+        guard !defaults.bool(forKey: migrationKey) else { return }
+        // Leave unreadable data intact and retry after it is recovered.
+        func decoded(_ key: String) -> [FolderReference]? {
+            guard let data = defaults.data(forKey: key) else { return [] }
+            return try? JSONDecoder().decode([FolderReference].self, from: data)
+        }
+        guard let favorites = decoded("favoriteFolders"), let browse = decoded("browseFolders") else { return }
+        var merged: [FolderReference] = []
+        var indices: [String: Int] = [:]
+        for reference in favorites + browse {
+            let path = reference.url.standardizedFileURL.path
+            if let index = indices[path] {
+                if merged[index].bookmark == nil, reference.bookmark != nil {
+                    merged[index] = FolderReference(path: path, bookmark: reference.bookmark)
+                }
+            } else {
+                indices[path] = merged.count
+                merged.append(FolderReference(path: path, bookmark: reference.bookmark))
+            }
+        }
+        if merged != favorites { save(merged, key: "favoriteFolders") }
+        // Keep the legacy store as a backup. The marker prevents removed Favorites from returning.
+        defaults.set(true, forKey: migrationKey)
+    }
 
     var recent: [FolderReference] { load("reviewFolders") }
     var favorites: [FolderReference] { load("favoriteFolders") }
@@ -347,7 +377,8 @@ final class FolderAccess {
         } else {
             let records = load("authorizedFolders")
             let reference = records.first { $0.path == path } ?? FolderReference(path: path, bookmark: nil)
-            upsert(reference, in: "favoriteFolders", limit: 40)
+            // Adding a favorite must also retain locations imported from the legacy Browse section.
+            save([reference] + items, key: "favoriteFolders")
         }
     }
 

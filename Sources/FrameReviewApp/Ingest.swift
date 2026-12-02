@@ -463,6 +463,7 @@ extension Workspace {
         _ draft: TransferDraft, operations: FileOperations, startWhenReady: Bool = false
     ) -> Task<Void, Never>? {
         guard let primary = draft.primary, dialog === draft else { return nil }
+        let activationRevision = ingestTabActivationRevision
         let backup = draft.backup
         let initialSources = draft.ingestSources
         let options = draft.ingestOptions
@@ -532,7 +533,7 @@ extension Workspace {
                 draft.previewCaptionTemplateName = metadata.name
                 draft.previewCaptionTemplateHasChanges = metadata.patch != nil
                 if startWhenReady {
-                    await self.commitTransfer(draft)?.value
+                    await self.commitTransfer(draft, activatingIngestIfUnchanged: activationRevision)?.value
                     if self.dialog === draft {
                         draft.ingestPreview = nil
                         draft.previewCaptionTemplateName = nil
@@ -676,7 +677,7 @@ extension Workspace {
         }
     }
 
-    func commitIngest(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
+    func commitIngest(_ draft: TransferDraft, operations: FileOperations, activationRevision: UUID) -> Task<Void, Never>? {
         guard dialog === draft, let preview = draft.ingestPreview, !preview.items.isEmpty,
               let primary = draft.primary else { return nil }
         if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
@@ -699,12 +700,11 @@ extension Workspace {
                                                          operations: operations) {
                     guard self.dialog === draft, draft.ingestPreview != nil else { throw CancellationError() }
                 }
-                guard let primaryItem = job.items.first(where: { $0.role == .primary }) else {
+                guard job.items.contains(where: { $0.role == .primary }) else {
                     throw FileOperationError.noFiles
                 }
-                let folder = primaryItem.destination.deletingLastPathComponent()
                 try launchConfirmedIngest(job, sources: sources.map(\.lease), primary: primary, backup: backup,
-                                          ejectWhenComplete: options.ejectWhenComplete)
+                                          ejectWhenComplete: options.ejectWhenComplete, activationRevision: activationRevision)
                 if preview.skippedCaptureCount > 0 {
                     let count = preview.skippedCaptureCount
                     let captures = count == 1 ? "capture" : "captures"
@@ -739,7 +739,6 @@ extension Workspace {
                 }
                 saveWorkspace()
                 finishTransferDraft(draft)
-                openIngestFolder(folder, inBackground: false, root: primary)
             } catch is CancellationError {
                 return
             } catch IngestInputError.changedSource(let id) {
@@ -779,7 +778,8 @@ extension Workspace {
     }
 
     func openIngestFolder(_ folder: URL, inBackground background: Bool, root: FolderLease?) {
-        if let existing = tabs.first(where: { $0.lease.url.resolvingSymlinksInPath().path == folder.path }) {
+        let path = folder.resolvingSymlinksInPath().path
+        if let existing = tabs.first(where: { $0.lease.url.resolvingSymlinksInPath().path == path }) {
             if !background {
                 activate(existing)
                 showGrid()
@@ -791,6 +791,17 @@ extension Workspace {
         access.remember(lease, asRecent: true)
         addTab(lease, activateTab: !background)
         if !background { showGrid() }
+    }
+
+    func activateFirstIngestFolder(_ folder: URL, ifUnchanged revision: UUID) {
+        guard ingestTabActivationRevision == revision,
+              let tab = tabs.first(where: { $0.lease.url.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path })
+        else { return }
+        if deferSelectionMetadataDeparture(resume: { [weak self] in
+            self?.activateFirstIngestFolder(folder, ifUnchanged: revision)
+        }) { return }
+        activate(tab)
+        if activeID == tab.id { showGrid() }
     }
 
     func ejectCompletedIngestVolumes(_ volumes: Set<IngestEjectVolume>) {

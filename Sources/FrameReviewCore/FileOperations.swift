@@ -517,6 +517,10 @@ public struct TransferProgressUpdate: Sendable {
     public let totalCount: Int
     public let verifiedPrimaryDirectory: URL?
 
+    /// Primary folders whose first image capture cleared all companion reservations, in readiness order.
+    /// Includes already verified folders in the initial update; each folder is reported once per run.
+    public let newlyVerifiedPrimaryDirectories: [URL]
+
     /// The copy job's waiting reservations at the start of this run. Nil on subsequent updates and for renames.
     public let initialWaitingCaptureIDs: Set<String>?
     /// Reservations whose last waiting group verified since the previous update.
@@ -1140,6 +1144,78 @@ public actor FileOperations {
         }
     }
 
+    /// Folder drags use an atomic rename on one writable APFS volume; they never merge or overwrite.
+    public nonisolated static func previewReviewFolderMove(_ source: URL, into folder: URL) throws -> ReviewFolderMove {
+        try checkedReviewFolderMove(source, into: folder).plan
+    }
+
+    private nonisolated static func checkedReviewFolderMove(
+        _ source: URL, into folder: URL
+    ) throws -> (plan: ReviewFolderMove, parent: JobDirectory, output: JobDirectory, state: stat) {
+        guard source.isFileURL, folder.isFileURL else { throw FileOperationError.invalidRecipe }
+        let parent = try JobDirectory(url: source.standardizedFileURL.deletingLastPathComponent(), writable: true)
+        let output = try JobDirectory(url: folder, writable: true)
+        let leaf = source.lastPathComponent
+        let source = parent.url.appendingPathComponent(leaf, isDirectory: true)
+        let destination = output.url.appendingPathComponent(leaf, isDirectory: true)
+        let values = try source.resourceValues(forKeys: [.isPackageKey, .isSymbolicLinkKey])
+        let outputValues = try output.url.resourceValues(forKeys: [.isPackageKey])
+        guard !leaf.isEmpty, leaf != "/", leaf != ".", leaf != "..",
+              values.isPackage != true, values.isSymbolicLink != true, outputValues.isPackage != true,
+              let state = try parent.state(leaf), state.st_mode & S_IFMT == S_IFDIR,
+              state.st_dev == parent.device, parent.device == output.device,
+              parent.identity != output.identity,
+              !output.url.pathComponents.starts(with: source.pathComponents),
+              access(parent.url.path, W_OK | X_OK) == 0, access(output.url.path, W_OK | X_OK) == 0,
+              let sourceIdentity = FolderScanRootIdentity.identity(at: source),
+              let parentIdentity = FolderScanRootIdentity.identity(at: parent.url),
+              let outputIdentity = FolderScanRootIdentity.identity(at: output.url) else {
+            throw FileOperationError.invalidRecipe
+        }
+        guard try output.state(leaf) == nil else { throw FileOperationError.duplicateDestination(destination) }
+        try parent.checkCaptureOne()
+        try output.checkCaptureOne()
+        try JobDirectory(url: source, writable: true).checkCaptureOne()
+        return (ReviewFolderMove(source: source, destination: destination, sourceIdentity: sourceIdentity,
+                                 sourceParentIdentity: parentIdentity, destinationParentIdentity: outputIdentity),
+                parent, output, state)
+    }
+
+    public func moveReviewFolder(_ plan: ReviewFolderMove) throws {
+        let checked = try Self.checkedReviewFolderMove(plan.source, into: plan.destination.deletingLastPathComponent())
+        guard checked.plan == plan else { throw FileOperationError.changed(plan.source) }
+        // An unopened folder can still contain sources or outputs reserved by an interrupted job.
+        for job in try journal.unfinished(kind: nil) {
+            if job.items.contains(where: {
+                $0.source.resolvingSymlinksInPath().pathComponents.starts(with: plan.source.pathComponents)
+                    || $0.destination.resolvingSymlinksInPath().pathComponents.starts(with: plan.source.pathComponents)
+            }) {
+                throw FileOperationError.unavailable(plan.source, "Finish the interrupted transfer in Log before moving this folder.")
+            }
+        }
+        try checkCaptureOneProtectionAvailable()
+        try checked.parent.checkCaptureOne()
+        try checked.output.checkCaptureOne()
+        let sourcePath = PhotoLibrary.identifierComponent(plan.source.path, caseSensitive: false)
+        if let reference = captureOneProtectedPaths?.folded.first(where: { $0.hasPrefix(sourcePath + "/") }) {
+            throw FileOperationError.captureOneReferencedOriginal(URL(fileURLWithPath: reference))
+        }
+        try Task.checkCancellation()
+        try checked.parent.checkPathIdentity()
+        try checked.output.checkPathIdentity()
+        guard let current = try checked.parent.state(plan.source.lastPathComponent),
+              FileIdentity(current) == FileIdentity(checked.state) else { throw FileOperationError.changed(plan.source) }
+        guard renameatx_np(checked.parent.descriptor, plan.source.lastPathComponent,
+                           checked.output.descriptor, plan.destination.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
+            let code = errno
+            if code == EEXIST { throw FileOperationError.duplicateDestination(plan.destination) }
+            throw ioError(plan.destination, code)
+        }
+        guard FolderScanRootIdentity.identity(at: plan.destination) == plan.sourceIdentity else {
+            throw FileOperationError.changed(plan.destination)
+        }
+    }
+
     /// A requested move can retire the originals only after proving every copy and source again.
     public func trashVerifiedCopySources(_ completed: FileJob, groups: Set<Int>? = nil) throws {
         guard completed.kind == .copy, completed.isComplete, !completed.items.isEmpty,
@@ -1252,7 +1328,9 @@ public actor FileOperations {
                     try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter,
                                   stopOnFailure: stopOnCopyFailure, publishedCompletions: &publishedCompletions)
                     if stopOnCopyFailure, indexes.contains(where: { job.items[$0].status == .failed }) { break }
-                    if publishedCompletions.count >= 32 || ContinuousClock.now >= nextCompletionFlush {
+                    // Commit a newly cullable ingest folder before starting the next input.
+                    if publishedCompletions.count >= 32 || ContinuousClock.now >= nextCompletionFlush
+                        || (job.isIngest && reporter.completesNewPrimaryDirectory(publishedCompletions.map(\.index))) {
                         try finishCopyCompletions(&publishedCompletions, in: &job, reporter: &reporter)
                         nextCompletionFlush = .now.advanced(by: .milliseconds(150))
                     }
@@ -2647,6 +2725,7 @@ private struct CopyDestinationIndex {
         let role: FileJobRole
         let directory: URL
         var remaining = 0
+        var hasPrimaryImage = false
         var captureIDs: Set<String> = []
     }
 
@@ -2654,6 +2733,9 @@ private struct CopyDestinationIndex {
     private var groups: [Group]
     private var waitingReferences: [String: Int] = [:]
     private var firstVerifiedPrimaryGroup: Int?
+    private var primaryImageDirectories: [String: URL] = [:]
+    private var verifiedPrimaryDirectories: Set<URL> = []
+    private var newlyVerifiedPrimaryDirectories: [URL] = []
     private let primaryTotal: Int
     private let backupTotal: Int
     private var primaryCompleted = 0
@@ -2676,6 +2758,11 @@ private struct CopyDestinationIndex {
             if item.role == .primary { primaryTotal += 1 }
             if item.role == .backup { backupTotal += 1 }
             itemGroups.append(index)
+            if tracksReservations, item.role == .primary,
+               PhotoFile.Kind.from(extension: item.destination.pathExtension)?.isImage == true {
+                groups[index].hasPrimaryImage = true
+                primaryImageDirectories[CopyDestinations.captureID(for: item.destination)] = groups[index].directory
+            }
             if item.status == .complete {
                 if item.role == .primary { primaryCompleted += 1 }
                 if item.role == .backup { backupCompleted += 1 }
@@ -2697,6 +2784,10 @@ private struct CopyDestinationIndex {
         firstVerifiedPrimaryGroup = groups.firstIndex { $0.role == .primary && $0.remaining == 0 }
         self.primaryTotal = primaryTotal
         self.backupTotal = backupTotal
+        for (index, item) in job.items.enumerated() where groups[itemGroups[index]].remaining == 0 {
+            let id = CopyDestinations.captureID(for: item.destination)
+            if waitingReferences[id] == nil { recordVerifiedPrimaryDirectory(for: id) }
+        }
     }
 
     var waitingCaptureIDs: Set<String> { Set(waitingReferences.keys) }
@@ -2709,7 +2800,29 @@ private struct CopyDestinationIndex {
                          primary: primary, backup: backup)
     }
 
-    /// Returns whether this item verified the first primary group of the run.
+    mutating func takeNewlyVerifiedPrimaryDirectories() -> [URL] {
+        let directories = newlyVerifiedPrimaryDirectories
+        newlyVerifiedPrimaryDirectories.removeAll(keepingCapacity: true)
+        return directories
+    }
+
+    func completesNewPrimaryDirectory(_ itemIndices: [Int]) -> Bool {
+        var completedByGroup: [Int: Int] = [:]
+        for index in itemIndices {
+            let group = itemGroups[index]
+            guard groups[group].hasPrimaryImage, !verifiedPrimaryDirectories.contains(groups[group].directory) else { continue }
+            completedByGroup[group, default: 0] += 1
+            if completedByGroup[group] == groups[group].remaining { return true }
+        }
+        return false
+    }
+
+    private mutating func recordVerifiedPrimaryDirectory(for captureID: String) {
+        guard let directory = primaryImageDirectories[captureID], verifiedPrimaryDirectories.insert(directory).inserted else { return }
+        newlyVerifiedPrimaryDirectories.append(directory)
+    }
+
+    /// Requests immediate progress when the first primary capture or a new output folder verifies.
     mutating func complete(_ itemIndex: Int, releases: inout Set<String>?) -> Bool {
         let groupIndex = itemGroups[itemIndex]
         let role = groups[groupIndex].role
@@ -2718,20 +2831,23 @@ private struct CopyDestinationIndex {
         groups[groupIndex].remaining -= 1
         guard groups[groupIndex].remaining == 0 else { return false }
 
+        let directoryCount = newlyVerifiedPrimaryDirectories.count
         for captureID in groups[groupIndex].captureIDs {
             let references = waitingReferences[captureID, default: 0]
             if references == 1 {
                 waitingReferences[captureID] = nil
                 releases?.insert(captureID)
+                recordVerifiedPrimaryDirectory(for: captureID)
             } else {
                 waitingReferences[captureID] = references - 1
             }
         }
         groups[groupIndex].captureIDs = []
-        guard role == .primary else { return false }
+        let opensDirectory = newlyVerifiedPrimaryDirectories.count > directoryCount
+        guard role == .primary else { return opensDirectory }
         let previous = firstVerifiedPrimaryGroup
         firstVerifiedPrimaryGroup = min(previous ?? groupIndex, groupIndex)
-        return previous == nil
+        return previous == nil || opensDirectory
     }
 }
 
@@ -2753,6 +2869,10 @@ private struct ProgressReporter {
     private var updatedItems: [Int: FileJobItem] = [:]
 
     var hasVerifiedPrimaryCapture: Bool { destinationIndex?.verifiedPrimaryDirectory != nil }
+
+    func completesNewPrimaryDirectory(_ itemIndices: [Int]) -> Bool {
+        destinationIndex?.completesNewPrimaryDirectory(itemIndices) == true
+    }
 
     init(job: FileJob, callback: Callback) {
         self.callback = callback
@@ -2791,6 +2911,7 @@ private struct ProgressReporter {
                 failedCount: failedCount,
                 totalCount: job.items.count,
                 verifiedPrimaryDirectory: destinationIndex?.verifiedPrimaryDirectory,
+                newlyVerifiedPrimaryDirectories: destinationIndex?.takeNewlyVerifiedPrimaryDirectories() ?? [],
                 initialWaitingCaptureIDs: initial ? destinationIndex?.waitingCaptureIDs : nil,
                 releasedCaptureIDs: releasedCaptureIDs ?? [],
                 updatedItems: Array(updatedItems.values)
@@ -2804,7 +2925,7 @@ private struct ProgressReporter {
     mutating func record(_ job: FileJob, at index: Int, previousStatus: FileJobStatus, reportLegacy: Bool) {
         let item = job.items[index]
         let justCompleted = item.status == .complete && previousStatus != .complete
-        let firstPrimary = justCompleted && destinationIndex?.complete(index, releases: &releasedCaptureIDs) == true
+        let primaryBecameReady = justCompleted && destinationIndex?.complete(index, releases: &releasedCaptureIDs) == true
 
         if case .updates = callback {
             guard item.status != previousStatus || item.status == .failed else { return }
@@ -2814,9 +2935,9 @@ private struct ProgressReporter {
                 if previousStatus == .failed { failedCount -= 1 }
             }
             updatedItems[index] = item
-            report(job, force: firstPrimary || updatedItems.count >= Self.itemLimit)
+            report(job, force: primaryBecameReady || updatedItems.count >= Self.itemLimit)
         } else if reportLegacy {
-            report(job, force: firstPrimary)
+            report(job, force: primaryBecameReady)
         }
     }
 
