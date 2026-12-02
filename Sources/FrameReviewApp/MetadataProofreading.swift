@@ -14,10 +14,10 @@ enum MetadataProofreading {
 }
 
 extension View {
-    @ViewBuilder func metadataProofreading(_ mode: MetadataProofreading?, text: String, advancesOnTab: Bool = false) -> some View {
+    @ViewBuilder func metadataProofreading(_ mode: MetadataProofreading?, text: String, preservesUnderlines: Bool = false) -> some View {
         if let mode {
             background {
-                MetadataProofreadingAttachment(mode: mode, text: text, advancesOnTab: advancesOnTab)
+                MetadataProofreadingAttachment(mode: mode, text: text, preservesUnderlines: preservesUnderlines)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -30,12 +30,12 @@ extension View {
 private struct MetadataProofreadingAttachment: NSViewRepresentable {
     let mode: MetadataProofreading
     let text: String
-    let advancesOnTab: Bool
+    let preservesUnderlines: Bool
 
     func makeNSView(context: Context) -> AttachmentView { AttachmentView() }
 
     func updateNSView(_ view: AttachmentView, context: Context) {
-        view.update(mode: mode, text: text, advancesOnTab: advancesOnTab)
+        view.update(mode: mode, text: text, preservesUnderlines: preservesUnderlines)
     }
 
     static func dismantleNSView(_ view: AttachmentView, coordinator: ()) { view.disconnect() }
@@ -77,8 +77,7 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
         }
 
         private var mode: MetadataProofreading = .spelling
-        private var advancesOnTab = false
-        private var keys: Any?
+        private var preservesUnderlines = false
         private var persistentMarks: [Mark] = []
         private var text: String?
         private var lastChecked: String?
@@ -92,35 +91,18 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
         private var markedDisplay: NSAttributedString?
         private static let displayMark = NSAttributedString.Key("FrameReviewSpellingUnderline")
 
-        func update(mode: MetadataProofreading, text: String, advancesOnTab: Bool) {
-            self.advancesOnTab = advancesOnTab
-            installKeyMonitor()
+        func update(mode: MetadataProofreading, text: String, preservesUnderlines: Bool) {
+            self.preservesUnderlines = preservesUnderlines
             guard self.mode != mode || self.text != text else { return }
             self.mode = mode
             self.text = text
             scheduleCheck()
         }
 
-        private func installKeyMonitor() {
-            guard advancesOnTab, window != nil, keys == nil else { return }
-            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window, let editor, editor === window.firstResponder,
-                      event.window === window, event.keyCode == 48, !editor.hasMarkedText() else { return event }
-                let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
-                switch modifiers {
-                case []: window.selectNextKeyView(nil)
-                case .shift: window.selectPreviousKeyView(nil)
-                default: return event
-                }
-                return nil
-            }
-        }
-
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window == nil { disconnect() }
             else {
-                installKeyMonitor()
                 scheduleCheck()
             }
         }
@@ -165,7 +147,7 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
                 return
             }
             let range = NSRange(location: 0, length: actual.utf16.count)
-            if advancesOnTab {
+            if preservesUnderlines {
                 let layout = editor.layoutManager
                 layout?.removeTemporaryAttribute(.underlineStyle, forCharacterRange: range)
                 layout?.removeTemporaryAttribute(.underlineColor, forCharacterRange: range)
@@ -194,7 +176,7 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
         }
 
         private func applyPersistentUnderlines(to editor: NSTextView) {
-            guard advancesOnTab, !persistentMarks.isEmpty, let layout = editor.layoutManager else { return }
+            guard preservesUnderlines, !persistentMarks.isEmpty, let layout = editor.layoutManager else { return }
             for mark in persistentMarks {
                 layout.addTemporaryAttributes([
                     .underlineStyle: NSUnderlineStyle.single.union(.patternDot).rawValue,
@@ -326,8 +308,6 @@ private struct MetadataProofreadingAttachment: NSViewRepresentable {
         }
 
         func disconnect() {
-            if let keys { NSEvent.removeMonitor(keys) }
-            keys = nil
             persistentMarks = []
             checkTask?.cancel()
             checkTask = nil

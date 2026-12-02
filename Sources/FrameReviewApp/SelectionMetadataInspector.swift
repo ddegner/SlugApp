@@ -42,6 +42,7 @@ struct SelectionMetadataInspector: View {
                 }
                 .font(SidebarTypography.item)
                 .padding(8)
+                .metadataTabNavigation()
             }
         }
         .onChange(of: session.scope) { _, _ in replacing.removeAll() }

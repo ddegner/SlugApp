@@ -6,9 +6,9 @@ A local Apple silicon macOS app for culling photo folders, captioning selects, o
 
 ## Run
 
-Open the installed `Build/Release/FrameReview.app` on this Mac, or open `FrameReview.xcodeproj` in Xcode 27.2 and run the **FrameReview** scheme. The app targets macOS 27 on arm64. The local build uses sandboxed folder access. Reauthorize a folder through **Open Folder** if a rebuilt app loses access to a bookmark.
+Build this checkout and open `Build/Release/FrameReview.app`, or open `FrameReview.xcodeproj` in Xcode 27.2 and run the **FrameReview** scheme. The app targets macOS 27 on arm64. The local build uses sandboxed folder access. Reauthorize a folder through **Open Folder** if a rebuilt app loses access to a bookmark.
 
-The signed Nikon candidate at `Build/Release/FrameReview Nikon Candidate.app` adds embedding for verified NEF layouts. It includes decoded RAW thumbnail and Fit preview reuse after embedding, ordered creator bylines, exact fractional ratings, expanded Sony RAW embedding, and reusable caption templates for Batch Template, Copy Photos, and Ingest.
+The main checkout includes Details field navigation, simplified Folders navigation, ingest output tabs, native field reordering, file-dialog fixes, and shared activity controls. Apps in `Build/Test-Air` and separate candidate checkouts are older snapshots; source changes do not update those apps automatically.
 
 | Task | Where to start |
 | --- | --- |
@@ -26,7 +26,7 @@ The signed Nikon candidate at `Build/Release/FrameReview Nikon Candidate.app` ad
 | Inspect detail | **Fit** shows the whole photo. Move the zoom slider toward **100%**, or double-click an off-center detail to inspect that spot at **100%**. Drag to pan. Preview loads the original image pixels as you zoom and shows **Preview pixels** if it has to use a fallback. At 100%, one photo pixel occupies one display pixel. |
 | Check an eye | Choose **View → Zoom → Zoom to Eye** in Preview or press **⇧⌘E**. Frame Review centers a detected eye on the largest face with a usable eye and zooms to **100%** so you can check focus. |
 | Compare | Choose **Compare Horizontally** or **Compare Vertically** from the **Compare** toolbar menu in Contact Sheet or Preview. In Preview, **H** shows the reference and candidate side by side, **V** stacks them, and **O** returns to one photo. The reference stays pinned while the arrows change the candidate. **L** toggles linked zoom and pan. |
-| Caption | Edit IPTC/XMP in **Details**. Commas separate flat keywords. Single-photo edits save automatically, and unfinished drafts stay on this Mac so you can reopen the folder and continue. Press **⌘Return** to continue in the same field on the next photo. **Keep Draft** brings outside sidecar changes into your local draft. Use **Save** in the selection editor to write the fields you changed across the selected photos. Slower saves show progress at the bottom of the review window. |
+| Caption | Edit IPTC/XMP in **Details**. **Tab** and **⇧Tab** move through editable text fields in their displayed order, skipping field action buttons. Commas separate flat keywords. Single-photo edits save automatically, and unfinished drafts stay on this Mac so you can reopen the folder and continue. Press **⌘Return** to continue in the same field on the next photo. **Keep Draft** brings outside sidecar changes into your local draft. Use **Save** in the selection editor to write the fields you changed across the selected photos. Slower saves show progress at the bottom of the review window. |
 | Choose metadata destinations | In **Settings → Review → Metadata**, choose XMP sidecars, JPEG embedding, and supported RAW embedding. Sidecars and JPEG embedding are on by default. With sidecars off, Frame Review embeds edits only when it can verify that the image supplies the edited values. Unsupported files and edits an existing sidecar would override are blocked. Existing sidecars stay intact. |
 | Edit a selection | Open Details and select two or more frames in view. **N Selected** shows their shared values. A field marked **Multiple values** keeps each photo’s value until you edit or clear it. Press **⌘S** to save the edited fields. Choose Save, Discard, or Keep Editing when leaving a batch with unsaved edits. Pick one photo in Preview’s filmstrip for single-photo captioning. Press **I** from the image area to focus Caption. |
 | Copy editorial metadata | Use **⌥⌘C** to copy the focused frame’s metadata, then **⌥⌘V** to stage a replacement in Details. Check the source and destination scope before saving. Empty copied fields clear destination values. |
@@ -66,8 +66,9 @@ Saving ratings, labels, or IPTC/XMP to files, embedding metadata, renaming in pl
 ## Build and test
 
 ```sh
-xcodebuild -project FrameReview.xcodeproj -scheme FrameReview -configuration Release build
-swift test
+xcodebuild -project FrameReview.xcodeproj -scheme FrameReview -configuration Release \
+  -derivedDataPath Build/DerivedData CONFIGURATION_BUILD_DIR="$PWD/Build/Release" build
+swift test --no-parallel
 ```
 
 The Release app links the `FrameReviewCore` Swift package. The test suite exercises progressive folder scans, companion grouping, stale source protection, media decoding and caches, XMP round-trips, and interrupted APFS operations. Use disposable media and destination folders for additional tests.

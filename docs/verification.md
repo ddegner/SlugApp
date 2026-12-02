@@ -2,6 +2,14 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Details Tab navigation and consolidated build
+
+Details previously advanced through the window's general key-view loop, with multiline Tab handling attached after proofreading initialized. Native field-order tests failed with that handler. The Details form now handles Tab and Shift-Tab immediately and follows its displayed editable text fields, skipping action buttons and unavailable inputs. The same behavior applies to single-photo and batch editing, including a customized field order. Navigation leaves drafts and sidecar bytes unchanged. Separate native checks cover hidden and disabled fields and prevent another window's Tab events from changing Details focus. [Regression tests](../Tests/FrameReviewAppTests/MetadataTabNavigationTests.swift) · [Original-handler failures](../Build/Benchmarks/consolidated-build-2026-12-02/details-tab-before.log)
+
+The main checkout also includes the candidate's Folders, field-reordering, native-dialog, Export, and footer changes alongside the pending folder-dragging and ingest output-tab changes. All 25 incoming candidate files matched their original main-working-tree versions before integration. The full serial suite reported 212 XCTest cases with 12 optional fixture skips and zero failures, plus successful Swift Testing runs of 309 Core and 626 App cases. Optional camera, media, and additional-volume cases were skipped. [Full test log](../Build/Benchmarks/consolidated-build-2026-12-02/swift-tests.log)
+
+The Release app at `Build/Release/FrameReview.app` built successfully and passed strict code-signature verification, including its RAW preview service. Use the command in the README to rebuild that path. Previously built Test-Air and candidate apps remain separate snapshots. [Release build log](../Build/Benchmarks/consolidated-build-2026-12-02/release-build.log)
+
 ## Equal Contact Sheet gutters and linked review filters
 
 The grid fits square cells across the available width with 6-point gaps at both edges and between cells in a full row. The final row uses the same columns. Tests cover four widths including a fractional viewport, loading more filenames without moving existing cells, scrolling before decode, and retaining the photo beneath a pinch while the column count changes. [Native AppKit grid render](../Build/Benchmarks/linked-sort-filter-2026-11-27/contact-sheet-even-gutters.png)

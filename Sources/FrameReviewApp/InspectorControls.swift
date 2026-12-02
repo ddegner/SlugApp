@@ -266,7 +266,7 @@ struct InspectorLongText: View {
                     .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: isFocused))
                     .scrollContentBackground(.hidden)
                     .focusEffectDisabled()
-                    .metadataProofreading(.spellingAndGrammar, text: text, advancesOnTab: true)
+                    .metadataProofreading(.spellingAndGrammar, text: text, preservesUnderlines: true)
                     .padding(3)
                     .accessibilityLabel(title)
             }

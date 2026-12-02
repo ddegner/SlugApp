@@ -749,6 +749,7 @@ struct MetadataInspector: View {
             }
         }
         .font(SidebarTypography.item)
+        .metadataTabNavigation()
     }
 
     @ViewBuilder
