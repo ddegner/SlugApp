@@ -3,44 +3,20 @@ import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct ExportWindowRegistration: NSViewRepresentable {
-    let workspace: Workspace
-
-    func makeNSView(context: Context) -> RegistrationView {
-        let view = RegistrationView()
-        view.workspace = workspace
-        return view
-    }
-
-    func updateNSView(_ view: RegistrationView, context: Context) {}
-
-    final class RegistrationView: NSView {
-        weak var workspace: Workspace?
-        private weak var registeredWindow: NSWindow?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let window {
-                workspace?.exportWindow = window
-            } else if workspace?.exportWindow === registeredWindow {
-                workspace?.exportWindow = nil
-            }
-            registeredWindow = window
-        }
-    }
-}
-
 struct ExportWindowView: View {
     let workspace: Workspace
+    var dismissScene: (@MainActor () -> Void)? = nil
+    @Environment(\.dismissWindow) private var dismissWindow
     @State private var choosesFolder = false
     @State private var folderPickerDraftID: UUID?
     @State private var folderPickerPluginID: String?
 
     private var workflow: ExportWorkflow { workspace.exports }
-    private var preparingExport: Bool {
-        if case .preparing = workflow.activity { return true }
-        return false
+    private var preparingExport: Bool { workflow.isPreparing }
+    private var readyWindowDismissalID: UUID? {
+        preparingExport ? nil : workflow.pendingWindowDismissalID
     }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let draft = workflow.draft { setup(draft) }
@@ -50,14 +26,17 @@ struct ExportWindowView: View {
         .padding(22)
         .frame(minWidth: 520, minHeight: 345)
         .windowDismissBehavior(preparingExport ? .disabled : .automatic)
-        .background {
-            ExportWindowRegistration(workspace: workspace)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
         .task(id: workflow.draft?.id) { await workflow.loadPlugins() }
         .onAppear { workflow.windowVisible = true }
         .onDisappear { workflow.windowClosed() }
+        .onChange(of: readyWindowDismissalID, initial: true) { _, dismissalID in
+            guard let dismissalID else { return }
+            DispatchQueue.main.async {
+                guard workflow.consumePendingWindowDismissal(dismissalID) else { return }
+                if let dismissScene { dismissScene() }
+                else { dismissWindow(id: "export") }
+            }
+        }
         .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
             defer { folderPickerDraftID = nil; folderPickerPluginID = nil }
             guard let draft = workflow.draft, draft.id == folderPickerDraftID, draft.pluginID == folderPickerPluginID,

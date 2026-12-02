@@ -41,7 +41,16 @@ struct ReviewGrid: NSViewControllerRepresentable {
     var filmstripIsResizing = false
 
     func makeNSViewController(context: Context) -> GridController {
-        GridController(workspace: workspace, tab: tab, filmstrip: filmstrip, surfaceMode: surfaceMode,
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        let started = DispatchTime.now().uptimeNanoseconds
+        defer {
+            ReviewLatencyProfile.record(
+                filmstrip ? "filmstrip_created" : "grid_created", index: tab.focus.flatMap { tab.position[$0] } ?? -1,
+                duration: DispatchTime.now().uptimeNanoseconds - started, count: tab.visible.count
+            )
+        }
+        #endif
+        return GridController(workspace: workspace, tab: tab, filmstrip: filmstrip, surfaceMode: surfaceMode,
                        filmstripPosition: filmstripPosition, filmstripIsVisible: filmstripIsVisible,
                        filmstripIsResizing: filmstripIsResizing)
     }

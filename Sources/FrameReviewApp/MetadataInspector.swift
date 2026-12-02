@@ -1095,10 +1095,15 @@ struct TemplateEditor: View {
     @State private var execution: BatchTemplateExecution?
     @State private var applyError: String?
     @State private var prompt: Prompt?
-    @State private var filePanel: NSSavePanel?
+    @State private var fileDialogs = TemplateEditorFileDialogs()
+    @State private var fileReadTask: Task<Void, Never>?
     @State private var fileStatus: String?
     @State private var templateFieldsID = UUID()
     @MetadataTemplateLayoutPreference private var fieldLayout
+
+    private var isFileOperationActive: Bool {
+        fileDialogs.isActive || fileReadTask != nil
+    }
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -1106,12 +1111,20 @@ struct TemplateEditor: View {
     }
 
     var body: some View {
+        attachFileDialogs(editorSurface)
+    }
+
+    private var editorSurface: some View {
         editor
             .padding(20)
             .frame(width: 570)
-            .disabled(filePanel != nil)
-            .interactiveDismissDisabled(editing.hasChanges || filePanel != nil || isApplying || result != nil)
-            .onDisappear { preparation?.cancel() }
+            .disabled(isFileOperationActive)
+            .interactiveDismissDisabled(editing.hasChanges || isFileOperationActive || isApplying || result != nil)
+            .onDisappear {
+                preparation?.cancel()
+                fileReadTask?.cancel()
+                fileReadTask = nil
+            }
             .onChange(of: result?.isSuccessful) { _, successful in
                 if successful == true { dismiss() }
             }
@@ -1123,6 +1136,27 @@ struct TemplateEditor: View {
             } message: { prompt in
                 promptMessage(prompt)
             }
+    }
+
+    private func attachFileDialogs<Content: View>(_ view: Content) -> some View {
+        view
+            .fileImporter(isPresented: $fileDialogs.showsOpenPanel, allowedContentTypes: [TemplateEditorFile.contentType]) { result in
+                handleOpenTemplate(result)
+            }
+            .fileDialogConfirmationLabel("Open Template")
+            .fileDialogMessage("Open Photo Mechanic XMP Template")
+            .fileExporter(
+                isPresented: $fileDialogs.showsExportPanel,
+                document: fileDialogs.pendingExport,
+                contentTypes: [TemplateEditorFile.contentType],
+                defaultFilename: TemplateEditorFile.defaultFilename
+            ) { result in
+                handleExportTemplate(result)
+            } onCancellation: {
+                fileDialogs.cancelExport()
+            }
+            .fileDialogConfirmationLabel("Export Template")
+            .fileDialogMessage("Export Photo Mechanic XMP Template")
     }
 
     private var result: BatchTemplateResult? { execution?.result }
@@ -1160,7 +1194,7 @@ struct TemplateEditor: View {
                 MetadataTemplateApplySummary(template: editing.draft, layout: fieldLayout)
                     .disabled(isApplying)
                 Spacer(minLength: 0)
-                if filePanel != nil {
+                if isFileOperationActive {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel("Template file operation")
                 } else if let fileStatus {
@@ -1368,48 +1402,52 @@ struct TemplateEditor: View {
     }
 
     private func openTemplateFile() {
-        let panel = NSOpenPanel()
-        panel.title = "Open Photo Mechanic XMP Template"
-        panel.prompt = "Open Template"
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        chooseFile(panel) { url in
-            do {
-                let patch = try await Task.detached(priority: .userInitiated) {
-                    try Self.withFileAccess(to: url) { try PhotoMechanicTemplate.read(from: url) }
-                }.value
-                let template = try CaptionTemplate(importing: patch)
-                requestLoad(.file(template, filename: url.lastPathComponent))
-            } catch {
+        guard !isFileOperationActive else { return }
+        fileDialogs.beginOpen()
+    }
+
+    private func exportTemplateFile() {
+        guard !isFileOperationActive, editing.draft.hasContent else { return }
+        do {
+            try fileDialogs.beginExport(for: editing.draft)
+        } catch {
+            prompt = .error(title: "Could Not Export Template", message: error.localizedDescription)
+        }
+    }
+
+    private func handleOpenTemplate(_ result: Result<URL, any Error>) {
+        switch result {
+        case .success(let url):
+            guard fileReadTask == nil else { return }
+            fileReadTask = Task {
+                defer { fileReadTask = nil }
+                do {
+                    let template = try await Task.detached(priority: .userInitiated) {
+                        try TemplateEditorFile.read(from: url)
+                    }.value
+                    try Task.checkCancellation()
+                    requestLoad(.file(template, filename: url.lastPathComponent))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    prompt = .error(title: "Could Not Open Template", message: error.localizedDescription)
+                }
+            }
+        case .failure(let error):
+            if !isUserCancelledError(error) {
                 prompt = .error(title: "Could Not Open Template", message: error.localizedDescription)
             }
         }
     }
 
-    private func exportTemplateFile() {
-        guard editing.draft.hasContent else { return }
-        let data: Data
-        do {
-            data = try PhotoMechanicTemplate.encode(editing.draft.interchangePatch)
-        } catch {
-            prompt = .error(title: "Could Not Export Template", message: error.localizedDescription)
-            return
-        }
-        let panel = NSSavePanel()
-        panel.title = "Export Photo Mechanic XMP Template"
-        panel.prompt = "Export Template"
-        panel.nameFieldStringValue = "Caption Template"
-        panel.canCreateDirectories = true
-        chooseFile(panel) { url in
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    try Self.withFileAccess(to: url) { try data.write(to: url, options: .atomic) }
-                }.value
-                fileStatus = "Exported \(url.lastPathComponent)"
-            } catch {
-                prompt = .error(title: "Could Not Export Template", message: error.localizedDescription)
-            }
+    private func handleExportTemplate(_ result: Result<URL, any Error>) {
+        switch fileDialogs.finishExport(result) {
+        case .exported(let status):
+            fileStatus = status
+        case .failed(let message):
+            prompt = .error(title: "Could Not Export Template", message: message)
+        case nil:
+            break
         }
     }
 
@@ -1439,26 +1477,65 @@ struct TemplateEditor: View {
         templateFieldsID = UUID()
         fileStatus = nil
     }
+}
 
-    private func chooseFile(_ panel: NSSavePanel, onChoice: @escaping @MainActor (URL) async -> Void) {
-        guard filePanel == nil else { return }
-        panel.allowedContentTypes = [UTType(filenameExtension: "xmp") ?? .data]
-        filePanel = panel
-        panel.begin { [weak panel] response in
-            MainActor.assumeIsolated {
-                guard response == .OK, let url = panel?.url else {
-                    filePanel = nil
-                    return
-                }
-                Task {
-                    await onChoice(url)
-                    filePanel = nil
-                }
-            }
-        }
+struct TemplateEditorFileDialogs {
+    enum ExportOutcome: Equatable {
+        case exported(String)
+        case failed(String)
     }
 
-    private nonisolated static func withFileAccess<Value>(to url: URL, operation: () throws -> Value) rethrows -> Value {
+    var showsOpenPanel = false
+    var showsExportPanel = false
+    private(set) var pendingExport: RawDataFileDocument?
+
+    var isActive: Bool {
+        showsOpenPanel || showsExportPanel || pendingExport != nil
+    }
+
+    mutating func beginOpen() {
+        guard !isActive else { return }
+        showsOpenPanel = true
+    }
+
+    mutating func beginExport(for draft: CaptionTemplate) throws {
+        guard !isActive, draft.hasContent else { return }
+        pendingExport = try TemplateEditorFile.prepareExport(for: draft)
+        showsExportPanel = true
+    }
+
+    mutating func cancelExport() {
+        showsExportPanel = false
+        pendingExport = nil
+    }
+
+    mutating func finishExport(_ result: Result<URL, any Error>) -> ExportOutcome? {
+        showsExportPanel = false
+        pendingExport = nil
+        switch result {
+        case .success(let url):
+            return .exported("Exported \(url.lastPathComponent)")
+        case .failure(let error):
+            guard !isUserCancelledError(error) else { return nil }
+            return .failed(error.localizedDescription)
+        }
+    }
+}
+
+enum TemplateEditorFile {
+    static let contentType = RawDataFileDocument.xmpContentType
+    static let defaultFilename = "Caption Template"
+
+    static func prepareExport(for draft: CaptionTemplate) throws -> RawDataFileDocument {
+        RawDataFileDocument(data: try PhotoMechanicTemplate.encode(draft.interchangePatch))
+    }
+
+    static func read(from url: URL) throws -> CaptionTemplate {
+        let patch = try withFileAccess(to: url) { try PhotoMechanicTemplate.read(from: url) }
+        return try CaptionTemplate(importing: patch)
+    }
+
+    private static func withFileAccess<Value>(to url: URL, operation: () throws -> Value) rethrows -> Value {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         return try operation()

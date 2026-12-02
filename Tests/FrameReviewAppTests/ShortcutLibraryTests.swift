@@ -389,11 +389,100 @@ struct ShortcutLibraryTests {
         }
     }
 
+    @Test func shortcutFileDialogsValidateSizeRegularFileSanitizedNameAndPreDialogSnapshot() async throws {
+        try await withLibraryAsync { library, libraryURL in
+            let root = libraryURL.deletingLastPathComponent()
+            let directory = root.appending(path: "NotAFile", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            #expect(throws: ShortcutSetFile.FileError.invalidFile) {
+                _ = try ShortcutSetFile.read(from: directory)
+            }
+
+            let oversized = root.appending(path: "Oversized.shortcuts.json")
+            try Data(repeating: 0x20, count: ShortcutSetFile.maximumBytes + 1).write(to: oversized)
+            #expect(throws: ShortcutSetFile.FileError.tooLarge) {
+                _ = try ShortcutSetFile.read(from: oversized)
+            }
+
+            let exactLimit = root.appending(path: "ExactLimit.shortcuts.json")
+            let exactData = Data(repeating: 0x20, count: ShortcutSetFile.maximumBytes)
+            try exactData.write(to: exactLimit)
+            #expect(try ShortcutSetFile.read(from: exactLimit) == exactData)
+
+            #expect(ShortcutSetFile.suggestedFilename(for: "Studio / Day: 1") == "Studio - Day- 1.shortcuts.json")
+
+            let custom = try library.duplicatePreset(ShortcutPreset.defaultID, name: "Desk / Edit: A")
+            try library.setBinding(chord("k", [.command, .option]), for: .reverseSort, in: custom.id)
+            try library.selectPreset(custom.id)
+
+            var dialogs = ShortcutSettingsFileDialogs()
+            try dialogs.beginExport(for: library.activePreset, in: library)
+            #expect(dialogs.isActive)
+            #expect(dialogs.showsExportPanel)
+            let snapshot = try #require(dialogs.pendingExport)
+            #expect(snapshot.presetName == "Desk / Edit: A")
+            #expect(snapshot.filename == "Desk - Edit- A.shortcuts.json")
+
+            // Panel ownership blocks concurrent import while export is active.
+            dialogs.beginImport()
+            #expect(!dialogs.showsImportPanel)
+
+            // Mutating or switching the active preset after opening export does not alter the snapshot.
+            try library.setBinding(nil, for: .reverseSort, in: custom.id)
+            try library.selectPreset("capture-one")
+            #expect(dialogs.pendingExport?.document.data == snapshot.document.data)
+            #expect(dialogs.pendingExport?.presetName == "Desk / Edit: A")
+
+            let exportedFile = root.appending(path: snapshot.filename)
+            try snapshot.document.data.write(to: exportedFile, options: .atomic)
+
+            // Cancel and userCancelled errors clear state without reporting an error.
+            dialogs.cancelExport()
+            #expect(!dialogs.isActive)
+            try dialogs.beginExport(for: library.activePreset, in: library)
+            #expect(dialogs.finishExport(.failure(CocoaError(.userCancelled))) == nil)
+            #expect(!dialogs.isActive)
+
+            try dialogs.beginExport(for: library.activePreset, in: library)
+            let failedExport = dialogs.finishExport(.failure(CocoaError(.fileWriteNoPermission)))
+            #expect(failedExport?.isError == true)
+            #expect(!dialogs.isActive)
+
+            try dialogs.beginExport(for: library.activePreset, in: library)
+            let succeededExport = dialogs.finishExport(.success(exportedFile))
+            #expect(succeededExport == .init(message: "Exported Capture One.", isError: false))
+            #expect(!dialogs.isActive)
+
+            // Import reads asynchronously off-main, selects the imported preset, and keeps activePresetID unchanged.
+            let activeBeforeImport = library.activePresetID
+            let readBytes = try await Task.detached(priority: .userInitiated) {
+                try ShortcutSetFile.read(from: exportedFile)
+            }.value
+            #expect(readBytes == snapshot.document.data)
+            let imported = try ShortcutSettingsFileDialogs.applyImportedData(readBytes, to: library)
+            #expect(library.activePresetID == activeBeforeImport)
+            #expect(imported.selectedPresetID != activeBeforeImport)
+            let importedPreset = try #require(library.presets.first { $0.id == imported.selectedPresetID })
+            #expect(importedPreset.bindings[.reverseSort] == chord("k", [.command, .option]))
+            #expect(!imported.outcome.isError)
+            #expect(imported.outcome.message.contains("Choose Use Set to activate it."))
+            #expect(ShortcutSettingsFileDialogs.importFailureOutcome(CocoaError(.userCancelled)) == nil)
+            #expect(ShortcutSettingsFileDialogs.importFailureOutcome(CocoaError(.fileReadNoPermission))?.isError == true)
+        }
+    }
+
     private func withLibrary(_ run: (ShortcutLibrary, URL) throws -> Void) throws {
         let parent = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: parent) }
         let file = parent.appending(path: "KeyboardShortcuts.json")
         try run(ShortcutLibrary(fileURL: file), file)
+    }
+
+    private func withLibraryAsync(_ run: (ShortcutLibrary, URL) async throws -> Void) async throws {
+        let parent = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let file = parent.appending(path: "KeyboardShortcuts.json")
+        try await run(ShortcutLibrary(fileURL: file), file)
     }
 
     private func chord(_ key: String, _ modifiers: ShortcutModifiers = []) -> ShortcutChord {

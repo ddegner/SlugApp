@@ -12,14 +12,23 @@ struct ShortcutSettingsView: View {
     @State private var recording: Recording?
     @State private var prompt: Prompt?
     @State private var nameRequest: NameRequest?
-    @State private var filePanel: NSSavePanel?
+    @State private var fileDialogs = ShortcutSettingsFileDialogs()
+    @State private var importTask: Task<Void, Never>?
     @State private var status: Status?
+
+    private var isFileOperationActive: Bool {
+        fileDialogs.isActive || importTask != nil
+    }
 
     private var preset: ShortcutPreset {
         library.presets.first { $0.id == selectedPresetID } ?? library.activePreset
     }
 
     var body: some View {
+        attachFileDialogs(content)
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             profileControls
             TextField("Search commands or shortcuts", text: $search)
@@ -56,7 +65,11 @@ struct ShortcutSettingsView: View {
         .onChange(of: searchHasFocus) { _, hasFocus in
             if hasFocus { recording = nil }
         }
-        .onDisappear { recording = nil }
+        .onDisappear {
+            recording = nil
+            importTask?.cancel()
+            importTask = nil
+        }
         .sheet(item: $nameRequest) { request in
             ShortcutSetNameSheet(request: request) { name in
                 switch request.action {
@@ -229,7 +242,7 @@ struct ShortcutSettingsView: View {
                     .help(status.message)
             }
         }
-        .disabled(filePanel != nil)
+        .disabled(isFileOperationActive)
     }
 
     private var presentsPrompt: Binding<Bool> {
@@ -288,76 +301,75 @@ struct ShortcutSettingsView: View {
         }
     }
 
+    private func attachFileDialogs<Content: View>(_ view: Content) -> some View {
+        view
+            .fileImporter(isPresented: $fileDialogs.showsImportPanel, allowedContentTypes: [.json]) { result in
+                handleImport(result)
+            }
+            .fileDialogConfirmationLabel("Import")
+            .fileDialogMessage("Import Shortcut Set")
+            .fileExporter(
+                isPresented: $fileDialogs.showsExportPanel,
+                document: fileDialogs.pendingExport?.document,
+                contentTypes: [.json],
+                defaultFilename: fileDialogs.pendingExport?.filename
+            ) { result in
+                handleExport(result)
+            } onCancellation: {
+                fileDialogs.cancelExport()
+            }
+            .fileDialogConfirmationLabel("Export")
+            .fileDialogMessage("Export Active Shortcut Set")
+    }
+
     private func importSet() {
-        let panel = NSOpenPanel()
-        panel.title = "Import Shortcut Set"
-        panel.prompt = "Import"
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        presentFilePanel(panel) { url in
-            let data = try await Task.detached(priority: .userInitiated) {
-                try ShortcutSetFile.read(from: url)
-            }.value
-            let imported = try library.importPreset(data)
-            selectedPresetID = imported.id
-            status = Status(message: "Imported \(imported.name). Choose Use Set to activate it.")
-        }
+        guard !isFileOperationActive else { return }
+        recording = nil
+        status = nil
+        fileDialogs.beginImport()
     }
 
     private func exportActiveSet() {
-        let active = library.activePreset
-        let data: Data
+        guard !isFileOperationActive else { return }
+        recording = nil
+        status = nil
         do {
-            data = try library.exportPreset(active.id)
+            try fileDialogs.beginExport(for: library.activePreset, in: library)
         } catch {
             status = Status(message: error.localizedDescription, isError: true)
-            return
-        }
-
-        let panel = NSSavePanel()
-        panel.title = "Export Active Shortcut Set"
-        panel.prompt = "Export"
-        panel.canCreateDirectories = true
-        panel.nameFieldStringValue = ShortcutSetFile.suggestedFilename(for: active.name)
-        presentFilePanel(panel) { url in
-            try await Task.detached(priority: .userInitiated) {
-                try ShortcutSetFile.write(data, to: url)
-            }.value
-            status = Status(message: "Exported \(active.name).")
         }
     }
 
-    private func presentFilePanel(
-        _ panel: NSSavePanel,
-        operation: @escaping @MainActor (URL) async throws -> Void
-    ) {
-        guard filePanel == nil else { return }
-        recording = nil
-        status = nil
-        panel.allowedContentTypes = [.json]
-        filePanel = panel
-
-        let completion: (NSApplication.ModalResponse) -> Void = { [weak panel] response in
-            MainActor.assumeIsolated {
-                guard response == .OK, let url = panel?.url else {
-                    filePanel = nil
+    private func handleImport(_ result: Result<URL, any Error>) {
+        switch result {
+        case .success(let url):
+            guard importTask == nil else { return }
+            importTask = Task {
+                defer { importTask = nil }
+                do {
+                    let data = try await Task.detached(priority: .userInitiated) {
+                        try ShortcutSetFile.read(from: url)
+                    }.value
+                    try Task.checkCancellation()
+                    let imported = try ShortcutSettingsFileDialogs.applyImportedData(data, to: library)
+                    selectedPresetID = imported.selectedPresetID
+                    status = Status(message: imported.outcome.message, isError: imported.outcome.isError)
+                } catch is CancellationError {
                     return
-                }
-                Task {
-                    defer { filePanel = nil }
-                    do {
-                        try await operation(url)
-                    } catch {
-                        status = Status(message: error.localizedDescription, isError: true)
-                    }
+                } catch {
+                    status = Status(message: error.localizedDescription, isError: true)
                 }
             }
+        case .failure(let error):
+            if let outcome = ShortcutSettingsFileDialogs.importFailureOutcome(error) {
+                status = Status(message: outcome.message, isError: outcome.isError)
+            }
         }
-        if let window = NSApp.keyWindow {
-            panel.beginSheetModal(for: window, completionHandler: completion)
-        } else {
-            panel.begin(completionHandler: completion)
+    }
+
+    private func handleExport(_ result: Result<URL, any Error>) {
+        if let outcome = fileDialogs.finishExport(result) {
+            status = Status(message: outcome.message, isError: outcome.isError)
         }
     }
 
@@ -640,8 +652,105 @@ private struct ShortcutKeyRecorder: NSViewRepresentable {
     }
 }
 
-private enum ShortcutSetFile {
-    private static let maximumBytes = 256 * 1024
+struct RawDataFileDocument: FileDocument, Sendable {
+    static let xmpContentType = UTType(filenameExtension: "xmp") ?? .data
+    static var readableContentTypes: [UTType] { [.json, xmpContentType, .data] }
+
+    let data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+func isUserCancelledError(_ error: any Error) -> Bool {
+    if error is CancellationError { return true }
+    let nsError = error as NSError
+    return nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError
+}
+
+struct ShortcutSettingsFileDialogs {
+    struct Outcome: Equatable {
+        let message: String
+        let isError: Bool
+    }
+
+    var showsImportPanel = false
+    var showsExportPanel = false
+    private(set) var pendingExport: ShortcutSetFile.PreparedExport?
+
+    var isActive: Bool {
+        showsImportPanel || showsExportPanel || pendingExport != nil
+    }
+
+    mutating func beginImport() {
+        guard !isActive else { return }
+        showsImportPanel = true
+    }
+
+    @MainActor
+    mutating func beginExport(for preset: ShortcutPreset, in library: ShortcutLibrary) throws {
+        guard !isActive else { return }
+        pendingExport = try ShortcutSetFile.prepareExport(for: preset, in: library)
+        showsExportPanel = true
+    }
+
+    mutating func cancelExport() {
+        showsExportPanel = false
+        pendingExport = nil
+    }
+
+    mutating func finishExport(_ result: Result<URL, any Error>) -> Outcome? {
+        let exportedName = pendingExport?.presetName
+        showsExportPanel = false
+        pendingExport = nil
+        switch result {
+        case .success:
+            return exportedName.map { Outcome(message: "Exported \($0).", isError: false) }
+        case .failure(let error):
+            guard !isUserCancelledError(error) else { return nil }
+            return Outcome(message: error.localizedDescription, isError: true)
+        }
+    }
+
+    @MainActor
+    static func applyImportedData(_ data: Data, to library: ShortcutLibrary) throws -> (selectedPresetID: String, outcome: Outcome) {
+        let imported = try library.importPreset(data)
+        return (imported.id, Outcome(message: "Imported \(imported.name). Choose Use Set to activate it.", isError: false))
+    }
+
+    static func importFailureOutcome(_ error: any Error) -> Outcome? {
+        guard !isUserCancelledError(error) else { return nil }
+        return Outcome(message: error.localizedDescription, isError: true)
+    }
+}
+
+enum ShortcutSetFile {
+    struct PreparedExport: Sendable {
+        let presetName: String
+        let filename: String
+        let document: RawDataFileDocument
+    }
+
+    static let maximumBytes = 256 * 1024
+
+    @MainActor
+    static func prepareExport(for preset: ShortcutPreset, in library: ShortcutLibrary) throws -> PreparedExport {
+        let data = try library.exportPreset(preset.id)
+        return PreparedExport(
+            presetName: preset.name,
+            filename: suggestedFilename(for: preset.name),
+            document: RawDataFileDocument(data: data)
+        )
+    }
 
     static func read(from url: URL) throws -> Data {
         try withFileAccess(to: url) {
@@ -656,10 +765,6 @@ private enum ShortcutSetFile {
         }
     }
 
-    static func write(_ data: Data, to url: URL) throws {
-        try withFileAccess(to: url) { try data.write(to: url, options: .atomic) }
-    }
-
     static func suggestedFilename(for presetName: String) -> String {
         let filename = presetName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         return "\(filename).shortcuts.json"
@@ -671,7 +776,7 @@ private enum ShortcutSetFile {
         return try operation()
     }
 
-    private enum FileError: LocalizedError {
+    enum FileError: LocalizedError, Equatable {
         case invalidFile, tooLarge
 
         var errorDescription: String? {

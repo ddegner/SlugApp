@@ -175,7 +175,7 @@ struct PreviewWindowView: View {
                 sizeChanged: { pane, extent in paneSizes[pane] = extent }
             )
             .overlay(alignment: .top) { ReviewToolbarShadow() }
-            ReviewFooter(workspace: workspace, height: 34) {
+            ReviewFooter(workspace: workspace, window: .preview, height: 34) {
                 if let content {
                     content.informationBar
                 } else if let tab {
@@ -401,8 +401,7 @@ private struct PreviewContent {
                 Button(fitEndpointTitle, action: fit)
                     .fontWeight(session.magnification == .fit ? .semibold : .regular)
                     .help(workspace.shortcutHelp("Fit the whole photo in the viewer", for: .fit))
-                Slider(value: zoomProgress, in: 0...1)
-                    .tint(ReviewTheme.zoomTint(in: colorScheme))
+                ReviewZoomSlider(value: zoomProgress, range: 0...1, label: "Zoom from Fit to 100%")
                     .frame(width: 56)
                     .accessibilityLabel("Zoom from Fit to 100%")
                     .accessibilityValue(zoomDescription)

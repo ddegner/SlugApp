@@ -4,6 +4,45 @@ import Testing
 
 @MainActor
 struct FolderAccessTests {
+    @Test func legacyBrowseLocationsMigrateOnceWithoutLosingBookmarksOrTruncatingFavorites() throws {
+        let suite = "FrameReview.FolderMigration.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let existing = (0..<42).map { reference("Favorite\($0)", bookmark: 1) }
+        let pathOnly = FolderReference(path: "/Shared", bookmark: nil)
+        let browse = [reference("Shared", bookmark: 2), reference("Offline", bookmark: 3),
+                      FolderReference(path: "/Offline/../Offline", bookmark: Data([4]))]
+        let legacyData = try JSONEncoder().encode(browse)
+        defaults.set(try JSONEncoder().encode(existing + [pathOnly]), forKey: "favoriteFolders")
+        defaults.set(legacyData, forKey: "browseFolders")
+
+        let access = FolderAccess(defaults: defaults)
+        #expect(access.favorites == existing + [browse[0], browse[1]])
+        #expect(defaults.data(forKey: "browseFolders") == legacyData)
+        access.setFavorite(true, at: URL(filePath: "/New"))
+        #expect(access.favorites.count == 45)
+        access.setFavorite(false, at: URL(filePath: "/Offline"))
+        let afterRemoval = access.favorites
+        #expect(FolderAccess(defaults: defaults).favorites == afterRemoval)
+        #expect(!afterRemoval.contains { $0.path == "/Offline" })
+        #expect(defaults.data(forKey: "browseFolders") == legacyData)
+    }
+
+    @Test func migrationRetainsUnreadablePreferencesAndRetriesAfterRecovery() throws {
+        let suite = "FrameReview.FolderMigrationRecovery.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let damaged = Data([0, 1, 2])
+        let browse = [reference("Offline", bookmark: 3)]
+        defaults.set(damaged, forKey: "favoriteFolders")
+        defaults.set(try JSONEncoder().encode(browse), forKey: "browseFolders")
+        _ = FolderAccess(defaults: defaults)
+        #expect(defaults.data(forKey: "favoriteFolders") == damaged)
+        #expect(!defaults.bool(forKey: "reviewBrowseFoldersMigratedToFavorites"))
+        defaults.set(try JSONEncoder().encode([FolderReference]()), forKey: "favoriteFolders")
+        #expect(FolderAccess(defaults: defaults).favorites == browse)
+    }
+
     @Test func rememberingAPathOnlyLeaseKeepsItsExistingBookmarks() throws {
         let suite = "FrameReview.FolderAccessTests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

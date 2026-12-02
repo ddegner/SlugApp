@@ -388,7 +388,7 @@ struct WorkspaceStatusBar: View {
     var body: some View {
         let tab = workspace.activeTab
         let findStatus = tab.flatMap { $0.showsFilenameFind ? $0.filenameFindStatus : nil }
-        ReviewFooter(workspace: workspace, height: 32) {
+        ReviewFooter(workspace: workspace, window: .contactSheet, height: 32) {
             HStack(spacing: 10) {
                 if let tab {
                     ReviewFolderPath(url: tab.lease.url)
@@ -442,12 +442,8 @@ struct WorkspaceStatusBar: View {
             Image(systemName: "photo")
                 .font(.system(size: 9))
                 .accessibilityHidden(true)
-            Slider(value: $workspace.preferences.thumbnailSize, in: ReviewPreferences.thumbnailSizeRange,
-                   step: ReviewPreferences.thumbnailSizeStep) {
-                Text("Thumbnail Size")
-            }
-            .labelsHidden()
-            .tint(ReviewTheme.zoomTint(in: colorScheme))
+            ReviewZoomSlider(value: $workspace.preferences.thumbnailSize, range: ReviewPreferences.thumbnailSizeRange,
+                             step: ReviewPreferences.thumbnailSizeStep, label: "Thumbnail Size")
             .frame(width: 80)
             .accessibilityLabel("Thumbnail Size")
             Image(systemName: "photo")
@@ -460,8 +456,44 @@ struct WorkspaceStatusBar: View {
     }
 }
 
+struct ReviewZoomSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double?
+    let label: LocalizedStringKey
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var tickValues: [Double] {
+        let sizes = ReviewPreferences.thumbnailSizeRange
+        let count = Int(((sizes.upperBound - sizes.lowerBound) / ReviewPreferences.thumbnailSizeStep).rounded())
+        let interval = (range.upperBound - range.lowerBound) / Double(count)
+        return (0...count).map { range.lowerBound + Double($0) * interval }
+    }
+
+    var body: some View {
+        Group {
+            if let step {
+                Slider(value: $value, in: range, step: step) { Text(label) }
+            } else {
+                // The ticked native slider has the narrow thumb. Preview retains a continuous binding.
+                Slider(value: $value, in: range) {
+                    EmptyView()
+                } ticks: {
+                    SliderTickContentForEach(tickValues, id: \.self) { (tick: Double) in
+                        SliderTick<Double>(tick)
+                    }
+                }
+            }
+        }
+        .labelsHidden()
+        .controlSize(.small)
+        .tint(ReviewTheme.zoomTint(in: colorScheme))
+    }
+}
+
 struct ReviewFooter<Content: View>: View {
     let workspace: Workspace
+    let window: ReviewWindow
     let height: CGFloat
     @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var colorScheme
@@ -470,8 +502,7 @@ struct ReviewFooter<Content: View>: View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 8) {
-                ReviewIssueControl(workspace: workspace)
-                ReviewProgressControl(workspace: workspace)
+                ReviewActivityControls(workspace: workspace, window: window)
                 content()
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
@@ -788,14 +819,40 @@ extension Workspace {
     }
 }
 
-private struct ReviewIssueControl: View {
+private struct ReviewActivityControls: View {
     let workspace: Workspace
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isPresented = false
+    let window: ReviewWindow
 
-    private var errors: [JobLogEvent] { workspace.footerErrors }
+    private func dismissDetails() {
+        if workspace.activityDetailsWindow == window { workspace.activityDetailsWindow = nil }
+    }
 
-    private var recoveryMessages: [String] {
+    var body: some View {
+        let presented = Binding(
+            get: { workspace.activityDetailsWindow == window },
+            set: { if $0 { workspace.presentActivityDetails(in: window) } else { dismissDetails() } }
+        )
+        HStack(spacing: 8) {
+            ReviewIssueControl(workspace: workspace) { workspace.presentActivityDetails(in: window) }
+            ReviewProgressControl(workspace: workspace) { workspace.presentActivityDetails(in: window) }
+        }
+        .popover(isPresented: presented, arrowEdge: .bottom) {
+            ReviewActivityDetails(workspace: workspace) { jobID in
+                dismissDetails()
+                workspace.openJobLog(jobID: jobID)
+            }
+            .onDisappear { workspace.restoreActivityFocusAfterClose(in: window) }
+        }
+        .onDisappear { dismissDetails() }
+    }
+}
+
+@MainActor
+private struct ReviewFooterIssues {
+    let workspace: Workspace
+    var errors: [JobLogEvent] { workspace.footerErrors }
+
+    var recoveryMessages: [String] {
         var messages = [
             workspace.footerLogStorageError,
             workspace.tagSaveIssue,
@@ -811,138 +868,176 @@ private struct ReviewIssueControl: View {
         return messages
     }
 
-    private var hasIssue: Bool { !errors.isEmpty || !recoveryMessages.isEmpty }
+    var hasIssue: Bool { !errors.isEmpty || !recoveryMessages.isEmpty }
+}
 
-    private var issueColor: Color {
-        colorScheme == .dark ? .yellow : Color(red: 0.52, green: 0.34, blue: 0.02)
-    }
+private struct ReviewIssueControl: View {
+    let workspace: Workspace
+    let showDetails: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Button {
-            isPresented.toggle()
-        } label: {
-            Image(systemName: hasIssue ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
-                .foregroundStyle(hasIssue ? issueColor : Color.secondary)
+        let hasIssue = ReviewFooterIssues(workspace: workspace).hasIssue
+        let warningColor: Color = colorScheme == .dark ? .yellow : Color(red: 0.52, green: 0.34, blue: 0.02)
+        Button(action: showDetails) {
+            Image(systemName: hasIssue ? "exclamationmark.triangle.fill" : "text.book.closed")
+                .foregroundStyle(hasIssue ? warningColor : Color.secondary)
                 .frame(width: 28, height: 26)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("Issues and Log")
-        .accessibilityValue(hasIssue ? "Issues present" : "No issues")
+        .accessibilityValue(hasIssue ? "Needs attention" : "No issues")
         .accessibilityIdentifier("reviewFooterLog")
         .help(workspace.shortcutHelp("Issues and Log", for: .showLog))
-        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Issues").font(.headline)
-                    Spacer()
-                    Button("Copy Errors", systemImage: "document.on.document") {
-                        let lines = [JobLogEvent.encodedRows(errors)].compactMap { $0 } + recoveryMessages
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-                    }
-                    .disabled(!hasIssue)
-                    Button("Toggle Log Window", systemImage: "macwindow") {
-                        if let window = workspace.jobLogWindow, window.isVisible { window.performClose(nil) }
-                        else { workspace.openJobLog() }
-                        isPresented = false
-                    }
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                Divider()
-                if hasIssue {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(Array(recoveryMessages.enumerated()), id: \.offset) { _, message in
-                                Text(verbatim: message)
-                            }
-                            ForEach(errors) { issue in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(issue.workflow.rawValue + " · " + issue.step).font(.subheadline.weight(.semibold))
-                                    Text(verbatim: issue.message).fixedSize(horizontal: false, vertical: true)
-                                    if let path = issue.affectedPath {
-                                        Text(verbatim: path).font(.caption).foregroundStyle(.secondary)
-                                            .lineLimit(1).truncationMode(.middle).help(path)
-                                    }
-                                }
-                            }
-                        }
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 310)
-                } else {
-                    Text("No issues.").foregroundStyle(.secondary)
-                }
-            }
-            .foregroundStyle(.primary)
-            .padding(14)
-            .frame(width: 380)
-        }
-
     }
 }
 
 private struct ReviewProgressControl: View {
     let workspace: Workspace
-    @State private var isPresented = false
+    let showDetails: () -> Void
 
     var body: some View {
         let statuses = workspace.displayedJobStatuses
         let visible = statuses.filter { $0.phase.active && workspace.jobActivityClock.visibleIDs.contains($0.id) }
-        let finished = statuses.filter { $0.phase == .done }
-        Button {
-            isPresented.toggle()
-        } label: {
-            Group {
-                if let first = visible.first {
-                    if let count = first.progress, count.total > 0 {
-                        ProgressView(value: Double(count.completed), total: Double(count.total))
-                            .progressViewStyle(.circular)
-                    } else {
-                        ProgressView()
-                    }
-                } else {
-                    Image(systemName: "circle.dotted").opacity(0.4)
-                }
-            }
-            .controlSize(.mini)
-            .frame(width: 25, height: 25)
-            .contentShape(Rectangle())
+        let first = visible.first
+        Button(action: showDetails) {
+            ReviewActivityBar(status: first)
+                .frame(width: 48, height: 26)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel("Activity")
-        .accessibilityValue(visible.isEmpty ? "Idle" : "\(visible.count) in progress")
-        .help("Activity")
-        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Activity").font(.headline)
-                if visible.isEmpty, finished.isEmpty {
-                    Text("No activity in progress.").foregroundStyle(.secondary)
+        .accessibilityRepresentation {
+            Button("Activity", action: showDetails)
+                .accessibilityValue(first.map { "\(visible.count) in progress, \($0.progressLabel ?? $0.headline)" } ?? "Idle")
+                .accessibilityIdentifier("reviewFooterActivity")
+        }
+        .help("Show activity and issues")
+    }
+}
+
+private struct ReviewActivityBar: View {
+    let status: JobStatus?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let width: CGFloat = 40
+    private let segmentWidth: CGFloat = 14
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(status == nil ? Color.gray.opacity(0.55) : Color.blue.opacity(0.22))
+            if let status {
+                if let count = status.progress, count.total > 0 {
+                    let fraction = min(max(CGFloat(count.completed) / CGFloat(count.total), 0), 1)
+                    Capsule().fill(.blue).frame(width: width * fraction)
+                } else if reduceMotion {
+                    segment.offset(x: (width - segmentWidth) / 2)
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(visible + finished) { status in
-                                Divider()
-                                JobStatusDetails(status: status, workspace: workspace)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 340)
+                    segment.phaseAnimator([false, true]) { content, atEnd in
+                        content.offset(x: atEnd ? width - segmentWidth : 0)
+                    } animation: { _ in .easeInOut(duration: 0.9) }
                 }
             }
-            .foregroundStyle(.primary)
-            .padding(14)
-            .frame(width: 355)
         }
+        .frame(width: width, height: 4)
+    }
 
+    private var segment: some View {
+        Capsule().fill(.blue).frame(width: segmentWidth)
+    }
+}
+
+private struct ReviewActivityDetails: View {
+    let workspace: Workspace
+    let openLog: (UUID?) -> Void
+
+    var body: some View {
+        let statuses = workspace.jobStatuses(includingBriefMetadataJobs: true)
+        let issues = ReviewFooterIssues(workspace: workspace)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Activity").font(.headline)
+                Spacer()
+                Button("Open Job Log") { openLog(nil) }
+                    .accessibilityIdentifier("reviewFooterOpenLog")
+            }
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if let capture = workspace.focusedCapture, let state = saveState(for: capture) {
+                        Text(verbatim: "Focused photo · \(capture.filename) · \(state)")
+                            .font(.callout)
+                            .textSelection(.enabled)
+                    }
+                    if statuses.isEmpty {
+                        Text("No activity in progress.").foregroundStyle(.secondary)
+                    }
+                    jobDetails(statuses.filter { $0.phase.active })
+                    if issues.hasIssue { issueDetails(issues) }
+                    jobDetails(statuses.filter { !$0.phase.active })
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 340)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(width: 380)
+    }
+
+    private func jobDetails(_ statuses: [JobStatus]) -> some View {
+        ForEach(statuses) { status in
+            JobStatusDetails(status: status, workspace: workspace, openLog: openLog)
+            Divider()
+        }
+    }
+
+    private func saveState(for capture: PhotoCapture) -> String? {
+        let id = capture.id
+        if workspace.interruptedSidecarWrites[id] != nil { return InterruptedSidecarWrite.message }
+        if let issues = workspace.metadataEmbeddingIssues[id], !issues.isEmpty {
+            return issues.sorted { $0.key.path < $1.key.path }.map(\.value.message).joined(separator: " ")
+        }
+        if let error = workspace.metadataErrors[id] { return error }
+        if workspace.metadataPending.contains(id) { return "Saving metadata…" }
+        if workspace.hasScheduledMetadataAutosave(for: capture) { return "Metadata save queued" }
+        if let draft = workspace.inspectorDraft(for: capture), draft.isDirty { return "Unsaved metadata edits" }
+        return nil
+    }
+
+    @ViewBuilder
+    private func issueDetails(_ issues: ReviewFooterIssues) -> some View {
+        HStack {
+            Label("Needs attention", systemImage: "exclamationmark.triangle")
+                .font(.subheadline.weight(.semibold))
+            Spacer()
+            Button("Copy Errors") {
+                let lines = [JobLogEvent.encodedRows(issues.errors)].compactMap { $0 } + issues.recoveryMessages
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+            }
+        }
+        ForEach(Array(issues.recoveryMessages.enumerated()), id: \.offset) { _, message in
+            Text(verbatim: message).textSelection(.enabled)
+        }
+        ForEach(issues.errors) { issue in
+            VStack(alignment: .leading, spacing: 3) {
+                Text(issue.workflow.rawValue + " · " + issue.step).font(.subheadline.weight(.semibold))
+                Text(verbatim: issue.message).fixedSize(horizontal: false, vertical: true)
+                if let path = issue.affectedPath {
+                    Text(verbatim: path).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(path)
+                }
+            }
+            .textSelection(.enabled)
+        }
+        Divider()
     }
 }
 
 private struct JobStatusDetails: View {
     let status: JobStatus
     let workspace: Workspace
+    let openLog: (UUID?) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -974,7 +1069,7 @@ private struct JobStatusDetails: View {
                 }
                 Spacer()
                 if status.workflow != .export || status.phase != .preparing {
-                    Button("View Log") { workspace.openJobLog(jobID: status.id) }
+                    Button("View Log") { openLog(status.id) }
                         .accessibilityLabel("View \(status.workflow.rawValue) Log")
                 }
             }

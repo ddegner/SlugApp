@@ -389,16 +389,46 @@ struct JobLogView: View {
     }
 
     private func saveLog() {
-        let picker = NSSavePanel()
-        picker.title = "Save Log"
-        picker.nameFieldStringValue = "Frame Review Log.jsonl"
         guard let window = workspace.jobLogWindow else { return }
-        picker.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = picker.url else { return }
+        Self.beginSaveLog(in: window, log: workspace.jobLog) { openError = $0 }
+    }
+
+    static func beginSaveLog(
+        in window: NSWindow,
+        log: JobLog,
+        onError: @escaping @MainActor (String?) -> Void,
+        presentSheet: @MainActor (NSWindow, String, String, @escaping @MainActor (URL?) -> Void) -> Void = presentSavePanel,
+        onComplete: (@MainActor (Bool) -> Void)? = nil
+    ) {
+        guard window.attachedSheet == nil else { return }
+        presentSheet(window, "Save Log", "Frame Review Log.jsonl") { url in
+            guard let url else {
+                onComplete?(false)
+                return
+            }
             Task { @MainActor in
-                openError = nil
-                do { try await workspace.jobLog.save(to: url) }
-                catch { openError = error.localizedDescription }
+                onError(nil)
+                do {
+                    try await log.save(to: url)
+                    onComplete?(true)
+                } catch {
+                    onError(error.localizedDescription)
+                    onComplete?(false)
+                }
+            }
+        }
+    }
+
+    private static func presentSavePanel(
+        in window: NSWindow, title: String, filename: String,
+        completion: @escaping @MainActor (URL?) -> Void
+    ) {
+        let picker = NSSavePanel()
+        picker.title = title
+        picker.nameFieldStringValue = filename
+        picker.beginSheetModal(for: window) { result in
+            MainActor.assumeIsolated {
+                completion(result == .OK ? picker.url : nil)
             }
         }
     }

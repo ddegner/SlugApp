@@ -167,22 +167,24 @@ final class ReviewJobActivityClock {
 extension Workspace {
     var displayedJobStatus: JobStatus? { displayedJobStatuses.first }
 
-    var displayedJobStatuses: [JobStatus] {
-        let active = activeJobStatuses
+    var displayedJobStatuses: [JobStatus] { jobStatuses(includingBriefMetadataJobs: false) }
+
+    func jobStatuses(includingBriefMetadataJobs: Bool) -> [JobStatus] {
+        let active = activeJobStatuses(includingBriefMetadataJobs: includingBriefMetadataJobs)
         let activeIDs = Set(active.map(\.id))
         return active + jobOutcomes.filter { !activeIDs.contains($0.id) }
     }
 
     func monitorJobActivity() {
         let statuses = withObservationTracking {
-            activeJobStatuses
+            activeJobStatuses()
         } onChange: { [weak self] in
             Task { @MainActor in self?.monitorJobActivity() }
         }
         jobActivityClock.update(active: statuses)
     }
 
-    private var activeJobStatuses: [JobStatus] {
+    private func activeJobStatuses(includingBriefMetadataJobs: Bool = false) -> [JobStatus] {
         var statuses: [JobStatus] = []
         if let tab = activeTab, let title = tab.isLoading ? "Reading folder" :
             tab.metadataLoading ? "Reading ratings and labels" : tab.customSortPending ? "Sorting photos" : nil {
@@ -209,12 +211,12 @@ extension Workspace {
             }
         }
         if let catalog = captureOneCatalogStatus { statuses.append(catalog) }
-        if let embedding = metadataEmbeddingProgress, visibleMetadataJobs.contains(embedding.jobID) {
+        if let embedding = metadataEmbeddingProgress, includingBriefMetadataJobs || visibleMetadataJobs.contains(embedding.jobID) {
             statuses.append(embedding.jobStatus)
         }
         statuses.append(contentsOf: batchTemplateExecutions.reversed()
-            .filter { visibleMetadataJobs.contains($0.jobID) }.map(\.jobStatus))
-        if let id = reviewMetadataActivity, visibleMetadataJobs.contains(id) {
+            .filter { includingBriefMetadataJobs || visibleMetadataJobs.contains($0.jobID) }.map(\.jobStatus))
+        if let id = reviewMetadataActivity, includingBriefMetadataJobs || visibleMetadataJobs.contains(id) {
             statuses.append(JobStatus(id: id, workflow: .saveMetadata, phase: .running))
         }
         return statuses
@@ -290,7 +292,7 @@ extension Workspace {
     }
 
     func stopJob(_ status: JobStatus) {
-        guard let current = activeJobStatuses.first(where: { $0.id == status.id }), current.canStop else { return }
+        guard let current = activeJobStatuses(includingBriefMetadataJobs: true).first(where: { $0.id == status.id }), current.canStop else { return }
         switch current.workflow {
         case .export:
             Task { await exports.stop(jobID: current.id) }

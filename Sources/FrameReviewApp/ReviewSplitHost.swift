@@ -194,6 +194,12 @@ final class ReviewPaneController: NSViewController {
     }
 
     func update(_ input: ReviewSplitHost, isEnabled: Bool) {
+        #if FRAME_REVIEW_PROFILE_PREVIEW
+        let started = DispatchTime.now().uptimeNanoseconds
+        defer {
+            ReviewLatencyProfile.record("split_host_updated", duration: DispatchTime.now().uptimeNanoseconds - started)
+        }
+        #endif
         let changed = configuration != input.configuration
         configuration = input.configuration
         sizeChanged = input.sizeChanged
