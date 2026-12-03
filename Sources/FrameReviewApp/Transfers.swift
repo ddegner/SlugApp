@@ -313,14 +313,21 @@ extension Workspace {
 
     @discardableResult
     func renamePhotoInline(_ capture: PhotoCapture, name: String, in tab: ReviewTab) -> Task<Void, Never>? {
-        guard !hasReviewModal, activeTab === tab, tab.byID[capture.id] == capture,
-              tab.canWrite else { return nil }
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let originalExtension = capture.primary.url.pathExtension
         let suppliedExtension = (clean as NSString).pathExtension
         let stem = !originalExtension.isEmpty && suppliedExtension.caseInsensitiveCompare(originalExtension) == .orderedSame
             ? (clean as NSString).deletingPathExtension : clean
-        guard clean != capture.filename, stem != capture.storageStem else { return nil }
+        guard clean != capture.filename else { return nil }
+        return renamePhotoInline(capture, stem: stem, in: tab)
+    }
+
+    @discardableResult
+    func renamePhotoInline(_ capture: PhotoCapture, stem: String, in tab: ReviewTab) -> Task<Void, Never>? {
+        guard !hasReviewModal, activeTab === tab, tab.byID[capture.id] == capture,
+              tab.canWrite else { return nil }
+        let stem = stem.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard stem != capture.storageStem else { return nil }
         let lease = tab.lease
         return Task {
             do {

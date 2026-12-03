@@ -60,13 +60,13 @@ struct PreviewWindowView: View {
         .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
             panelsAreHidden: panelsAreHidden, togglePanels: togglePanels, resetLayout: resetLayout
         ))
-        .navigationTitle(tab?.focused?.filename ?? "Preview")
+        .navigationTitle(tab?.focused?.storageStem ?? "Preview")
         .toolbar(id: "frame-review.preview") {
             reviewToolbarItem("preview.filename", in: colorScheme) {
-                ReviewToolbarTitle(title: tab?.focused?.filename ?? "Preview", label: "Filename",
+                ReviewToolbarTitle(title: tab?.focused?.storageStem ?? "Preview", label: "Filename",
                                    representedURL: tab?.focused?.primary.url, rename: tab.flatMap { tab in
                     guard tab.canWrite, let capture = tab.focused else { return nil }
-                    return { name in workspace.renamePhotoInline(capture, name: name, in: tab) }
+                    return { name in workspace.renamePhotoInline(capture, stem: name, in: tab) }
                 })
                 .fixedSize()
             }

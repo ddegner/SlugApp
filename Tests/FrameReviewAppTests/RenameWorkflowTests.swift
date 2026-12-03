@@ -38,8 +38,13 @@ struct RenameWorkflowTests {
         for _ in 0..<20 where window.toolbar?.items.contains(where: { $0.itemIdentifier == role.toolbarTitleIdentifier }) != true {
             try await Task.sleep(for: .milliseconds(25))
         }
-        let title = try #require(window.toolbar?.items.first { $0.itemIdentifier == role.toolbarTitleIdentifier }?.view)
+        let toolbar = try #require(window.toolbar)
+        toolbar.isVisible = true
+        let title = try #require(toolbar.items.first { $0.itemIdentifier == role.toolbarTitleIdentifier }?.view)
         window.contentView?.superview?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        // Finish the window's initial sidebar focus before simulating a user's double-click.
+        try await Task.sleep(for: .milliseconds(100))
         for count in 1...2 {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = try #require(NSEvent.mouseEvent(
@@ -53,26 +58,26 @@ struct RenameWorkflowTests {
         try await Task.sleep(for: .milliseconds(75))
         let editor = try #require(window.firstResponder as? NSTextView)
         #expect(editor.isFieldEditor)
-        let originalTitle = role == .preview ? original.lastPathComponent : fixture.source.lastPathComponent
+        let originalTitle = role == .preview ? original.deletingPathExtension().lastPathComponent : fixture.source.lastPathComponent
         #expect(editor.string == originalTitle)
         #expect(editor.selectedRange() == NSRange(location: 0, length: originalTitle.utf16.count))
-        let name = role == .preview ? "Renamed.JPG" : "Renamed Folder"
+        let name = role == .preview ? "Renamed" : "Renamed Folder"
         editor.insertText(name, replacementRange: editor.selectedRange())
         let enter = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                                  windowNumber: window.windowNumber, context: nil, characters: "\r",
                                                  charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
         window.sendEvent(enter)
-        let expected = role == .preview ? fixture.source.appending(path: name)
+        let expected = role == .preview ? fixture.source.appending(path: name).appendingPathExtension(original.pathExtension)
             : fixture.root.appending(path: name).appending(path: original.lastPathComponent)
         for _ in 0..<100 where !FileManager.default.fileExists(atPath: expected.path)
-            || (role == .preview ? tab.focused?.filename != name : tab.lease.url.lastPathComponent != name) {
+            || (role == .preview ? tab.focused?.storageStem != name : tab.lease.url.lastPathComponent != name) {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(FileManager.default.fileExists(atPath: expected.path))
         #expect(!FileManager.default.fileExists(atPath: original.path))
         #expect(try Data(contentsOf: expected) == bytes)
         if role == .contactSheet { #expect(tab.lease.url.lastPathComponent == name) }
-        else { #expect(tab.focused?.filename == name) }
+        else { #expect(tab.focused?.storageStem == name) }
     }
 
     @Test func setupUsesVisibleSelectionAndRealExtensionsBeforeCheckingCompanions() async throws {
@@ -135,6 +140,48 @@ struct RenameWorkflowTests {
             == ["A new name.JPG", "A new name.NEF", "A new name.xmp"])
         #expect(tab.focused?.filename == "A new name.NEF")
         #expect(fixture.workspace.currentSelection.map(\.filename) == ["A new name.NEF"])
+    }
+
+    @Test(arguments: ["A new name", "Session.v2", "Final.NEF"])
+    func inlineStemRenamePreservesAllPairedExtensionsAndContents(stem: String) async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        let raw = try fixture.photo("Original.NEF")
+        let jpeg = try fixture.photo("Original.jPg")
+        let sidecar = fixture.source.appending(path: "Original.xmp")
+        let writer = XMPStore()
+        let original = try await writer.read(sidecar)
+        _ = try await writer.apply(XMPPatch(caption: .set("Keep the saved metadata")), to: sidecar, expected: original.version)
+        let originals = try [raw, jpeg, sidecar].map { ($0.pathExtension, try Data(contentsOf: $0)) }
+        let tab = await fixture.open()
+        let capture = try #require(tab.captures.first)
+        #expect(capture.isPair)
+        #expect(capture.files.count == 3)
+        fixture.workspace.select(capture.id)
+        let request = try #require(fixture.workspace.renamePhotoInline(capture, stem: stem, in: tab))
+        await request.value
+        await fixture.workspace.transferTask?.value
+        await tab.scanTask?.value
+        #expect(fixture.workspace.currentJob?.isComplete == true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.source.path).sorted()
+                == [stem + ".NEF", stem + ".jPg", stem + ".xmp"].sorted())
+        for (ext, bytes) in originals {
+            #expect(try Data(contentsOf: fixture.source.appending(path: stem).appendingPathExtension(ext)) == bytes)
+        }
+        #expect(tab.focused?.storageStem == stem)
+    }
+
+    @Test func submittingTheDisplayedStemDoesNotStripAnExtensionLikePartOfTheName() async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        _ = try fixture.photo("Original.NEF.NEF")
+        _ = try fixture.photo("Original.NEF.JPG")
+        let tab = await fixture.open()
+        let capture = try #require(tab.captures.first)
+        #expect(capture.storageStem == "Original.NEF")
+        #expect(fixture.workspace.renamePhotoInline(capture, stem: capture.storageStem, in: tab) == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.source.path).sorted()
+                == ["Original.NEF.JPG", "Original.NEF.NEF"])
     }
 
     @Test func changedOptionsAndDismissedDraftCannotPublishOrCommitAnOldPlan() async throws {
