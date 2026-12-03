@@ -94,7 +94,6 @@ struct MetadataInspector: View {
     let workspace: Workspace
     let tab: ReviewTab
     var surfaceMode: ReviewMode? = nil
-    var showsTemplate = true
     var coalescesBackgroundPresentation = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
@@ -413,10 +412,6 @@ struct MetadataInspector: View {
         let canReorder = deferredSnapshot == nil && permitsSectionMove(for: capture)
 
         return VStack(spacing: 0) {
-            if showsTemplate {
-                templateButton(capture)
-                Divider()
-            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     frameWarnings(capture, transferBlock: transferBlock)
@@ -469,19 +464,6 @@ struct MetadataInspector: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-    }
-
-    private func templateButton(_ capture: PhotoCapture) -> some View {
-        Button("Batch Template…", systemImage: "doc.on.doc") {
-            guard permitsEditing(capture) else { return }
-            workspace.showTemplateEditor = true
-        }
-        .labelStyle(.iconOnly)
-        .disabled(!tab.canWrite)
-        .help("Open a caption template for selected frames in view")
-        .controlSize(.small)
-        .padding(.horizontal, Self.chromeInset)
-        .frame(maxWidth: .infinity, minHeight: 30, alignment: .trailing)
     }
 
     @ViewBuilder

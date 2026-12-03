@@ -18,6 +18,7 @@ struct PreviewWindowView: View {
     @State private var showsFilmstrip = true
     @State private var panelsAreHidden = false
     @State private var foldersHaveFocus = false
+    @State private var editsCustomSorts = false
 
     private var sidebarBackground: AnyShapeStyle {
         ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .regularMaterial)
@@ -70,6 +71,7 @@ struct PreviewWindowView: View {
                 })
                 .fixedSize()
             }
+            ToolbarSpacer(.fixed, placement: .automatic)
             ToolbarSpacer(.flexible, placement: .automatic)
             Group {
                 reviewToolbarItem("preview.folders", in: colorScheme) {
@@ -98,6 +100,10 @@ struct PreviewWindowView: View {
                         .disabled(commandsBlocked || tab?.canReviewPhotos != true)
                 }
                 .visibilityPriority(.high)
+                reviewToolbarItem("preview.sort", in: colorScheme) {
+                    ReviewToolbarSortMenu(workspace: workspace, tab: tab, surfaceMode: mode)
+                        .disabled(commandsBlocked || tab?.canReviewPhotos != true)
+                }
                 ToolbarSpacer(.fixed, placement: .automatic)
                 reviewToolbarItem("preview.one-up", in: colorScheme) {
                     ReviewToolbarButton("1-Up", systemImage: "photo", help: workspace.shortcutHelp("Show one frame", for: .singlePhoto)) {
@@ -129,6 +135,7 @@ struct PreviewWindowView: View {
                                         help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
                         .disabled(commandsBlocked || !workspace.canOpenInEditor)
                 }
+                fileActions
                 reviewToolbarItem("preview.details", in: colorScheme) {
                     ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
                         .disabled(commandsBlocked)
@@ -138,6 +145,52 @@ struct PreviewWindowView: View {
             .defaultCustomization(.hidden)
         }
         .modifier(ReviewToolbarTheme())
+        .sheet(isPresented: $editsCustomSorts) {
+            CustomReviewSortEditor(workspace: workspace)
+                .modifier(ReviewWindowSurface())
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var fileActions: some CustomizableToolbarContent {
+        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
+        reviewToolbarItem("preview.open-folder", in: colorScheme) {
+            ReviewToolbarButton("Open Folder", systemImage: "folder",
+                                help: workspace.shortcutHelp("Open Folder", for: .openFolder),
+                                action: workspace.openFolder)
+                .disabled(commandsBlocked)
+        }
+        reviewToolbarItem("preview.ingest", in: colorScheme) {
+            ReviewToolbarButton("Ingest", systemImage: "sdcard",
+                                help: workspace.shortcutHelp("Ingest", for: .ingest),
+                                action: workspace.beginIngest)
+                .disabled(commandsBlocked || workspace.runningTransfer || workspace.exports.isWorking
+                          || workspace.captureOneCatalogStatus != nil)
+        }
+        reviewToolbarItem("preview.rename", in: colorScheme) {
+            ReviewToolbarButton("Rename", systemImage: "pencil.and.outline",
+                                help: workspace.renameSelectionProblem ?? workspace.shortcutHelp("Rename Selection", for: .rename),
+                                action: workspace.beginRename)
+                .disabled(commandsBlocked || !workspace.canRename)
+        }
+        reviewToolbarItem("preview.copy-photos", in: colorScheme) {
+            ReviewToolbarButton("Copy Photos", systemImage: "document.on.document",
+                                help: workspace.shortcutHelp("Copy the selected photos in view", for: .copyPhotos),
+                                action: workspace.beginCopyPhotos)
+                .disabled(commandsBlocked || !workspace.canBeginCopyPhotos)
+        }
+        reviewToolbarItem("preview.export-photos", in: colorScheme) {
+            ReviewToolbarButton("Export Photos", systemImage: "square.and.arrow.up",
+                                help: workspace.shortcutHelp("Export the selected photos in view", for: .exportPhotos),
+                                action: workspace.beginExport)
+                .disabled(!workspace.canBeginExport)
+        }
+        reviewToolbarItem("preview.find-filename", in: colorScheme) {
+            ReviewToolbarButton("Find", systemImage: "magnifyingglass",
+                                help: workspace.shortcutHelp("Find by Filename", for: .findByFilename),
+                                action: workspace.findFilename)
+                .disabled(commandsBlocked || workspace.activeTab?.canReviewPhotos != true)
+        }
     }
 
     private func shortcutActions(
@@ -151,6 +204,7 @@ struct PreviewWindowView: View {
         actions[.filmstripLeft] = .init(isEnabled: true) { filmstripPosition = .left }
         actions[.togglePanels] = .init(isEnabled: true, perform: togglePanels)
         actions[.resetLayout] = .init(isEnabled: true, perform: resetLayout)
+        actions[.editCustomSorts] = .init(isEnabled: content != nil) { editsCustomSorts = true }
         return actions
     }
 
@@ -207,8 +261,7 @@ struct PreviewWindowView: View {
         Group {
             if splitPresentation.visible.contains(.details) {
                 if let content {
-                    MetadataInspector(workspace: workspace, tab: content.tab, surfaceMode: content.mode,
-                                      showsTemplate: false).id(content.tab.id)
+                    MetadataInspector(workspace: workspace, tab: content.tab, surfaceMode: content.mode).id(content.tab.id)
                 } else {
                     ReviewDetailsPlaceholder()
                 }
@@ -414,34 +467,19 @@ private struct PreviewContent {
                     .help(workspace.shortcutHelp("Show one photo pixel per display pixel", for: .actualSize))
             }
             .disabled(tab.focused == nil)
-            frameNavigation
+            framePosition
         }
     }
 
-    private var frameNavigation: some View {
+    private var framePosition: some View {
         let index = tab.focus.flatMap { tab.position[$0] }
-
-        return HStack(spacing: 6) {
-            Button("Previous Frame", systemImage: "chevron.left") {
-                workspace.moveFocus(by: -1, surfaceMode: mode)
-            }
-            .disabled(tab.navigationTarget(by: -1, surfaceMode: mode) == nil)
-            .help(workspace.shortcutHelp("Previous frame", for: .previousFrame))
-
-            let frameNumber = index.map { $0 + 1 } ?? 0
-            ReviewFooterCount(
-                number: frameNumber, total: tab.visible.count, label: "Frame Position",
-                explanation: frameNumber > 0 ? "Frame \(frameNumber) of \(tab.visible.count) in view" : "No current frame, \(tab.visible.count) in view"
-            )
-
-            Button("Next Frame", systemImage: "chevron.right") {
-                workspace.moveFocus(by: 1, surfaceMode: mode)
-            }
-            .disabled(tab.navigationTarget(by: 1, surfaceMode: mode) == nil)
-            .help(workspace.shortcutHelp("Next frame", for: .nextFrame))
-        }
-        .labelStyle(.iconOnly)
-        .fixedSize(horizontal: true, vertical: false)
+        let frameNumber = index.map { $0 + 1 } ?? 0
+        return ReviewFooterCount(
+            number: frameNumber, total: tab.visible.count, label: "Frame Position",
+            explanation: frameNumber > 0
+                ? "Frame \(frameNumber) of \(tab.visible.count) in view"
+                : "No current frame, \(tab.visible.count) in view"
+        )
     }
 
     private var emptyMessage: String? {

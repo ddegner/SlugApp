@@ -49,7 +49,7 @@ struct MetadataTabNavigationTests {
         }
 
         let host = NSHostingView(rootView: MetadataInspector(workspace: workspace, tab: tab,
-                                                             surfaceMode: .grid, showsTemplate: false))
+                                                             surfaceMode: .grid))
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 720),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

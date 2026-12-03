@@ -385,6 +385,7 @@ struct ReviewToolbarCapsule: ViewModifier {
                         ))
                         .overlay { Capsule().strokeBorder(.white.opacity(selected ? 0.30 : 0.15)) }
                 }
+                .clipShape(Capsule())
                 .contentShape(Capsule())
         } else {
             content

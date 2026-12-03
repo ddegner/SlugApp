@@ -176,7 +176,8 @@ struct WorkspaceView: View {
         .visibilityPriority(.high)
         ToolbarSpacer(.fixed, placement: .automatic)
         reviewToolbarItem("contact-sheet.sort", in: colorScheme) {
-            sortMenu(tab).disabled(commandsBlocked)
+            ReviewToolbarSortMenu(workspace: workspace, tab: tab, surfaceMode: .grid)
+                .disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
     }
@@ -291,53 +292,6 @@ struct WorkspaceView: View {
             restoreContactSheetFocus(afterClosingFindIn: tab)
         }
         .onChange(of: workspace.preferences.thumbnailSize) { _, _ in workspace.savePreferences() }
-    }
-
-    private func sortMenu(_ tab: ReviewTab?) -> some View {
-        let activeOrder = tab.map {
-            let title = workspace.reviewSortTitle(for: $0)
-            return $0.reverse ? "\(title), reversed" : title
-        }
-        return ReviewSortControl { anchor in
-            guard let tab, workspace.activeTab === tab, anchor.window != nil else { return }
-            let menu = NSMenu()
-            menu.autoenablesItems = false
-            for (index, group) in workspace.sortMenuGroups.enumerated() {
-                if index > 0 { menu.addItem(.separator()) }
-                for choice in group {
-                    let action: ReviewCommandAction
-                    let shortcut: ShortcutChord?
-                    if let command = choice.command {
-                        action = workspace.reviewCommandAction(command, surfaceMode: .grid)
-                        shortcut = workspace.shortcutLibrary.binding(for: command)
-                    } else if let preset = choice.preset {
-                        action = ReviewCommandAction(isEnabled: tab.canReviewPhotos) {
-                            workspace.selectCustomSort(preset, in: tab)
-                        }
-                        shortcut = nil
-                    } else {
-                        continue
-                    }
-                    let item = NSMenuItem(
-                        title: choice.title, action: #selector(ReviewSortControl.Anchor.performChoice(_:)),
-                        keyEquivalent: shortcut?.keyEquivalent ?? ""
-                    )
-                    item.keyEquivalentModifierMask = shortcut?.modifiers.nsEventFlags ?? []
-                    item.target = anchor
-                    item.representedObject = {
-                        guard workspace.activeTab === tab, !workspace.hasReviewModal else { return }
-                        action.perform()
-                    }
-                    item.state = choice.isChecked(in: tab) == true ? .on : .off
-                    item.isEnabled = action.isEnabled
-                    menu.addItem(item)
-                }
-            }
-            menu.popUp(positioning: nil, at: .zero, in: anchor)
-        }
-        .accessibilityLabel("Sort")
-        .accessibilityValue(activeOrder ?? "")
-        .help(activeOrder.map { "Sort by \($0)" } ?? "Sort photos")
     }
 
     private func filenameFind(_ tab: ReviewTab) -> some View {
@@ -476,31 +430,19 @@ struct ReviewZoomSlider: View {
     let label: LocalizedStringKey
     @Environment(\.colorScheme) private var colorScheme
 
-    private var tickValues: [Double] {
-        let sizes = ReviewPreferences.thumbnailSizeRange
-        let count = Int(((sizes.upperBound - sizes.lowerBound) / ReviewPreferences.thumbnailSizeStep).rounded())
-        let interval = (range.upperBound - range.lowerBound) / Double(count)
-        return (0...count).map { range.lowerBound + Double($0) * interval }
+    private var sliderValue: Binding<Double> {
+        guard let step else { return $value }
+        return Binding(get: { value }, set: { proposed in
+            let steps = ((proposed - range.lowerBound) / step).rounded()
+            value = min(max(range.lowerBound + steps * step, range.lowerBound), range.upperBound)
+        })
     }
 
     var body: some View {
-        Group {
-            if let step {
-                Slider(value: $value, in: range, step: step) { Text(label) }
-            } else {
-                // The ticked native slider has the narrow thumb. Preview retains a continuous binding.
-                Slider(value: $value, in: range) {
-                    EmptyView()
-                } ticks: {
-                    SliderTickContentForEach(tickValues, id: \.self) { (tick: Double) in
-                        SliderTick<Double>(tick)
-                    }
-                }
-            }
-        }
-        .labelsHidden()
-        .controlSize(.small)
-        .tint(ReviewTheme.zoomTint(in: colorScheme))
+        Slider(value: sliderValue, in: range) { Text(label) }
+            .labelsHidden()
+            .controlSize(.small)
+            .tint(ReviewTheme.zoomTint(in: colorScheme))
     }
 }
 
@@ -577,41 +519,6 @@ struct ReviewFolderPath: View {
                 NSPasteboard.general.setString(path, forType: .string)
             }
         }
-    }
-}
-
-@MainActor
-private struct ReviewSortControl: View {
-    let showMenu: (Anchor) -> Void
-    @State private var anchor = Anchor()
-    @State private var isPresented = false
-
-    var body: some View {
-        Button {
-            guard !isPresented else { return }
-            isPresented = true
-            DispatchQueue.main.async {
-                showMenu(anchor)
-                isPresented = false
-            }
-        } label: {
-            ReviewToolbarLabel("Sort", systemImage: "arrow.up.and.down.text.horizontal")
-                .modifier(ReviewToolbarCapsule(inset: 7, selected: isPresented))
-        }
-        .modifier(ReviewToolbarButtonAppearance())
-        .background(AnchorBridge(anchor: anchor).allowsHitTesting(false).accessibilityHidden(true))
-    }
-
-    final class Anchor: NSView {
-        @objc func performChoice(_ sender: NSMenuItem) {
-            (sender.representedObject as? () -> Void)?()
-        }
-    }
-
-    private struct AnchorBridge: NSViewRepresentable {
-        let anchor: Anchor
-        func makeNSView(context: Context) -> Anchor { anchor }
-        func updateNSView(_ view: Anchor, context: Context) {}
     }
 }
 

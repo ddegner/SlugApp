@@ -136,14 +136,14 @@ struct ReviewWindowTests {
                 let title = try #require(toolbar.items.first { $0.itemIdentifier == role.toolbarTitleIdentifier })
                 #expect(title.view?.window === window)
                 let allowed = try #require(delegate.toolbarAllowedItemIdentifiers?(toolbar))
-                if role == .contactSheet {
-                    #expect(Set(allowed.filter { $0 == .space || $0 == .flexibleSpace }) == [.space, .flexibleSpace])
-                } else {
-                    #expect(allowed.contains(.flexibleSpace))
-                }
+                #expect(Set(allowed.filter { $0 == .space || $0 == .flexibleSpace }) == [.space, .flexibleSpace])
                 let commands = allowed.filter { $0 != .space && $0 != .flexibleSpace }
                 #expect(commands.contains(.init(expectedCommand)))
                 #expect(commands.contains(role.toolbarTitleIdentifier))
+                let prefix = role == .contactSheet ? "contact-sheet" : "preview"
+                let sharedCommands = ["folders", "open-folder", "ingest", "filter", "sort", "compare", "tag",
+                                      "rename", "copy-photos", "export-photos", "external-editor", "find-filename", "details"]
+                #expect(Set(sharedCommands.map { NSToolbarItem.Identifier("\(prefix).\($0)") }).isSubset(of: Set(commands)))
                 // AppKit aborts palette presentation when a command identifier appears twice.
                 #expect(Set(commands).count == commands.count)
                 // Finish resize and drag-registration updates before changing the native configuration.
