@@ -1025,9 +1025,13 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         defer { FitDecodeProfile.record(.diskRead, request, startedAt: startedAt, count: found ? 1 : 0) }
         #endif
         let path = fileURL(for: request, source: source, decoderBuild: decoderBuild)
-        guard let decoder = CGImageSourceCreateWithURL(
-            path as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
-        ), let properties = CGImageSourceCopyPropertiesAtIndex(decoder, 0, nil) as? [CFString: Any],
+        // A cold or evicted cache entry is an ordinary miss. Read it before asking
+        // ImageIO to decode so missing files don't produce decoder errors. Keeping
+        // the data also lets an in-flight decode survive eviction of its path.
+        guard let data = try? Data(contentsOf: path, options: .mappedIfSafe),
+              let decoder = CGImageSourceCreateWithData(
+                data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
+              ), let properties = CGImageSourceCopyPropertiesAtIndex(decoder, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0, max(width, height) <= request.maximumPixelSize,

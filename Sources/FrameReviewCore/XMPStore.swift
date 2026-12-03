@@ -673,6 +673,23 @@ public struct MetadataProjectionRecipe: Codable, Equatable, Sendable {
     public var isEmpty: Bool {
         patch == XMPPatch() && creatorSequence == nil && fractionalRating == nil && localized?.isEmpty != false
     }
+
+    /// A newer receipt may replace an older one only if it writes all of the older edit's fields.
+    public func supersedes(_ earlier: Self) -> Bool {
+        guard readerVersion == earlier.readerVersion,
+              earlier.creatorSequence == nil || creatorSequence != nil,
+              earlier.fractionalRating == nil || fractionalRating != nil || patch.rating != .unchanged,
+              earlier.localized == nil || localized == earlier.localized,
+              earlier.patch.rating == .unchanged || patch.rating != .unchanged,
+              earlier.patch.label == .unchanged || patch.label != .unchanged,
+              earlier.patch.keywords == .unchanged || patch.keywords != .unchanged,
+              Set(earlier.patch.iptc.keys).isSubset(of: Set(patch.iptc.keys)) else { return false }
+        for field in [\XMPPatch.caption, \.headline, \.creator, \.credit, \.copyright]
+            where earlier.patch[keyPath: field] != .unchanged {
+            guard patch[keyPath: field] != .unchanged else { return false }
+        }
+        return true
+    }
 }
 
 public struct CaptureMetadataWritePlan: Sendable {
@@ -3092,6 +3109,22 @@ public actor XMPStore {
         guard let state = contents.state, PhotoFile(url: image.url, kind: image.kind, fileState: state) == image,
               image.isCurrent() else { throw XMPStoreError.sourceChanged }
         return contents.version
+    }
+
+    /// Checks an accepted sidecar-backed edit without rewriting the image.
+    public func isCaptureProjectionApplied(_ projection: CaptureMetadataProjection, capture: PhotoCapture) throws -> Bool {
+        let image = projection.image
+        guard capture.files.contains(image), capture.reviewSidecar == projection.sidecar,
+              let format = MetadataEmbeddingFormat(image: image),
+              try !PhotoLibrary.captureGroupHasChanged(capture),
+              try read(projection.sidecar).version == projection.sidecarVersion else { throw XMPStoreError.sourceChanged }
+        guard try Self.renderMetadataProjection(projection.recipe, in: image.url) == nil else { return false }
+        let embedded = try readImageXMP(image, kind: .init(format), readerVersion: projection.recipe.readerVersion)
+        let effective = try Self.readEmbeddedForReview(image.url, metadataReaderVersion: projection.recipe.readerVersion)
+        try Self.verifyEffectiveEmbedding(projection.recipe, embedded: embedded.metadata, effective: effective)
+        guard try !PhotoLibrary.captureGroupHasChanged(capture),
+              try read(projection.sidecar).version == projection.sidecarVersion else { throw XMPStoreError.sourceChanged }
+        return true
     }
 
     public func verifyInterruptedImageProjection(

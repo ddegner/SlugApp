@@ -93,7 +93,8 @@ struct ReviewWindowTests {
                 host.sceneBridgingOptions = [.toolbars]
                 let window = NSWindow(contentViewController: host)
                 window.isReleasedWhenClosed = false
-                window.setContentSize(NSSize(width: 880, height: 600))
+                window.setContentSize(NSSize(width: 1380, height: 600))
+                ReviewToolbarLayout.standard.apply(to: window)
                 window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
                 window.orderBack(nil)
                 defer { window.close() }
@@ -103,110 +104,115 @@ struct ReviewWindowTests {
                 }
                 let toolbar = try #require(window.toolbar)
                 #expect(toolbar.allowsUserCustomization)
-                for _ in 0..<20 where !(toolbar.delegate is ReviewToolbarCustomization) {
+                for _ in 0..<20 where toolbar.items.first(where: { $0.itemIdentifier == role.toolbarTitleIdentifier }) == nil {
                     try await Task.sleep(for: .milliseconds(25))
                 }
-                let delegate = try #require(toolbar.delegate as? ReviewToolbarCustomization)
+                let delegate = try #require(toolbar.delegate)
                 #expect(toolbar.centeredItemIdentifiers.isEmpty)
-                let defaults = delegate.toolbarDefaultItemIdentifiers(toolbar)
+                let defaults = try #require(delegate.toolbarDefaultItemIdentifiers?(toolbar))
                 #expect(defaults.first == role.toolbarTitleIdentifier)
+                toolbar.itemIdentifiers = defaults
+                window.contentView?.superview?.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
                 if role == .contactSheet {
                     #expect(!defaults.contains(.init(expectedCommand)))
+                    #expect(defaults.filter { $0 == .flexibleSpace }.count == 2)
+                    let title = try #require(toolbar.items.first?.view)
+                    let find = try #require(toolbar.items.first { $0.itemIdentifier.rawValue == "contact-sheet.find-filename" }?.view)
+                    #expect(title.window === window)
+                    #expect(find.window === window)
+                    let left = title.convert(title.bounds, to: nil)
+                    let right = find.convert(find.bounds, to: nil)
+                    #expect(title.bounds.width > 0)
+                    #expect(right.midX - left.midX > window.frame.width * 0.55)
+                    window.setContentSize(NSSize(width: 1640, height: 600))
+                    window.contentView?.superview?.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    let wideSpan = find.convert(find.bounds, to: nil).midX - title.convert(title.bounds, to: nil).midX
+                    #expect(wideSpan - (right.midX - left.midX) > 200)
                 } else {
-                    #expect(defaults == [role.toolbarTitleIdentifier])
+                    #expect(defaults.filter { $0 != .space && $0 != .flexibleSpace } == [role.toolbarTitleIdentifier])
                 }
-                let title = try #require(delegate.toolbar(toolbar, itemForItemIdentifier: role.toolbarTitleIdentifier,
-                                                          willBeInsertedIntoToolbar: false))
-                #expect(title.paletteLabel == role.toolbarTitleLabel)
-                let allowed = delegate.toolbarAllowedItemIdentifiers(toolbar)
-                #expect(allowed.filter { $0 == .space || $0 == .flexibleSpace } == [.space, .flexibleSpace])
+                let title = try #require(toolbar.items.first { $0.itemIdentifier == role.toolbarTitleIdentifier })
+                #expect(title.view?.window === window)
+                let allowed = try #require(delegate.toolbarAllowedItemIdentifiers?(toolbar))
+                if role == .contactSheet {
+                    #expect(Set(allowed.filter { $0 == .space || $0 == .flexibleSpace }) == [.space, .flexibleSpace])
+                } else {
+                    #expect(allowed.contains(.flexibleSpace))
+                }
                 let commands = allowed.filter { $0 != .space && $0 != .flexibleSpace }
                 #expect(commands.contains(.init(expectedCommand)))
                 #expect(commands.contains(role.toolbarTitleIdentifier))
                 // AppKit aborts palette presentation when a command identifier appears twice.
                 #expect(Set(commands).count == commands.count)
+                // Finish resize and drag-registration updates before changing the native configuration.
+                try await Task.sleep(for: .milliseconds(100))
+                let customized: [NSToolbarItem.Identifier] = [role.toolbarTitleIdentifier, .flexibleSpace, .init(expectedCommand)]
+                toolbar.itemIdentifiers = customized
+                host.rootView = content
+                try await Task.sleep(for: .milliseconds(50))
+                #expect(window.toolbar === toolbar)
+                #expect(toolbar.itemIdentifiers == customized)
             }
         }
     }
 
-    @Test(arguments: ["reviewToolbar.review.items", "reviewToolbar.review.customItems"])
-    func contactSheetToolbarUpgradesStockLayoutAndKeepsEditedItems(previousKey: String) throws {
-        let suite = "FrameReview.ToolbarDefaults.\(UUID())"
-        let preferences = try #require(UserDefaults(suiteName: suite))
-        defer { preferences.removePersistentDomain(forName: suite) }
-        let preview = NSToolbarItem.Identifier("contact-sheet.preview")
-        let titleID = ReviewWindow.contactSheet.toolbarTitleIdentifier
-        let filters = NSToolbarItem.Identifier("contact-sheet.filter")
-        let sort = NSToolbarItem.Identifier("contact-sheet.sort")
-        let find = NSToolbarItem.Identifier("contact-sheet.find-filename")
-        let ingest = NSToolbarItem.Identifier("contact-sheet.ingest")
-        let export = NSToolbarItem.Identifier("contact-sheet.export-photos")
-        let previous: [NSToolbarItem.Identifier] = [
-            filters, .space, sort, find, .flexibleSpace, ingest, .space, export
-        ]
-        let previousDefaults = previousKey == "reviewToolbar.review.items" ? previous : [titleID, .space] + previous
-        preferences.set(previousDefaults.map(\.rawValue), forKey: previousKey)
-        let original = TestToolbarDelegate(items: [preview] + previous)
-        let toolbar = NSToolbar(identifier: .init(suite))
-        toolbar.delegate = original
-        toolbar.itemIdentifiers = original.items
-
-        let defaults = ReviewToolbarCustomization(role: .contactSheet, title: "First Folder", preferences: preferences)
-        defaults.install(on: toolbar)
-        #expect(toolbar.itemIdentifiers == [
-            titleID, .flexibleSpace, filters, .space, sort, .flexibleSpace,
-            ingest, .space, export, .space, find
-        ])
-        let title = try #require(toolbar.items.first?.view as? NSTextField)
-        #expect(title.stringValue == "First Folder")
-        defaults.updateTitle("Second Folder")
-        #expect(title.stringValue == "Second Folder")
-        // A deliberate return to the previous order should survive the next launch.
-        toolbar.itemIdentifiers = previousDefaults
-        defaults.detach()
-
-        let reopened = NSToolbar(identifier: .init(suite))
-        reopened.delegate = original
-        reopened.itemIdentifiers = original.items
-        let reopenedDefaults = ReviewToolbarCustomization(role: .contactSheet, title: "Second Folder", preferences: preferences)
-        reopenedDefaults.install(on: reopened)
-        #expect(reopened.itemIdentifiers == previousDefaults)
-    }
-
-    @Test(arguments: [false, true])
-    func previewToolbarSimplifiesStockLayoutAndKeepsCustomOrder(customized: Bool) throws {
-        let suite = "FrameReview.ToolbarDefaults.\(UUID())"
-        let preferences = try #require(UserDefaults(suiteName: suite))
-        defer { preferences.removePersistentDomain(forName: suite) }
-        let title = ReviewWindow.preview.toolbarTitleIdentifier
-        let filmstrip = NSToolbarItem.Identifier("preview.filmstrip")
-        let details = NSToolbarItem.Identifier("preview.details")
-        let nativeDefaults = [filmstrip, .space, details]
-        let previous = customized ? [details, filmstrip] : [title, .space] + nativeDefaults
-        preferences.set(previous.map(\.rawValue), forKey: "reviewToolbar.preview.customItems")
-
-        let original = TestToolbarDelegate(items: nativeDefaults)
-        let toolbar = NSToolbar(identifier: .init(suite))
-        toolbar.delegate = original
-        toolbar.itemIdentifiers = nativeDefaults
-        let defaults = ReviewToolbarCustomization(role: .preview, title: "DSC_2187.jpg", preferences: preferences)
-        defaults.install(on: toolbar)
-
-        #expect(toolbar.itemIdentifiers == (customized ? previous : [title]))
-        #expect(defaults.toolbarAllowedItemIdentifiers(toolbar).contains(filmstrip))
-    }
-
-    private final class TestToolbarDelegate: NSObject, NSToolbarDelegate {
-        let items: [NSToolbarItem.Identifier]
-
-        init(items: [NSToolbarItem.Identifier]) { self.items = items }
-
-        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { items }
-        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { items }
-        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                     willBeInsertedIntoToolbar inserted: Bool) -> NSToolbarItem? {
-            NSToolbarItem(itemIdentifier: identifier)
+    @Test(arguments: ["submit", "escape", "blur"], ["Filename", "Folder Name"])
+    func toolbarTitleRequiresDoubleClickAndRenamesItsOriginalTarget(finish: String, label: String) async throws {
+        var renamed: [String] = []
+        let firstURL = URL(filePath: "/tmp/First.jpg")
+        let secondURL = URL(filePath: "/tmp/Second.jpg")
+        let host = NSHostingView(rootView: ReviewToolbarTitle(title: "First.jpg", label: label, representedURL: firstURL) {
+            renamed.append("First: " + $0)
+        })
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 300, height: 80),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(25))
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func click(_ count: Int) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type, location: host.convert(NSPoint(x: host.bounds.midX, y: host.bounds.midY), to: nil),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: count, clickCount: count, pressure: 1
+                ))
+                window.sendEvent(event)
+            }
         }
+        #expect(!descendants(host).contains { ($0 as? NSTextField)?.isEditable == true })
+        try click(1)
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(!descendants(host).contains { ($0 as? NSTextField)?.isEditable == true })
+        try click(2)
+        try await Task.sleep(for: .milliseconds(50))
+        let field = try #require(descendants(host).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        try await Task.sleep(for: .milliseconds(25))
+        host.rootView = ReviewToolbarTitle(title: "Second.jpg", label: label, representedURL: secondURL) {
+            renamed.append("Second: " + $0)
+        }
+        host.layoutSubtreeIfNeeded()
+        editor.selectAll(nil)
+        editor.insertText("Renamed.jpg", replacementRange: editor.selectedRange())
+        if finish == "blur" {
+            try #require(window.makeFirstResponder(nil))
+        } else {
+            let key = finish == "escape" ? "\u{1b}" : "\r"
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                     windowNumber: window.windowNumber, context: nil, characters: key,
+                                                     charactersIgnoringModifiers: key, isARepeat: false,
+                                                     keyCode: finish == "escape" ? 53 : 36))
+            window.sendEvent(event)
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(renamed == (finish == "submit" ? ["First: Renamed.jpg"] : []))
+        #expect(!descendants(host).contains { ($0 as? NSTextField)?.isEditable == true })
     }
 
     @Test func toolbarLayoutChangesChromeInPlaceAndKeepsWindowTitlePolicy() {

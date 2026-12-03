@@ -60,78 +60,82 @@ struct PreviewWindowView: View {
         .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
             panelsAreHidden: panelsAreHidden, togglePanels: togglePanels, resetLayout: resetLayout
         ))
-        .background {
-            ReviewToolbarRegistration(role: .preview, title: tab?.focused?.filename ?? "Preview",
-                                      rename: tab.flatMap { tab in
-                guard tab.canWrite, let capture = tab.focused else { return nil }
-                return { name in workspace.renamePhotoInline(capture, name: name, in: tab) }
-            })
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .toolbar(id: "frame-review.preview.v2") {
-            reviewToolbarItem("preview.folders", in: colorScheme) {
-                ReviewSidePaneToggle(workspace: workspace, pane: .folders, isOn: folders)
-                    .disabled(commandsBlocked)
+        .navigationTitle(tab?.focused?.filename ?? "Preview")
+        .toolbar(id: "frame-review.preview") {
+            reviewToolbarItem("preview.filename", in: colorScheme) {
+                ReviewToolbarTitle(title: tab?.focused?.filename ?? "Preview", label: "Filename",
+                                   representedURL: tab?.focused?.primary.url, rename: tab.flatMap { tab in
+                    guard tab.canWrite, let capture = tab.focused else { return nil }
+                    return { name in workspace.renamePhotoInline(capture, name: name, in: tab) }
+                })
+                .fixedSize()
             }
-            .visibilityPriority(.high)
-            reviewToolbarItem("preview.contact-sheet", in: colorScheme) {
-                ReviewToolbarButton("Contact Sheet", systemImage: "square.grid.2x2",
-                                    help: workspace.shortcutHelp("Show the Contact Sheet", for: .showContactSheet), action: workspace.showGrid)
-                    .disabled(commandsBlocked)
-            }
-            reviewToolbarItem("preview.filmstrip", in: colorScheme) {
-                Toggle(isOn: filmstrip) {
-                    ReviewToolbarLabel("Filmstrip", systemImage: "film")
-                        .modifier(ReviewToolbarCapsule(inset: 7, selected: filmstrip.wrappedValue))
+            ToolbarSpacer(.flexible, placement: .automatic)
+            Group {
+                reviewToolbarItem("preview.folders", in: colorScheme) {
+                    ReviewSidePaneToggle(workspace: workspace, pane: .folders, isOn: folders)
+                        .disabled(commandsBlocked)
                 }
-                .toggleStyle(.button)
-                .modifier(ReviewToolbarButtonAppearance())
-                .help(workspace.shortcutHelp(filmstrip.wrappedValue ? "Hide Filmstrip" : "Show Filmstrip", for: .toggleFilmstrip))
-                .disabled(commandsBlocked || tab?.canReviewPhotos != true)
-            }
-            ToolbarSpacer(.fixed, placement: .secondaryAction)
-            reviewToolbarItem("preview.filter", in: colorScheme) {
-                ReviewToolbarFilters(workspace: workspace, tab: tab)
+                .visibilityPriority(.high)
+                reviewToolbarItem("preview.contact-sheet", in: colorScheme) {
+                    ReviewToolbarButton("Contact Sheet", systemImage: "square.grid.2x2",
+                                        help: workspace.shortcutHelp("Show the Contact Sheet", for: .showContactSheet), action: workspace.showGrid)
+                        .disabled(commandsBlocked)
+                }
+                reviewToolbarItem("preview.filmstrip", in: colorScheme) {
+                    Toggle(isOn: filmstrip) {
+                        ReviewToolbarLabel("Filmstrip", systemImage: "film")
+                            .modifier(ReviewToolbarCapsule(inset: 7, selected: filmstrip.wrappedValue))
+                    }
+                    .toggleStyle(.button)
+                    .modifier(ReviewToolbarButtonAppearance())
+                    .help(workspace.shortcutHelp(filmstrip.wrappedValue ? "Hide Filmstrip" : "Show Filmstrip", for: .toggleFilmstrip))
                     .disabled(commandsBlocked || tab?.canReviewPhotos != true)
-            }
-            .visibilityPriority(.high)
-            ToolbarSpacer(.fixed, placement: .secondaryAction)
-            reviewToolbarItem("preview.one-up", in: colorScheme) {
-                ReviewToolbarButton("1-Up", systemImage: "photo", help: workspace.shortcutHelp("Show one frame", for: .singlePhoto)) {
-                    workspace.setPreviewLayout(.single)
                 }
-                .disabled(commandsBlocked || mode != .compare || tab?.canReviewPhotos != true)
-            }
-            reviewToolbarItem("preview.compare", in: colorScheme) {
-                ReviewComparisonMenu(workspace: workspace, window: .preview)
-            }
-            reviewToolbarItem("preview.pin-reference", in: colorScheme) {
-                ReviewToolbarButton("Pin Reference", systemImage: "pin",
-                                    help: workspace.shortcutHelp("Use the candidate as the reference", for: .pinReference), action: workspace.pinReference)
-                    .disabled(commandsBlocked || mode != .compare || !workspace.canPinComparisonReference)
-            }
-            ToolbarSpacer(.fixed, placement: .secondaryAction)
-            reviewToolbarItem("preview.tag", in: colorScheme) {
-            let capture = tab?.focused
-            let tagged = capture.flatMap { workspace.saved.marks[$0.id]?.picked } == true
-                ReviewToolbarButton(tagged ? "Untag" : "Tag", systemImage: tagged ? "tag.fill" : "tag",
-                                    help: workspace.shortcutHelp(tagged ? "Untag Frame" : "Tag Frame", for: .toggleTag)) {
-                    guard workspace.permitsPreviewMark(in: mode, for: capture) else { return }
-                    workspace.toggleReviewTag(surfaceMode: mode)
+                ToolbarSpacer(.fixed, placement: .automatic)
+                reviewToolbarItem("preview.filter", in: colorScheme) {
+                    ReviewToolbarFilters(workspace: workspace, tab: tab)
+                        .disabled(commandsBlocked || tab?.canReviewPhotos != true)
                 }
-                .disabled(focusCommandsBlocked)
+                .visibilityPriority(.high)
+                ToolbarSpacer(.fixed, placement: .automatic)
+                reviewToolbarItem("preview.one-up", in: colorScheme) {
+                    ReviewToolbarButton("1-Up", systemImage: "photo", help: workspace.shortcutHelp("Show one frame", for: .singlePhoto)) {
+                        workspace.setPreviewLayout(.single)
+                    }
+                    .disabled(commandsBlocked || mode != .compare || tab?.canReviewPhotos != true)
+                }
+                reviewToolbarItem("preview.compare", in: colorScheme) {
+                    ReviewComparisonMenu(workspace: workspace, window: .preview)
+                }
+                reviewToolbarItem("preview.pin-reference", in: colorScheme) {
+                    ReviewToolbarButton("Pin Reference", systemImage: "pin",
+                                        help: workspace.shortcutHelp("Use the candidate as the reference", for: .pinReference), action: workspace.pinReference)
+                        .disabled(commandsBlocked || mode != .compare || !workspace.canPinComparisonReference)
+                }
+                ToolbarSpacer(.fixed, placement: .automatic)
+                reviewToolbarItem("preview.tag", in: colorScheme) {
+                    let capture = tab?.focused
+                    let tagged = capture.flatMap { workspace.saved.marks[$0.id]?.picked } == true
+                    ReviewToolbarButton(tagged ? "Untag" : "Tag", systemImage: tagged ? "tag.fill" : "tag",
+                                        help: workspace.shortcutHelp(tagged ? "Untag Frame" : "Tag Frame", for: .toggleTag)) {
+                        guard workspace.permitsPreviewMark(in: mode, for: capture) else { return }
+                        workspace.toggleReviewTag(surfaceMode: mode)
+                    }
+                    .disabled(focusCommandsBlocked)
+                }
+                reviewToolbarItem("preview.external-editor", in: colorScheme) {
+                    ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square",
+                                        help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
+                        .disabled(commandsBlocked || !workspace.canOpenInEditor)
+                }
+                reviewToolbarItem("preview.details", in: colorScheme) {
+                    ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
+                        .disabled(commandsBlocked)
+                }
+                .visibilityPriority(.high)
             }
-            reviewToolbarItem("preview.external-editor", in: colorScheme) {
-                ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square",
-                                    help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
-                    .disabled(commandsBlocked || !workspace.canOpenInEditor)
-            }
-            reviewToolbarItem("preview.details", in: colorScheme) {
-                ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
-                    .disabled(commandsBlocked)
-            }
-            .visibilityPriority(.high)
+            .defaultCustomization(.hidden)
         }
         .modifier(ReviewToolbarTheme())
     }

@@ -30,7 +30,7 @@ enum ReviewToolbarSize: String {
 @MainActor
 func reviewToolbarItem<Content: View>(_ id: String, in colorScheme: ColorScheme,
                                       @ViewBuilder content: () -> Content) -> some CustomizableToolbarContent {
-    ToolbarItem(id: id, placement: .secondaryAction, content: content)
+    ToolbarItem(id: id, placement: .automatic, content: content)
         .sharedBackgroundVisibility(colorScheme == .dark ? .hidden : .automatic)
 }
 
@@ -46,281 +46,228 @@ extension ReviewWindow {
     var toolbarTitleLabel: String { self == .contactSheet ? "Folder Name" : "Filename" }
 }
 
-@MainActor
-final class ReviewToolbarCustomization: NSObject, NSToolbarDelegate {
-    private static let filters = NSToolbarItem.Identifier("contact-sheet.filter")
-    private static let legacyContactSheetItems: [NSToolbarItem.Identifier] = [
-        filters, .space, .init("contact-sheet.sort"), .init("contact-sheet.find-filename"),
-        .space, .init("contact-sheet.ingest"), .init("contact-sheet.export-photos")
-    ]
-    private static let spacedContactSheetItems: [NSToolbarItem.Identifier] = [
-        filters, .space, .init("contact-sheet.sort"), .init("contact-sheet.find-filename"),
-        .flexibleSpace, .init("contact-sheet.ingest"), .space, .init("contact-sheet.export-photos")
-    ]
-    private static let contactSheetItems: [NSToolbarItem.Identifier] = [
-        ReviewWindow.contactSheet.toolbarTitleIdentifier, .flexibleSpace,
-        filters, .space, .init("contact-sheet.sort"), .flexibleSpace,
-        .init("contact-sheet.ingest"), .space, .init("contact-sheet.export-photos"),
-        .space, .init("contact-sheet.find-filename")
-    ]
+enum ReviewToolbarTitleIcon {
+    case folder(includesSubfolders: Bool)
+    case image
+}
 
-    private let role: ReviewWindow
-    private let preferences: UserDefaults
-    private weak var toolbar: NSToolbar?
-    private var source: (any NSToolbarDelegate)?
-    private var itemObservation: NSKeyValueObservation?
-    private var title: String
-    private var renameTitle: ((String) -> Void)?
+struct ReviewToolbarTitle: View {
+    let title: String
+    let label: String
+    let representedURL: URL?
+    let icon: ReviewToolbarTitleIcon
+    var rename: ((String) -> Void)?
+    @State private var renameSession: RenameSession?
+    @State private var isHovered = false
 
-    private var previousItemsKey: String { "reviewToolbar.\(role.rawValue).customItems" }
-    private var savedItemsKey: String { previousItemsKey + ".v2" }
-    private var defaultItems: [NSToolbarItem.Identifier] {
-        role == .contactSheet ? Self.contactSheetItems : [role.toolbarTitleIdentifier]
+    private struct RenameSession {
+        let originalTitle: String
+        let action: (String) -> Void
     }
-    var windowTitle: String? { role == .contactSheet ? title : nil }
 
-    init(role: ReviewWindow, title: String, preferences: UserDefaults = .standard) {
-        self.role = role
+    init(title: String, label: String, representedURL: URL? = nil,
+         icon: ReviewToolbarTitleIcon = .image, rename: ((String) -> Void)? = nil) {
         self.title = title
-        self.preferences = preferences
+        self.label = label
+        self.representedURL = representedURL
+        self.icon = icon
+        self.rename = rename
     }
 
-    func install(on toolbar: NSToolbar) {
-        if toolbar.delegate === self {
-            toolbar.autosavesConfiguration = false
-            clearCenteredItems(in: toolbar)
-            return
+    var body: some View {
+        HStack(spacing: 6) {
+            switch icon {
+            case .folder(let includesSubfolders):
+                FolderSidebarIcon(includesSubfolders: includesSubfolders, isHovered: isHovered)
+            case .image:
+                Image(systemName: "photo")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
+            }
+            titleLabel
+                .opacity(renameSession == nil ? 1 : 0)
+                .accessibilityHidden(renameSession != nil)
+                .overlay {
+                    if let session = renameSession {
+                        ReviewToolbarNameEditor(title: session.originalTitle, label: label) { proposed in
+                            renameSession = nil
+                            session.action(proposed)
+                        } cancel: {
+                            renameSession = nil
+                        }
+                    }
+                }
         }
-        guard let source = toolbar.delegate,
-              let nativeDefaults = source.toolbarDefaultItemIdentifiers?(toolbar),
-              let nativeAllowed = source.toolbarAllowedItemIdentifiers?(toolbar) else { return }
-        let allowed = Set(allowedItems(nativeAllowed))
-        let defaults = defaultItems
-        guard Set(defaults).isSubset(of: allowed) else { return }
-
-        // SwiftUI supplies its own defaults before this delegate is installed. AppKit may
-        // merge those into its saved configuration at launch, so keep the chosen items here.
-        let desired: [NSToolbarItem.Identifier]
-        if let saved = savedItems(forKey: savedItemsKey) {
-            desired = saved.filter(allowed.contains)
-        } else if let previous = savedItems(forKey: previousItemsKey) {
-            let previousDefaults = addingTitle(to: role == .contactSheet ? Self.spacedContactSheetItems : nativeDefaults)
-            desired = previous == previousDefaults ? defaults : previous.filter(allowed.contains)
-        } else {
-            let legacy = role == .contactSheet ? savedItems(forKey: "reviewToolbar.review.items") : nil
-            let active = legacy ?? toolbar.itemIdentifiers
-            let wasStock = active == nativeDefaults || (role == .contactSheet &&
-                (active == Self.legacyContactSheetItems || active == Self.spacedContactSheetItems))
-            desired = wasStock ? defaults : addingTitle(to: active.filter(allowed.contains))
-        }
-        detach()
-        self.toolbar = toolbar
-        self.source = source
-        // Restore through the saved item list so SwiftUI and AppKit do not replay
-        // a second configuration before the custom title and spacing items exist.
-        toolbar.autosavesConfiguration = false
-        toolbar.delegate = self
-        clearCenteredItems(in: toolbar)
-        if toolbar.itemIdentifiers != desired { toolbar.itemIdentifiers = desired }
-        saveItems(of: toolbar)
-        itemObservation = toolbar.observe(\.itemIdentifiers, options: .new) { [weak self] toolbar, _ in
-            MainActor.assumeIsolated {
-                guard let self, self.toolbar === toolbar, toolbar.delegate === self else { return }
-                self.saveItems(of: toolbar)
+        .font(.body.weight(.semibold))
+        .contentShape(.rect)
+        .overlay {
+            if renameSession == nil {
+                ReviewToolbarTitleDragSource(url: representedURL, doubleClick: doubleClickAction)
+                    .accessibilityHidden(true)
             }
         }
-    }
-
-    func detach() {
-        itemObservation = nil
-        if let toolbar, toolbar.delegate === self { toolbar.delegate = source }
-        toolbar = nil
-        source = nil
-    }
-
-    func updateTitle(_ title: String, rename: ((String) -> Void)? = nil) {
-        self.title = title
-        renameTitle = rename
-        if let item = toolbar?.items.first(where: { $0.itemIdentifier == role.toolbarTitleIdentifier }) {
-            updateTitleItem(item, text: title, canRename: rename != nil)
+        .accessibilityActions {
+            if rename != nil {
+                Button("Rename", action: beginRename)
+            }
         }
+        .onHover { isHovered = $0 }
+        .help([title, representedURL == nil ? nil : "Drag to Finder or another app",
+               rename == nil ? nil : "Double-click to rename"].compactMap { $0 }.joined(separator: " · "))
     }
 
-    private func clearCenteredItems(in toolbar: NSToolbar) {
-        // A centered group prevents items from being dragged to either side of it.
-        if !toolbar.centeredItemIdentifiers.isEmpty { toolbar.centeredItemIdentifiers = [] }
+    private var titleLabel: some View {
+        Text(title)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(minWidth: 44, maxWidth: 220, alignment: .leading)
+            .contentShape(.rect)
+            .accessibilityLabel(label)
+            .accessibilityValue(title)
     }
 
-    private func addingTitle(to items: [NSToolbarItem.Identifier]) -> [NSToolbarItem.Identifier] {
-        guard !items.contains(role.toolbarTitleIdentifier) else { return items }
-        return [role.toolbarTitleIdentifier] + (items.isEmpty ? [] : [.space]) + items
+    private var doubleClickAction: (() -> Void)? {
+        guard rename != nil else { return nil }
+        return { beginRename() }
     }
 
-    private func savedItems(forKey key: String) -> [NSToolbarItem.Identifier]? {
-        preferences.stringArray(forKey: key)?.map(NSToolbarItem.Identifier.init(rawValue:))
-    }
-
-    private func saveItems(of toolbar: NSToolbar) {
-        preferences.set(toolbar.itemIdentifiers.map(\.rawValue), forKey: savedItemsKey)
-    }
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { defaultItems }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        allowedItems(source?.toolbarAllowedItemIdentifiers?(toolbar) ?? [])
-    }
-
-    private func allowedItems(_ items: [NSToolbarItem.Identifier]) -> [NSToolbarItem.Identifier] {
-        var seen: Set<NSToolbarItem.Identifier> = []
-        return ([role.toolbarTitleIdentifier] + items + [.space, .flexibleSpace]).filter { seen.insert($0).inserted }
-    }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar inserting: Bool) -> NSToolbarItem? {
-        if identifier == role.toolbarTitleIdentifier {
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            let field = ToolbarTitleField(labelWithString: "")
-            field.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-            field.maximumNumberOfLines = 1
-            field.lineBreakMode = .byTruncatingMiddle
-            item.view = field
-            item.label = role.toolbarTitleLabel
-            item.paletteLabel = role.toolbarTitleLabel
-            item.menuFormRepresentation = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-            updateTitleItem(item, text: inserting ? title : role.toolbarTitleLabel, canRename: inserting && renameTitle != nil)
-            return item
-        }
-        let item = source?.toolbar?(toolbar, itemForItemIdentifier: identifier, willBeInsertedIntoToolbar: inserting)
-        if identifier == Self.filters || identifier.rawValue == "preview.filter" {
-            item?.label = "Filters"
-            item?.paletteLabel = "Filters"
-        }
-        return item
-    }
-
-    private func updateTitleItem(_ item: NSToolbarItem, text: String, canRename: Bool) {
-        if let field = item.view as? ToolbarTitleField {
-            field.update(title: text, rename: canRename ? renameTitle : nil)
-        }
-        item.menuFormRepresentation?.title = text
-    }
-
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        source?.toolbarSelectableItemIdentifiers?(toolbar) ?? []
-    }
-
-    func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {
-        source?.toolbarImmovableItemIdentifiers?(toolbar) ?? []
-    }
-
-    func toolbar(_ toolbar: NSToolbar, itemIdentifier: NSToolbarItem.Identifier, canBeInsertedAt index: Int) -> Bool {
-        itemIdentifier == role.toolbarTitleIdentifier || itemIdentifier == .space || itemIdentifier == .flexibleSpace ||
-            (source?.toolbar?(toolbar, itemIdentifier: itemIdentifier, canBeInsertedAt: index) ?? true)
-    }
-
-    func toolbarWillAddItem(_ notification: Notification) { source?.toolbarWillAddItem?(notification) }
-    func toolbarDidRemoveItem(_ notification: Notification) { source?.toolbarDidRemoveItem?(notification) }
-}
-
-private final class ToolbarTitleField: NSTextField, NSTextFieldDelegate {
-    private var rename: ((String) -> Void)?
-    private var renameInProgress: ((String) -> Void)?
-    private var currentTitle = ""
-
-    func update(title: String, rename: ((String) -> Void)?) {
-        currentTitle = title
-        self.rename = rename
-        delegate = self
-        toolTip = rename == nil ? title : "\(title) · Click to rename"
-        focusRingType = .none
-        isEditable = rename != nil
-        isSelectable = rename != nil
-        if currentEditor() == nil, stringValue != title { stringValue = title }
-    }
-
-    func controlTextDidBeginEditing(_ notification: Notification) {
-        renameInProgress = rename
-    }
-
-    func controlTextDidEndEditing(_ notification: Notification) {
-        renameInProgress = nil
-        stringValue = currentTitle
-    }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        if selector == #selector(NSResponder.cancelOperation(_:)) {
-            window?.makeFirstResponder(nil)
-            return true
-        }
-        if selector == #selector(NSResponder.insertNewline(_:)) {
-            let action = renameInProgress ?? rename
-            let name = textView.string
-            window?.makeFirstResponder(nil)
-            action?(name)
-            return true
-        }
-        return false
-    }
-
-    override var intrinsicContentSize: NSSize {
-        let size = super.intrinsicContentSize
-        return NSSize(width: min(size.width, 220), height: size.height)
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        updateTextColor()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateTextColor()
-    }
-
-    private func updateTextColor() {
-        textColor = ReviewTheme.isDark(effectiveAppearance) ? ReviewTheme.inactiveText : .labelColor
+    private func beginRename() {
+        guard renameSession == nil, let rename else { return }
+        renameSession = RenameSession(originalTitle: title, action: rename)
     }
 }
 
-struct ReviewToolbarRegistration: NSViewRepresentable {
-    let role: ReviewWindow
+// A toolbar needs to hand keyboard focus to the attached native field. SwiftUI's
+// onAppear focus request can run before that field is ready in the toolbar host.
+private struct ReviewToolbarNameEditor: NSViewRepresentable {
     let title: String
-    var rename: ((String) -> Void)?
+    let label: String
+    let commit: (String) -> Void
+    let cancel: () -> Void
 
-    func makeNSView(context: Context) -> RegistrationView {
-        RegistrationView(defaults: ReviewToolbarCustomization(role: role, title: title))
+    func makeNSView(context: Context) -> NameField {
+        let field = NameField()
+        field.stringValue = title
+        field.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        field.textColor = .labelColor
+        field.isBezeled = false
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.maximumNumberOfLines = 1
+        field.usesSingleLineMode = true
+        field.delegate = field
+        return field
     }
 
-    func updateNSView(_ view: RegistrationView, context: Context) {
-        view.defaults.updateTitle(title, rename: rename)
-        view.updateToolbar()
+    func updateNSView(_ field: NameField, context: Context) {
+        field.commit = commit
+        field.cancel = cancel
+        field.setAccessibilityLabel(label)
+        field.focusWhenReady()
     }
 
-    final class RegistrationView: NSView {
-        let defaults: ReviewToolbarCustomization
-        private var toolbarObservation: NSKeyValueObservation?
-
-        init(defaults: ReviewToolbarCustomization) {
-            self.defaults = defaults
-            super.init(frame: .zero)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    final class NameField: NSTextField, NSTextFieldDelegate {
+        var commit: ((String) -> Void)?
+        var cancel: (() -> Void)?
+        private var focusScheduled = false
+        private var hasFocused = false
+        private var finished = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            toolbarObservation = nil
-            defaults.detach()
-            toolbarObservation = window?.observe(\.toolbar, options: [.initial, .new]) { [weak self] _, _ in
-                DispatchQueue.main.async { [weak self] in self?.updateToolbar() }
+            focusWhenReady()
+        }
+
+        func focusWhenReady() {
+            guard window != nil, !hasFocused, !focusScheduled, !finished else { return }
+            focusScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                focusScheduled = false
+                guard let window, !hasFocused, !finished else { return }
+                if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+                guard window.makeFirstResponder(self), let editor = currentEditor() as? NSTextView else { return }
+                hasFocused = true
+                editor.selectAll(nil)
             }
         }
 
-        func updateToolbar() {
-            guard let window else { return }
-            if let title = defaults.windowTitle, window.title != title { window.title = title }
-            if let toolbar = window.toolbar { defaults.install(on: toolbar) }
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if selector == #selector(NSResponder.insertNewline(_:)) {
+                finish(with: textView.string)
+                return true
+            }
+            if selector == #selector(NSResponder.cancelOperation(_:)) {
+                finish(with: nil)
+                return true
+            }
+            return false
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) { finish(with: nil) }
+
+        private func finish(with proposed: String?) {
+            guard !finished else { return }
+            finished = true
+            // Capture and submit before resigning focus; end-editing must not cancel Return.
+            if let proposed { commit?(proposed) }
+            else { cancel?() }
+            if let editor = currentEditor(), window?.firstResponder === editor {
+                window?.makeFirstResponder(nil)
+            }
+        }
+    }
+}
+
+// SwiftUI stages file drags in its cache, including file representations that allow
+// opening in place. A native pasteboard writer preserves the original file URL.
+private struct ReviewToolbarTitleDragSource: NSViewRepresentable {
+    let url: URL?
+    let doubleClick: (() -> Void)?
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+
+    func updateNSView(_ view: DragView, context: Context) {
+        view.url = url
+        view.doubleClick = doubleClick
+    }
+
+    final class DragView: NSView, NSDraggingSource {
+        var url: URL?
+        var doubleClick: (() -> Void)?
+        private var start: (event: NSEvent, url: URL)?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            start = nil
+            if event.clickCount == 2, let doubleClick {
+                doubleClick()
+            } else if let url {
+                start = (event, url)
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let start,
+                  hypot(event.locationInWindow.x - start.event.locationInWindow.x,
+                        event.locationInWindow.y - start.event.locationInWindow.y) >= 3 else { return }
+            self.start = nil
+            let item = NSDraggingItem(pasteboardWriter: start.url as NSURL)
+            let point = convert(event.locationInWindow, from: nil)
+            item.setDraggingFrame(NSRect(x: point.x - 16, y: point.y - 16, width: 32, height: 32),
+                                  contents: NSWorkspace.shared.icon(forFile: start.url.path))
+            beginDraggingSession(with: [item], event: event, source: self)
+        }
+
+        override func mouseUp(with event: NSEvent) { start = nil }
+
+        func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+            [.copy, .generic]
         }
     }
 }
@@ -552,16 +499,7 @@ struct ReviewToolbarCommands: Commands {
     }
 
     var body: some Commands {
-        CommandGroup(replacing: .toolbar) {
-            Button(workspace.toolbarVisibility[activeRole] == false ? "Show Toolbar" : "Hide Toolbar") {
-                guard let toolbar else { return }
-                toolbar.isVisible.toggle()
-                workspace.toolbarVisibility[activeRole] = toolbar.isVisible
-            }
-            .keyboardShortcut("t", modifiers: [.option, .command])
-            .disabled(toolbar == nil)
-            Button("Customize Toolbar…") { toolbar?.runCustomizationPalette(nil) }
-                .disabled(toolbar?.isVisible != true)
+        CommandGroup(after: .toolbar) {
             Menu("Toolbar Layout") {
                 ForEach(ReviewToolbarLayout.allCases, id: \.self) { layout in
                     Toggle(layout.rawValue, isOn: Binding(

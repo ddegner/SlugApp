@@ -340,6 +340,8 @@ struct JobLogView: View {
                             workspace.retryMetadataEmbedding(job.id)
                         }
                         .disabled(!workspace.canRetryMetadataEmbedding(job.id))
+                    } else if interrupted.canEmbedSavedMetadata {
+                        Text("Use Metadata → Embed Saved Metadata").foregroundStyle(.secondary)
                     } else {
                         Text("Verify files manually").foregroundStyle(.secondary)
                     }

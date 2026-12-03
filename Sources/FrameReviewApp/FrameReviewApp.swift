@@ -47,6 +47,7 @@ struct FrameReviewApp: App {
             .restorationBehavior(.disabled)
         }
         .commands {
+            ToolbarCommands()
             ReviewToolbarCommands(workspace: workspace)
             ReviewCommands(workspace: workspace, menuFocus: menuFocus)
         }

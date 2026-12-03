@@ -76,27 +76,30 @@ struct WorkspaceView: View {
             CustomReviewSortEditor(workspace: workspace)
                 .modifier(ReviewWindowSurface())
         }
-        .background {
-            ReviewToolbarRegistration(role: .contactSheet, title: workspace.activeTab?.title ?? "Contact Sheet",
-                                      rename: workspace.activeTab.flatMap { tab in
-                tab.canWrite ? { name in workspace.renameFolderInline(tab, name: name) } : nil
-            })
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .toolbar(id: "frame-review.contact-sheet.v2") {
-            sourceActions
-            ToolbarSpacer(.fixed, placement: .secondaryAction)
+        .navigationTitle(workspace.activeTab?.title ?? "Contact Sheet")
+        .toolbar(id: "frame-review.contact-sheet") {
+            reviewToolbarItem("contact-sheet.folder-name", in: colorScheme) {
+                ReviewToolbarTitle(title: workspace.activeTab?.title ?? "Contact Sheet", label: "Folder Name",
+                                   representedURL: workspace.activeTab?.lease.url,
+                                   icon: .folder(includesSubfolders: workspace.activeTab?.includesSubfolders == true),
+                                   rename: workspace.activeTab.flatMap { tab in
+                    tab.canWrite ? { name in workspace.renameFolderInline(tab, name: name) } : nil
+                })
+                .fixedSize()
+            }
+            ToolbarSpacer(.flexible, placement: .automatic)
             browsingActions
-            ToolbarSpacer(.fixed, placement: .secondaryAction)
-            reviewActions
-            ToolbarSpacer(.fixed, placement: .secondaryAction)
+            ToolbarSpacer(.flexible, placement: .automatic)
+            sourceActions
+            ToolbarSpacer(.fixed, placement: .automatic)
             fileActions
+            reviewActions
             reviewToolbarItem("contact-sheet.details", in: colorScheme) {
                 ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
                     .disabled(workspace.hasReviewModal || workspace.isQuitting)
             }
             .visibilityPriority(.high)
+            .defaultCustomization(.hidden)
         }
         .modifier(ReviewToolbarTheme())
     }
@@ -149,10 +152,12 @@ struct WorkspaceView: View {
                 .disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
+        .defaultCustomization(.hidden)
         reviewToolbarItem("contact-sheet.open-folder", in: colorScheme) {
             ReviewToolbarButton("Open Folder", systemImage: "folder", help: workspace.shortcutHelp("Open Folder", for: .openFolder), action: workspace.openFolder)
                 .disabled(commandsBlocked)
         }
+        .defaultCustomization(.hidden)
         reviewToolbarItem("contact-sheet.ingest", in: colorScheme) {
             ReviewToolbarButton("Ingest", systemImage: "sdcard", help: workspace.shortcutHelp("Ingest", for: .ingest), action: workspace.beginIngest)
                 .disabled(commandsBlocked || workspace.runningTransfer || workspace.exports.isWorking
@@ -169,14 +174,11 @@ struct WorkspaceView: View {
                 .disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
+        ToolbarSpacer(.fixed, placement: .automatic)
         reviewToolbarItem("contact-sheet.sort", in: colorScheme) {
             sortMenu(tab).disabled(commandsBlocked)
         }
         .visibilityPriority(.high)
-        reviewToolbarItem("contact-sheet.find-filename", in: colorScheme) {
-            ReviewToolbarButton("Find", systemImage: "magnifyingglass", help: workspace.shortcutHelp("Find by Filename", for: .findByFilename), action: workspace.findFilename)
-                .disabled(commandsBlocked)
-        }
     }
 
     @ToolbarContentBuilder
@@ -187,9 +189,11 @@ struct WorkspaceView: View {
                                 action: workspace.showPreview)
                 .disabled(commandsBlocked || workspace.focusedCapture == nil)
         }
+        .defaultCustomization(.hidden)
         reviewToolbarItem("contact-sheet.compare", in: colorScheme) {
             ReviewComparisonMenu(workspace: workspace, window: .contactSheet)
         }
+        .defaultCustomization(.hidden)
         reviewToolbarItem("contact-sheet.tag", in: colorScheme) {
             let action = workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid)
             let tags = workspace.canSetReviewTag(true, surfaceMode: .grid)
@@ -198,6 +202,7 @@ struct WorkspaceView: View {
                                 action: action.perform)
             .disabled(commandsBlocked || !action.isEnabled)
         }
+        .defaultCustomization(.hidden)
     }
 
     @ToolbarContentBuilder
@@ -207,10 +212,12 @@ struct WorkspaceView: View {
             ReviewToolbarButton("Rename", systemImage: "pencil.and.outline", help: workspace.renameSelectionProblem ?? workspace.shortcutHelp("Rename Selection", for: .rename), action: workspace.beginRename)
                 .disabled(commandsBlocked || !workspace.canRename)
         }
+        .defaultCustomization(.hidden)
         reviewToolbarItem("contact-sheet.copy-photos", in: colorScheme) {
             ReviewToolbarButton("Copy Photos", systemImage: "document.on.document", help: workspace.shortcutHelp("Copy the selected photos in view", for: .copyPhotos), action: workspace.beginCopyPhotos)
                 .disabled(commandsBlocked || !workspace.canBeginCopyPhotos)
         }
+        .defaultCustomization(.hidden)
         reviewToolbarItem("contact-sheet.export-photos", in: colorScheme) {
             ReviewToolbarButton("Export Photos", systemImage: "square.and.arrow.up", help: workspace.shortcutHelp("Export the selected photos in view", for: .exportPhotos), action: workspace.beginExport)
                 .disabled(!workspace.canBeginExport)
@@ -218,6 +225,12 @@ struct WorkspaceView: View {
         reviewToolbarItem("contact-sheet.external-editor", in: colorScheme) {
             ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square", help: workspace.shortcutHelp("Open in Editor", for: .openInEditor), action: workspace.openInEditor)
                 .disabled(!workspace.canOpenInEditor)
+        }
+        .defaultCustomization(.hidden)
+        ToolbarSpacer(.fixed, placement: .automatic)
+        reviewToolbarItem("contact-sheet.find-filename", in: colorScheme) {
+            ReviewToolbarButton("Find", systemImage: "magnifyingglass", help: workspace.shortcutHelp("Find by Filename", for: .findByFilename), action: workspace.findFilename)
+                .disabled(commandsBlocked)
         }
     }
 

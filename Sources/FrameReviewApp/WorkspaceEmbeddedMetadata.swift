@@ -65,6 +65,7 @@ struct MetadataEmbeddingIssue: Equatable {
 struct InterruptedMetadataEmbedding {
     let record: PendingMetadataEmbedding
     let canRetry: Bool
+    var canEmbedSavedMetadata = false
 }
 
 struct MetadataProjectionOutcome: Sendable {
@@ -148,12 +149,11 @@ extension Workspace {
                 guard let file = request.format.member(of: capture) else { continue }
                 do {
                     let priorIssue = metadataEmbeddingIssue(for: capture, format: request.format)
-                    let savedVersion = priorIssue == nil ? nil : try await metadata.read(capture.sidecar).version
+                    let savedVersion = try await metadata.read(capture.sidecar).version
                     let updated = try await embedSavedMetadata(from: capture, in: file, tab: tab, lease: lease)
-                    if let priorIssue, let savedVersion,
-                       try await retireVerifiedMetadataReceipts(
+                    if try await retireVerifiedMetadataReceipts(
                            for: capture, from: file, to: updated, in: lease, at: savedVersion,
-                           requiresReceipt: priorIssue.publicationUncertain
+                           requiresReceipt: priorIssue?.publicationUncertain == true
                        ) {
                         setMetadataEmbeddingIssue(nil, for: capture.id, file: file.url, resolvesUncertainty: true)
                     }
@@ -254,7 +254,8 @@ extension Workspace {
                     continue
                 }
                 guard let target = receipt.remaining.first(where: { $0.image.url == original.url }),
-                      target.sidecarVersion == version else {
+                      target.sidecarVersion == version || (receipt.uncertain.isEmpty
+                          && receipt.expectedImages == capture.files.filter { $0.kind.isImage }) else {
                     retainedUnverifiedReceipt = true
                     continue
                 }
@@ -270,7 +271,8 @@ extension Workspace {
         }.value
         for id in result.1 {
             interruptedMetadataEmbeddings.removeValue(forKey: id)
-            dismissJobOutcome(id)
+            showMetadataJobOutcome(JobStatus(id: id, workflow: .saveMetadata, phase: .done,
+                                             destination: updated.url.path, message: "Current saved metadata embedded and verified."))
         }
         return !result.0
     }
@@ -556,7 +558,8 @@ extension Workspace {
                     reportMetadataSaveIssue("Couldn’t read an embedding record. \(problem.message)", at: problem.file)
                 }
                 let records = inspection.records
-                let byCapture = Dictionary(grouping: records, by: \.captureID)
+                var byCapture = Dictionary(grouping: records, by: \.captureID)
+                var verifiedReceipts = Set<UUID>()
                 for record in records {
                     guard tabs.contains(where: { $0 === tab }), tab.lease === lease, !isQuitting else { return }
                     guard let target = record.remaining.first, !metadataPending.contains(record.captureID) else { continue }
@@ -578,6 +581,34 @@ extension Workspace {
                         await recoverImageOnlyEmbedding(record, capture: capture, sidecarVersion: version)
                         continue
                     }
+                    let images = capture.files.filter { $0.kind.isImage }
+                    if record.uncertain.isEmpty, record.expectedImages == images,
+                       target.sidecar == capture.sidecar, version != target.sidecarVersion,
+                       var latest = byCapture[record.captureID]?.first(where: { candidate in
+                           candidate.imageOnly != true && candidate.uncertain.isEmpty
+                               && candidate.expectedImages == images && !candidate.remaining.isEmpty
+                               && candidate.remaining.allSatisfy {
+                                   $0.sidecar == capture.sidecar && $0.sidecarVersion == version && images.contains($0.image)
+                               }
+                               && record.remaining.allSatisfy { earlier in
+                                   earlier.sidecar == capture.sidecar && candidate.remaining.contains {
+                                       $0.image == earlier.image && $0.recipe.supersedes(earlier.recipe)
+                                   }
+                               }
+                       }) {
+                        // Independent saves can leave older receipts without a supersession link.
+                        // Unchanged originals and a receipt for the current sidecar prove that the
+                        // older intent can yield to that save. Persist the link before hiding it,
+                        // so retry retires the obsolete receipt without replaying its old metadata.
+                        latest.supersededReceipts = (latest.supersededReceipts ?? []).union([record.id])
+                        let checkpoint = latest
+                        let journal = metadataEmbeddingJournal
+                        try await Task.detached(priority: .utility) { try journal.save(checkpoint) }.value
+                        byCapture[record.captureID] = byCapture[record.captureID]?.map {
+                            $0.id == latest.id ? latest : $0
+                        }
+                        continue
+                    }
                     if record.uncertain.isEmpty,
                        byCapture[record.captureID]?.contains(where: {
                            $0.remaining.first?.sidecarVersion == version && $0.supersededReceipts?.contains(record.id) == true
@@ -590,13 +621,54 @@ extension Workspace {
                     guard tabs.contains(where: { $0 === tab }), tab.lease === lease,
                           !metadataPending.contains(record.captureID), !isQuitting else { continue }
                     let canRetry = record.uncertain.isEmpty && version == target.sidecarVersion
-                        && capture.files.filter { $0.kind.isImage } == record.expectedImages
+                        && images == record.expectedImages
+                    let requiresVerification = byCapture[record.captureID]?.contains {
+                        !$0.uncertain.isEmpty || $0.expectedImages != images
+                    } == true
+                    if canRetry, !requiresVerification {
+                        var applied = true
+                        for projection in record.remaining where applied {
+                            applied = (try? await metadata.isCaptureProjectionApplied(projection, capture: capture)) == true
+                        }
+                        if applied {
+                            verifiedReceipts.insert(record.id)
+                            continue
+                        }
+                    }
+                    let message: String
+                    if canRetry {
+                        message = "XMP sidecar saved. Embedding stopped before all files were verified."
+                    } else if requiresVerification {
+                        message = record.uncertain.isEmpty && images != record.expectedImages
+                            ? "The image files changed since this save. Verify them before writing again."
+                            : "A previous image write could not be verified. Check the sidecar and image before writing again."
+                    } else {
+                        message = "The XMP sidecar changed after this save. Use Metadata → Embed Saved Metadata to write the current saved values."
+                    }
                     reportInterruptedMetadataEmbedding(
-                        record, message: canRetry
-                            ? "XMP sidecar saved. Embedding stopped before all files were verified."
-                            : "Embedding was interrupted. Verify the sidecar and image files before writing again.",
-                        canRetry: canRetry
+                        record, message: message, canRetry: canRetry,
+                        publicationUncertain: requiresVerification
                     )
+                }
+                for id in verifiedReceipts {
+                    guard tabs.contains(where: { $0 === tab }), tab.lease === lease, !isQuitting,
+                          let record = byCapture.values.joined().first(where: { $0.id == id }) else { continue }
+                    // Finish after inspection so links discovered later in the pass are
+                    // retired with the verified receipt, regardless of directory order.
+                    let completed = (record.supersededReceipts ?? []).union([id])
+                    let journal = metadataEmbeddingJournal
+                    try await Task.detached(priority: .utility) {
+                        for receipt in completed { try journal.discard(receipt) }
+                    }.value
+                    for receipt in completed {
+                        interruptedMetadataEmbeddings.removeValue(forKey: receipt)
+                        showMetadataJobOutcome(JobStatus(id: receipt, workflow: .saveMetadata, phase: .done,
+                                                         destination: record.remaining.first?.image.url.path,
+                                                         message: "Saved metadata was already embedded and has been verified."))
+                    }
+                    for projection in record.remaining {
+                        setMetadataEmbeddingIssue(nil, for: record.captureID, file: projection.image.url)
+                    }
                 }
             } catch {
                 reportMetadataSaveIssue(error.localizedDescription, at: lease.url)
@@ -753,11 +825,15 @@ extension Workspace {
     }
 
     func reportInterruptedMetadataEmbedding(
-        _ record: PendingMetadataEmbedding, message: String, canRetry: Bool
+        _ record: PendingMetadataEmbedding, message: String, canRetry: Bool,
+        publicationUncertain: Bool? = nil
     ) {
-        interruptedMetadataEmbeddings[record.id] = InterruptedMetadataEmbedding(record: record, canRetry: canRetry)
+        let uncertain = publicationUncertain ?? !canRetry
+        interruptedMetadataEmbeddings[record.id] = InterruptedMetadataEmbedding(
+            record: record, canRetry: canRetry, canEmbedSavedMetadata: !canRetry && !uncertain
+        )
         for projection in record.remaining {
-            setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: !canRetry),
+            setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: uncertain),
                                       for: record.captureID, file: projection.image.url)
         }
         if let target = record.remaining.first {

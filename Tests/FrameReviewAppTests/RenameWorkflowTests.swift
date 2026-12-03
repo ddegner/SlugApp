@@ -1,10 +1,80 @@
+import AppKit
 import Foundation
 import FrameReviewCore
+import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
 @MainActor
 struct RenameWorkflowTests {
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func toolbarDoubleClickFocusesImmediatelyAndReturnRenamesOnDisk(role: ReviewWindow) async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        let original = try fixture.photo("Original.JPG")
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16,
+                                                  bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false,
+                                                  isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.bitmapData?.initialize(repeating: 128, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+        let bytes = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        try bytes.write(to: original)
+        let tab = await fixture.open()
+        tab.choose(tab.captures[0].id, extending: false, toggling: false)
+        tab.mode = role == .preview ? .preview : .grid
+        _ = fixture.workspace.access.authorize(fixture.root)
+        let content = role == .contactSheet ? AnyView(WorkspaceView(workspace: fixture.workspace))
+            : AnyView(PreviewWindowView(workspace: fixture.workspace))
+        let host = NSHostingController(rootView: content)
+        host.sceneBridgingOptions = [.toolbars]
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 1200, height: 600))
+        window.setFrameOrigin(NSPoint(x: -2200, y: -2200))
+        (role == .preview ? ReviewToolbarLayout.compact : .standard).apply(to: window)
+        if role == .preview { fixture.workspace.previewWindow = window }
+        else { fixture.workspace.contactSheetWindow = window }
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        for _ in 0..<20 where window.toolbar?.items.contains(where: { $0.itemIdentifier == role.toolbarTitleIdentifier }) != true {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let title = try #require(window.toolbar?.items.first { $0.itemIdentifier == role.toolbarTitleIdentifier }?.view)
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        for count in 1...2 {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type, location: title.convert(NSPoint(x: title.bounds.midX, y: title.bounds.midY), to: nil),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: count, clickCount: count, pressure: 1
+                ))
+                window.sendEvent(event)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(75))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        #expect(editor.isFieldEditor)
+        let originalTitle = role == .preview ? original.lastPathComponent : fixture.source.lastPathComponent
+        #expect(editor.string == originalTitle)
+        #expect(editor.selectedRange() == NSRange(location: 0, length: originalTitle.utf16.count))
+        let name = role == .preview ? "Renamed.JPG" : "Renamed Folder"
+        editor.insertText(name, replacementRange: editor.selectedRange())
+        let enter = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                 windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                                 charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        window.sendEvent(enter)
+        let expected = role == .preview ? fixture.source.appending(path: name)
+            : fixture.root.appending(path: name).appending(path: original.lastPathComponent)
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: expected.path)
+            || (role == .preview ? tab.focused?.filename != name : tab.lease.url.lastPathComponent != name) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(FileManager.default.fileExists(atPath: expected.path))
+        #expect(!FileManager.default.fileExists(atPath: original.path))
+        #expect(try Data(contentsOf: expected) == bytes)
+        if role == .contactSheet { #expect(tab.lease.url.lastPathComponent == name) }
+        else { #expect(tab.focused?.filename == name) }
+    }
+
     @Test func setupUsesVisibleSelectionAndRealExtensionsBeforeCheckingCompanions() async throws {
         let fixture = try RenameFixture()
         defer { fixture.remove() }
