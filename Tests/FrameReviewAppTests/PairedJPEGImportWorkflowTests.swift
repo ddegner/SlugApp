@@ -21,7 +21,7 @@ struct PairedJPEGImportWorkflowTests {
         let raw = folder.appending(path: "Pair.NEF")
         let jpeg = folder.appending(path: "Pair.jpg")
         try FileManager.default.copyItem(at: original, to: raw)
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
         let rawBytes = try Data(contentsOf: raw)
         let source = try makeJPEG(jpeg)
         let embedded = try await workspace.metadata.readJPEG(source)
@@ -37,8 +37,8 @@ struct PairedJPEGImportWorkflowTests {
         workspace.refreshHistory()
         await workspace.historyTask?.value
         let tab = ReviewTab(lease: FolderLease(folder))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         tab.isLoading = false
         for try await scan in PhotoLibrary.scan(folder) where scan.isComplete {
             tab.replaceCaptures(scan.captures, complete: true, marks: [:], ratings: [:])

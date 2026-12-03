@@ -123,7 +123,7 @@ struct MarkNavigationTests {
             #expect(tab.selection == Set(captures.map(\.id)))
 
             let contactSheet = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
-            workspace.contactSheetWindow = contactSheet
+            workspace.windowRouter.register(contactSheet, as: .contactSheet)
             tab.mode = .preview
             let escape = try keyEvent(53, characters: "\u{1B}")
             #expect(workspace.handleReviewShortcut(escape, surfaceMode: .preview))
@@ -175,7 +175,7 @@ struct MarkNavigationTests {
             workspace.preferences.autoAdvance = false
             subfolder.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             let parent = ReviewTab(lease: FolderLease(subfolder.lease.url.deletingLastPathComponent()), includesSubfolders: true)
-            workspace.tabs.append(parent)
+            workspace.folderTabs.append(parent)
             defer { workspace.close(parent) }
             for try await batch in PhotoLibrary.scan(parent.lease.url, includingSubfolders: true) where batch.isComplete {
                 parent.isLoading = false
@@ -224,14 +224,14 @@ struct MarkNavigationTests {
                 for modifiedTag in modifiedTagKeys {
                     #expect(!workspace.handleReviewShortcut(modifiedTag, surfaceMode: mode))
                 }
-                #expect(workspace.saved.marks[focused.id]?.picked != true)
+                #expect(workspace.marksStore.localSnapshot[focused.id]?.picked != true)
                 #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
-                #expect(workspace.saved.marks[focused.id]?.picked == true)
-                #expect((workspace.saved.marks[other.id]?.picked == true) == (mode == .grid))
+                #expect(workspace.marksStore.localSnapshot[focused.id]?.picked == true)
+                #expect((workspace.marksStore.localSnapshot[other.id]?.picked == true) == (mode == .grid))
                 #expect(tab.selection == [focused.id, other.id])
                 #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
-                #expect(workspace.saved.marks[focused.id]?.picked == false)
-                #expect(workspace.saved.marks[other.id]?.picked != true)
+                #expect(workspace.marksStore.localSnapshot[focused.id]?.picked == false)
+                #expect(workspace.marksStore.localSnapshot[other.id]?.picked != true)
             }
         }
     }
@@ -242,11 +242,11 @@ struct MarkNavigationTests {
             let tagged = captures[0]
             let other = captures[2]
             let unrated = captures[3]
-            workspace.saved.marks = [tagged.id: LocalMark(picked: true)]
-            workspace.ratings = [tagged.id: 5, chosen.id: 2, other.id: 4, unrated.id: 0]
-            workspace.portableLabels = [tagged.id: "Trash", chosen.id: "", other.id: "Red"]
+            workspace.marksStore.replaceLocalMarks([tagged.id: LocalMark(picked: true)])
+            workspace.marksStore.mergeRatings([tagged.id: 5, chosen.id: 2, other.id: 4, unrated.id: 0])
+            workspace.marksStore.replaceLabels([tagged.id: "Trash", chosen.id: "", other.id: "Red"])
             workspace.knownLabelIDs = Set(captures.map(\.id))
-            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings,
+            tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings,
                                 labels: workspace.portableLabels, knownLabelIDs: workspace.knownLabelIDs)
             tab.choose(chosen.id, extending: false, toggling: false)
             let all = try functionKey(1)
@@ -339,7 +339,7 @@ struct MarkNavigationTests {
             let tag = try keyEvent(17, characters: "t")
             #expect(workspace.handleReviewShortcut(untagged, surfaceMode: .preview))
             #expect(workspace.handleReviewShortcut(tag, surfaceMode: .preview))
-            #expect(workspace.saved.marks[target.id]?.picked == true)
+            #expect(workspace.marksStore.localSnapshot[target.id]?.picked == true)
             #expect(tab.visible == captures.filter { $0.id != target.id })
             #expect(tab.focused == captures[2])
         }
@@ -391,7 +391,7 @@ struct MarkNavigationTests {
         try await withReview { workspace, tab, captures in
             workspace.preferences.autoAdvance = true
             workspace.preferences.metadataWriteMode = .sidecar
-            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+            tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             tab.choose(captures[0].id, extending: false, toggling: false)
 
             workspace.rate(2, surfaceMode: .preview)
@@ -417,7 +417,7 @@ struct MarkNavigationTests {
             let presentation = PreviewPresentationDriver(workspace: workspace, window: window)
             window.contentView = NSView()
             defer { window.contentView = nil }
-            workspace.previewWindow = window
+            workspace.windowRouter.register(window, as: .preview)
             let rateTwo = try keyEvent(19, characters: "2")
             let rateFour = try keyEvent(21, characters: "4")
             let tag = try keyEvent(17, characters: "t")
@@ -438,7 +438,7 @@ struct MarkNavigationTests {
             #expect(workspace.handleReviewShortcut(rateFour, surfaceMode: .preview))
             #expect(workspace.handleReviewShortcut(tag, surfaceMode: .preview))
             #expect(!workspace.isRatingWritePending(captures[1].id))
-            #expect(workspace.saved.marks[captures[1].id]?.picked != true)
+            #expect(workspace.marksStore.localSnapshot[captures[1].id]?.picked != true)
             #expect(tab.focus == captures[1].id)
             presentation.acknowledge(at: CACurrentMediaTime())
             #expect(!workspace.isRatingWritePending(captures[1].id))
@@ -461,7 +461,7 @@ struct MarkNavigationTests {
             let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: captures[0])
             let presentation = workspace.previewPresentation
             defer { preview.contentView = nil }
-            workspace.contactSheetWindow = contactSheet
+            workspace.windowRouter.register(contactSheet, as: .contactSheet)
             workspace.moveFocus(by: 1, surfaceMode: .preview)
             #expect(tab.focus == captures[1].id)
             presentation.reset()
@@ -528,7 +528,7 @@ struct MarkNavigationTests {
 
             #expect(workspace.handleReviewShortcut(try keyEvent(17, characters: "t"), surfaceMode: .preview))
             #expect(workspace.previewMarkNotice != nil)
-            #expect(workspace.saved.marks[current.id]?.picked != true)
+            #expect(workspace.marksStore.localSnapshot[current.id]?.picked != true)
         }
     }
 
@@ -545,10 +545,10 @@ struct MarkNavigationTests {
                     XMPPatch(rating: .set(5)), to: capture.sidecar, expected: before.version,
                     sourceFiles: capture.files.filter { $0.kind.isImage }
                 )
-                workspace.ratings[capture.id] = 5
+                workspace.marksStore.setRating(5, for: capture.id)
             }
             tab.enabledRatings = Set(4...5)
-            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+            tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             let focused = captures[scenario == .lastDowngrade ? 3 : 1]
             let expected = captures[2]
             tab.choose(focused.id, extending: false, toggling: false)
@@ -588,9 +588,9 @@ struct MarkNavigationTests {
     }
 
     private func showPicks(in workspace: Workspace, tab: ReviewTab, captures: [PhotoCapture]) {
-        workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) })
+        workspace.marksStore.replaceLocalMarks(Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) }))
         tab.scope = .picks
-        tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+        tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
     }
 
     private func functionKey(_ number: Int, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
@@ -621,12 +621,12 @@ struct MarkNavigationTests {
         for name in files {
             try Data([1]).write(to: photos.appending(path: name))
         }
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
         workspace.preferences.autoAdvance = true
-        workspace.transferReservations = [:]
+        workspace.transferWorkflow.reservations = [:]
         let tab = ReviewTab(lease: FolderLease(photos))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         tab.isLoading = false
         tab.mode = .preview
         defer { workspace.close(tab) }
@@ -644,7 +644,7 @@ struct MarkNavigationTests {
 func makePresentedPreviewWindow(_ workspace: Workspace, tab: ReviewTab, capture: PhotoCapture) throws -> NSWindow {
     let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
     window.contentView = NSView()
-    workspace.previewWindow = window
+    workspace.windowRouter.register(window, as: .preview)
     let presentation = PreviewPresentationDriver(workspace: workspace, window: window)
     presentation.stage(PreviewMarkTarget(tab: tab, capture: capture))
     presentation.acknowledge(at: CACurrentMediaTime())

@@ -8,7 +8,7 @@ struct CustomSortWorkflowTests {
     @Test func reusesSavedCriteriaReverseAndSelectionAcrossFolderReopen() async throws {
         let (root, photos, support) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         await tab.scanTask?.value
@@ -31,7 +31,7 @@ struct CustomSortWorkflowTests {
         #expect(await workspace.flushPendingSaves()?.value == true)
         workspace.close(tab)
 
-        let reopened = Workspace(supportDirectory: support)
+        let reopened = testWorkspace(supportDirectory: support)
         reopened.addTab(FolderLease(photos))
         let restored = try #require(reopened.activeTab)
         defer { reopened.close(restored) }
@@ -48,7 +48,7 @@ struct CustomSortWorkflowTests {
     @Test func retagsAndCancelsObsoleteSortsWithoutRetargetingSelection() async throws {
         let (root, photos, support) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -83,7 +83,7 @@ struct CustomSortWorkflowTests {
     @Test func aPendingCustomSortUsesOnlyAnOrderForItsOwnPreset() async throws {
         let (root, photos, support) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -151,7 +151,7 @@ struct CustomSortWorkflowTests {
     @Test func warmFileSizeReusesTheOrderUntilTheFilesChange() async throws {
         let (root, photos, support) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -179,12 +179,12 @@ struct CustomSortWorkflowTests {
         #expect(tab.selection == [target.id])
         workspace.setFilenameQuery("", in: tab)
 
-        workspace.metadataPending.insert(target.id)
+        workspace.marksStore.beginWrite(target.id)
         tab.reverse = false
         workspace.changeFilters()
         #expect(tab.customSortTask == nil)
         #expect(tab.visible.map(\.filename) == ["take B.jpg", "take C.jpg", "take A.jpg"])
-        workspace.metadataPending.remove(target.id)
+        workspace.marksStore.endWrite(target.id)
         let releasedWrite = try #require(tab.customSortTask)
         await releasedWrite.value
 
@@ -213,7 +213,7 @@ struct CustomSortWorkflowTests {
         try Data(count: 80).write(to: raw)
         try Data(count: 5).write(to: jpeg)
 
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -243,7 +243,7 @@ struct CustomSortWorkflowTests {
     @Test func fileSizeResolvesAgainForPendingWritesAndAnIncompleteOrder() async throws {
         let (root, photos, support) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -252,7 +252,7 @@ struct CustomSortWorkflowTests {
         let writing = try #require(tab.captures.first?.id)
         let captureRevision = tab.captureGeneration
 
-        workspace.metadataPending.insert(writing)
+        workspace.marksStore.beginWrite(writing)
         workspace.selectCustomSort(fileSize, in: tab)
         let partial = try #require(tab.customSortTask)
         await partial.value
@@ -260,7 +260,7 @@ struct CustomSortWorkflowTests {
 
         tab.sort = .filename
         workspace.changeFilters()
-        workspace.metadataPending.remove(writing)
+        workspace.marksStore.endWrite(writing)
         #expect(tab.captureGeneration == captureRevision)
         workspace.selectCustomSort(fileSize, in: tab)
         let complete = try #require(tab.customSortTask)
@@ -269,7 +269,7 @@ struct CustomSortWorkflowTests {
 
         tab.sort = .filename
         workspace.changeFilters()
-        workspace.metadataPending.insert(writing)
+        workspace.marksStore.beginWrite(writing)
         workspace.metadataWriteGeneration[writing, default: 0] += 1
         workspace.selectCustomSort(fileSize, in: tab)
         let pendingWrite = try #require(tab.customSortTask)
@@ -279,7 +279,7 @@ struct CustomSortWorkflowTests {
 
         tab.sort = .filename
         workspace.changeFilters()
-        workspace.metadataPending.remove(writing)
+        workspace.marksStore.endWrite(writing)
         #expect(tab.customSortTask == nil)
         workspace.selectCustomSort(fileSize, in: tab)
         let releasedWrite = try #require(tab.customSortTask)
@@ -290,11 +290,11 @@ struct CustomSortWorkflowTests {
 
         workspace.synchronizeCustomSort(in: tab, forceRefresh: true)
         let sortingWhenWriteStarts = try #require(tab.customSortTask)
-        workspace.metadataPending.insert(writing)
+        workspace.marksStore.beginWrite(writing)
         await sortingWhenWriteStarts.value
         #expect(tab.customSortResult?.orderedIDs.count == 3)
         #expect(tab.customSortResult?.completeFileSizeCacheKey == nil)
-        workspace.metadataPending.remove(writing)
+        workspace.marksStore.endWrite(writing)
         let releaseRefresh = try #require(tab.customSortTask)
         await releaseRefresh.value
         #expect(tab.customSortResult?.completeFileSizeCacheKey != nil)
@@ -303,7 +303,7 @@ struct CustomSortWorkflowTests {
     @Test func aFileSizeOrderFromAnotherLocaleIsResolvedAgain() async throws {
         let (root, photos, support) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -343,7 +343,7 @@ struct CustomSortWorkflowTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let otherFolder = root.appending(path: "Other", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: false)
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.addTab(FolderLease(photos))
         let inactive = try #require(workspace.activeTab)
         defer { workspace.close(inactive) }
@@ -388,7 +388,7 @@ struct CustomSortWorkflowTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let otherFolder = root.appending(path: "Other", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: false)
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }

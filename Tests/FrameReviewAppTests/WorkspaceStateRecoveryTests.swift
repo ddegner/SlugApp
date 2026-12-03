@@ -8,24 +8,24 @@ struct WorkspaceStateRecoveryTests {
     @Test func rapidTagsPersistTogetherAndLeaveTheLastCompletedBackup() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let workspace = Workspace(supportDirectory: fixture.root)
-        workspace.saved.marks["earlier"] = LocalMark(picked: true)
+        let workspace = testWorkspace(supportDirectory: fixture.root)
+        workspace.marksStore.setLocalMark(LocalMark(picked: true), for: "earlier")
         await save(workspace)
 
         for index in 0..<64 {
-            workspace.saved.marks["frame-\(index)"] = LocalMark(picked: true)
+            workspace.marksStore.setLocalMark(LocalMark(picked: true), for: "frame-\(index)")
             workspace.saveWorkspace()
         }
         let flush = try #require(workspace.flushPendingSaves())
         #expect(await flush.value)
-        #expect(try fixture.readWorkspace(at: fixture.workspace.url).marks == workspace.saved.marks)
+        #expect(try fixture.readWorkspace(at: fixture.workspace.url).marks == workspace.marksStore.localSnapshot)
         #expect(try fixture.readWorkspace(at: fixture.workspace.backupURL).marks == ["earlier": LocalMark(picked: true)])
     }
 
     @Test func firstRunIsQuietAndSavesMaintainAValidatedSnapshot() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let workspace = Workspace(supportDirectory: fixture.root)
+        let workspace = testWorkspace(supportDirectory: fixture.root)
         #expect(workspace.workspaceRecoveryNotices.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: fixture.workspace.url.path))
 
@@ -37,15 +37,15 @@ struct WorkspaceStateRecoveryTests {
         await save(workspace)
         #expect(try fixture.readWorkspace(at: fixture.workspace.url).renamePrefix == "Later_")
         #expect(try fixture.readWorkspace(at: fixture.workspace.backupURL).renamePrefix == "First_")
-        #expect(Workspace(supportDirectory: fixture.root).workspaceRecoveryNotices.isEmpty)
+        #expect(testWorkspace(supportDirectory: fixture.root).workspaceRecoveryNotices.isEmpty)
     }
 
     @Test(arguments: [true, false])
     func restoresAValidatedSnapshot(primaryIsCorrupt: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let initial = Workspace(supportDirectory: fixture.root)
-        initial.saved.marks["keep"] = LocalMark(picked: true)
+        let initial = testWorkspace(supportDirectory: fixture.root)
+        initial.marksStore.setLocalMark(LocalMark(picked: true), for: "keep")
         await save(initial)
         let corrupt = Data("{ unfinished workspace".utf8)
         if primaryIsCorrupt {
@@ -54,11 +54,11 @@ struct WorkspaceStateRecoveryTests {
             try FileManager.default.removeItem(at: fixture.workspace.url)
         }
 
-        let restored = Workspace(supportDirectory: fixture.root)
+        let restored = testWorkspace(supportDirectory: fixture.root)
         let notice = try #require(restored.workspaceRecoveryNotices.first)
         #expect(notice.title == "Restored workspace state")
         #expect(!notice.blocksSaving)
-        #expect(restored.saved.marks["keep"]?.picked == true)
+        #expect(restored.marksStore.localSnapshot["keep"]?.picked == true)
         if primaryIsCorrupt {
             #expect(notice.fileURL.lastPathComponent.hasPrefix("Workspace.recovery-"))
             #expect(try Data(contentsOf: notice.fileURL) == corrupt)
@@ -69,9 +69,9 @@ struct WorkspaceStateRecoveryTests {
         restored.dismissWorkspaceRecoveryNotice(notice.id)
         #expect(restored.workspaceRecoveryNotices.isEmpty)
 
-        let reopened = Workspace(supportDirectory: fixture.root)
+        let reopened = testWorkspace(supportDirectory: fixture.root)
         #expect(reopened.workspaceRecoveryNotices.isEmpty)
-        #expect(reopened.saved.marks["keep"]?.picked == true)
+        #expect(reopened.marksStore.localSnapshot["keep"]?.picked == true)
     }
 
     @Test func corruptFilesStartFreshAndPreserveOriginalsIndependently() async throws {
@@ -83,7 +83,7 @@ struct WorkspaceStateRecoveryTests {
         try sessionBytes.write(to: fixture.sessions.url)
         try Data("invalid backup".utf8).write(to: fixture.sessions.backupURL)
 
-        let workspace = Workspace(supportDirectory: fixture.root)
+        let workspace = testWorkspace(supportDirectory: fixture.root)
         #expect(workspace.workspaceRecoveryNotices.count == 2)
         for (notice, original) in zip(workspace.workspaceRecoveryNotices, [workspaceBytes, sessionBytes]) {
             #expect(!notice.blocksSaving)
@@ -102,15 +102,15 @@ struct WorkspaceStateRecoveryTests {
         defer { fixture.remove() }
         let folder = fixture.root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let first = Workspace(supportDirectory: fixture.root)
+        let first = testWorkspace(supportDirectory: fixture.root)
         let tab = ReviewTab(lease: FolderLease(folder))
         tab.enabledRatings = Set(3...5)
-        first.tabs = [tab]
+        first.folderTabs.append(tab)
         await first.flushReviewSessions()?.value
         let corrupt = Data("[ incomplete sessions".utf8)
         try corrupt.write(to: fixture.sessions.url, options: .atomic)
 
-        let restored = Workspace(supportDirectory: fixture.root)
+        let restored = testWorkspace(supportDirectory: fixture.root)
         let notice = try #require(restored.workspaceRecoveryNotices.first)
         #expect(notice.title == "Restored folder review sessions")
         #expect(try Data(contentsOf: notice.fileURL) == corrupt)
@@ -125,7 +125,7 @@ struct WorkspaceStateRecoveryTests {
         let original = Data("{ unfinished workspace".utf8)
         try original.write(to: fixture.workspace.url)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: fixture.root.path)
-        let workspace = Workspace(supportDirectory: fixture.root)
+        let workspace = testWorkspace(supportDirectory: fixture.root)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.root.path)
 
         let notice = try #require(workspace.workspaceRecoveryNotices.first)
@@ -153,7 +153,7 @@ struct WorkspaceStateRecoveryTests {
         try FileManager.default.createDirectory(at: fixture.workspace.url, withIntermediateDirectories: false)
         let original = fixture.workspace.url.appending(path: "Owner data")
         try Data([1]).write(to: original)
-        let workspace = Workspace(supportDirectory: fixture.root)
+        let workspace = testWorkspace(supportDirectory: fixture.root)
         let notice = try #require(workspace.workspaceRecoveryNotices.first)
         #expect(notice.blocksSaving)
         #expect(notice.fileURL.path == fixture.workspace.url.path)
@@ -164,14 +164,14 @@ struct WorkspaceStateRecoveryTests {
     @Test func anUnreadablePrimaryIsPreservedWhenAValidBackupExists() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let initial = Workspace(supportDirectory: fixture.root)
+        let initial = testWorkspace(supportDirectory: fixture.root)
         initial.saved.renamePrefix = "Backup_"
         await save(initial)
         initial.saved.renamePrefix = "Primary_"
         await save(initial)
 
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: fixture.workspace.url.path)
-        let workspace = Workspace(supportDirectory: fixture.root)
+        let workspace = testWorkspace(supportDirectory: fixture.root)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fixture.workspace.url.path)
 
         let notice = try #require(workspace.workspaceRecoveryNotices.first)

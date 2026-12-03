@@ -1,0 +1,55 @@
+import Testing
+@testable import FrameReviewApp
+
+struct ReviewKeyRouterTests {
+    private func context(_ surface: ReviewKeySurface) -> ReviewKeyContext {
+        ReviewKeyContext(surface: surface, bindings: ShortcutPreset.builtIns[0].bindings)
+    }
+
+    @Test func folderAndTextOwnersKeepNavigationKeys() {
+        for surface in [ReviewKeySurface.folders, .find, .toolbar, .metadata] {
+            for key in ["leftArrow", "rightArrow", "upArrow", "downArrow", "h", "1"] {
+                #expect(ReviewKeyRouter.route(ReviewKeyEvent(chord: .init(key: key)), in: context(surface)) == .ignored)
+            }
+        }
+    }
+
+    @Test func metadataEscapeReturnsToPhotoAndYieldsToCompositionCompletionAndDialogs() {
+        let event = ReviewKeyEvent(chord: .init(key: "escape"))
+        var context = context(.metadata)
+        #expect(ReviewKeyRouter.route(event, in: context) == .intent(.focusPhoto))
+        context.composing = true
+        #expect(ReviewKeyRouter.route(event, in: context) == .ignored)
+        context.composing = false; context.completing = true
+        #expect(ReviewKeyRouter.route(event, in: context) == .ignored)
+        context.completing = false; context.blocked = true
+        #expect(ReviewKeyRouter.route(event, in: context) == .ignored)
+    }
+
+    @Test func allDeliveredRepeatsProduceNavigationIntents() {
+        let results = (0..<20).map { index in
+            ReviewKeyRouter.route(ReviewKeyEvent(chord: .init(key: "rightArrow"), repeating: index > 0),
+                                  in: context(.canvas))
+        }
+        #expect(results == Array(repeating: .intent(.command(.nextFrame)), count: 20))
+        #expect(ReviewKeyRouter.route(ReviewKeyEvent(chord: .init(key: "t"), repeating: true),
+                                     in: context(.canvas)) == .consumed)
+    }
+
+    @Test func nativeGridGeometryAndFilmstripSelectionStayExplicit() {
+        var grid = context(.grid)
+        grid.verticalGridStep = -7
+        #expect(ReviewKeyRouter.route(ReviewKeyEvent(chord: .init(key: "upArrow", modifiers: .shift)), in: grid)
+                == .intent(.move(delta: -7, extend: true, choosesSingle: false)))
+        #expect(ReviewKeyRouter.route(ReviewKeyEvent(chord: .init(key: "rightArrow")), in: context(.filmstrip))
+                == .intent(.move(delta: 1, extend: false, choosesSingle: true)))
+    }
+
+    @Test func zoomFallbackDoesNotOverrideCustomBinding() {
+        var value = context(.canvas)
+        let event = ReviewKeyEvent(chord: .init(key: "=", modifiers: .command))
+        #expect(ReviewKeyRouter.route(event, in: value) == .intent(.command(.zoomIn)))
+        value.bindings[.zoomIn] = .init(key: "f3")
+        #expect(ReviewKeyRouter.route(event, in: value) == .ignored)
+    }
+}

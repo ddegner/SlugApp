@@ -16,7 +16,7 @@ struct InspectorDraftReadinessTests {
     func ownWriteRemainsReadyAcrossTheSidecarRefresh(_ action: Write) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let workspace = Workspace(supportDirectory: fixture.support)
+        let workspace = testWorkspace(supportDirectory: fixture.support)
         workspace.preferences.metadataWriteMode = .sidecar
         let tab = addTab(fixture.photos, to: workspace)
         defer { workspace.close(tab) }
@@ -75,7 +75,7 @@ struct InspectorDraftReadinessTests {
         let original = try await store.apply(XMPPatch(caption: .set("Earlier caption")), to: sidecar, expected: empty.version)
         let initial = try #require(try await scans(fixture.photos).last)
         let feed = ScanFeed()
-        let workspace = Workspace(supportDirectory: fixture.support, folderScanner: feed.scan)
+        let workspace = testWorkspace(supportDirectory: fixture.support, folderScanner: feed.scan)
         let first = addTab(fixture.photos, to: workspace)
         workspace.scan(first)
         try await waitUntil { feed.continuations.count == 1 }
@@ -116,8 +116,8 @@ struct InspectorDraftReadinessTests {
 
     private func addTab(_ directory: URL, to workspace: Workspace) -> ReviewTab {
         let tab = ReviewTab(lease: FolderLease(directory))
-        workspace.tabs.append(tab)
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         return tab
     }
 

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Run pure models concurrently, then native suites serially in fresh test processes."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+# These suites share NSApplication/responders, native windows, or desktop services.
+NATIVE_SUITES = {
+    "ArrangementWorkflowTests", "ExportWorkflowTests", "FolderDropTests", "FolderRefreshTests",
+    "FolderSidebarAppearanceTests", "InspectorHistogramTests", "InspectorLayoutTests", "JobLogTests",
+    "MarkNavigationTests", "MetadataTabNavigationTests", "NativeFolderDropTests", "PreviewNeighborReplayTests",
+    "PreviewWindowFramePlacementTests", "RenameWorkflowTests", "ReviewSplitHostTests", "ReviewWindowTests",
+    "ShortcutLibraryTests", "TransferLogWorkflowTests",
+}
+
+
+def run(command, path, timeout):
+    with path.open("w") as log:
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            return process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            log.write("\nQualification runner: bounded process timeout\n")
+            return 124
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--skip-build", action="store_true")
+    parser.add_argument("--after-ui-log", type=Path)
+    arguments = parser.parse_args()
+    for source in Path("Tests/FrameReviewAppTests").glob("*.swift"):
+        text = source.read_text()
+        if re.search(r"\b(NSApplication|NSApp|NSWindow|NSHostingView|NSEvent|NSTextView|NSOpenPanel|NSMenu)\b", text):
+            NATIVE_SUITES.update(re.findall(r"(?:struct|class)\s+(\w+Tests)\b", text))
+    arguments.output.mkdir(parents=True, exist_ok=True)
+    base = ["swift", "test", "--disable-sandbox"]
+    discovery = arguments.output / "discovery.txt"
+    discovery_command = ["swift", "test", "list", "--disable-sandbox"] + (["--skip-build"] if arguments.skip_build else [])
+    if run(discovery_command, discovery, 600):
+        sys.exit("Test discovery/build failed; see " + str(discovery))
+    suites = sorted(set(re.findall(r"^(FrameReviewAppTests\.\w+)/", discovery.read_text(), re.M)))
+    value_suites = {
+        "CaptionTemplateInterchangeTests", "CaptionTemplateLibraryValueTests", "CopyPhotoOptionsTests",
+        "FilenameFindQueryTests", "OriginalAspectLayoutTests", "PreviewGeometryTests", "ReviewArrangementTests",
+        "ReviewCustomSortTests", "ReviewProjectionTests", "ShortcutCatalogTests", "ReviewKeyRouterTests",
+    }
+    pure = [suite for suite in suites if suite.split(".")[-1] in value_suites and suite.split(".")[-1] not in NATIVE_SUITES]
+    native = [suite for suite in suites if suite not in pure]
+    results = []
+    groups = [("pure-models", "^(FrameReviewCoreTests\\.|(" + "|".join(map(re.escape, pure)) + ")/)", False)]
+    groups += [(suite.split(".")[-1], "^" + re.escape(suite) + "/", True) for suite in native]
+    for name, pattern, serial in groups:
+        if serial and arguments.after_ui_log:
+            deadline = time.monotonic() + 600
+            while True:
+                text = arguments.after_ui_log.read_text(errors="replace") if arguments.after_ui_log.exists() else ""
+                if "** TEST SUCCEEDED **" in text or "** TEST FAILED **" in text:
+                    break
+                if time.monotonic() >= deadline:
+                    sys.exit("UI runner did not finish; native suites were not started")
+                time.sleep(1)
+        command = base + ["--skip-build", "--filter", pattern] + (["--no-parallel"] if serial else [])
+        path = arguments.output / (name + ".log")
+        code = run(command, path, 180)
+        result = {"group": name, "exitCode": code, "log": str(path), "serial": serial}
+        results.append(result)
+        (arguments.output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+        print(json.dumps(result), flush=True)
+    sys.exit(0 if all(result["exitCode"] == 0 for result in results) else 1)
+
+
+if __name__ == "__main__":
+    main()

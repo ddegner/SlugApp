@@ -31,8 +31,8 @@ struct RenameWorkflowTests {
         window.setContentSize(NSSize(width: 1200, height: 600))
         window.setFrameOrigin(NSPoint(x: -2200, y: -2200))
         (role == .preview ? ReviewToolbarLayout.compact : .standard).apply(to: window)
-        if role == .preview { fixture.workspace.previewWindow = window }
-        else { fixture.workspace.contactSheetWindow = window }
+        if role == .preview { fixture.workspace.windowRouter.register(window, as: .preview) }
+        else { fixture.workspace.windowRouter.register(window, as: .contactSheet) }
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
         for _ in 0..<20 where window.toolbar?.items.contains(where: { $0.itemIdentifier == role.toolbarTitleIdentifier }) != true {
@@ -336,8 +336,8 @@ struct RenameWorkflowTests {
         #expect(tab.pinned?.id == renamedA.id)
         #expect(childTab.selection == [renamedB.id])
         #expect(childTab.focused?.id == renamedB.id)
-        #expect(workspace.saved.marks[renamedA.id]?.picked == true)
-        #expect(workspace.saved.marks[renamedB.id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[renamedA.id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[renamedB.id]?.picked == true)
         #expect(!tab.isRenaming)
         #expect(!childTab.isRenaming)
         await workspace.writeTask?.value
@@ -353,7 +353,7 @@ struct RenameWorkflowTests {
             root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
             source = root.appending(path: "Source", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-            workspace = Workspace(supportDirectory: root.appending(path: "Support"))
+            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
         }
 
         func photo(_ name: String) throws -> URL {
@@ -364,8 +364,8 @@ struct RenameWorkflowTests {
 
         func open() async -> ReviewTab {
             let tab = ReviewTab(lease: FolderLease(source))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             workspace.refreshHistory()
             await workspace.historyTask?.value
             workspace.refresh()

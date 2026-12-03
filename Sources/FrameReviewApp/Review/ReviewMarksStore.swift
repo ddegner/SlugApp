@@ -1,0 +1,156 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class ReviewMarksEntry {
+    let captureID: String
+    fileprivate(set) var localMark: LocalMark?
+    /// nil is unread; zero is a verified unrated value.
+    fileprivate(set) var rating: Int?
+    /// An empty string is a verified clear; nil permits a legacy local-label fallback.
+    fileprivate(set) var portableLabel: String?
+    fileprivate(set) var isLoading = false
+    fileprivate(set) var isPending = false
+    fileprivate(set) var error: String?
+
+    init(captureID: String) { self.captureID = captureID }
+}
+
+@MainActor @Observable
+final class ReviewMarksStore {
+    @ObservationIgnored private var entries: [String: ReviewMarksEntry] = [:]
+    @ObservationIgnored private var reads: [String: Set<UUID>] = [:]
+    @ObservationIgnored var writesReleased: ((Set<String>) -> Void)?
+
+    private var localRevision: UInt64 = 0
+    private var ratingRevision: UInt64 = 0
+    private var labelRevision: UInt64 = 0
+    private var errorRevision: UInt64 = 0
+    private var pendingRevision: UInt64 = 0
+
+    func entry(for id: String) -> ReviewMarksEntry {
+        if let entry = entries[id] { return entry }
+        let entry = ReviewMarksEntry(captureID: id)
+        entries[id] = entry
+        return entry
+    }
+
+    func setLocalMark(_ value: LocalMark?, for id: String) {
+        let entry = entry(for: id)
+        if entry.localMark != value { entry.localMark = value; localRevision &+= 1 }
+    }
+
+    func updateLocalMark(for id: String, _ edit: (inout LocalMark) -> Void) {
+        guard var mark = entry(for: id).localMark else { return }
+        edit(&mark)
+        setLocalMark(mark, for: id)
+    }
+
+    func setRating(_ value: Int?, for id: String) {
+        let entry = entry(for: id)
+        if entry.rating != value { entry.rating = value; ratingRevision &+= 1 }
+    }
+
+    func setPortableLabel(_ value: String?, for id: String) {
+        let entry = entry(for: id)
+        if entry.portableLabel != value { entry.portableLabel = value; labelRevision &+= 1 }
+    }
+
+    func setError(_ value: String?, for id: String) {
+        let entry = entry(for: id)
+        if entry.error != value { entry.error = value; errorRevision &+= 1 }
+    }
+
+    func setLoading(_ value: Bool, for id: String) {
+        let entry = entry(for: id)
+        if entry.isLoading != value { entry.isLoading = value }
+    }
+
+    func beginRead(_ ids: some Sequence<String>) -> UUID {
+        let token = UUID()
+        for id in ids {
+            reads[id, default: []].insert(token)
+            setLoading(true, for: id)
+        }
+        return token
+    }
+
+    func endRead(_ ids: some Sequence<String>, token: UUID) {
+        for id in ids {
+            reads[id]?.remove(token)
+            if reads[id]?.isEmpty == true { reads.removeValue(forKey: id) }
+            setLoading(reads[id] != nil, for: id)
+        }
+    }
+
+    func setPending(_ value: Bool, for id: String) {
+        let entry = entry(for: id)
+        if entry.isPending != value { entry.isPending = value; pendingRevision &+= 1 }
+    }
+
+    var pendingIDs: Set<String> {
+        _ = pendingRevision
+        return Set(entries.compactMap { $0.value.isPending ? $0.key : nil })
+    }
+
+    @discardableResult func beginWrite(_ id: String) -> (inserted: Bool, memberAfterInsert: String) {
+        let inserted = !entry(for: id).isPending
+        if inserted { setPending(true, for: id) }
+        return (inserted, id)
+    }
+
+    @discardableResult func endWrite(_ id: String) -> String? {
+        guard entry(for: id).isPending else { return nil }
+        setPending(false, for: id)
+        writesReleased?([id])
+        return id
+    }
+
+    func beginWrites(_ ids: some Sequence<String>) { for id in ids { beginWrite(id) } }
+    func endWrites(_ ids: some Sequence<String>) {
+        var released: Set<String> = []
+        for id in ids where entry(for: id).isPending { setPending(false, for: id); released.insert(id) }
+        if !released.isEmpty { writesReleased?(released) }
+    }
+
+    var localSnapshot: [String: LocalMark] { _ = localRevision; return entries.compactMapValues(\.localMark) }
+    var ratingSnapshot: [String: Int] { _ = ratingRevision; return entries.compactMapValues(\.rating) }
+    var labelSnapshot: [String: String] { _ = labelRevision; return entries.compactMapValues(\.portableLabel) }
+    var errorSnapshot: [String: String] { _ = errorRevision; return entries.compactMapValues(\.error) }
+
+    func replaceLocalMarks(_ values: [String: LocalMark]) {
+        for id in Set(entries.keys).union(values.keys) { setLocalMark(values[id], for: id) }
+    }
+
+    func replaceLabels(_ values: [String: String]) {
+        for id in Set(entries.keys).union(values.keys) { setPortableLabel(values[id], for: id) }
+    }
+
+    func mergeRatings(_ values: [String: Int]) {
+        for (id, value) in values { setRating(value, for: id) }
+    }
+
+    @discardableResult func removeLocalMark(for id: String) -> LocalMark? {
+        let previous = entry(for: id).localMark
+        setLocalMark(nil, for: id)
+        return previous
+    }
+
+    @discardableResult func removeRating(for id: String) -> Int? {
+        let previous = entry(for: id).rating
+        setRating(nil, for: id)
+        return previous
+    }
+
+    @discardableResult func removeLabel(for id: String) -> String? {
+        let previous = entry(for: id).portableLabel
+        setPortableLabel(nil, for: id)
+        return previous
+    }
+
+    @discardableResult func removeError(for id: String) -> String? {
+        let previous = entry(for: id).error
+        setError(nil, for: id)
+        return previous
+    }
+}

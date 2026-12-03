@@ -1,0 +1,60 @@
+import AppKit
+import Darwin
+import Foundation
+import FrameReviewCore
+import Observation
+import OSLog
+
+struct ReviewPreferences: Codable, Equatable {
+    static let thumbnailSizeRange: ClosedRange<Double> = 36...442
+    static let thumbnailSizeStep: Double = 14
+
+    var autoAdvance = true
+    var thumbnailSize: Double = 174
+    var showInspector = false
+    var preferPairedJPEG = true
+    private var opensIngestOnMount: Bool?
+
+    var opensIngestForMemoryCards: Bool {
+        get { opensIngestOnMount == true }
+        set { opensIngestOnMount = newValue }
+    }
+    private var automaticLocationLookup: Bool?
+
+    var automaticLocationLookupEnabled: Bool {
+        get { automaticLocationLookup ?? true }
+        set { automaticLocationLookup = newValue }
+    }
+
+    var inspectorLayout: InspectorLayout?
+    private var metadataWritePreference: String?
+
+    var metadataWriteMode: MetadataWritePolicy {
+        get { metadataWritePreference.flatMap(MetadataWritePolicy.init(rawValue:)) ?? .default }
+        set { metadataWritePreference = newValue.rawValue }
+    }
+
+    var embedInJPEGs: Bool {
+        get { metadataWriteMode.embedsJPEG }
+        set {
+            guard newValue || embedInRAWs || writeXMPSidecars else { return }
+            metadataWriteMode = MetadataWritePolicy(embedsJPEG: newValue, embedsRAW: embedInRAWs, writesSidecar: writeXMPSidecars)
+        }
+    }
+
+    var embedInRAWs: Bool {
+        get { metadataWriteMode.embedsRAW }
+        set {
+            guard newValue || embedInJPEGs || writeXMPSidecars else { return }
+            metadataWriteMode = MetadataWritePolicy(embedsJPEG: embedInJPEGs, embedsRAW: newValue, writesSidecar: writeXMPSidecars)
+        }
+    }
+
+    var writeXMPSidecars: Bool {
+        get { metadataWriteMode.writesSidecar }
+        set {
+            guard newValue || embedInJPEGs || embedInRAWs else { return }
+            metadataWriteMode = MetadataWritePolicy(embedsJPEG: embedInJPEGs, embedsRAW: embedInRAWs, writesSidecar: newValue)
+        }
+    }
+}

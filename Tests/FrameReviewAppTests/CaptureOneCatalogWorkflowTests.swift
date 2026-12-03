@@ -265,13 +265,13 @@ struct CaptureOneCatalogWorkflowTests {
 
         @MainActor func open() async throws -> (Workspace, ReviewTab) {
             let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
-            let workspace = Workspace(
+            let workspace = testWorkspace(
                 supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
                 folderAccess: FolderAccess(defaults: defaults)
             )
             let tab = ReviewTab(lease: FolderLease(photos))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             workspace.refreshHistory()
             await workspace.historyTask?.value
             workspace.scan(tab)

@@ -15,10 +15,10 @@ struct TransferReservationTests {
         let image = source.appendingPathComponent("Original.JPG")
         try Data([1]).write(to: image)
 
-        let workspace = Workspace(supportDirectory: root.appendingPathComponent("Support"))
+        let workspace = testWorkspace(supportDirectory: root.appendingPathComponent("Support"))
         let tab = ReviewTab(lease: FolderLease(source))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         defer { workspace.close(tab) }
         workspace.refreshHistory()
         await workspace.historyTask?.value
@@ -28,7 +28,7 @@ struct TransferReservationTests {
         tab.choose(original.id, extending: false, toggling: false)
         tab.reference = original.id
         workspace.setPickedForSelection(true)
-        workspace.saved.marks[original.id]?.label = .amber
+        workspace.marksStore.updateLocalMark(for: original.id) { $0.label = .amber }
         workspace.saveWorkspace()
 
         workspace.beginRename()
@@ -45,9 +45,9 @@ struct TransferReservationTests {
         #expect(tab.selection == [renamed.id])
         #expect(tab.focused == renamed)
         #expect(tab.pinned == renamed)
-        #expect(workspace.saved.marks[original.id] == nil)
-        #expect(workspace.saved.marks[renamed.id]?.picked == true)
-        #expect(workspace.saved.marks[renamed.id]?.label == .amber)
+        #expect(workspace.marksStore.localSnapshot[original.id] == nil)
+        #expect(workspace.marksStore.localSnapshot[renamed.id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[renamed.id]?.label == .amber)
         await workspace.writeTask?.value
         await workspace.historyTask?.value
     }
@@ -75,7 +75,7 @@ struct TransferReservationTests {
 
         let (paused, pauseEvents) = AsyncStream<Void>.makeStream()
         let resume = DispatchSemaphore(value: 0)
-        let workspace = Workspace(supportDirectory: support, transferFault: { item, checkpoint in
+        let workspace = testWorkspace(supportDirectory: support, transferFault: { item, checkpoint in
             guard item.group == 1, case .beforePublish = checkpoint else { return }
             switch interruption {
             case .cancel:
@@ -92,8 +92,8 @@ struct TransferReservationTests {
             }
         })
         let tab = ReviewTab(lease: FolderLease(source))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         defer { workspace.close(tab) }
         workspace.refreshHistory()
         await workspace.historyTask?.value
@@ -104,9 +104,9 @@ struct TransferReservationTests {
         tab.choose(first.id, extending: false, toggling: false)
         tab.reference = first.id
         workspace.setPickedForSelection(true)
-        workspace.saved.marks[first.id]?.label = .amber
+        workspace.marksStore.updateLocalMark(for: first.id) { $0.label = .amber }
         tab.choose(second.id, extending: true, toggling: false)
-        workspace.saved.marks[second.id] = LocalMark(label: .blue, usesStemID: true)
+        workspace.marksStore.setLocalMark(LocalMark(label: .blue, usesStemID: true), for: second.id)
         workspace.saveWorkspace()
         tab.focus = first.id
 
@@ -182,11 +182,11 @@ struct TransferReservationTests {
         #expect(state.marks[renamed.id]?.label == .amber)
         #expect(state.marks[second.id]?.label == .blue)
         if interruption == .quit {
-            let reopened = Workspace(supportDirectory: support)
+            let reopened = testWorkspace(supportDirectory: support)
             let journal = try #require(reopened.operations)
             let reopenedJob = try #require(try await journal.job(id: plan.id))
             #expect(reopenedJob.items.map(\.status) == savedJob.items.map(\.status))
-            #expect(reopened.saved.marks == state.marks)
+            #expect(reopened.marksStore.localSnapshot == state.marks)
         }
     }
 
@@ -194,7 +194,7 @@ struct TransferReservationTests {
     func quitRetriesLocalStateAfterAWriteFailure(filename: String) async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent("FrameReviewQuitSave-\(UUID().uuidString)")
-        let workspace = Workspace(supportDirectory: root)
+        let workspace = testWorkspace(supportDirectory: root)
         defer { try? manager.removeItem(at: root) }
         let blocked = root.appendingPathComponent(filename, isDirectory: true)
         try manager.createDirectory(at: blocked, withIntermediateDirectories: false)
@@ -203,8 +203,7 @@ struct TransferReservationTests {
         workspace.saveWorkspace()
         let tab = ReviewTab(lease: FolderLease(root))
         tab.enabledRatings = Set(3...5)
-        workspace.tabs = [tab]
-
+        workspace.folderTabs.append(tab)
         let rejected = workspace.prepareToQuit {
             Issue.record("Quit should only ask about an active transfer.")
             return false
@@ -265,7 +264,7 @@ struct TransferReservationTests {
         let partial = try await interrupted.run(jobID: plan.id)
         #expect(partial.items.map(\.status) == [.failed, .pending, .pending, .complete])
 
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         workspace.retry(partial)
         #expect(workspace.operationMessage == "Checking transfer history.")
         #expect(workspace.transferTask == nil)
@@ -282,8 +281,8 @@ struct TransferReservationTests {
 
         let tab = ReviewTab(lease: FolderLease(source))
         defer { workspace.close(tab) }
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         tab.isLoading = false
         for try await batch in PhotoLibrary.scan(source) where batch.isComplete {
             tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
@@ -330,8 +329,8 @@ struct TransferReservationTests {
         #expect(tab.selection == [renamed.id])
         #expect(tab.focused == renamed)
         #expect(tab.pinned == renamed)
-        #expect(workspace.saved.marks[oldJPEG.id] == nil)
-        #expect(workspace.saved.marks[renamed.id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[oldJPEG.id] == nil)
+        #expect(workspace.marksStore.localSnapshot[renamed.id]?.picked == true)
         #expect(try await service.job(id: plan.id)?.isComplete == true)
         #expect(workspace.transferReservations?.isEmpty == true)
         #expect(try Data(contentsOf: movedRAW.sidecar) == originalSidecar)

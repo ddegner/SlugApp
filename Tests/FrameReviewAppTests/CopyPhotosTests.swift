@@ -282,14 +282,14 @@ struct CopyPhotosTests {
             try #require(workspace.drafts[capture.id]?.isDirty == true)
             error = "Save the metadata draft for Frame.JPG"
         case "pending":
-            workspace.metadataPending.insert(capture.id)
+            workspace.marksStore.beginWrite(capture.id)
             error = "Wait for the metadata save for Frame.JPG"
         case "history":
-            workspace.transferReservations = nil
+            workspace.transferWorkflow.reservations = nil
             error = "Checking transfer history."
         default:
             let output = try #require(preview.items.first?.destination)
-            workspace.transferReservations?[UUID()] = TransferReservation(
+            workspace.transferWorkflow.reservations?[UUID()] = TransferReservation(
                 captureIDs: [CopyDestinations.captureID(for: output)], kind: .rename, holdsIngestReview: false
             )
             error = "companion files"
@@ -303,7 +303,7 @@ struct CopyPhotosTests {
         #expect(draft.error?.contains(error) == true)
         #expect(try await operations.jobs().map(\.id) == [holder.id])
         #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
-        workspace.metadataPending.remove(capture.id)
+        workspace.marksStore.endWrite(capture.id)
         _ = await workspace.flushPendingSaves()?.value
     }
 
@@ -653,9 +653,9 @@ struct CopyPhotosTests {
         workspace.beginCopyPhotos()
         let draft = try #require(workspace.dialog)
         let options = CopyPhotoOptions(
-            destination: .chosenFolder, chosenFolderPath: destinationRoot.path, subfolderPattern: "{job}",
+            destination: .chosenFolder, chosenFolderPath: destinationRoot.path, subfolderPattern: "{slug}",
             filenamePattern: "{original}_{sequence}",
-            jobName: "Delivery", sequenceStart: 7, sequenceDigits: 3,
+            slug: "Delivery", sequenceStart: 7, sequenceDigits: 3,
             components: .jpegOnly, includeAudio: false, completion: .open
         )
         workspace.setCopyPhotoOptions(options, for: draft)
@@ -694,7 +694,7 @@ struct CopyPhotosTests {
         #expect(try fixture.contents(of: fixture.photos) == originals)
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
 
-        let reopened = Workspace(supportDirectory: fixture.support)
+        let reopened = testWorkspace(supportDirectory: fixture.support)
         #expect(reopened.saved.copyPhotoOptions == options)
     }
 
@@ -716,7 +716,7 @@ struct CopyPhotosTests {
         #expect(preview.items.map { $0.destination.lastPathComponent } == ["Frame.JPG"])
         #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
 
-        workspace.dialog = nil
+        workspace.transferWorkflow.draft = nil
         let operations = try #require(workspace.operations)
         #expect(try await operations.jobs().isEmpty)
         #expect(workspace.transferTask == nil)
@@ -903,12 +903,13 @@ struct CopyPhotosTests {
         let (workspace, tab) = try await fixture.open()
         workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.close(tab) }
-        workspace.saved.template = CaptionTemplate(
+        var template = CaptionTemplate(
             caption: "Editorial: ", keywordText: "after the concert",
             iptc: [.city: .set(.text("Boston")), .contactEmail: .set(.text("desk@example.com"))]
         )
-        workspace.saved.template.setAction(.prefix, for: .caption)
-        workspace.saved.template.setAction(.clear, for: .headline)
+        template.setAction(.prefix, for: .caption)
+        template.setAction(.clear, for: .headline)
+        #expect(workspace.saveCurrentCaptionTemplate(template))
         workspace.selectAll()
 
         workspace.beginCopyPhotos()
@@ -953,7 +954,7 @@ struct CopyPhotosTests {
         let (workspace, tab) = try await fixture.open()
         workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.close(tab) }
-        workspace.saved.template = CaptionTemplate(caption: "Current template")
+        _ = workspace.templateLibrary.saveCurrentCaptionTemplate(CaptionTemplate(caption: "Current template"))
         let named = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Reviewed desk"), named: "Desk")
         workspace.selectAll()
         workspace.beginCopyPhotos()
@@ -1005,7 +1006,7 @@ struct CopyPhotosTests {
         var template = CaptionTemplate(caption: "Dormant caption")
         template.setApplied(false, for: .common(.caption))
         #expect(template.hasStoredValues && !template.hasContent)
-        workspace.saved.template = template
+        _ = workspace.templateLibrary.saveCurrentCaptionTemplate(template)
         let named = useNamedTemplate ? try workspace.saveNamedCaptionTemplate(template, named: "Desk") : nil
         workspace.selectAll()
         workspace.beginCopyPhotos()
@@ -1028,8 +1029,8 @@ struct CopyPhotosTests {
         await committing.value
         await workspace.transferTask?.value
         #expect(try fixture.contents(of: preview.destination) == originals)
-        #expect(workspace.saved.template == template)
-        #expect(workspace.saved.namedCaptionTemplates.first == named)
+        #expect(workspace.templateLibrary.current == template)
+        #expect(workspace.templateLibrary.namedPresets.first == named)
         #expect(workspace.saved.copyPhotoPresets?.first?.options == options)
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
@@ -1093,8 +1094,8 @@ struct CopyPhotosTests {
         workspace.beginCopyPhotos()
         let draft = try #require(workspace.dialog)
         let options = CopyPhotoOptions(
-            destination: .sourceSubfolder, subfolderPattern: "Delivered", filenamePattern: "{job}_{sequence}",
-            jobName: "Concert", sequenceStart: 3, components: .rawOnly,
+            destination: .sourceSubfolder, subfolderPattern: "Delivered", filenamePattern: "{slug}_{sequence}",
+            slug: "Concert", sequenceStart: 3, components: .rawOnly,
             includeAudio: false, collision: .unique
         )
         workspace.setCopyPhotoOptions(options, for: draft)
@@ -1121,7 +1122,7 @@ struct CopyPhotosTests {
 
         reopened.deleteCopyPhotoPreset(preset)
         await reopened.writeTask?.value
-        let latest = Workspace(supportDirectory: fixture.support)
+        let latest = testWorkspace(supportDirectory: fixture.support)
         #expect(latest.saved.copyPhotoPresets?.isEmpty ?? true)
         let operations = try #require(latest.operations)
         #expect(try await operations.jobs().isEmpty)
@@ -1193,12 +1194,12 @@ struct CopyPhotosTests {
         @MainActor
         func open(transferFault: @escaping FileOperations.FaultInjection = { _, _ in }) async throws -> (Workspace, ReviewTab) {
             let defaults = try #require(UserDefaults(suiteName: preferences))
-            let workspace = Workspace(
+            let workspace = testWorkspace(
                 supportDirectory: support, transferFault: transferFault, folderAccess: FolderAccess(defaults: defaults)
             )
             let tab = ReviewTab(lease: FolderLease(photos))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             workspace.refreshHistory()
             await workspace.historyTask?.value
             workspace.scan(tab)

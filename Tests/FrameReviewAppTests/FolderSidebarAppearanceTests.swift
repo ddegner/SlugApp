@@ -32,7 +32,7 @@ struct FolderSidebarAppearanceTests {
         let saved = FolderReference(path: root.appending(path: "Saved Shoot").path, bookmark: nil)
         let offline = FolderReference(path: "/Volumes/Offline Photos/Archive", bookmark: nil)
         defaults.set(try JSONEncoder().encode([saved, offline]), forKey: "browseFolders")
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
         let open = root.appending(path: "Open Shoot", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: open, withIntermediateDirectories: true)
         workspace.addTab(FolderLease(open))
@@ -82,7 +82,7 @@ struct FolderSidebarAppearanceTests {
         try Data([1]).write(to: open.appending(path: "Parent.JPG"))
         try Data([2]).write(to: favorite.appending(path: "Fav.JPG"))
 
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
         workspace.setFolderFavorite(true, at: favorite)
         workspace.addTab(FolderLease(open))
         let parentTab = try #require(workspace.activeTab)

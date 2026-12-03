@@ -383,7 +383,7 @@ struct BatchTemplateReviewTests {
             _ = try await workspace.metadata.apply(XMPPatch(keywords: .replace(["Cambridge, MA"])),
                                                    to: first.sidecar, expected: initial.version)
             let current = CaptionTemplate(caption: "Saved Current Template")
-            workspace.saved.template = current
+            _ = workspace.templateLibrary.saveCurrentCaptionTemplate(current)
             var template = CaptionTemplate(caption: suffix, keywordText: "Cambridge, MA", appendKeywords: false)
             template.setAction(.append, for: .caption)
             let original = try folderBytes(tab)
@@ -410,7 +410,7 @@ struct BatchTemplateReviewTests {
                 #expect(try Data(contentsOf: capture.primary.url) == original[capture.filename])
             }
             #expect(try Data(contentsOf: outside.sidecar) == original[outside.sidecar.lastPathComponent])
-            #expect(workspace.saved.template == current)
+            #expect(workspace.templateLibrary.current == current)
         }
     }
 
@@ -529,10 +529,10 @@ struct BatchTemplateReviewTests {
             let mirror = ReviewTab(lease: tab.lease)
             mirror.enabledColors = [.red]
             mirror.isLoading = false
-            mirror.replaceCaptures(tab.captures, complete: true, marks: workspace.saved.marks,
+            mirror.replaceCaptures(tab.captures, complete: true, marks: workspace.marksStore.localSnapshot,
                                    ratings: workspace.ratings, labels: workspace.portableLabels,
                                    knownLabelIDs: workspace.knownLabelIDs)
-            workspace.tabs.append(mirror)
+            workspace.folderTabs.append(mirror)
             defer { workspace.close(mirror) }
             #expect(mirror.visible.isEmpty)
             tab.selection = [first.id, explicit.id, third.id]
@@ -622,7 +622,7 @@ struct BatchTemplateReviewTests {
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try manager.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
         workspace.preferences.metadataWriteMode = .sidecar
         workspace.refreshHistory()
         await workspace.historyTask?.value
@@ -643,8 +643,8 @@ struct BatchTemplateReviewTests {
         }
 
         let tab = ReviewTab(lease: FolderLease(photos))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         tab.isLoading = false
         for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete {
             tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])

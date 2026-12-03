@@ -1,0 +1,67 @@
+import AppKit
+import Darwin
+import Foundation
+import FrameReviewCore
+import Observation
+import OSLog
+
+struct SavedWorkspace: Codable {
+    var marks: [String: LocalMark] = [:]
+    var foldersIncludingSubfolders: Set<String>?
+    var renamePrefix = ""
+    var template: CaptionTemplate = CaptionTemplate()
+    var captionTemplates: [CaptionTemplatePreset]?
+    var copyPhotoOptions: CopyPhotoOptions?
+    var copyPhotoPresets: [CopyPhotoPreset]?
+    var ingestOptions: IngestOptions?
+    var creatorDefaults: CaptionTemplate?
+    var lastIngestDestinations: [FolderReference]?
+    var defaultIngestDestination: FolderReference?
+    var externalEditorPath: String?
+    var externalEditorBookmark: Data?
+    var externalEditorPreferences: ExternalEditorPreferences?
+    var customSortPresets: [ReviewCustomSortPreset]?
+
+    var reviewSortPresets: [ReviewCustomSortPreset] {
+        ReviewCustomSortPreset.defaults.map { standard in
+            customSortPresets?.first { $0.slot == standard.slot } ?? standard
+        }
+    }
+
+    var namedCaptionTemplates: [CaptionTemplatePreset] { captionTemplates ?? [] }
+
+    func resolveCaptionTemplate(id: UUID?) throws -> CaptionTemplate {
+        guard let id else { return template }
+        guard let preset = namedCaptionTemplates.first(where: { $0.id == id }) else {
+            throw CaptionTemplateLibraryError.missing
+        }
+        return preset.template
+    }
+
+    func captionTemplateName(id: UUID?) -> String {
+        guard let id else { return "Current Template" }
+        return namedCaptionTemplates.first(where: { $0.id == id })?.name ?? "Unavailable Template"
+    }
+}
+
+extension SavedWorkspace {
+    /// Ingest and Copy Photos settings that no longer decode are dropped, so marks, favorites and templates still load.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        marks = try container.decode([String: LocalMark].self, forKey: .marks)
+        foldersIncludingSubfolders = try container.decodeIfPresent(Set<String>.self, forKey: .foldersIncludingSubfolders)
+        renamePrefix = try container.decode(String.self, forKey: .renamePrefix)
+        template = try container.decode(CaptionTemplate.self, forKey: .template)
+        captionTemplates = try container.decodeIfPresent([CaptionTemplatePreset].self, forKey: .captionTemplates)
+        copyPhotoOptions = try? container.decodeIfPresent(CopyPhotoOptions.self, forKey: .copyPhotoOptions)
+        copyPhotoPresets = try? container.decodeIfPresent([CopyPhotoPreset].self, forKey: .copyPhotoPresets)
+        ingestOptions = try? container.decodeIfPresent(IngestOptions.self, forKey: .ingestOptions)
+        creatorDefaults = try container.decodeIfPresent(CaptionTemplate.self, forKey: .creatorDefaults)
+        lastIngestDestinations = try container.decodeIfPresent([FolderReference].self, forKey: .lastIngestDestinations)
+        defaultIngestDestination = try container.decodeIfPresent(FolderReference.self, forKey: .defaultIngestDestination)
+        externalEditorPath = try container.decodeIfPresent(String.self, forKey: .externalEditorPath)
+        externalEditorBookmark = try container.decodeIfPresent(Data.self, forKey: .externalEditorBookmark)
+        externalEditorPreferences = try container.decodeIfPresent(ExternalEditorPreferences.self, forKey: .externalEditorPreferences)
+        customSortPresets = try container.decodeIfPresent([ReviewCustomSortPreset].self, forKey: .customSortPresets)
+    }
+}

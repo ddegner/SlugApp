@@ -114,6 +114,6 @@ struct JobStatusTests {
 
     private func makeWorkspace() -> (Workspace, URL) {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        return (Workspace(supportDirectory: root), root)
+        return (testWorkspace(supportDirectory: root), root)
     }
 }

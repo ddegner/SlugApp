@@ -22,9 +22,9 @@ struct CaptionTemplateLibraryTests {
     @Test func namedTemplatesKeepIdentityAndExactActionsAcrossRelaunch() async throws {
         let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         let current = CaptionTemplate(caption: "Current desk template")
-        workspace.saved.template = current
+        _ = workspace.templateLibrary.saveCurrentCaptionTemplate(current)
         let first = CaptionTemplate(caption: "Original evening template")
         let second = CaptionTemplate(caption: "Separate morning template")
         let afternoon = try workspace.saveNamedCaptionTemplate(first, named: " Evening Desk ")
@@ -39,42 +39,42 @@ struct CaptionTemplateLibraryTests {
         ))
         let replaced = try workspace.saveNamedCaptionTemplate(replacement, named: "EVENING DESK")
         #expect(replaced.id == afternoon.id)
-        #expect(workspace.saved.namedCaptionTemplates.count == 2)
+        #expect(workspace.templateLibrary.namedPresets.count == 2)
         #expect(throws: CaptionTemplateLibraryError.duplicateName) {
             try workspace.renameNamedCaptionTemplate(replaced.id, to: "morning desk")
         }
         let renamed = try workspace.renameNamedCaptionTemplate(replaced.id, to: "Night Desk")
         #expect(renamed.id == afternoon.id)
-        #expect(workspace.saved.captionTemplateName(id: afternoon.id) == "Night Desk")
-        #expect(workspace.saved.namedCaptionTemplates.map(\.name) == ["Morning Desk", "Night Desk"])
+        #expect(workspace.templateLibrary.captionTemplateName(id: afternoon.id) == "Night Desk")
+        #expect(workspace.templateLibrary.namedPresets.map(\.name) == ["Morning Desk", "Night Desk"])
         let save = try #require(workspace.flushPendingSaves())
         #expect(await save.value)
 
-        let reopened = Workspace(supportDirectory: support)
-        #expect(try reopened.saved.resolveCaptionTemplate(id: nil) == current)
-        #expect(try reopened.saved.resolveCaptionTemplate(id: morning.id) == second)
-        let reused = try reopened.saved.resolveCaptionTemplate(id: afternoon.id)
+        let reopened = testWorkspace(supportDirectory: support)
+        #expect(try reopened.templateLibrary.resolveCaptionTemplate(id: nil) == current)
+        #expect(try reopened.templateLibrary.resolveCaptionTemplate(id: morning.id) == second)
+        let reused = try reopened.templateLibrary.resolveCaptionTemplate(id: afternoon.id)
         #expect(reused == replacement)
         #expect(reused.xmpPatch.dateCreatedSource == .today)
         #expect(reused.keywords == [decomposedKeyword, "Cambridge, MA"])
         #expect(reused.keywords.first.map { Array($0.utf8) } == Array(decomposedKeyword.utf8))
 
         try reopened.deleteNamedCaptionTemplate(afternoon.id)
-        #expect(reopened.saved.captionTemplateName(id: afternoon.id) == "Unavailable Template")
+        #expect(reopened.templateLibrary.captionTemplateName(id: afternoon.id) == "Unavailable Template")
         #expect(throws: CaptionTemplateLibraryError.missing) {
-            try reopened.saved.resolveCaptionTemplate(id: afternoon.id)
+            try reopened.templateLibrary.resolveCaptionTemplate(id: afternoon.id)
         }
-        #expect(try reopened.saved.resolveCaptionTemplate(id: nil) == current)
-        #expect(try reopened.saved.resolveCaptionTemplate(id: morning.id) == second)
+        #expect(try reopened.templateLibrary.resolveCaptionTemplate(id: nil) == current)
+        #expect(try reopened.templateLibrary.resolveCaptionTemplate(id: morning.id) == second)
         let deletion = try #require(reopened.flushPendingSaves())
         #expect(await deletion.value)
-        #expect(Workspace(supportDirectory: support).saved.namedCaptionTemplates.map(\.id) == [morning.id])
+        #expect(testWorkspace(supportDirectory: support).templateLibrary.namedPresets.map(\.id) == [morning.id])
     }
 
     @Test func blankNamesAndEmptyTemplatesDoNotCreateEntries() throws {
         let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         #expect(throws: CaptionTemplateLibraryError.invalidName) {
             try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Caption"), named: " \n ")
         }
@@ -84,14 +84,14 @@ struct CaptionTemplateLibraryTests {
         #expect(throws: CaptionTemplateLibraryError.emptyTemplate) {
             try workspace.saveNamedCaptionTemplate(CaptionTemplate(), named: "Desk")
         }
-        #expect(workspace.saved.namedCaptionTemplates.isEmpty)
+        #expect(workspace.templateLibrary.namedPresets.isEmpty)
         #expect(workspace.writeTask == nil)
     }
 
     @Test func namedTemplateKeepsValuesWhenEveryFieldIsUnchecked() async throws {
         let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         let field = MetadataTemplateField.iptc(.contactAddress)
         var template = CaptionTemplate()
         template.editExtendedValue(.text("123 Sample Street"), for: .contactAddress)
@@ -100,8 +100,8 @@ struct CaptionTemplateLibraryTests {
         let save = try #require(workspace.flushPendingSaves())
         #expect(await save.value)
 
-        let reopened = Workspace(supportDirectory: support)
-        var saved = try reopened.saved.resolveCaptionTemplate(id: named.id)
+        let reopened = testWorkspace(supportDirectory: support)
+        var saved = try reopened.templateLibrary.resolveCaptionTemplate(id: named.id)
         #expect(saved.appliedFields.isEmpty)
         #expect(saved.iptcValue(for: .contactAddress) == .text("123 Sample Street"))
         saved.setApplied(true, for: field)
@@ -111,7 +111,7 @@ struct CaptionTemplateLibraryTests {
     @Test func ingestLayoutsRoundTripPerPresetAndDoNotChangeAppliedFields() async throws {
         let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         let editorialLayout = MetadataTemplateLayout(assignment: [.common(.caption)], savedDefaults: [])
         let commercialLayout = MetadataTemplateLayout(assignment: [.iptc(.jobIdentifier)], savedDefaults: [])
         let old = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Previous"), named: "Previous")
@@ -130,15 +130,15 @@ struct CaptionTemplateLibraryTests {
         let save = try #require(workspace.flushPendingSaves())
         #expect(await save.value)
 
-        let reopened = Workspace(supportDirectory: support)
-        let presets = Dictionary(uniqueKeysWithValues: reopened.saved.namedCaptionTemplates.map { ($0.id, $0) })
+        let reopened = testWorkspace(supportDirectory: support)
+        let presets = Dictionary(uniqueKeysWithValues: reopened.templateLibrary.namedPresets.map { ($0.id, $0) })
         #expect(presets[old.id]?.ingestLayout == nil)
         #expect(presets[old.id]?.ingestReverseGeocodesGPS == nil)
         #expect(presets[editorial.id]?.ingestLayout == editorialLayout)
         #expect(presets[editorial.id]?.ingestReverseGeocodesGPS == true)
         #expect(presets[commercial.id]?.ingestLayout == commercialLayout)
         #expect(presets[commercial.id]?.ingestReverseGeocodesGPS == false)
-        #expect(try reopened.saved.resolveCaptionTemplate(id: editorial.id).xmpPatch.credit == .set("Updated editorial credit"))
-        #expect(try reopened.saved.resolveCaptionTemplate(id: commercial.id).xmpPatch == XMPPatch())
+        #expect(try reopened.templateLibrary.resolveCaptionTemplate(id: editorial.id).xmpPatch.credit == .set("Updated editorial credit"))
+        #expect(try reopened.templateLibrary.resolveCaptionTemplate(id: commercial.id).xmpPatch == XMPPatch())
     }
 }

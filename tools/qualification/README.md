@@ -1,0 +1,44 @@
+# Desktop qualification
+
+Run from the repository root on macOS with the supported Xcode selected. Use disposable photo folders and the separate UI test host. Never point caption or soak tools at a photographer's originals.
+
+## Automated checks
+
+Build and run the macOS `FrameReviewUITests` scheme in Release, with parallel UI testing disabled. Each fixture creates photographs, a folder tree, defaults, and support data independently. macOS may require the owner to approve XCTest UI Automation using Touch ID.
+
+`run-model-tests.py OUTPUT` builds/discovers tests, runs pure models concurrently, then runs workflow and native suites serially in fresh processes. It bounds each test process and records every result. The fresh-process boundary avoids sharing NSApplication, responders, and native window state between suites. `--skip-build` reuses a build whose sources have already been verified.
+
+The timed filmstrip UI test explicitly skips when its runner cannot inject events. In that case run the trusted standalone `FilmstripProbe.swift`. Skipping event injection is not a passing timing trial.
+
+## Standalone tools
+
+Compile each Swift tool with `swiftc -O -parse-as-library`, then run its executable with the arguments below. Native input needs Accessibility permission; pixel capture also needs Screen Recording permission.
+
+| Tool | Arguments | Evidence |
+| --- | --- | --- |
+| `MakePhotoFixtures.swift` | `FOLDER COUNT` | Fixed 1800×1200 JPEGs; 128 distinct patterns; first 41 are distinct |
+| `PresentationBenchmark.swift` | `APP FIXTURES OUTPUT` | Event times, captured pixels, settled templates, memory samples, capture cadence |
+| `FirstViewportBenchmark.swift` | `APP FIXTURES OUTPUT` | Folder-open to first-photo visible pixels; starts capture before opening the folder |
+| `CaptionBenchmark.swift` | `APP DISPOSABLE_FIXTURES OUTPUT` | Save & Next latency and retained editor focus |
+| `NavigationRepeatProbe.swift` | `UI_HOST FIXTURES OUTPUT [compare]` | Independently recorded delivered events and final eligible target in both directions |
+| `FilmstripProbe.swift` | `APP FIXTURES OUTPUT [bottom|left] [compare]` | Click then Right at 50, 200, and 700 ms; observation beyond the double-click interval |
+| `FolderDrawerProbe.swift` | `APP FIXTURES OUTPUT` | Native wheel input around the top of the Contact Sheet |
+| `ReviewSoak.swift` | `UI_HOST DISPOSABLE_FIXTURES OUTPUT ACTIVE_SECONDS` | Exact caption readback, focus retention, delivered navigation events, Compare at 100% |
+
+The UI host records delivered input as newline-delimited JSON when `FRAME_REVIEW_UI_INPUT_LOG` points inside an authorized disposable folder. Readers also accept older array receipts. Receipt recording is disabled during performance runs. Tracing is enabled only for separate diagnostic runs by setting `FRAME_REVIEW_TRACE=YES`.
+
+A repeat trial is valid only when the application independently recorded all 20 key-down events. Incomplete delivery is an invalid trial. The presentation benchmark's intermediate repeat frames do not establish event delivery or require every obsolete frame to be painted; use the repeat probe to qualify the final eligible target.
+
+The soak pauses when another application becomes foreground, and paused time does not count toward its active duration. Its key events target only the isolated application PID. Use at least 64 fixture photos.
+
+## Performance protocol
+
+Preserve the reviewed Release binary and record binary/source identities. Give baseline copies fresh application identities so saved sessions and caches do not change startup conditions. The UI host supplies fresh defaults and support storage automatically.
+
+Use the same 2,000- and 10,000-photo fixtures, viewport dimensions, Details visibility, and filmstrip position. Alternate baseline/candidate order for at least three matched pairs per fixture. Keep builds, tests, instrumentation, and unrelated desktop input out of measured runs. Store raw samples, including unsuccessful trials.
+
+`summarize-presentation.py INPUT... --output OUTPUT` matches each event to the first captured frame whose pixels match its independently settled target template. It rejects unchanged or ambiguous pixels, reports missing targets, and reports actual frame-capture gaps. Capture cadence limits timing resolution; requested 120 Hz is not assumed to be delivered 120 Hz.
+
+The completion gate is a repeatable 20% improvement in warm-preview p95, with first viewport, caption latency, and peak memory within 5% or demonstrated measurement uncertainty. A 50 ms warm-preview p95 remains the longer-term target. Keep decode, submission, display-link acknowledgment, and observed pixels separate.
+
+A qualification report must explicitly identify missing authorized camera RAW/JPEG fixtures, incomplete input delivery, unperformed ingest verification, or a soak shorter than the requested duration.

@@ -25,9 +25,9 @@ struct ReviewMarkPublicationTests {
         #expect(second.first?.id == edited.id)
 
         workspace.metadataWriteGeneration[saved.id, default: 0] += 1
-        workspace.ratings[saved.id] = 2
-        workspace.portableLabels[saved.id] = "Amber"
-        workspace.metadataPending.insert(pending.id)
+        workspace.marksStore.setRating(2, for: saved.id)
+        workspace.marksStore.setPortableLabel("Amber", for: saved.id)
+        workspace.marksStore.beginWrite(pending.id)
         try Data("externally replaced".utf8).write(to: edited.sidecar, options: .atomic)
         try fixture.writePhoto(41)
         try await fixture.publishScan()
@@ -84,7 +84,7 @@ struct ReviewMarkPublicationTests {
         let reading = try await reader.batch(1)
         #expect(reading.prefix(2).map(\.id) == [edited.id, pending.id])
         workspace.metadataWriteGeneration[edited.id, default: 0] += 1
-        workspace.metadataPending.insert(pending.id)
+        workspace.marksStore.beginWrite(pending.id)
 
         reader.complete(1, values: Array(repeating: (1, "Red"), count: reading.count))
         _ = try await reader.batch(2)
@@ -99,7 +99,7 @@ struct ReviewMarkPublicationTests {
         #expect(tab.visible.contains(edited))
         #expect(!tab.visible.contains(pending))
 
-        workspace.metadataPending.remove(pending.id)
+        workspace.marksStore.endWrite(pending.id)
         let afterWrite = try #require(tab.allRatingsTask)
         let released = try await reader.batch(4)
         #expect(released.map(\.id) == [pending.id])
@@ -126,7 +126,7 @@ struct ReviewMarkPublicationTests {
         try fixture.writePhoto(41)
         try await fixture.publishScan()
         #expect(tab.needsReviewMarkRefresh)
-        workspace.activeID = tab.id
+        workspace.folderTabs.activate(tab.id)
         tab.focus = nil
         workspace.clearReviewFilters(in: tab)
         #expect(sweep.isCancelled)
@@ -198,7 +198,7 @@ struct ReviewMarkPublicationTests {
         #expect(restored.focus == nil)
         #expect(restored.isRestoringReviewPosition)
 
-        workspace.activeID = restored.id
+        workspace.folderTabs.activate(restored.id)
         if usesFind {
             workspace.setFilenameQuery("Frame_010", in: restored)
             #expect(restored.focus == captures[9].id)
@@ -225,14 +225,14 @@ struct ReviewMarkPublicationTests {
             self.reader = reader
             try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
             do {
-                workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
+                workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
                                       folderScanner: scans.stream, readReviewMarkBatch: { try await reader.read($0) })
                 tab = ReviewTab(lease: FolderLease(photos))
-                workspace.tabs = [tab]
+                workspace.folderTabs.append(tab)
                 for index in 1...40 { try writePhoto(index) }
                 try await publishScan()
                 tab.enabledRatings = Set(4...5)
-                tab.updateVisible(marks: workspace.saved.marks, ratings: workspace.ratings)
+                tab.updateVisible(marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
                 #expect(tab.visible.isEmpty)
             } catch {
                 try? FileManager.default.removeItem(at: root)
@@ -251,7 +251,7 @@ struct ReviewMarkPublicationTests {
                                              position: ReviewPosition(captureID: target.id, index: captures.count - 1),
                                              selectedIDs: nil)
             let restored = ReviewTab(lease: FolderLease(url), session: session)
-            workspace.tabs.append(restored)
+            workspace.folderTabs.append(restored)
             restored.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             restored.isLoading = false
             return restored

@@ -16,7 +16,7 @@ struct FolderScopeTests {
         let originalBytes = try files.map { try Data(contentsOf: $0) }
         let childID = PhotoLibrary.captureID(for: child, caseSensitive: PhotoLibrary.caseSensitiveNames(at: fixture.photos))
         let workspace = fixture.workspace()
-        workspace.saved.marks[childID] = LocalMark(picked: true, label: .red)
+        workspace.marksStore.setLocalMark(LocalMark(picked: true, label: .red), for: childID)
         workspace.addTab(FolderLease(fixture.photos))
         let tab = try #require(workspace.activeTab)
         await settle(tab)
@@ -39,7 +39,7 @@ struct FolderScopeTests {
         #expect(tab.captures.count == 4)
         #expect(tab.focus == directID)
         #expect(tab.selection == [directID])
-        #expect(workspace.saved.marks[childID]?.label == .red)
+        #expect(workspace.marksStore.localSnapshot[childID]?.label == .red)
         #expect(!FileManager.default.fileExists(atPath: child.deletingPathExtension().appendingPathExtension("xmp").path))
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
         workspace.close(tab)
@@ -85,7 +85,7 @@ struct FolderScopeTests {
         let (stream, continuation) = AsyncThrowingStream<FolderScan, any Error>.makeStream()
         defer { continuation.finish() }
         var flatStarted = false
-        let workspace = Workspace(supportDirectory: fixture.support, folderScanner: { _, _, _ in
+        let workspace = testWorkspace(supportDirectory: fixture.support, folderScanner: { _, _, _ in
             flatStarted = true
             return stream
         })
@@ -154,6 +154,6 @@ struct FolderScopeTests {
             return url
         }
 
-        @MainActor func workspace() -> Workspace { Workspace(supportDirectory: support) }
+        @MainActor func workspace() -> Workspace { testWorkspace(supportDirectory: support) }
     }
 }

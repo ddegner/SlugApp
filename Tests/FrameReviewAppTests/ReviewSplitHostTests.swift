@@ -38,12 +38,12 @@ struct ReviewSplitHostTests {
                                                      position: .bottom, isPreview: true)
         try await fixture.apply(configuration, size: CGSize(width: 1160, height: 800))
         #expect(fixture.appearances == [0: 1, 1: 1, 2: 1, 3: 1])
-        let bottom = PreviewPaneLayout(configuration: configuration).frames(in: fixture.size)
+        let bottom = ReviewPaneLayout(configuration: configuration).frames(in: fixture.size)
         #expect(bottom[3].height == 112)
         configuration.position = .left
         configuration.filmstrip = 144
         try await fixture.apply(configuration)
-        #expect(PreviewPaneLayout(configuration: configuration).frames(in: fixture.size)[3].width == 144)
+        #expect(ReviewPaneLayout(configuration: configuration).frames(in: fixture.size)[3].width == 144)
         configuration.position = .bottom
         configuration.filmstrip = 112
         try await fixture.apply(configuration)
@@ -62,7 +62,7 @@ struct ReviewSplitHostTests {
         #expect(fixture.presentation.visible == [.details])
         #expect(fixture.savedSizes.isEmpty)
         try await fixture.apply(configuration, size: wide)
-        let frames = PreviewPaneLayout(configuration: configuration).frames(in: wide)
+        let frames = ReviewPaneLayout(configuration: configuration).frames(in: wide)
         #expect(frames[0].width == 265)
         #expect(frames[2].width == 343)
         #expect(frames[3].width == 188)
@@ -70,11 +70,11 @@ struct ReviewSplitHostTests {
     }
 
     @Test func savedDividerSizesKeepTheExistingPreferenceKeysAndLimits() {
-        let preferences = UserDefaults.standard
+        let preferences = UserDefaults(suiteName: "FrameReview-PaneSizes-" + UUID().uuidString)!
         let keys = ["reviewLayout.preview.folders", "reviewLayout.preview.details", "reviewLayout.preview.filmstripBottom", "reviewLayout.preview.filmstripLeft"]
         let saved = keys.map { preferences.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { if let value { preferences.set(value, forKey: key) } else { preferences.removeObject(forKey: key) } } }
-        let sizes = ReviewPaneSizes(window: .preview)
+        let sizes = ReviewPaneSizes(window: .preview, defaults: preferences)
         sizes[.folders] = 275
         sizes[.details] = 295
         sizes[.filmstripBottom] = 162
@@ -82,6 +82,84 @@ struct ReviewSplitHostTests {
         #expect(keys.map { preferences.double(forKey: $0) } == [275, 295, 162, 179])
         sizes[.folders] = 1
         #expect(preferences.double(forKey: keys[0]) == 160)
+    }
+
+    @Test func constrainedDividerDragPersistsResolvedExtentWithoutOverwritingSiblings() {
+        let configuration = ReviewSplitConfiguration(folders: 220, details: 240)
+        let narrow = CGSize(width: 900, height: 600)
+        let resolved = configuration.resolvedExtent(for: .details, requested: 520, in: narrow, divider: 1)
+        #expect(resolved == 298)
+
+        let widened = ReviewSplitConfiguration(folders: 220, details: resolved)
+            .resolve(in: CGSize(width: 1200, height: 600), divider: 1)
+        #expect(widened[.folders] == 220)
+        #expect(widened[.details] == 298)
+    }
+
+    @Test func contactSheetThreePaneLayoutHidesFilmstripAndPositionsDividers() async throws {
+        let fixture = ContactSheetSplitFixture()
+        let configuration = ReviewSplitConfiguration(folders: 220, details: 240)
+        try await fixture.apply(configuration, size: CGSize(width: 1120, height: 720))
+        #expect(fixture.presentation.visible == [.folders, .details])
+        #expect(fixture.appearances == [0: 1, 1: 1, 2: 1])
+
+        let layout = ReviewPaneLayout(configuration: configuration)
+        let frames = layout.frames(in: fixture.size)
+        #expect(frames[0].width == 220)
+        #expect(frames[2].width == 240)
+        let expectedCanvasWidth: CGFloat = 658
+        #expect(frames[1].width == expectedCanvasWidth)
+        for pane in [ReviewResizablePane.folders, .details] {
+            #expect(layout.dividerHitArea(for: pane, in: fixture.size).width >= 10)
+        }
+    }
+}
+
+@MainActor @Observable
+private final class ContactSheetSplitFixture {
+    var configuration = ReviewSplitConfiguration()
+    let presentation = ReviewSplitPresentation()
+    var appearances: [Int: Int] = [:]
+    var savedSizes: [ReviewResizablePane: CGFloat] = [:]
+    var size = CGSize(width: 1120, height: 720)
+    private var host: NSHostingView<AnyView>?
+    private var window: NSWindow?
+
+    func apply(_ configuration: ReviewSplitConfiguration, size: CGSize? = nil) async throws {
+        self.configuration = configuration
+        if let size { self.size = size }
+        if host == nil {
+            let host = NSHostingView(rootView: AnyView(ContactSheetSplitContents(fixture: self)))
+            let window = NSWindow(
+                contentRect: CGRect(origin: .zero, size: self.size), styleMask: [.titled],
+                backing: .buffered, defer: true
+            )
+            window.contentView = host
+            self.host = host
+            self.window = window
+        }
+        window?.setContentSize(self.size)
+        host?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(30))
+        host?.layoutSubtreeIfNeeded()
+    }
+}
+
+private struct ContactSheetSplitContents: View {
+    let fixture: ContactSheetSplitFixture
+    var body: some View {
+        ReviewPanes(
+            configuration: fixture.configuration,
+            presentation: fixture.presentation,
+            folders: { probe(0) },
+            canvas: { probe(1) },
+            details: { probe(2) },
+            sizeChanged: { fixture.savedSizes[$0] = $1 }
+        )
+    }
+
+    private func probe(_ index: Int) -> some View {
+        Color.clear.onAppear { fixture.appearances[index, default: 0] += 1 }
     }
 }
 
@@ -114,7 +192,7 @@ private final class PreviewSplitFixture {
 private struct PreviewSplitContents: View {
     let fixture: PreviewSplitFixture
     var body: some View {
-        PreviewPanes(configuration: fixture.configuration, presentation: fixture.presentation,
+        ReviewPanes(configuration: fixture.configuration, presentation: fixture.presentation,
             folders: { probe(0) }, canvas: { probe(1) }, details: { probe(2) }, filmstrip: { probe(3) },
             sizeChanged: { fixture.savedSizes[$0] = $1 })
     }

@@ -1,0 +1,11 @@
+import Foundation
+
+extension Workspace {
+    func publishPreviewTargets() {
+        guard let session = previewSession, previewPresentation.isActive,
+              let tab = activeTab, tab.canReviewPhotos else { return }
+        let current = tab.focus.flatMap { tab.byID[$0] }
+        session.candidateLoader.accept(current, in: tab, using: media)
+        session.referenceLoader.accept(tab.mode == .compare ? tab.pinned : nil, in: tab, using: media)
+    }
+}

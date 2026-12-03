@@ -51,7 +51,7 @@ struct ExactReviewFilterWorkflowTests {
         await workspace.flushReviewSessions()?.value
         workspace.close(tab)
 
-        let reopened = Workspace(supportDirectory: support)
+        let reopened = testWorkspace(supportDirectory: support)
         reopened.addTab(FolderLease(photos))
         let restored = try #require(reopened.activeTab)
         defer { reopened.close(restored) }
@@ -102,7 +102,7 @@ struct ExactReviewFilterWorkflowTests {
             (4, "Blue"), (4, "Client Select"), (4, nil), (5, "Amber")
         ]
         for filename in Self.allNames { try Data([1]).write(to: photos.appending(path: filename)) }
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         for try await batch in PhotoLibrary.scan(photos) where batch.isComplete {
             for (capture, (rating, label)) in zip(batch.captures, metadata) {
                 guard rating != nil || label != nil else { continue }

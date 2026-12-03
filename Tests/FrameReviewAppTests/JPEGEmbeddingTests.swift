@@ -269,7 +269,7 @@ struct JPEGEmbeddingTests {
         let ingest = try #require(workspace.dialog)
         ingest.primary = FolderLease(destination)
         ingest.backup = backup.map { FolderLease($0) }
-        ingest.ingestOptions = IngestOptions(backupPath: backup?.path, metadata: .job, jobTemplate: template, completion: .closed)
+        ingest.ingestOptions = IngestOptions(backupPath: backup?.path, metadata: template)
         workspace.addIngestFolders([FolderLease(fixture.photos)], to: ingest)
         for task in ingest.ingestScans.values { await task.value }
         try await #require(workspace.previewTransfer(ingest)).value
@@ -279,7 +279,7 @@ struct JPEGEmbeddingTests {
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
         workspace.activate(sourceTab)
-        workspace.saved.template = template
+        _ = workspace.templateLibrary.saveCurrentCaptionTemplate(template)
         workspace.selectAll()
         workspace.beginCopyPhotos()
         let copy = try #require(workspace.dialog)
@@ -342,9 +342,9 @@ struct JPEGEmbeddingTests {
         #expect(savedSecond.metadata.headline == "Filed 20261221")
         #expect(savedFirst.metadata.copyright == "© 2025 Newsroom")
         #expect(savedSecond.metadata.copyright == "© 2026 Newsroom")
-        #expect(workspace.saved.template == CaptionTemplate())
+        #expect(workspace.templateLibrary.current == CaptionTemplate())
         #expect(workspace.saveCurrentCaptionTemplate(template))
-        #expect(workspace.saved.template.xmpPatch == patch)
+        #expect(workspace.templateLibrary.current.xmpPatch == patch)
         #expect(result.outcomes.map(\.status) == [.saved, .saved])
         #expect(try images.map { try Data(contentsOf: $0) } == originals)
     }
@@ -363,7 +363,7 @@ struct JPEGEmbeddingTests {
             keywords: .append(["Assignment, Assignment", "Cambridge, MA"])
         ))
         #expect(workspace.saveCurrentCaptionTemplate(template))
-        let result = try await finishBatch(workspace.startBatchTemplate(workspace.saved.template), in: workspace)
+        let result = try await finishBatch(workspace.startBatchTemplate(workspace.templateLibrary.current), in: workspace)
 
         let merged = try await workspace.metadata.read(fixture.sidecar(for: inherited))
         let replaced = try await workspace.metadata.read(fixture.sidecar(for: cleared))
@@ -488,7 +488,7 @@ struct JPEGEmbeddingTests {
         }
         #expect(!workspace.saveCurrentCaptionTemplate(template))
         #expect(workspace.metadataPending.isEmpty)
-        #expect(workspace.saved.template == CaptionTemplate())
+        #expect(workspace.templateLibrary.current == CaptionTemplate())
         #expect(try Data(contentsOf: firstSidecar) == originalSidecar)
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: second).path))
 
@@ -528,18 +528,19 @@ struct JPEGEmbeddingTests {
         workspace.beginIngest()
         let ingest = try #require(workspace.dialog)
         ingest.primary = FolderLease(ingestFolder)
-        ingest.ingestOptions = IngestOptions(metadata: .job, jobTemplate: template, completion: .closed)
+        ingest.ingestOptions = IngestOptions(metadata: template)
         workspace.addIngestFolders([FolderLease(fixture.photos)], to: ingest)
         for task in ingest.ingestScans.values { await task.value }
         if dateAction == .fixedDay {
             var invalid = template
             invalid.editIPTC(.dateCreated, value: .text("2031-02-29"))
-            ingest.ingestOptions.jobTemplate = invalid
-            workspace.saveIngestPreset("Invalid", from: ingest)
-            #expect(workspace.saved.ingestPresets?.isEmpty != false)
-            #expect(ingest.error == "Enter a valid Fixed Date in YYYY-MM-DD format.")
+            ingest.ingestOptions.metadata = invalid
+            #expect(!ingest.qualifies)
             #expect(workspace.previewTransfer(ingest) == nil)
-            ingest.ingestOptions.jobTemplate = template
+            #expect(workspace.startIngest(ingest) == nil)
+            #expect(ingest.ingestStartFeedback?.field == .metadata)
+            #expect(ingest.ingestStartFeedback?.message == "Enter a valid Fixed Date in YYYY-MM-DD format.")
+            ingest.ingestOptions.metadata = template
             #expect(ingest.qualifies)
         }
         let ingestPlanning = try #require(workspace.previewTransfer(ingest))
@@ -552,7 +553,7 @@ struct JPEGEmbeddingTests {
         #expect(workspace.currentJob?.isComplete == true)
 
         workspace.activate(sourceTab)
-        workspace.saved.template = template
+        _ = workspace.templateLibrary.saveCurrentCaptionTemplate(template)
         workspace.selectAll()
         workspace.beginCopyPhotos()
         let copy = try #require(workspace.dialog)
@@ -611,7 +612,7 @@ struct JPEGEmbeddingTests {
                 && savedSecond.metadata.iptc[.dateCreated] == .text(day + "T20:41:04-04:00")
         })
         #expect(workspace.saveCurrentCaptionTemplate(template))
-        #expect(workspace.saved.template.xmpPatch.dateCreatedSource == .today)
+        #expect(workspace.templateLibrary.current.xmpPatch.dateCreatedSource == .today)
         #expect(result.outcomes.map(\.status) == [.saved, .saved])
         #expect(try [first, second].map { try Data(contentsOf: $0) } == originals)
     }
@@ -1257,13 +1258,13 @@ struct JPEGEmbeddingTests {
             embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility),
             recursive: Bool = false, watchesFolder: Bool = false
         ) async throws -> (Workspace, ReviewTab) {
-            let workspace = Workspace(
+            let workspace = testWorkspace(
                 supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
                 folderScanner: { PhotoLibrary.scan($0, recursive: recursive, previousCaptures: $1, observe: $2) },
                 embeddingMetadataWriter: embeddingMetadataWriter
             )
             if let metadataWriteMode { workspace.preferences.metadataWriteMode = metadataWriteMode }
-            workspace.transferReservations = [:]
+            workspace.transferWorkflow.reservations = [:]
             let lease = FolderLease(photos)
             let tab: ReviewTab
             if watchesFolder {
@@ -1272,8 +1273,8 @@ struct JPEGEmbeddingTests {
                 try #require(tab.watcher != nil)
             } else {
                 tab = ReviewTab(lease: lease)
-                workspace.tabs = [tab]
-                workspace.activeID = tab.id
+                workspace.folderTabs.append(tab)
+                workspace.folderTabs.activate(tab.id)
                 workspace.scan(tab)
             }
             await tab.scanTask?.value

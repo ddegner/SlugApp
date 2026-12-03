@@ -58,10 +58,10 @@ struct CaptionAdvanceTests {
             let target = captures[0]
             try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
             let transfer = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
-            workspace.transferTask = transfer
+            workspace.transferWorkflow.task = transfer
             defer {
                 transfer.cancel()
-                workspace.transferTask = nil
+                workspace.transferWorkflow.task = nil
                 workspace.discardEditorialPaste(for: target)
             }
             var discardPrompts = 0
@@ -85,11 +85,11 @@ struct CaptionAdvanceTests {
         try await withShortlist(mode: .grid) { workspace, tab, captures in
             let target = captures[0]
             try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
-            workspace.metadataPending.insert(target.id)
+            workspace.marksStore.beginWrite(target.id)
             workspace.close(tab)
             #expect(workspace.editorialDiscardRequest == nil && workspace.tabs.isEmpty)
             #expect(workspace.editorialPastes[target.id] != nil)
-            workspace.metadataPending.remove(target.id)
+            workspace.marksStore.endWrite(target.id)
             workspace.discardEditorialPaste(for: target)
         }
     }
@@ -264,10 +264,10 @@ struct CaptionAdvanceTests {
             try #require(ambiguous.count == 2)
             let eligible = try #require(captures.first { $0.filename == "F.JPG" })
             let hidden = try #require(captures.first { $0.filename == "G.JPG" })
-            workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.filter { $0 != hidden }.map {
+            workspace.marksStore.replaceLocalMarks(Dictionary(uniqueKeysWithValues: captures.filter { $0 != hidden }.map {
                 ($0.id, LocalMark(picked: true))
-            })
-            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+            }))
+            tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             var selection = Set([first.id, reserved.id, pending.id, hidden.id] + ambiguous.map(\.id))
             if hasEligibleSelection { selection.insert(eligible.id) }
             tab.selection = selection
@@ -275,9 +275,9 @@ struct CaptionAdvanceTests {
             let reservation = try #require(TransferReservation(
                 captureIDs: [CopyDestinations.captureID(for: reservedPath)], kind: .copy
             ))
-            workspace.transferReservations = [UUID(): reservation]
-            workspace.metadataPending.insert(pending.id)
-            defer { workspace.metadataPending.remove(pending.id) }
+            workspace.transferWorkflow.reservations = [UUID(): reservation]
+            workspace.marksStore.beginWrite(pending.id)
+            defer { workspace.marksStore.endWrite(pending.id) }
             try #require(tab.focused == first)
             try #require(tab.visible.contains(unselected) && !tab.visible.contains(hidden))
             try #require(workspace.transferBlock(for: reserved) == reservation.message)
@@ -466,8 +466,8 @@ struct CaptionAdvanceTests {
             let execution = try await workspace.startBatchTemplate(preset.template)
             await workspace.focusedMetadataWrites[execution.jobID.uuidString]?.value
             #expect(execution.result?.isSuccessful == true)
-            #expect(workspace.saved.template == current)
-            #expect(try workspace.saved.resolveCaptionTemplate(id: preset.id) == named)
+            #expect(workspace.templateLibrary.current == current)
+            #expect(try workspace.templateLibrary.resolveCaptionTemplate(id: preset.id) == named)
             for capture in captures {
                 let caption = try await workspace.metadata.read(capture.sidecar).metadata.caption
                 #expect(caption == (approved.contains(capture.id) ? "Named job caption" : nil))
@@ -501,20 +501,20 @@ struct CaptionAdvanceTests {
 
             let review = try await workspace.prepareBatchTemplate(stagedTemplate)
             let otherTab = ReviewTab(lease: tab.lease)
-            workspace.tabs.append(otherTab)
-            workspace.activeID = otherTab.id
+            workspace.folderTabs.append(otherTab)
+            workspace.folderTabs.activate(otherTab.id)
             #expect(throws: BatchTemplateReviewError.self) { try workspace.applyBatchTemplate(review) }
             #expect(workspace.metadataPending.isEmpty)
             #expect(workspace.writeTask == nil)
-            #expect(workspace.saved.template == previousTemplate)
+            #expect(workspace.templateLibrary.current == previousTemplate)
 
-            workspace.activeID = tab.id
+            workspace.folderTabs.activate(tab.id)
             tab.selection = [first.id, intervening.id, hidden.id]
             try #require(workspace.currentSelection.count == approved.count)
             #expect(throws: BatchTemplateReviewError.self) { try workspace.applyBatchTemplate(review) }
             #expect(workspace.metadataPending.isEmpty)
             #expect(workspace.writeTask == nil)
-            #expect(workspace.saved.template == previousTemplate)
+            #expect(workspace.templateLibrary.current == previousTemplate)
             #expect(captures.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
 
             for (capture, previousCaption) in [(first, "First caption"), (next, "Next caption")] {
@@ -526,15 +526,15 @@ struct CaptionAdvanceTests {
             }
             tab.selection = selection
             for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete {
-                tab.replaceCaptures(batch.captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+                tab.replaceCaptures(batch.captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             }
             let execution = try await workspace.startBatchTemplate(stagedTemplate)
             try #require(workspace.metadataPending == approved)
-            #expect(workspace.saved.template == previousTemplate)
+            #expect(workspace.templateLibrary.current == previousTemplate)
             await workspace.focusedMetadataWrites[execution.jobID.uuidString]?.value
             #expect(execution.result?.isSuccessful == true)
             #expect(workspace.saveCurrentCaptionTemplate(stagedTemplate))
-            #expect(workspace.saved.template == stagedTemplate)
+            #expect(workspace.templateLibrary.current == stagedTemplate)
             await workspace.writeTask?.value
             await workspace.focusedMetadataTask?.value
             for capture in [first, next] {
@@ -549,7 +549,7 @@ struct CaptionAdvanceTests {
                 #expect(metadata.label == "Night desk")
                 #expect(metadata.iptc[.photoMechanicColorClass] == .text("3"))
                 #expect(metadata.iptc[.photoMechanicTag] == .text("False"))
-                #expect(workspace.saved.marks[capture.id]?.picked == true)
+                #expect(workspace.marksStore.localSnapshot[capture.id]?.picked == true)
                 #expect(workspace.ratings[capture.id] == 0)
                 #expect(workspace.portableLabels[capture.id] == "Night desk")
             }
@@ -568,11 +568,11 @@ struct CaptionAdvanceTests {
                 let prior = try await workspace.metadata.read(capture.sidecar)
                 _ = try await workspace.metadata.apply(XMPPatch(label: .set("Blue")),
                                                        to: capture.sidecar, expected: prior.version)
-                workspace.portableLabels[capture.id] = "Blue"
+                workspace.marksStore.setPortableLabel("Blue", for: capture.id)
                 workspace.knownLabelIDs.insert(capture.id)
             }
             tab.enabledColors = [.blue]
-            tab.updateVisible(marks: workspace.saved.marks, ratings: workspace.ratings,
+            tab.updateVisible(marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings,
                               labels: workspace.portableLabels, knownLabelIDs: workspace.knownLabelIDs)
             try #require(tab.visible.prefix(3).map(\.id) == [first.id, unselected.id, next.id])
             workspace.loadFocusedMetadata(force: true)
@@ -805,15 +805,15 @@ struct CaptionAdvanceTests {
         let jpeg = try testJPEG()
         for name in names { try jpeg.write(to: photos.appending(path: name)) }
 
-        let workspace = Workspace(
+        let workspace = testWorkspace(
             supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory), transferFault: transferFault
         )
         workspace.preferences.autoAdvance = false
         workspace.preferences.metadataWriteMode = writeMode
-        workspace.transferReservations = [:]
+        workspace.transferWorkflow.reservations = [:]
         let tab = ReviewTab(lease: FolderLease(photos))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         defer { for openTab in workspace.tabs { workspace.close(openTab) } }
         tab.mode = mode
         tab.isLoading = false
@@ -822,8 +822,8 @@ struct CaptionAdvanceTests {
         for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete { captures = batch.captures }
         try #require(captures.map(\.filename) == names)
         let picks = captures.filter { $0.id != captures[3].id }
-        workspace.saved.marks = Dictionary(uniqueKeysWithValues: picks.map { ($0.id, LocalMark(picked: true)) })
-        tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+        workspace.marksStore.replaceLocalMarks(Dictionary(uniqueKeysWithValues: picks.map { ($0.id, LocalMark(picked: true)) }))
+        tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
         tab.selection = [captures[0].id, captures[2].id, captures[3].id]
         tab.focus = captures[0].id
         try await body(workspace, tab, captures)

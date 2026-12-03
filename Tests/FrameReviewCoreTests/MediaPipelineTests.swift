@@ -7,6 +7,50 @@ import UniformTypeIdentifiers
 @testable import FrameReviewCore
 
 struct MediaPipelineTests {
+    @Test func inspectionDimensionsAreCachedByFrozenRevisionBeforeOriginalPixelsDecode() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Inspection-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Photo.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let file = try #require(PhotoFile(url: url, kind: .raster))
+        let request = ReviewImageRequest(url: url, revision: file.revision, isRAW: false,
+                                        representation: .detail, maximumPixelSize: 8192)
+        #expect(request.cachedInspectionRequest() == nil)
+        let inspected = await request.inspectionRequest()
+        #expect(inspected.inspectedLongSide != nil)
+        #expect(request.cachedInspectionRequest() == inspected)
+        let pipeline = MediaPipeline()
+        #expect(pipeline.peekCachedImage(for: inspected) == nil)
+        let replaced = ReviewImageRequest(url: url, revision: "replacement", isRAW: false,
+                                         representation: .detail, maximumPixelSize: 8192)
+        #expect(replaced.cachedInspectionRequest() == nil)
+    }
+
+    @Test func memoryPressureRetainsDisplayedImagesAndForegroundRequests() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Pressure-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Photo.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let file = try #require(PhotoFile(url: url, kind: .raster))
+        let request = ReviewImageRequest(url: url, revision: file.revision, isRAW: false,
+                                        representation: .fit, maximumPixelSize: 128)
+        let pipeline = MediaPipeline()
+        let displayed = try await pipeline.image(for: request, priority: .preview)
+        await pipeline.handleMemoryPressure(.critical)
+        #expect(pipeline.peekCachedImage(for: request) == nil)
+        #expect(displayed.pixelWidth > 0 && displayed.image.width > 0)
+        await #expect(throws: CancellationError.self) {
+            _ = try await pipeline.image(for: request, priority: .prefetch)
+        }
+        let foreground = try await pipeline.image(for: request, priority: .preview)
+        #expect(foreground.pixelWidth == displayed.pixelWidth)
+        await pipeline.handleMemoryPressure(.normal)
+        _ = try await pipeline.image(for: request, priority: .prefetch)
+        #expect(pipeline.peekCachedImage(for: request) != nil)
+    }
+
     @Test
     func imageIOGridWorkerLimitScalesToUsableCPUCores() {
         let cases: [(active: Int, physical: Int?, performance: Int?, expected: Int)] = [

@@ -311,7 +311,7 @@ struct FolderDropTests {
     }
 
     private func makeWorkspace(access: FolderAccess, root: URL) -> Workspace {
-        Workspace(
+        testWorkspace(
             supportDirectory: root.appendingPathComponent("Support", isDirectory: true),
             folderAccess: access
         )

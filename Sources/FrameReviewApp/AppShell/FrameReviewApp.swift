@@ -1,0 +1,663 @@
+import AppKit
+import SwiftUI
+
+@main
+struct FrameReviewApp: App {
+    @State private var workspace: Workspace
+    @NSApplicationDelegateAdaptor(ReviewApplicationDelegate.self) private var applicationDelegate
+    @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetToolbarLayout = ReviewToolbarLayout.standard
+    @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewToolbarLayout = ReviewToolbarLayout.compact
+    @AppStorage(ReviewWindow.contactSheet.toolbarSizeKey) private var contactSheetToolbarSize = ReviewToolbarSize.small
+    @AppStorage(ReviewWindow.preview.toolbarSizeKey) private var previewToolbarSize = ReviewToolbarSize.small
+    @AppStorage(ReviewWindow.contactSheet.toolbarLabelStyleKey) private var contactSheetToolbarLabels = ToolbarLabelStyle.iconOnly
+    @AppStorage(ReviewWindow.preview.toolbarLabelStyleKey) private var previewToolbarLabels = ToolbarLabelStyle.iconOnly
+
+    init() {
+        let configuration = ReviewLaunchConfiguration.current
+        let defaults = configuration.defaults
+        _workspace = State(initialValue: Workspace(supportDirectory: configuration.supportDirectory, defaults: defaults))
+        _contactSheetToolbarLayout = AppStorage(wrappedValue: .standard, ReviewWindow.contactSheet.toolbarLayoutKey, store: defaults)
+        _previewToolbarLayout = AppStorage(wrappedValue: .compact, ReviewWindow.preview.toolbarLayoutKey, store: defaults)
+        _contactSheetToolbarSize = AppStorage(wrappedValue: .small, ReviewWindow.contactSheet.toolbarSizeKey, store: defaults)
+        _previewToolbarSize = AppStorage(wrappedValue: .small, ReviewWindow.preview.toolbarSizeKey, store: defaults)
+        _contactSheetToolbarLabels = AppStorage(wrappedValue: .iconOnly, ReviewWindow.contactSheet.toolbarLabelStyleKey, store: defaults)
+        _previewToolbarLabels = AppStorage(wrappedValue: .iconOnly, ReviewWindow.preview.toolbarLabelStyleKey, store: defaults)
+    }
+
+    var body: some Scene {
+        Group {
+            Window("Contact Sheet", id: ReviewWindow.contactSheet.rawValue) {
+                ContactSheetScene(workspace: workspace)
+                    .frame(minWidth: 680, minHeight: 460)
+                    .environment(\.reviewToolbarSize, contactSheetToolbarSize)
+                    .modifier(ReviewScene(workspace: workspace, role: .contactSheet,
+                                          toolbarLayout: contactSheetToolbarLayout, applicationDelegate: applicationDelegate))
+            }
+            .defaultSize(width: 1380, height: 880)
+            .windowResizability(.contentMinSize)
+            .windowToolbarLabelStyle($contactSheetToolbarLabels)
+            .defaultLaunchBehavior(.presented)
+
+            Window("Preview", id: ReviewWindow.preview.rawValue) {
+                PreviewWindowView(workspace: workspace)
+                    .disabled(workspace.hasReviewModal)
+                    .frame(minWidth: 620, minHeight: 440)
+                    .environment(\.reviewToolbarSize, previewToolbarSize)
+                    .modifier(ReviewScene(workspace: workspace, role: .preview,
+                                          toolbarLayout: previewToolbarLayout, applicationDelegate: applicationDelegate))
+                    .background {
+                        PreviewWindowFrameRegistration(workspace: workspace)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+            }
+            .defaultSize(width: 1160, height: 800)
+            .windowResizability(.contentMinSize)
+            .windowToolbarLabelStyle($previewToolbarLabels)
+            .defaultLaunchBehavior(.suppressed)
+            .restorationBehavior(.disabled)
+        }
+        .commands {
+            ToolbarCommands()
+            ReviewToolbarCommands(workspace: workspace)
+            ReviewCommands(workspace: workspace, menuFocus: workspace.windowRouter)
+        }
+
+        Window(TransferPurpose.ingest.rawValue, id: TransferWindow.ingest.rawValue) {
+            TransferWindowScene(workspace: workspace, role: .ingest)
+                .frame(minWidth: 700, minHeight: 600)
+                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+        }
+        .defaultSize(width: 920, height: 790)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
+        Window(TransferPurpose.copyPhotos.rawValue, id: TransferWindow.copyPhotos.rawValue) {
+            TransferWindowScene(workspace: workspace, role: .copyPhotos)
+                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentSize)
+        .commandsRemoved()
+
+        Window("Export", id: "export") {
+            ExportWindowView(workspace: workspace)
+                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+        }
+        .defaultSize(width: 590, height: 355)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
+        Window("Log", id: JobLogView.windowID) {
+            JobLogView(workspace: workspace)
+                .frame(minWidth: 660, minHeight: 350)
+                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+        }
+        .defaultSize(width: 900, height: 540)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
+        Window("Keyboard Shortcuts", id: "shortcut-help") {
+            ShortcutHelpView(library: workspace.shortcutLibrary)
+                .frame(minWidth: 560, minHeight: 420)
+                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
+
+        Window("Frame Review Help", id: "frame-review-help") {
+            FrameReviewHelpView()
+                .frame(minWidth: 480, minHeight: 340)
+                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
+
+        Settings {
+            SettingsView(workspace: workspace)
+                .padding(20)
+                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+        }
+    }
+}
+
+struct ReviewWindowSurface: ViewModifier {
+    let color: NSColor
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(color: NSColor = ReviewTheme.canvas) { self.color = color }
+
+    func body(content: Content) -> some View {
+        content.background(ReviewTheme.background(color, in: colorScheme, light: Color.clear))
+    }
+}
+
+struct ReviewUtilityWindowTheme: ViewModifier {
+    var defaults: UserDefaults = .standard
+    func body(content: Content) -> some View {
+        content
+            .defaultAppStorage(defaults)
+            .modifier(ReviewWindowSurface())
+            .overlay(alignment: .top) { ReviewToolbarShadow() }
+            .modifier(ReviewToolbarTheme(hideTitle: false))
+            .background {
+                ReviewUtilityWindowRegistration()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+}
+
+private struct ReviewUtilityWindowRegistration: NSViewRepresentable {
+    func makeNSView(context: Context) -> RegistrationView { RegistrationView() }
+    func updateNSView(_ view: RegistrationView, context: Context) {}
+
+    final class RegistrationView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyTheme()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyTheme()
+        }
+
+        private func applyTheme() {
+            guard let window else { return }
+            let dark = ReviewTheme.isDark(effectiveAppearance)
+            let background = dark ? ReviewTheme.toolbar : NSColor.windowBackgroundColor
+            if window.backgroundColor != background { window.backgroundColor = background }
+            updateReviewTitlebarSeparator(for: window, dark: dark)
+        }
+    }
+}
+
+@MainActor
+private func updateReviewTitlebarSeparator(for window: NSWindow, dark: Bool) {
+    let style: NSTitlebarSeparatorStyle = dark ? .none : .automatic
+    if window.titlebarSeparatorStyle != style { window.titlebarSeparatorStyle = style }
+}
+
+@MainActor
+private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
+    weak var workspace: Workspace?
+    private var pendingFolders: [FolderLease] = []
+    private var isWaitingToQuit = false
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        pendingFolders.append(contentsOf: urls.compactMap(FolderLease.droppedFolder))
+        openPendingFolders()
+    }
+
+    func openPendingFolders() {
+        guard let workspace, workspace.presentReviewWindow != nil,
+              !workspace.hasReviewModal, !pendingFolders.isEmpty else { return }
+        let folders = pendingFolders
+        pendingFolders = []
+        workspace.openDroppedFolders(folders)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isWaitingToQuit { return .terminateLater }
+        guard let workspace else { return .terminateNow }
+        if workspace.deferSelectionMetadataDeparture(resume: { [weak sender] in sender?.terminate(nil) }) {
+            return .terminateCancel
+        }
+        isWaitingToQuit = true
+        let preparation = workspace.prepareToQuit(
+            confirmExport: { includesTransfer in
+                Self.confirmInterruptingExport(includesTransfer: includesTransfer,
+                                                isRename: workspace.currentJob?.kind == .rename)
+            },
+            confirmCaptureOne: Self.confirmLeavingCaptureOne,
+            confirmDiscardEditorialEdits: Self.confirmDiscardingEditorialEdits,
+            confirmUnsavedReviewState: Self.confirmQuittingWithUnsavedReviewState,
+            confirmStop: { Self.confirmStoppingTransfer(isRename: workspace.currentJob?.kind == .rename) }
+        )
+        Task { @MainActor in
+            let finished = await preparation.value
+            isWaitingToQuit = false
+            sender.reply(toApplicationShouldTerminate: finished)
+        }
+        return .terminateLater
+    }
+
+    private static func confirmDiscardingEditorialEdits() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Discard unsaved metadata edits?"
+        alert.informativeText = "Selections and pasted metadata can be saved from Details."
+        alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Discard").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func confirmInterruptingExport(includesTransfer: Bool, isRename: Bool) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = includesTransfer ? "An export and a transfer are in progress." : "An export is in progress."
+        alert.informativeText = "The exporter may still deliver photos. After reopening Frame Review, check the result in Log or inspect the destination before resending."
+        if includesTransfer {
+            let transferMessage = isRename
+                ? " An interrupted rename can be finished from Log."
+                : " Verified copies stay where they are. Start a new transfer from the original files."
+            alert.informativeText += transferMessage
+        }
+        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func confirmStoppingTransfer(isRename: Bool) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "A transfer is in progress."
+        alert.informativeText = isRename
+            ? "Finish the interrupted rename from Log after reopening Frame Review."
+            : "Verified copies stay where they are. Start a new transfer from the original files after reopening Frame Review."
+        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func confirmLeavingCaptureOne() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Frame Review is waiting for Capture One."
+        alert.informativeText = "Capture One may continue importing after you quit. Check the catalog from the Log when you reopen Frame Review."
+        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func confirmQuittingWithUnsavedReviewState(_ reason: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Quit with unsaved local review changes?"
+        alert.informativeText = reason + "\n\nAny unsaved changes to this review state will be lost when you quit."
+        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
+private struct ContactSheetScene: View {
+    @Bindable var workspace: Workspace
+
+    var body: some View {
+        WorkspaceView(workspace: workspace)
+            .sheet(item: renameDraft) { draft in
+                TransferSheet(workspace: workspace, draft: draft)
+                    .modifier(ReviewWindowSurface())
+            }
+            .sheet(isPresented: $workspace.showTemplateEditor) {
+                TemplateEditor(workspace: workspace)
+                    .modifier(ReviewWindowSurface())
+            }
+    }
+
+    private var renameDraft: Binding<TransferDraft?> {
+        Binding(get: {
+            guard let draft = workspace.dialog, draft.purpose == .rename, draft.inlineRenameStem == nil else { return nil }
+            return draft
+        }, set: { draft in
+            if draft == nil, let current = workspace.dialog, current.purpose == .rename {
+                workspace.cancelTransferDraft(current)
+            }
+        })
+    }
+}
+
+private struct TransferWindowScene: View {
+    let workspace: Workspace
+    let role: TransferWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        if let draft = workspace.dialog, draft.purpose.window == role {
+            TransferSheet(workspace: workspace, draft: draft)
+                .windowDismissBehavior(draft.committing || workspace.hasTransferPicker(for: draft) ? .disabled : .automatic)
+                .background {
+                    TransferWindowRegistration(workspace: workspace, draft: draft)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .onDisappear { workspace.cancelTransferDraft(draft, closeNativeWindow: false) }
+                .id(draft.id)
+        } else {
+            Color.clear
+                .task {
+                    guard workspace.dialog?.purpose.window != role else { return }
+                    dismissWindow(id: role.rawValue)
+                }
+        }
+    }
+}
+
+private struct TransferWindowRegistration: NSViewRepresentable {
+    let workspace: Workspace
+    let draft: TransferDraft
+
+    func makeNSView(context: Context) -> RegistrationView {
+        let view = RegistrationView()
+        view.workspace = workspace
+        view.draft = draft
+        return view
+    }
+
+    func updateNSView(_ view: RegistrationView, context: Context) {}
+
+    final class RegistrationView: NSView {
+        weak var workspace: Workspace?
+        weak var draft: TransferDraft?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window, let draft { workspace?.registerTransferWindow(window, for: draft) }
+        }
+    }
+}
+
+private struct ReviewScene: ViewModifier {
+    let workspace: Workspace
+    let role: ReviewWindow
+    let toolbarLayout: ReviewToolbarLayout
+    let applicationDelegate: ReviewApplicationDelegate
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    func body(content: Content) -> some View {
+        discardConfirmation(content)
+            .defaultAppStorage(workspace.defaults)
+            .focusedSceneValue(\.reviewToolbarWindow, role)
+            .modifier(ExternalEditorFileImporter(workspace: workspace, owner: .review(role)))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !workspace.workspaceRecoveryNotices.isEmpty || workspace.tagSaveIssue != nil {
+                    VStack(spacing: 0) {
+                        ForEach(workspace.workspaceRecoveryNotices) { notice in
+                            recoveryNotice(notice)
+                        }
+                        if let issue = workspace.tagSaveIssue {
+                            HStack {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                Text(issue).lineLimit(2).help(issue)
+                                Spacer()
+                                Button("Retry Saving Tags") { workspace.retryTagSave() }
+                            }
+                            .controlSize(.small)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            Divider()
+                        }
+                    }
+                    .background(.bar)
+                }
+            }
+            .background {
+                ReviewWindowRegistration(workspace: workspace, role: role, toolbarLayout: toolbarLayout)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .onAppear {
+                applicationDelegate.workspace = workspace
+                workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
+                workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
+                workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
+                workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
+                workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
+                workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
+                workspace.claimPendingNotice(in: role)
+                workspace.startReviewMonitoring()
+                applicationDelegate.openPendingFolders()
+            }
+            .onChange(of: workspace.hasReviewModal) { _, blocked in
+                if !blocked { applicationDelegate.openPendingFolders() }
+            }
+            .onDisappear {
+                if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
+                if workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() }
+                if workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil }
+                if workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil }
+                if let request = workspace.editorialDiscardRequest, request.window == role {
+                    workspace.resolveEditorialDiscard(request, discard: false)
+                }
+                workspace.reviewWindowDidClose(role)
+            }
+            .sheet(isPresented: Binding(
+                get: { workspace.customSortEditorWindow == role },
+                set: { if !$0, workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil } }
+            )) {
+                CustomReviewSortEditor(workspace: workspace)
+                    .modifier(ReviewWindowSurface())
+            }
+            .sheet(item: Binding(
+                get: { workspace.pairedJPEGImport?.window == role ? workspace.pairedJPEGImport : nil },
+                set: { if $0 == nil, workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil } }
+            )) { request in
+                PairedJPEGImportView(workspace: workspace, request: request)
+                    .modifier(ReviewWindowSurface())
+            }
+            .alert("Save changes to the selected photos?", isPresented: Binding(
+                get: {
+                    let departure = workspace.selectionMetadataState.departure
+                    return departure?.window == role && departure?.session.isSaving == false
+                },
+                set: { _ in }
+            ), presenting: workspace.selectionMetadataState.departure) { departure in
+                Button("Save") { workspace.resolveSelectionMetadataDeparture(departure, decision: .save) }
+                    .disabled(!workspace.canSaveSelectionMetadataDeparture(departure))
+                Button("Discard", role: .destructive) {
+                    workspace.resolveSelectionMetadataDeparture(departure, decision: .discard)
+                }
+                Button("Keep Editing", role: .cancel) {
+                    workspace.resolveSelectionMetadataDeparture(departure, decision: .cancel)
+                }
+            } message: { departure in
+                if workspace.selectionMetadataScope != departure.session.scope {
+                    Text("The original selection is no longer available.")
+                } else if departure.session.hasInvalidKeywords {
+                    Text("Check the keyword quotes before saving.")
+                }
+            }
+            .alert("Frame Review", isPresented: Binding(
+                get: { workspace.noticeWindow == role && workspace.notice != nil },
+                set: { if !$0, workspace.noticeWindow == role { workspace.notice = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(workspace.notice ?? "")
+            }
+            .alert("New Capture One Catalog", isPresented: Binding(
+                get: { workspace.captureOneCatalogRequest?.window == role },
+                set: { if !$0, workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() } }
+            ), presenting: workspace.captureOneCatalogRequest) { request in
+                TextField("Catalog Name", text: Binding(get: { request.name }, set: { request.name = $0 }))
+                Button("Create Catalog") { workspace.createCaptureOneCatalog(request) }
+                    .disabled(request.catalogName == nil)
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                Text("Add \(request.selectionLabel) and keep the originals in place. The catalog will be saved in “\(request.source.url.lastPathComponent)”.\(request.unmatchedMessage)")
+            }
+            .alert(workspace.metadataEmbeddingRequest?.format.confirmationTitle ?? "Embed Saved Metadata?", isPresented: Binding(
+                get: { workspace.metadataEmbeddingRequest?.window == role },
+                set: { if !$0, workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil } }
+            ), presenting: workspace.metadataEmbeddingRequest) { request in
+                Button("Embed Metadata") { workspace.embedMetadata(request) }
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                Text(request.scopeText)
+            }
+    }
+
+    private func discardConfirmation(_ content: Content) -> some View {
+        content
+            .alert("Discard unsaved metadata edits?", isPresented: Binding(
+                get: { workspace.editorialDiscardRequest?.window == role },
+                set: { _ in }
+            ), presenting: workspace.editorialDiscardRequest) { request in
+                Button("Keep Editing", role: .cancel) {
+                    workspace.resolveEditorialDiscard(request, discard: false)
+                }
+                .keyboardShortcut(.defaultAction)
+                Button("Discard", role: .destructive) {
+                    workspace.resolveEditorialDiscard(request, discard: true)
+                }
+            } message: { _ in
+                Text("Selections and pasted metadata can be saved from Details.")
+            }
+    }
+
+    private func recoveryNotice(_ notice: WorkspaceStateNotice) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(notice.title).fontWeight(.semibold)
+                    Text(notice.message).font(.caption).textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([notice.fileURL])
+                }
+                if !notice.blocksSaving {
+                    Button("Dismiss", systemImage: "xmark") {
+                        workspace.dismissWorkspaceRecoveryNotice(notice.id)
+                    }
+                    .labelStyle(.iconOnly)
+                    .help("Dismiss recovery notice")
+                }
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            Divider()
+        }
+    }
+}
+
+struct ReviewWindowRegistration: NSViewRepresentable {
+    let workspace: Workspace
+    let role: ReviewWindow
+    let toolbarLayout: ReviewToolbarLayout
+
+    func makeNSView(context: Context) -> RegistrationView {
+        let view = RegistrationView()
+        view.workspace = workspace
+        view.role = role
+        view.toolbarLayout = toolbarLayout
+        return view
+    }
+
+    func updateNSView(_ view: RegistrationView, context: Context) {
+        view.toolbarLayout = toolbarLayout
+        view.applyWindowLayout()
+        if let window = view.window, window.isVisible { view.register(window) }
+    }
+
+    static func dismantleNSView(_ view: RegistrationView, coordinator: ()) {
+        view.removeCloseGate()
+    }
+
+    final class RegistrationView: NSView {
+        weak var workspace: Workspace?
+        var role: ReviewWindow = .contactSheet
+        var toolbarLayout = ReviewToolbarLayout.standard
+        private var closeGate: CloseGate?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeCloseGate()
+            guard let window else { return }
+            applyWindowLayout()
+            register(window)
+        }
+
+        fileprivate func register(_ window: NSWindow) {
+            if closeGate == nil || window.delegate !== closeGate {
+                closeGate = CloseGate(window: window, workspace: workspace, role: role)
+                window.delegate = closeGate
+            }
+            if let toolbar = window.toolbar, workspace?.toolbarVisibility[role] != toolbar.isVisible {
+                workspace?.toolbarVisibility[role] = toolbar.isVisible
+            }
+            workspace?.windowRouter.register(window, as: role) { [weak self, weak window] in
+                guard let self, let window, self.window === window else { return }
+                self.register(window)
+                self.workspace?.claimPendingNotice(in: self.role)
+            }
+        }
+
+        fileprivate func removeCloseGate() {
+            if let closeGate, let window = closeGate.window, window.delegate === closeGate {
+                window.delegate = closeGate.original
+            }
+            closeGate = nil
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateTitlebarSeparator()
+        }
+
+        func applyWindowLayout() {
+            guard let window else { return }
+            toolbarLayout.apply(to: window)
+            updateTitlebarSeparator()
+        }
+
+        private func updateTitlebarSeparator() {
+            guard let window else { return }
+            updateReviewTitlebarSeparator(for: window, dark: ReviewTheme.isDark(effectiveAppearance))
+        }
+    }
+
+    @MainActor
+    private final class CloseGate: NSObject, NSWindowDelegate {
+        weak var window: NSWindow?
+        weak var workspace: Workspace?
+        weak var original: (any NSWindowDelegate)?
+        let role: ReviewWindow
+
+        init(window: NSWindow, workspace: Workspace?, role: ReviewWindow) {
+            self.window = window
+            self.workspace = workspace
+            original = window.delegate
+            self.role = role
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if let workspace, !workspace.isQuitting,
+               workspace.deferSelectionMetadataDeparture(window: role, resume: { [weak sender] in
+                   sender?.performClose(nil)
+               }) { return false }
+            return original?.windowShouldClose?(sender) ?? true
+        }
+
+        nonisolated override func responds(to selector: Selector!) -> Bool {
+            if super.responds(to: selector) { return true }
+            guard Thread.isMainThread else { return false }
+            return MainActor.assumeIsolated { original?.responds(to: selector) == true }
+        }
+
+        nonisolated override func forwardingTarget(for selector: Selector!) -> Any? {
+            struct TargetBox: @unchecked Sendable { let object: AnyObject }
+            if Thread.isMainThread,
+               let box = MainActor.assumeIsolated({
+                   original?.responds(to: selector) == true ? (original as AnyObject?).map(TargetBox.init) : nil
+               }) {
+                return box.object
+            }
+            return super.forwardingTarget(for: selector)
+        }
+    }
+}

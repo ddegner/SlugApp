@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import FrameReviewCore
 import SwiftUI
 import Testing
 @testable import FrameReviewApp
@@ -233,7 +234,7 @@ struct JobLogTests {
     @MainActor @Test func footerCanFocusAJobAndWindowMenuRestoresAllJobs() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
-        let workspace = Workspace(supportDirectory: root)
+        let workspace = testWorkspace(supportDirectory: root)
         var opens = 0
         workspace.presentJobLogWindow = { opens += 1 }
         let id = UUID()
@@ -251,32 +252,41 @@ struct JobLogTests {
         #expect(opened == root.appending(path: "Jobs.log"))
     }
 
-    @MainActor @Test func changingLogScopeCancelsItsReconnectPanel() throws {
+    @MainActor @Test func changingLogScopeCancelsItsReconnectPanel() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let workspace = Workspace(supportDirectory: root)
+        let photo = photos.appending(path: "Frame.JPG")
+        try Data([1]).write(to: photo)
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
+        let operations = try #require(workspace.operations)
+        let rename = try await operations.planRename(groups: [[photo]], recipe: RenameRecipe(prefix: "Renamed_"))
         let window = NSWindow()
         workspace.jobLogWindow = window
         var raises = 0
         workspace.presentJobLogWindow = { raises += 1 }
-        let currentJob = UUID()
-        let panel = NSOpenPanel()
+        let currentJob = rename.id
         workspace.openJobLog(jobID: currentJob)
         let currentRequest = workspace.jobLogRequest
-        workspace.transferReconnectOwner = window
-        workspace.transferReconnectPanel = panel
+        let rawReconnect = workspace.beginTransferReconnect(
+            photos, for: rename, isSelected: { true }, report: { _ in }
+        )
+        let reconnect = try #require(rawReconnect)
 
         workspace.openJobLog()
 
         #expect(raises == 2)
         #expect(workspace.jobLogRequest == currentRequest)
-        #expect(workspace.transferReconnectPanel === panel)
-        #expect(workspace.transferReconnectOwner === window)
+        #expect(workspace.transferReconnectRequest?.id == reconnect.id)
 
+        workspace.cancelTransferReconnect(reconnect)
         let requests: [(UUID?, JobLogWorkflow?)] = [(currentJob, nil), (UUID(), nil), (nil, .export)]
         for (job, workflow) in requests {
-            workspace.transferReconnectOwner = window
-            workspace.transferReconnectPanel = panel
+            let activeRaw = workspace.beginTransferReconnect(
+                photos, for: rename, isSelected: { true }, report: { _ in }
+            )
+            let activeReconnect = try #require(activeRaw)
             let previousRequest = workspace.jobLogRequest
 
             workspace.openJobLog(jobID: job, workflow: workflow)
@@ -284,8 +294,8 @@ struct JobLogTests {
             #expect(workspace.jobLogRequest != previousRequest)
             #expect(workspace.jobLogRequest.jobID == job)
             #expect(workspace.jobLogRequest.workflow == workflow)
-            #expect(workspace.transferReconnectPanel == nil)
-            #expect(workspace.transferReconnectOwner == nil)
+            #expect(workspace.transferReconnectRequest?.id != activeReconnect.id)
+            #expect(workspace.transferReconnectRequest == nil)
         }
         #expect(raises == 5)
     }

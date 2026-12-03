@@ -43,18 +43,16 @@ struct ReviewTabTests {
             let first = captures[0]
             let second = captures[1]
             let third = captures[2]
-            let workspace = Workspace(supportDirectory: root.appendingPathComponent("Support"))
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent("Support"))
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             tab.choose(first.id, extending: false, toggling: false)
 
-            let gates = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
-            var waits = gates.stream.makeAsyncIterator()
-            let presentation = ContactSheetInspectorPresentation {
-                await withCheckedContinuation { gates.continuation.yield($0) }
-            }
+            let clock = InspectorPresentationTestClock()
+            let presentation = ContactSheetInspectorPresentation { try await clock.wait() }
+            defer { presentation.resumeLiveUpdates(); clock.cancelAll() }
             var authoritativeOverride: InspectorPresentationSnapshot?
             presentation.deferUpdates(for: tab.id) {
                 authoritativeOverride ?? InspectorPresentationSnapshot(workspace: workspace, tab: tab)
@@ -64,7 +62,7 @@ struct ReviewTabTests {
             #expect(presentation.snapshot(for: UUID()) == nil)
 
             tab.choose(second.id, extending: false, toggling: false)
-            let releaseSecond = try #require(await waits.next())
+            let releaseSecond = try await clock.next()
             let pendingSecond = try #require(presentation.pending)
             #expect(workspace.focusedCapture == second)
             #expect(presentation.snapshot?.capture == first)
@@ -72,7 +70,7 @@ struct ReviewTabTests {
             #expect(!presentation.permitsEditing(second, current: workspace.focusedCapture, in: tab.id))
 
             tab.choose(third.id, extending: false, toggling: false)
-            let releaseThird = try #require(await waits.next())
+            let releaseThird = try await clock.next()
             let pendingThird = try #require(presentation.pending)
             releaseSecond.resume()
             await pendingSecond.value
@@ -85,7 +83,7 @@ struct ReviewTabTests {
 
             let thirdSnapshot = try #require(presentation.snapshot)
             tab.choose(second.id, extending: false, toggling: false)
-            let releaseDiscarded = try #require(await waits.next())
+            let releaseDiscarded = try await clock.next()
             let discarded = try #require(presentation.pending)
             // Force the timer's authority check to see the newer capture before the observer rearms.
             authoritativeOverride = thirdSnapshot
@@ -93,15 +91,16 @@ struct ReviewTabTests {
             await discarded.value
             #expect(presentation.snapshot == thirdSnapshot)
             authoritativeOverride = nil
-            workspace.ratings[first.id] = 4
-            let releaseRescheduled = try #require(await waits.next())
+            // The active capture owns this observation; unrelated photos must not notify it.
+            workspace.marksStore.setRating(4, for: second.id)
+            let releaseRescheduled = try await clock.next()
             let rescheduled = try #require(presentation.pending)
             releaseRescheduled.resume()
             await rescheduled.value
             #expect(presentation.snapshot?.capture == second)
 
             tab.choose(third.id, extending: false, toggling: false)
-            let releaseSuperseded = try #require(await waits.next())
+            let releaseSuperseded = try await clock.next()
             let superseded = try #require(presentation.pending)
             presentation.resumeLiveUpdates()
             #expect(presentation.snapshot == nil)
@@ -218,10 +217,10 @@ struct ReviewTabTests {
 
     @Test func observesFilteredOutReferenceOnlyAfterItsSnapshotChanges() async throws {
         try await withFolder { root in
-            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"))
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             workspace.refresh()
             await tab.scanTask?.value
             let pin = try #require(tab.captures.first { $0.isPair })
@@ -257,10 +256,10 @@ struct ReviewTabTests {
 
     @Test func nativeGridSelectAllUsesVisibleWorkspaceSelection() async throws {
         try await withFolder { root in
-            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"))
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             tab.isLoading = false
             tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
             workspace.setFilenameQuery("Frame_10", in: tab)
@@ -283,10 +282,10 @@ struct ReviewTabTests {
                 try Data([0]).write(to: root.appendingPathComponent(name))
             }
             let captures = try await scan(root)
-            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"))
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             tab.isLoading = false
             tab.showsFilenameFind = true
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
@@ -323,7 +322,7 @@ struct ReviewTabTests {
             workspace.setPickedForSelection(true)
             await workspace.writeTask?.value
             await workspace.focusedMetadataTask?.value
-            #expect(Set(workspace.saved.marks.filter { $0.value.picked }.keys) == [unrelated.id])
+            #expect(Set(workspace.marksStore.localSnapshot.filter { $0.value.picked }.keys) == [unrelated.id])
         }
     }
 
@@ -334,10 +333,10 @@ struct ReviewTabTests {
             let secondResult = captures.first { $0.filename == "Frame_10.ARW" }
             let first = try #require(firstResult)
             let second = try #require(secondResult)
-            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"))
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             tab.isLoading = false
             tab.showsFilenameFind = true
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
@@ -376,10 +375,10 @@ struct ReviewTabTests {
         try await withFolder { root in
             let captures = try await scan(root)
             let first = try #require(captures.first)
-            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"))
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             tab.isLoading = false
             tab.showsFilenameFind = true
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
@@ -404,10 +403,10 @@ struct ReviewTabTests {
         try await withFolder { root in
             let captures = try await scan(root)
             let pinned = try #require(captures.first)
-            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"))
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             tab.isLoading = false
             tab.mode = .compare
             tab.reference = pinned.id
@@ -427,10 +426,10 @@ struct ReviewTabTests {
     @Test func liveFindKeepsSubstringMatchesWhenAnExactFilenameArrives() async throws {
         try await withFolder { root in
             try Data([0]).write(to: root.appendingPathComponent("Beach Sunset.JPG"))
-            let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"))
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             tab.isLoading = false
             tab.showsFilenameFind = true
             tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
@@ -584,40 +583,40 @@ struct ReviewTabTests {
             let middle = captures[1]
             let hidden = captures[2]
             let support = root.appendingPathComponent("Support", isDirectory: true)
-            let workspace = Workspace(supportDirectory: support)
+            let workspace = testWorkspace(supportDirectory: support)
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             workspace.preferences.autoAdvance = true
-            workspace.saved.marks[first.id] = LocalMark(label: .red)
+            workspace.marksStore.setLocalMark(LocalMark(label: .red), for: first.id)
             let hiddenMark = LocalMark(picked: true, label: .blue, usesStemID: true)
-            workspace.saved.marks[hidden.id] = hiddenMark
-            workspace.ratings = [first.id: 3, middle.id: 4]
+            workspace.marksStore.setLocalMark(hiddenMark, for: hidden.id)
+            workspace.marksStore.mergeRatings([first.id: 3, middle.id: 4])
             tab.mode = .preview
             tab.enabledRatings = Set(2...5)
             tab.isLoading = false
-            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: workspace.ratings)
+            tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             tab.selection = Set(captures.map(\.id))
             tab.focus = first.id
 
             #expect(workspace.canSetPickedForSelection(true))
             #expect(!workspace.canSetPickedForSelection(false))
             workspace.setPickedForSelection(true)
-            #expect(workspace.saved.marks[first.id] == LocalMark(picked: true, label: .red, usesStemID: true))
-            #expect(workspace.saved.marks[middle.id]?.picked == true)
-            #expect(workspace.saved.marks[hidden.id] == hiddenMark)
+            #expect(workspace.marksStore.localSnapshot[first.id] == LocalMark(picked: true, label: .red, usesStemID: true))
+            #expect(workspace.marksStore.localSnapshot[middle.id]?.picked == true)
+            #expect(workspace.marksStore.localSnapshot[hidden.id] == hiddenMark)
             #expect(tab.focus == first.id)
             #expect(!workspace.canSetPickedForSelection(true))
             #expect(workspace.canSetPickedForSelection(false))
 
             await workspace.writeTask?.value
-            #expect(Workspace(supportDirectory: support).saved.marks == workspace.saved.marks)
+            #expect(testWorkspace(supportDirectory: support).marksStore.localSnapshot == workspace.marksStore.localSnapshot)
 
             workspace.setPickedForSelection(false)
             await workspace.writeTask?.value
-            #expect(workspace.saved.marks[first.id] == LocalMark(label: .red, usesStemID: true))
-            #expect(workspace.saved.marks[middle.id]?.picked == false)
-            #expect(workspace.saved.marks[hidden.id] == hiddenMark)
+            #expect(workspace.marksStore.localSnapshot[first.id] == LocalMark(label: .red, usesStemID: true))
+            #expect(workspace.marksStore.localSnapshot[middle.id]?.picked == false)
+            #expect(workspace.marksStore.localSnapshot[hidden.id] == hiddenMark)
             #expect(tab.selection == Set(captures.map(\.id)))
             #expect(tab.focus == first.id)
             #expect(captures.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
@@ -631,15 +630,15 @@ struct ReviewTabTests {
             let first = captures[0]
             let second = captures[1]
             let remaining = captures[2]
-            let workspace = Workspace(supportDirectory: root.appendingPathComponent("Support", isDirectory: true))
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent("Support", isDirectory: true))
             let tab = ReviewTab(lease: FolderLease(root))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
-            workspace.saved.marks = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) })
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
+            workspace.marksStore.replaceLocalMarks(Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) }))
             tab.scope = .picks
             tab.mode = .preview
             tab.isLoading = false
-            tab.replaceCaptures(captures, complete: true, marks: workspace.saved.marks, ratings: [:])
+            tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: [:])
             tab.selection = [first.id, second.id]
             tab.focus = second.id
             let generation = tab.layoutGeneration
@@ -725,5 +724,40 @@ struct ReviewTabTests {
             return batch.captures
         }
         throw CocoaError(.fileReadUnknown)
+    }
+}
+
+@MainActor
+private final class InspectorPresentationTestClock {
+    struct Tick {
+        let resume: @MainActor () -> Void
+    }
+    private var order: [UUID] = []
+    private var continuations: [UUID: CheckedContinuation<Void, any Error>] = [:]
+
+    func wait() async throws {
+        let id = UUID()
+        try await withCheckedThrowingContinuation { continuation in
+            continuations[id] = continuation
+            order.append(id)
+        }
+    }
+
+    func next() async throws -> Tick {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while order.isEmpty {
+            guard ContinuousClock.now < deadline else {
+                throw CocoaError(.userCancelled)
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let id = order.removeFirst()
+        return Tick { [weak self] in self?.continuations.removeValue(forKey: id)?.resume() }
+    }
+
+    func cancelAll() {
+        let pending = continuations.values
+        continuations.removeAll(); order.removeAll()
+        for continuation in pending { continuation.resume(throwing: CancellationError()) }
     }
 }

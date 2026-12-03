@@ -138,7 +138,7 @@ struct TransferLogWorkflowTests {
         case .ingest: workspace.beginIngest()
         case .copyPhotos, .rename:
             let purpose = try #require(setupPurpose)
-            workspace.dialog = TransferDraft(purpose: purpose, prefix: "")
+            workspace.transferWorkflow.draft = TransferDraft(purpose: purpose, prefix: "")
         case nil: workspace.exports.activity = .sending(UUID(), stopRequested: false)
         }
         let setup = workspace.dialog
@@ -187,7 +187,7 @@ struct TransferLogWorkflowTests {
             workspace.beginIngest()
             let draft = try #require(workspace.dialog)
             draft.primary = FolderLease(fixture.output)
-            draft.ingestOptions = IngestOptions(jobFolderPattern: subfolder)
+            draft.ingestOptions = IngestOptions(folderPattern: subfolder)
             workspace.addIngestFolders([FolderLease(fixture.source)], to: draft)
             for scan in draft.ingestScans.values { await scan.value }
             await (try #require(workspace.previewTransfer(draft))).value
@@ -265,22 +265,78 @@ struct TransferLogWorkflowTests {
         #expect(renameRecovery.job.canReconnectTransferFolder(fixture.source.resolvingSymlinksInPath()))
     }
 
-    @Test func closingLogCancelsItsReconnectPanel() throws {
+    @Test func closingLogCancelsItsReconnectPanel() async throws {
         let fixture = try HistoryFixture()
         defer { fixture.remove() }
         let workspace = fixture.workspace
-        let log = NSWindow()
+        let operations = try #require(workspace.operations)
+        let photo = try fixture.photo("Frame.JPG")
+        let rename = try await operations.planRename(groups: [[photo]], recipe: RenameRecipe(prefix: "Renamed_"))
+        let log = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 240),
+                           styleMask: [.titled], backing: .buffered, defer: false)
+        log.isReleasedWhenClosed = false
+        log.orderBack(nil)
+        defer { log.close() }
         workspace.jobLogWindow = log
-        workspace.transferReconnectOwner = log
-        let panel = NSOpenPanel()
-        workspace.transferReconnectPanel = panel
+        let rawRequest = workspace.beginTransferReconnect(
+            fixture.source, for: rename, isSelected: { true }, report: { _ in }
+        )
+        let request = try #require(rawRequest)
 
+        #expect(workspace.transferReconnectRequest?.id == request.id)
         #expect(!workspace.canResumeTransfers)
         #expect(!workspace.permitsReviewInteraction(in: log))
         workspace.jobLogWindowDidClose()
-        #expect(workspace.transferReconnectPanel == nil)
-        #expect(workspace.transferReconnectOwner == nil)
+        #expect(workspace.transferReconnectRequest == nil)
         #expect(workspace.canResumeTransfers)
+    }
+
+    @Test func reconnectRequestBlocksConcurrencyAndIgnoresStaleCompletions() async throws {
+        let fixture = try HistoryFixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let operations = try #require(workspace.operations)
+        let photo = try fixture.photo("Frame.JPG")
+        let rename1 = try await operations.planRename(groups: [[photo]], recipe: RenameRecipe(prefix: "First_"))
+        let rename2 = try await operations.planRename(groups: [[photo]], recipe: RenameRecipe(prefix: "Second_"))
+        let log = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 240),
+                           styleMask: [.titled], backing: .buffered, defer: false)
+        log.isReleasedWhenClosed = false
+        log.orderBack(nil)
+        defer { log.close() }
+        workspace.jobLogWindow = log
+        defer { workspace.jobLogWindowDidClose() }
+
+        var reports: [String] = []
+        let firstRaw = workspace.beginTransferReconnect(
+            fixture.source, for: rename1, isSelected: { true }, report: { reports.append("first: \($0)") }
+        )
+        let first = try #require(firstRaw)
+        // Concurrent reconnect attempt is blocked while an earlier request is active.
+        let blocked = workspace.beginTransferReconnect(
+            fixture.source, for: rename2, isSelected: { true }, report: { reports.append("blocked: \($0)") }
+        )
+        #expect(blocked == nil)
+        #expect(workspace.transferReconnectRequest?.id == first.id)
+
+        // Cancel first request, start a new one, and deliver a stale completion for first: must be ignored.
+        workspace.cancelTransferReconnect(first)
+        #expect(workspace.transferReconnectRequest == nil)
+        let activeRaw = workspace.beginTransferReconnect(
+            fixture.source, for: rename2, isSelected: { true }, report: { reports.append("active: \($0)") }
+        )
+        let active = try #require(activeRaw)
+        workspace.finishTransferReconnect(first, result: .success([fixture.source]))
+        #expect(workspace.transferReconnectRequest?.id == active.id)
+        #expect(workspace.jobLeases[rename1.id] == nil)
+        #expect(reports.isEmpty)
+
+        // Valid active completion updates access grants and notifies the reporter.
+        workspace.finishTransferReconnect(active, result: .success([fixture.source]))
+        #expect(workspace.transferReconnectRequest == nil)
+        #expect(reports.count == 1 && reports[0].hasPrefix("active: Folder access updated."))
+        let resolvedSource = fixture.source.resolvingSymlinksInPath().path
+        #expect(workspace.jobLeases[rename2.id]?.contains { $0.url.resolvingSymlinksInPath().path == resolvedSource } == true)
     }
 
     @MainActor private struct HistoryFixture {
@@ -299,7 +355,7 @@ struct TransferLogWorkflowTests {
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             defaultsDomain = "FrameReviewTransferHistoryTests.\(root.lastPathComponent)"
             defaults = try #require(UserDefaults(suiteName: defaultsDomain))
-            workspace = Workspace(supportDirectory: root.appending(path: "Support"), transferFault: transferFault,
+            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), transferFault: transferFault,
                                   folderAccess: FolderAccess(defaults: defaults))
         }
 

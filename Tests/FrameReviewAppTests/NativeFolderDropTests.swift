@@ -21,8 +21,10 @@ struct NativeFolderDropTests {
         let provider = NSFilePromiseProvider(fileType: UTType.jpeg.identifier, delegate: writer)
         let pasteboard = NSPasteboard.withUniqueName()
         try #require(pasteboard.writeObjects([provider]))
-        let host = ReviewPhotoDropHost<EmptyView>.Host(content: AnyView(
-            Color.clear.reviewPhotoDrop(workspace: fixture.workspace, into: fixture.output)))
+        let drop = ReviewPhotoDropHost {
+            Color.clear.reviewPhotoDrop(workspace: fixture.workspace, into: fixture.output)
+        }
+        let host = drop.makeHost()
         host.frame = fixture.container.frame
         fixture.window.contentView = host
         host.layoutSubtreeIfNeeded()
@@ -136,7 +138,7 @@ struct NativeFolderDropTests {
         let original = try #require(tab.captures.first)
         tab.selection = [original.id]
         tab.focus = original.id
-        workspace.saved.marks[original.id] = LocalMark(picked: true)
+        workspace.marksStore.setLocalMark(LocalMark(picked: true), for: original.id)
         #expect(workspace.canAcceptFolderMove)
         let plan = try FileOperations.previewReviewFolderMove(fixture.source, into: fixture.output)
         let canonicalSource = workspace.reviewDirectory(for: plan.source)
@@ -159,8 +161,8 @@ struct NativeFolderDropTests {
         let capture = try #require(tab.captures.first)
         #expect(tab.selection == [capture.id])
         #expect(tab.focus == capture.id)
-        #expect(workspace.saved.marks[capture.id]?.picked == true)
-        #expect(workspace.saved.marks[original.id] == nil)
+        #expect(workspace.marksStore.localSnapshot[capture.id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[original.id] == nil)
     }
 
     @Test func modalOrChangedPasteboardCannotReuseAnEarlierProposal() async throws {
@@ -202,7 +204,7 @@ struct NativeFolderDropTests {
             try Data([7, 8, 9]).write(to: source.appending(path: "Notes.txt"))
             domain = "FrameReview.NativeFolderDrop.\(UUID())"
             defaults = try #require(UserDefaults(suiteName: domain))
-            workspace = Workspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
+            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
             host = NSHostingView(rootView: AnyView(Color.clear.reviewPhotoDrop(workspace: workspace, into: output)))
             window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false

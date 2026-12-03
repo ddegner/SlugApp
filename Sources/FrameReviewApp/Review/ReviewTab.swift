@@ -1,0 +1,574 @@
+import AppKit
+import Darwin
+import Foundation
+import FrameReviewCore
+import Observation
+import OSLog
+
+@MainActor @Observable
+final class ReviewTab: Identifiable {
+    let folderDrawer = ContactSheetFolderDrawer()
+    nonisolated static let allRatings = ReviewProjection.allRatings
+    nonisolated static let allColors = ReviewProjection.allColors
+
+    let id = UUID()
+    private(set) var lease: FolderLease
+    private(set) var canWrite: Bool
+    private(set) var includesSubfolders: Bool
+    private(set) var captures: [PhotoCapture] = []
+    var visible: [PhotoCapture] = []
+    var selection: Set<String> = [] {
+        didSet {
+            selectionBeforeRange = nil
+        }
+    }
+    var focus: String? {
+        didSet {
+            if oldValue != focus {
+                navigationGeneration &+= 1
+                navigationTraceID = ReviewTrace.interaction == 0 ? ReviewTrace.nextID() : ReviewTrace.interaction
+                ReviewTrace.record("navigation_committed", id: navigationTraceID,
+                                   capture: focused?.filename ?? "", generation: navigationGeneration)
+                previewTargetChanged?()
+            }
+        }
+    }
+    @ObservationIgnored private(set) var navigationGeneration: UInt64 = 0
+    @ObservationIgnored private(set) var navigationTraceID: UInt64 = 0
+    @ObservationIgnored var previewTargetChanged: (() -> Void)?
+    var contactSheetReveal: ContactSheetRevealRequest?
+    @ObservationIgnored var contactSheetViewportY: CGFloat?
+    var anchor: String?
+    @ObservationIgnored private var selectionBeforeRange: Set<String>?
+    var reference: String?
+    var scope: ReviewScope = .all
+    var sort: ReviewSort = .filename
+    var customSortSlot: Int?
+    var reverse = false
+    var enabledRatings = ReviewTab.allRatings
+    var enabledColors = ReviewTab.allColors
+    var showsFilenameFind = false
+    var filenameQuery = ""
+    private var filenameFindCounts = ReviewProjection.FindCounts()
+    var mode: ReviewMode = .grid
+    var comparisonIsVertical = false
+    var previewLayout: ReviewPreviewLayout {
+        guard mode == .compare else { return .single }
+        return comparisonIsVertical ? .vertical : .horizontal
+    }
+    private var pendingReviewPosition: ReviewPosition?
+    var isLoading = true
+    var scanError: String?
+    private(set) var isDriveDisconnected = false
+    var metadataLoading = false
+    var arrangementLoading = false
+    var layoutGeneration = 0
+    @ObservationIgnored private(set) var captureGeneration = 0
+    @ObservationIgnored var arrangementTask: Task<Void, Never>?
+    @ObservationIgnored var arrangementFolder: String?
+    @ObservationIgnored var arrangementGeneration: Int?
+    @ObservationIgnored var requestedArrangementGeneration: Int?
+    @ObservationIgnored var arrangement: ReviewArrangement?
+    @ObservationIgnored var arrangementCaptures: [ReviewArrangement.Capture] = []
+    @ObservationIgnored var arrangementIDs: [String] = []
+    @ObservationIgnored var arrangementReplacements: [PhotoFile: PhotoFile] = [:]
+    @ObservationIgnored var customSortTask: Task<Void, Never>?
+    @ObservationIgnored var customSortPreset: ReviewCustomSortPreset?
+    @ObservationIgnored var customSortRequest: CustomSortRequest?
+    @ObservationIgnored var customSortResult: CustomSortResult?
+    var customSortPending = false
+    @ObservationIgnored var byID: [String: PhotoCapture] = [:]
+    @ObservationIgnored private var capturePosition: [String: Int] = [:]
+    @ObservationIgnored var position: [String: Int] = [:]
+    @ObservationIgnored var scanTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var folderScopeGeneration = 0
+    @ObservationIgnored var publishedFolderScopeGeneration = 0
+    @ObservationIgnored var pendingFolderRefresh: FolderEvents.Change?
+    @ObservationIgnored var withheldIngestCaptureIDs: Set<String> = []
+    @ObservationIgnored var scanRootIdentity: FolderScanRootIdentity?
+    @ObservationIgnored var scanDirectoryRevision: FolderDirectoryRevision?
+    @ObservationIgnored var debounce: Task<Void, Never>?
+    @ObservationIgnored var isRenaming = false
+    @ObservationIgnored var dateTask: Task<Void, Never>?
+    @ObservationIgnored var allRatingsTask: Task<Void, Never>?
+    @ObservationIgnored var needsReviewMarkRefresh = false
+    @ObservationIgnored var watcher: FolderEvents?
+    @ObservationIgnored var folderOpenProfile: FolderOpenProfile?
+    @ObservationIgnored var dates: [String: Date] = [:]
+    @ObservationIgnored var datedRevisions: [String: String] = [:]
+    @ObservationIgnored var completedOnce = false
+    @ObservationIgnored private(set) var resolvedFolderPath: [String]
+    @ObservationIgnored private var authorizedVolumeUUID: String?
+    @ObservationIgnored private var disconnectedLease: FolderLease?
+    @ObservationIgnored private var searchableFilenames: [FilenameFindNames]?
+    @ObservationIgnored private var exactSearchableFilenames: Set<String>?
+    @ObservationIgnored private var hasIndexedFrameNumbers = false
+
+    var title: String { lease.url.lastPathComponent }
+    var canReviewPhotos: Bool { !isDriveDisconnected && scanError == nil }
+    var hasFilenameQuery: Bool { !filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var filenameFindStatus: String? {
+        guard hasFilenameQuery else { return nil }
+        let count = visible.count
+        let photos = "\(count.formatted()) \(count == 1 ? "photo" : "photos")"
+        if isLoading || metadataLoading {
+            return count == 0 ? "Searching…" : "\(photos) so far"
+        }
+        var details: [String] = []
+        if filenameFindCounts.missing > 0 { details.append("\(filenameFindCounts.missing) not found") }
+        if filenameFindCounts.ambiguous > 0 { details.append("\(filenameFindCounts.ambiguous) ambiguous") }
+        if filenameFindCounts.filtered > 0 { details.append("\(filenameFindCounts.filtered) filtered out") }
+        return details.isEmpty ? "\(photos) found" : ([photos] + details).joined(separator: " · ")
+    }
+    var arrangementFolderIdentity: String? { scanRootIdentity?.physicalKey(volumeUUID: authorizedVolumeUUID) }
+    var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
+    var hasRatingFilter: Bool { enabledRatings != Self.allRatings }
+    var hasColorFilter: Bool { enabledColors != Self.allColors }
+    var usesFolderReviewMarks: Bool {
+        !enabledRatings.isEmpty && !enabledColors.isEmpty
+            && (hasRatingFilter || hasColorFilter || sort == .rating || sort == .colorClass)
+    }
+
+    var ratingFilterSummary: String {
+        if !hasRatingFilter { return ReviewFilterCommand.allRatings.title }
+        if enabledRatings.isEmpty { return "No Ratings Shown" }
+        return enabledRatings.sorted().map { ReviewFilterCommand.rating($0).title }.joined(separator: ", ")
+    }
+
+    var colorFilterSummary: String {
+        if !hasColorFilter { return ReviewFilterCommand.allColors.title }
+        if enabledColors.isEmpty { return "No Colors Shown" }
+        return LocalLabel.allCases.filter(enabledColors.contains).map { ReviewFilterCommand.label($0).title }
+            .joined(separator: ", ")
+    }
+
+    var filterSummary: String? {
+        var filters: [String] = []
+        if scope != .all { filters.append(scope.title) }
+        if hasRatingFilter { filters.append(ratingFilterSummary) }
+        if hasColorFilter { filters.append(colorFilterSummary) }
+        let query = filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty { filters.append("“\(query)”") }
+        return filters.isEmpty ? nil : filters.joined(separator: " · ")
+    }
+
+    func includesRating(_ rating: Int?) -> Bool {
+        !hasRatingFilter || ReviewProjection.matchesRating(rating, in: enabledRatings)
+    }
+
+    func includesColor(_ portable: String?, local: LocalLabel, isKnown: Bool) -> Bool {
+        !hasColorFilter || ReviewProjection.matchesColor(portable, local: local, isKnown: isKnown, in: enabledColors)
+    }
+    var focused: PhotoCapture? {
+        guard canReviewPhotos else { return nil }
+        let frames = visible
+        return focus.flatMap { id in position[id].map { frames[$0] } }
+    }
+    var pinned: PhotoCapture? {
+        guard canReviewPhotos, let reference else { return nil }
+        _ = captures // A filtered-out reference still needs to update after a scan.
+        return byID[reference]
+    }
+
+    var visibleSelectionOrFirst: PhotoCapture? {
+        visible.first { selection.contains($0.id) } ?? visible.first
+    }
+
+    func comparisonFrames(usingCurrentAsReference: Bool = false) -> (reference: PhotoCapture, candidate: PhotoCapture)? {
+        guard let current = focused else { return nil }
+        let reference = usingCurrentAsReference ? current : pinned ?? current
+        if current.id != reference.id { return (reference, current) }
+        if selection.count > 1,
+           let selected = visible.first(where: { $0.id != reference.id && selection.contains($0.id) }) {
+            return (reference, selected)
+        }
+        guard let index = position[current.id], visible.count > 1 else { return nil }
+        return (reference, visible[index + 1 < visible.count ? index + 1 : index - 1])
+    }
+
+    init(lease: FolderLease, session: SavedReviewSession? = nil, includesSubfolders: Bool = false) {
+        self.lease = lease
+        self.includesSubfolders = includesSubfolders
+        resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
+        authorizedVolumeUUID = lease.currentVolumeUUID
+        canWrite = PhotoLibrary.isLocalAPFS(lease.url)
+        if let session {
+            scope = session.scope
+            sort = session.sort
+            customSortSlot = session.customSortSlot
+            if sort == .custom, !(1...10).contains(customSortSlot ?? 0) { sort = .filename }
+            reverse = session.reverse
+            enabledRatings = session.enabledRatings
+            enabledColors = session.enabledColors
+            filenameQuery = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            showsFilenameFind = !filenameQuery.isEmpty
+            if scope == .selected { selection = session.selectedIDs ?? [] }
+            pendingReviewPosition = session.position
+        }
+    }
+
+    var reviewSession: SavedReviewSession {
+        let current = focus.flatMap { id in position[id].map { ReviewPosition(captureID: id, index: $0) } }
+        return SavedReviewSession(
+            folderPath: lease.url.path, scope: scope, sort: sort, reverse: reverse,
+            enabledRatings: enabledRatings, enabledColors: enabledColors, query: filenameQuery,
+            position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selection : nil,
+            customSortSlot: customSortSlot
+        )
+    }
+
+    @discardableResult
+    func cancelPendingReviewPosition() -> Bool {
+        guard pendingReviewPosition != nil else { return false }
+        pendingReviewPosition = nil
+        return true
+    }
+
+    func resolveReviewPosition(canFallback: Bool) -> Bool {
+        guard let pending = pendingReviewPosition else { return false }
+        let next: String?
+        if position[pending.captureID] != nil {
+            next = pending.captureID
+        } else if canFallback {
+            next = visible.isEmpty ? nil : visible[min(max(0, pending.index), visible.count - 1)].id
+        } else {
+            return false
+        }
+        pendingReviewPosition = nil
+        let changed = focus != next
+        if changed { focus = next }
+        return changed
+    }
+
+    func remapPendingReviewPosition(from source: String, to destination: String) {
+        if pendingReviewPosition?.captureID == source {
+            pendingReviewPosition?.captureID = destination
+        } else if pendingReviewPosition == nil, focus == source, let index = position[source] {
+            // The renamed ID enters the visible index on the next scan.
+            pendingReviewPosition = ReviewPosition(captureID: destination, index: index)
+        }
+    }
+
+    func replaceLease(_ lease: FolderLease) {
+        precondition(lease.url.path == self.lease.url.path)
+        relocateLease(lease)
+    }
+
+    func relocateLease(_ lease: FolderLease) {
+        self.lease = lease
+        resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
+        authorizedVolumeUUID = lease.currentVolumeUUID
+        canWrite = PhotoLibrary.isLocalAPFS(lease.url)
+    }
+
+    func prepareSubfolderScan(including subfolders: Bool) {
+        if pendingReviewPosition == nil, let focus, let index = position[focus] {
+            pendingReviewPosition = ReviewPosition(captureID: focus, index: index)
+        }
+        includesSubfolders = subfolders
+        folderScopeGeneration &+= 1
+        scanDirectoryRevision = nil
+        if !isDriveDisconnected { isLoading = true }
+    }
+
+    func markDriveDisconnected() {
+        disconnectedLease = lease
+        isDriveDisconnected = true
+    }
+
+    func markDriveConnected() {
+        guard isDriveDisconnected else { return }
+        disconnectedLease = nil
+        isDriveDisconnected = false
+    }
+
+    func canScanCurrentLease() -> Bool {
+        // An explicit folder selection supplies a new lease. Automatic reconnect reuses the old one.
+        guard disconnectedLease === lease else { return true }
+        guard let authorizedVolumeUUID else { return false }
+        return lease.currentVolumeUUID == authorizedVolumeUUID
+    }
+
+    @discardableResult
+    func replaceCaptures(
+        _ captures: [PhotoCapture], complete: Bool, marks: [String: LocalMark], ratings: [String: Int],
+        labels: [String: String] = [:], knownLabelIDs: Set<String> = []
+    ) -> [String: LocalMark]? {
+        if let searchableFilenames, !filenameQuery.isEmpty {
+            self.searchableFilenames = FilenameFindNames.retaining(
+                searchableFilenames, from: self.captures, in: captures
+            )
+        } else {
+            searchableFilenames = nil
+        }
+        exactSearchableFilenames = nil
+        hasIndexedFrameNumbers = false
+        self.captures = captures
+        captureGeneration &+= 1
+        var capturesByID = [String: PhotoCapture](minimumCapacity: captures.count)
+        var positions = [String: Int](minimumCapacity: captures.count)
+        for (index, capture) in captures.enumerated() {
+            let previous = capturesByID.updateValue(capture, forKey: capture.id)
+            precondition(previous == nil, "Duplicate capture ID")
+            positions[capture.id] = index
+        }
+        byID = capturesByID
+        capturePosition = positions
+        if complete {
+            selection = selection.filter { byID[$0] != nil }
+            if let reference, byID[reference] == nil { self.reference = nil }
+        }
+        let migratedMarks = complete ? migrateAmbiguousMarks(marks) : nil
+        updateVisible(marks: migratedMarks ?? marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
+        if complete { completedOnce = true }
+        return migratedMarks
+    }
+
+    func publishMetadataImage(_ updated: PhotoFile, replacing original: PhotoFile, captureID: String) {
+        publishMetadataCapture(captureID) { $0.replacingFile(original, with: updated) }
+    }
+
+    func publishMetadataCapture(_ captureID: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        guard let previous = byID[captureID], let index = capturePosition[captureID] else { return }
+        let revised = update(previous)
+        guard revised != previous else { return }
+        captures[index] = revised
+        byID[captureID] = revised
+        if let visibleIndex = position[captureID] { visible[visibleIndex] = revised }
+    }
+
+    private func migrateAmbiguousMarks(_ marks: [String: LocalMark]) -> [String: LocalMark]? {
+        guard !marks.isEmpty else { return nil }
+        var updated = marks
+        var changed = false
+        for capture in captures where capture.hasAmbiguousCompanions {
+            let legacyID = capture.primary.url.path
+            guard let legacy = updated[legacyID], legacy.usesStemID == nil else { continue }
+            if byID[legacyID] != nil {
+                updated[legacyID]?.usesStemID = true
+            } else {
+                updated.removeValue(forKey: legacyID)
+                updated[capture.id] = updated[capture.id] ?? legacy
+                updated[capture.id]?.usesStemID = false
+            }
+            changed = true
+        }
+        return changed ? updated : nil
+    }
+
+    func updateVisible(
+        marks: [String: LocalMark], ratings: [String: Int], labels: [String: String] = [:],
+        knownLabelIDs: Set<String> = [],
+        afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil,
+        focusFirstVisibleIfNeeded: Bool = false
+    ) {
+        let focusMode = surfaceMode ?? mode
+        let previousIndex = afterMark.flatMap { _ in focus.flatMap { position[$0] } }
+        let previousOrder = previousIndex != nil ? visible : []
+        let query = makeFilenameFindQuery(filenameQuery)
+        if !query.isEmpty {
+            if searchableFilenames == nil { searchableFilenames = captures.map(FilenameFindNames.init) }
+            if query.usesFrameNumbers, !hasIndexedFrameNumbers, let indices = searchableFilenames?.indices {
+                for index in indices { searchableFilenames?[index].indexFrameNumbers() }
+                hasIndexedFrameNumbers = true
+            }
+        }
+        let filters = ReviewProjection.Filters(scope: scope, selectedIDs: selection,
+                                               ratings: enabledRatings, colors: enabledColors)
+        let result = ReviewProjection.calculate(
+            captures, filters: filters, marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs,
+            query: query, names: query.isEmpty ? nil : searchableFilenames,
+            sort: sort, dates: dates, orderedIDs: orderedReviewIDs, reverse: reverse
+        )
+        if filenameFindCounts != result.findCounts { filenameFindCounts = result.findCounts }
+        let filtered = result.captures
+        let resultsReturned = visible.isEmpty && !filtered.isEmpty
+        if filtered != visible {
+            visible = filtered
+            var positions = [String: Int](minimumCapacity: filtered.count)
+            for (index, capture) in filtered.enumerated() {
+                let previous = positions.updateValue(index, forKey: capture.id)
+                precondition(previous == nil, "Duplicate visible capture ID")
+            }
+            position = positions
+            layoutGeneration += 1
+        }
+        if let afterMark, let previousIndex {
+            advanceAfterMark(afterMark, from: previousIndex, in: previousOrder, mode: focusMode)
+            return
+        }
+        let focusIsCandidate = focus.flatMap { position[$0] }.map { isCandidate(visible[$0], in: focusMode) } == true
+        if !isLoading, !isRestoringReviewPosition, focus != nil || focusMode != .grid || resultsReturned || focusFirstVisibleIfNeeded,
+           !focusIsCandidate {
+            focus = visible.first { selection.contains($0.id) && isCandidate($0, in: focusMode) }?.id
+                ?? visible.first { isCandidate($0, in: focusMode) }?.id
+        }
+    }
+
+    private var orderedReviewIDs: [String] {
+        if sort == .arrangement { return arrangementIDs }
+        if sort == .custom, let result = customSortResult, let preset = customSortPreset,
+           preset.slot == customSortSlot, result.preset.hasSameOrdering(as: preset) {
+            return result.orderedIDs
+        }
+        return []
+    }
+
+    func makeFilenameFindQuery(_ text: String) -> FilenameFindQuery {
+        FilenameFindQuery(text) { name in
+            if exactSearchableFilenames == nil {
+                if searchableFilenames == nil { searchableFilenames = captures.map(FilenameFindNames.init) }
+                exactSearchableFilenames = Set((searchableFilenames ?? []).lazy.flatMap(\.exactNames))
+            }
+            return exactSearchableFilenames?.contains(name) == true
+        }
+    }
+
+    private func advanceAfterMark(_ advance: MarkAdvance, from index: Int, in previousOrder: [PhotoCapture], mode: ReviewMode) {
+        let previousID = previousOrder[index].id
+        let remainsVisible = position[previousID] != nil
+        guard advance == .focusedFrame || !remainsVisible else { return }
+        let eligible: (PhotoCapture) -> Bool = { self.position[$0.id] != nil && self.isCandidate($0, in: mode) }
+        if let next = previousOrder.dropFirst(index + 1).first(where: eligible) {
+            let followsSelection = advance == .removedFocusedFrame && selection.count == 1 && selection.contains(previousID)
+            if advance == .focusedFrame || followsSelection { focusKeepingMultipleSelection(on: next.id) }
+            else { focus = next.id }
+        } else if !remainsVisible {
+            focus = previousOrder.prefix(index).last(where: eligible)?.id
+        }
+    }
+
+    func isCandidate(_ capture: PhotoCapture, in mode: ReviewMode) -> Bool {
+        mode != .compare || capture.id != reference
+    }
+
+    func choose(_ id: String, extending: Bool, toggling: Bool, focusTarget: Bool = true) {
+        guard position[id] != nil else { return }
+        navigationGeneration &+= 1
+        cancelPendingReviewPosition()
+        let choice = selectionChoice(id, extending: extending, toggling: toggling)
+        anchor = choice.anchor
+        selection = choice.ids
+        selectionBeforeRange = choice.rangeBase
+        if focusTarget { focus = id }
+    }
+
+    func selectionAfterChoosing(_ id: String, extending: Bool, toggling: Bool) -> Set<String> {
+        selectionChoice(id, extending: extending, toggling: toggling).ids
+    }
+
+    private func selectionChoice(_ id: String, extending: Bool, toggling: Bool)
+        -> (ids: Set<String>, anchor: String?, rangeBase: Set<String>?) {
+        guard let index = position[id] else { return (selection, anchor, selectionBeforeRange) }
+        if extending, let focus, let start = anchor.flatMap({ position[$0] }) ?? position[focus] {
+            let range = min(index, start)...max(index, start)
+            // Moving the endpoint can shrink the range while retaining separate Command-click picks.
+            let base = selectionBeforeRange ?? selection
+            return (base.union(visible[range].lazy.map(\.id)), visible[start].id, base)
+        }
+        return (toggling ? selection.symmetricDifference([id]) : [id], id, nil)
+    }
+
+    func navigationTarget(by delta: Int, surfaceMode: ReviewMode, allowsCurrent: Bool = false,
+                          from startingID: PhotoCapture.ID? = nil) -> PhotoCapture? {
+        guard !visible.isEmpty else { return nil }
+        let origin = startingID ?? focus
+        let index = origin.flatMap { position[$0] }
+        var target = index.map { min(max($0 + delta, 0), visible.count - 1) } ?? (delta < 0 ? visible.count - 1 : 0)
+        if !isCandidate(visible[target], in: surfaceMode) {
+            let next = target + (delta < 0 ? -1 : 1)
+            guard visible.indices.contains(next) else { return nil }
+            target = next
+        }
+        let capture = visible[target]
+        return allowsCurrent || capture.id != origin ? capture : nil
+    }
+
+    func advance(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
+        let mode = surfaceMode ?? self.mode
+        guard let target = navigationTarget(by: delta, surfaceMode: mode, allowsCurrent: true) else { return }
+        navigationGeneration &+= 1
+        cancelPendingReviewPosition()
+        if mode == .grid {
+            choose(target.id, extending: extend, toggling: false)
+        } else {
+            focusKeepingMultipleSelection(on: target.id, preserveHiddenSelection: true)
+        }
+    }
+
+    func advanceAfterCaption(
+        from id: String, surfaceMode: ReviewMode, direction: Int = 1, canEdit: (PhotoCapture) -> Bool
+    ) -> String? {
+        guard let next = captionDestination(from: id, surfaceMode: surfaceMode, direction: direction, canEdit: canEdit)
+        else { return nil }
+        focusKeepingMultipleSelection(on: next.id, preserveHiddenSelection: true)
+        return next.id
+    }
+
+    var visibleSelectionIDs: Set<String> {
+        // Position is an index rebuilt alongside the observed visible layout.
+        _ = layoutGeneration
+        return selection.filter { position[$0] != nil }
+    }
+
+    func captionDestination(
+        from id: String, surfaceMode: ReviewMode, direction: Int = 1, canEdit: (PhotoCapture) -> Bool
+    ) -> PhotoCapture? {
+        guard let index = position[id] else { return nil }
+        let useShortlist = selection.count > 1 && selection.contains(id)
+        func isEligible(_ capture: PhotoCapture) -> Bool {
+            isCandidate(capture, in: surfaceMode) && (!useShortlist || selection.contains(capture.id)) && canEdit(capture)
+        }
+        return direction < 0
+            ? visible.prefix(index).last(where: isEligible)
+            : visible.dropFirst(index + 1).first(where: isEligible)
+    }
+
+    func focusKeepingMultipleSelection(on id: String, preserveHiddenSelection: Bool = false) {
+        focus = id
+        let visiblePicks = preserveHiddenSelection ? visibleSelectionIDs : selection
+        if visiblePicks.count <= 1 {
+            selection = selection.subtracting(visiblePicks).union([id])
+            anchor = id
+        }
+    }
+}
+
+extension FilenameFindNames {
+    init(_ capture: PhotoCapture) {
+        let file = capture.primary
+        self.init(
+            primary: file.url.lastPathComponent,
+            companion: file.kind == .raw ? capture.raster?.url.lastPathComponent : nil
+        )
+    }
+
+    static func retaining(_ cached: [Self], from previous: [PhotoCapture], in captures: [PhotoCapture]) -> [Self] {
+        var previousOffsets: [String: Int]?
+        return captures.enumerated().map { index, capture in
+            let prior: Int?
+            if index < previous.count, previous[index].id == capture.id {
+                prior = index
+            } else if let previousOffsets {
+                prior = previousOffsets[capture.id]
+            } else if index < previous.count {
+                // An insertion or removal can shift entries. Appends only use the aligned prefix.
+                let offsets = Dictionary(uniqueKeysWithValues: previous.enumerated().map { ($0.element.id, $0.offset) })
+                previousOffsets = offsets
+                prior = offsets[capture.id]
+            } else {
+                prior = nil
+            }
+            guard let prior, sameSources(previous[prior], capture) else { return Self(capture) }
+            return cached[prior]
+        }
+    }
+
+    private static func sameSources(_ previous: PhotoCapture, _ current: PhotoCapture) -> Bool {
+        if previous.files == current.files { return true }
+        let oldPrimary = previous.primary
+        let newPrimary = current.primary
+        guard oldPrimary.kind == newPrimary.kind, oldPrimary.url == newPrimary.url else { return false }
+        return oldPrimary.kind != .raw || previous.raster?.url == current.raster?.url
+    }
+}

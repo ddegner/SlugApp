@@ -42,7 +42,7 @@ struct PortableLabelTests {
         #expect(cleared.hasExplicitLabel)
         #expect(cleared.metadata.label == nil)
         #expect(workspace.portableLabels[capture.id] == "")
-        #expect(workspace.saved.marks[capture.id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[capture.id]?.picked == true)
         #expect(workspace.drafts[capture.id]?.snapshot.version == cleared.version)
         #expect(workspace.drafts[capture.id]?.value.caption == "Unsaved editorial caption")
         #expect(workspace.drafts[capture.id]?.isDirty == true)
@@ -56,7 +56,7 @@ struct PortableLabelTests {
         #expect(saved.metadata.caption == "Unsaved editorial caption")
         #expect(workspace.drafts[capture.id]?.isDirty == false)
         #expect(workspace.metadataErrors[capture.id] == nil)
-        #expect(workspace.saved.marks[capture.id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[capture.id]?.picked == true)
         #expect(try Data(contentsOf: image) == imageBytes)
         if let flush = workspace.flushPendingSaves() {
             #expect(await flush.value)
@@ -80,13 +80,13 @@ struct PortableLabelTests {
         let captures = tab.captures
         try #require(captures.map(\.filename) == ["A.jpg", "B.jpg", "C.jpg", "D.jpg"])
         for capture in captures {
-            workspace.saved.marks[capture.id] = LocalMark(picked: true, label: .violet, usesStemID: true)
+            workspace.marksStore.setLocalMark(LocalMark(picked: true, label: .violet, usesStemID: true), for: capture.id)
         }
 
         workspace.refresh()
         await tab.scanTask?.value
         #expect(!FileManager.default.fileExists(atPath: captures[0].sidecar.path))
-        #expect(workspace.saved.marks[captures[0].id]?.label == .violet)
+        #expect(workspace.marksStore.localSnapshot[captures[0].id]?.label == .violet)
         workspace.preferences.metadataWriteMode = .sidecar
         tab.choose(captures[0].id, extending: false, toggling: false)
         try await #require(workspace.setLabel(.violet, surfaceMode: .grid)).value
@@ -100,7 +100,7 @@ struct PortableLabelTests {
         #expect(try await workspace.metadata.readReviewMetadata(for: captures[2]).portableLabel == "")
         #expect(!FileManager.default.fileExists(atPath: captures[3].sidecar.path))
         #expect(try await workspace.metadata.readReviewMetadata(for: captures[3]).portableLabel == "Desk")
-        #expect(workspace.saved.marks[captures[0].id] == LocalMark(picked: true, usesStemID: true))
+        #expect(workspace.marksStore.localSnapshot[captures[0].id] == LocalMark(picked: true, usesStemID: true))
         await workspace.writeTask?.value
     }
 
@@ -119,7 +119,7 @@ struct PortableLabelTests {
         let captures = tab.captures
         try #require(captures.map(\.filename) == ["A.jpg", "B.jpg", "C.jpg", "D.jpg"])
         for capture in captures.prefix(2) {
-            workspace.saved.marks[capture.id] = LocalMark(picked: true, label: .red, usesStemID: true)
+            workspace.marksStore.setLocalMark(LocalMark(picked: true, label: .red, usesStemID: true), for: capture.id)
         }
 
         await workspace.loadViewportReviewMarks(Array(captures.prefix(2)), in: tab)
@@ -139,8 +139,8 @@ struct PortableLabelTests {
         tab.enabledColors = [.none]
         workspace.changeFilters()
         #expect(tab.visible == [captures[1], captures[3]])
-        #expect(workspace.saved.marks[captures[0].id]?.picked == true)
-        #expect(workspace.saved.marks[captures[1].id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[captures[0].id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[captures[1].id]?.picked == true)
         await workspace.focusedMetadataTask?.value
     }
 
@@ -245,11 +245,11 @@ struct PortableLabelTests {
 
         @MainActor
         func open() async throws -> (Workspace, ReviewTab) {
-            let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
-            workspace.transferReservations = [:]
+            let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+            workspace.transferWorkflow.reservations = [:]
             let tab = ReviewTab(lease: FolderLease(photos))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             tab.isLoading = false
             for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete {
                 tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])

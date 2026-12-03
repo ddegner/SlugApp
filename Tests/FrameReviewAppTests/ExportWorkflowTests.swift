@@ -514,7 +514,7 @@ struct ExportWorkflowTests {
             workspace.updateMetadata(capture) { $0.caption = "A new caption draft" }
             try #require(workspace.drafts[capture.id]?.isDirty == true)
         } else {
-            workspace.metadataPending.insert(capture.id)
+            workspace.marksStore.beginWrite(capture.id)
         }
         try await waitForExport(workspace)
 
@@ -523,7 +523,7 @@ struct ExportWorkflowTests {
         #expect(draft.error?.contains(dirty ? "Save the metadata draft for First.JPG" : "Wait for the metadata save for First.JPG") == true)
         #expect(try await workspace.exports.store.recent().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: workspace.exports.store.jobDirectory(jobID).path))
-        workspace.metadataPending.remove(capture.id)
+        workspace.marksStore.endWrite(capture.id)
         _ = await workspace.flushPendingSaves()?.value
     }
 
@@ -549,7 +549,7 @@ struct ExportWorkflowTests {
         workspace.togglePick(surfaceMode: .grid)
         #expect(workspace.drafts[frozen.id]?.isDirty == false)
         #expect(workspace.drafts[other.id]?.isDirty == true)
-        #expect(workspace.saved.marks[other.id]?.picked == true)
+        #expect(workspace.marksStore.localSnapshot[other.id]?.picked == true)
         workspace.releaseHandoffAdmission()
         workspace.updateMetadata(frozen) { $0.caption = "Edit after acceptance" }
         #expect(workspace.drafts[frozen.id]?.isDirty == true)
@@ -702,7 +702,7 @@ struct ExportWorkflowTests {
         #expect(workspace.displayedJobStatus?.message?.hasPrefix("Delivery unknown.") == true)
         await workspace.jobLog.flush()
 
-        let relaunched = Workspace(supportDirectory: fixture.root.appending(path: "Support", directoryHint: .isDirectory))
+        let relaunched = testWorkspace(supportDirectory: fixture.root.appending(path: "Support", directoryHint: .isDirectory))
         let before = await relaunched.jobLog.snapshot(matching: .init(jobID: record.id))
         #expect(Set(before.entries.map(\.step)) == ["Start", "Awaiting export result"])
         #expect(before.entries.allSatisfy { $0.workflow == .export })
@@ -791,7 +791,7 @@ struct ExportWorkflowTests {
         }
         await workspace.jobLog.flush()
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
-        let relaunched = Workspace(supportDirectory: support)
+        let relaunched = testWorkspace(supportDirectory: support)
         relaunched.checkExportResult(id)
         try await waitForExportReceipt(after: revision, jobID: id, in: relaunched)
         #expect(relaunched.displayedJobStatus?.phase == .stopped)
@@ -833,7 +833,7 @@ struct ExportWorkflowTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         let workflow = workspace.exports
         let previousID = fixture.manifest.jobID
         let successorID = UUID()
@@ -864,7 +864,7 @@ struct ExportWorkflowTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         let workflow = workspace.exports
         let previousID = fixture.manifest.jobID
         let successorID = UUID()
@@ -913,11 +913,11 @@ struct ExportWorkflowTests {
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try (firstJPEG ?? Data("First.JPG".utf8)).write(to: source.appending(path: "First.JPG"))
         try Data("Second.JPG".utf8).write(to: source.appending(path: "Second.JPG"))
-        let workspace = Workspace(supportDirectory: support)
-        workspace.transferReservations = [:]
+        let workspace = testWorkspace(supportDirectory: support)
+        workspace.transferWorkflow.reservations = [:]
         let tab = ReviewTab(lease: FolderLease(source))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         tab.isLoading = false
         for try await scan in PhotoLibrary.scan(source) where scan.isComplete {
             tab.replaceCaptures(scan.captures, complete: true, marks: [:], ratings: [:])

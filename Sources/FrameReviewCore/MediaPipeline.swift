@@ -25,6 +25,10 @@ public enum ReviewImagePriority: Int, Comparable, Sendable {
     }
 }
 
+public enum ReviewMemoryPressure: Sendable {
+    case normal, warning, critical
+}
+
 public enum ReviewImageSource: String, Sendable {
     case raster
     case embeddedRAW
@@ -105,19 +109,44 @@ public struct ReviewImageRequest: Hashable, Sendable {
     /// Unavailable or out-of-range dimensions leave the original bounded request in place.
     public func inspectionRequest() async -> Self {
         guard representation == .detail, inspectedDimensions == nil, url.isFileURL else { return self }
+        if let cached = cachedInspectionRequest() { return cached }
         return await InspectionHeaderReader.shared.read(for: self)
+    }
+
+    /// Revision-bound dimensions, independent of whether the original pixels are decoded.
+    public func cachedInspectionRequest() -> Self? {
+        InspectionHeaderReader.shared.cached(for: self)
     }
 
     private actor InspectionHeaderReader {
         static let shared = InspectionHeaderReader()
+        private struct Cache {
+            var values: [ReviewImageRequest: ReviewImageRequest] = [:]
+            var insertionOrder: [ReviewImageRequest] = []
+
+            mutating func insert(_ value: ReviewImageRequest, for key: ReviewImageRequest) {
+                guard values[key] == nil else { return }
+                if insertionOrder.count == 512 { values.removeValue(forKey: insertionOrder.removeFirst()) }
+                insertionOrder.append(key)
+                values[key] = value
+            }
+        }
+        private nonisolated let memory = OSAllocatedUnfairLock(initialState: Cache())
+
+        nonisolated func cached(for request: ReviewImageRequest) -> ReviewImageRequest? {
+            memory.withLock { $0.values[request] }
+        }
 
         func read(for request: ReviewImageRequest) -> ReviewImageRequest {
+            if let cached = cached(for: request) { return cached }
             guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(
                 request.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
             ), CGImageSourceGetCount(source) > 0, let dimensions = ReviewPixelDimensions(
                 source: source, index: CGImageSourceGetPrimaryImageIndex(source)
             ), !Task.isCancelled else { return request }
-            return ReviewImageRequest(request, dimensions: dimensions)
+            let result = ReviewImageRequest(request, dimensions: dimensions)
+            memory.withLock { $0.insert(result, for: request) }
+            return result
         }
     }
 
@@ -222,6 +251,7 @@ public actor MediaPipeline {
     }
 
     private struct Subscriber {
+        let traceID: UInt64
         let priority: ReviewImagePriority
         let useLocalGridParallelism: Bool
         let continuation: CheckedContinuation<ReviewImage, any Error>
@@ -427,6 +457,7 @@ public actor MediaPipeline {
     private var gridWorkers = 0
     private var localGridWorkers = 0
     private var rawWorkers = 0
+    private var memoryPressure = ReviewMemoryPressure.normal
 
     public init(
         cacheDirectory: URL? = nil,
@@ -445,6 +476,10 @@ public actor MediaPipeline {
         useLocalGridParallelism: Bool = false
     ) async throws -> ReviewImage {
         try Task.checkCancellation()
+        ReviewTrace.record("decode_requested", id: ReviewTrace.interaction, capture: request.url.lastPathComponent)
+        if memoryPressure != .normal, priority == .prefetch || priority == .previewLookahead {
+            throw CancellationError()
+        }
         #if FRAME_REVIEW_PROFILE_PREVIEW
         FitDecodeProfile.record(.submitted, request, count: priority.rawValue)
         #endif
@@ -467,6 +502,7 @@ public actor MediaPipeline {
                     return
                 }
                 let subscriber = Subscriber(
+                    traceID: ReviewTrace.interaction,
                     priority: priority,
                     useLocalGridParallelism: localVisibleThumbnail,
                     continuation: continuation
@@ -558,6 +594,22 @@ public actor MediaPipeline {
         withExtendedLifetime(discarded) {}
     }
 
+    /// Displayed images have their own strong references. Pressure removes cache ownership and
+    /// speculative subscribers while preserving visible and foreground requests and decode capacity.
+    public func handleMemoryPressure(_ pressure: ReviewMemoryPressure) {
+        memoryPressure = pressure
+        guard pressure != .normal else { schedule(); return }
+        let speculative = jobs.flatMap { request, job in
+            job.subscribers.compactMap { id, subscriber in
+                subscriber.priority == .prefetch || subscriber.priority == .previewLookahead ? (request, id) : nil
+            }
+        }
+        for (request, id) in speculative { cancel(for: request, subscriberID: id) }
+        let budget = pressure == .critical ? 0 : memoryLimit / 4
+        let discarded = memory.withLock { $0.evict(to: budget) }
+        withExtendedLifetime(discarded) {}
+    }
+
     private func cancel(for request: ReviewImageRequest, subscriberID: UUID) {
         guard var job = jobs[request],
               let subscriber = job.subscribers.removeValue(forKey: subscriberID)
@@ -593,6 +645,7 @@ public actor MediaPipeline {
         }
 
         for (request, _, priority) in queued {
+            if memoryPressure != .normal, priority == .prefetch || priority == .previewLookahead { continue }
             guard var job = jobs[request] else { continue }
             let useLocalGridParallelism = priority == .visible && job.subscribers.values.contains(where: \.useLocalGridParallelism)
             guard canStart(lane: job.lane, priority: priority, useLocalGridParallelism: useLocalGridParallelism),
@@ -627,11 +680,13 @@ public actor MediaPipeline {
             }
 
             let lane = job.lane
+            let traceIDs = ReviewTrace.isEnabled ? Set(job.subscribers.values.map(\.traceID)) : []
             #if FRAME_REVIEW_PROFILE_PREVIEW
             let scheduledAt = FitDecodeProfile.start(request)
             FitDecodeProfile.record(.admitted, request, count: priority.rawValue)
             #endif
             queue.async { [disk, rawRenderer] in
+                for id in traceIDs { ReviewTrace.record("decode_started", id: id, capture: request.url.lastPathComponent) }
                 #if FRAME_REVIEW_PROFILE_PREVIEW
                 let startedAt = FitDecodeProfile.start(request)
                 FitDecodeProfile.record(.workerStarted, request, startedAt: scheduledAt, count: priority.rawValue)
@@ -648,6 +703,7 @@ public actor MediaPipeline {
                 #if FRAME_REVIEW_PROFILE_PREVIEW
                 FitDecodeProfile.record(.workerReturned, request, startedAt: startedAt, count: priority.rawValue)
                 #endif
+                for id in traceIDs { ReviewTrace.record("decode_returned", id: id, capture: request.url.lastPathComponent) }
                 Task {
                     await self.finish(
                         result, for: request, worker: worker, lane: lane, priority: priority,
@@ -741,6 +797,11 @@ public actor MediaPipeline {
             }
             evictDecodedImages(toFit: value.cost)
             memory.withLock { $0.insert(value, for: request) }
+            if memoryPressure != .normal {
+                let budget = memoryPressure == .critical ? 0 : memoryLimit / 4
+                let discarded = memory.withLock { $0.evict(to: budget) }
+                withExtendedLifetime(discarded) {}
+            }
             for subscriber in job.subscribers.values {
                 subscriber.continuation.resume(returning: value)
             }

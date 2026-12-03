@@ -31,11 +31,11 @@ struct PreviewNeighborReplayTests {
             try #require(CGImageDestinationFinalize(destination))
         }
 
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
-        workspace.transferReservations = [:]
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.transferWorkflow.reservations = [:]
         let tab = ReviewTab(lease: FolderLease(photos))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         tab.isLoading = false
         tab.mode = mode
         defer { workspace.close(tab) }
@@ -78,7 +78,7 @@ struct PreviewNeighborReplayTests {
         }
         #expect(fitBuckets.allSatisfy { cachedFit(for: target, at: $0) == nil })
         window.contentView = host
-        workspace.previewWindow = window
+        workspace.windowRouter.register(window, as: .preview)
 
         let clock = ContinuousClock()
         func waitFor<Value>(_ read: () -> Value?) async throws -> Value? {
@@ -110,7 +110,7 @@ struct PreviewNeighborReplayTests {
         #expect(tab.focus == target.id)
         let displayed = try await waitFor { displayedFit(target, in: viewer) }
         try #require(displayed != nil)
-        workspace.previewWindow = window
+        workspace.windowRouter.register(window, as: .preview)
         if let owner = viewer.owner, let presented = viewer.acknowledge(owner: owner, generation: viewer.generation, at: CACurrentMediaTime()) {
             workspace.lastPresentedPreviewTarget = presented
         }

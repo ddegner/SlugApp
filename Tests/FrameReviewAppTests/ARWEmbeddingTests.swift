@@ -375,14 +375,14 @@ struct ARWEmbeddingTests {
 
         @MainActor
         func open(embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility)) async throws -> (Workspace, ReviewTab) {
-            let workspace = Workspace(
+            let workspace = testWorkspace(
                 supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
                 embeddingMetadataWriter: embeddingMetadataWriter
             )
-            workspace.transferReservations = [:]
+            workspace.transferWorkflow.reservations = [:]
             let tab = ReviewTab(lease: FolderLease(photos))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             workspace.scan(tab)
             await tab.scanTask?.value
             try #require(tab.canWrite)

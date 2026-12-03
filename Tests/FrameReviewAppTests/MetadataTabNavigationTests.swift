@@ -26,7 +26,7 @@ struct MetadataTabNavigationTests {
                                          to: sidecar, expected: empty.version)
             sidecars[sidecar] = try Data(contentsOf: sidecar)
         }
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support"))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
         workspace.preferences.metadataWriteMode = .sidecar
         workspace.refreshHistory()
         await workspace.historyTask?.value
@@ -54,7 +54,7 @@ struct MetadataTabNavigationTests {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        workspace.contactSheetWindow = window
+        workspace.windowRouter.register(window, as: .contactSheet)
         window.orderBack(nil)
         defer { window.close() }
         for _ in 0..<8 {
@@ -89,17 +89,22 @@ struct MetadataTabNavigationTests {
 
     @Test func tabSkipsUnavailableFieldsAndButtonsAndStaysInItsWindow() async throws {
         _ = NSApplication.shared
+        let coordinator = ReviewFocusCoordinator(target: .grid)
         let host = NSHostingView(rootView: VStack {
             TextField("Outside", text: .constant("Outside"))
             VStack {
                 TextField("First", text: .constant("First"))
+                    .reviewMetadataFocus(.metadata(.caption), isFocused: false, focus: {})
                 Button("Field actions") {}.focusable(interactions: .edit)
                 TextField("Disabled", text: .constant("Disabled")).disabled(true)
                 TextField("Hidden", text: .constant("Hidden")).hidden()
                 TextEditor(text: .constant("Second"))
+                    .reviewMetadataFocus(.metadata(.headline), isFocused: false, focus: {})
             }
             .metadataTabNavigation()
-        }.padding())
+        }.padding()
+            .environment(\.reviewFocusCoordinator, coordinator)
+            .environment(\.reviewMetadataFieldOrder, [.metadata(.caption), .metadata(.headline)]))
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 400),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -128,6 +133,91 @@ struct MetadataTabNavigationTests {
         try sendTab(in: other)
         let originalUnchanged = ownsFocus(first, in: window)
         #expect(originalUnchanged)
+    }
+
+    @Test func tabIncludesControlledVocabularyAndPhotoMechanicChoices() async throws {
+        _ = NSApplication.shared
+        let coordinator = ReviewFocusCoordinator(target: .grid)
+        let fields: [IPTCField] = [.captionWriter, .digitalSourceType, .photoMechanicTag, .photoMechanicColorClass, .city]
+        let host = NSHostingView(rootView: ChoiceFieldsFixture(fields: fields)
+            .environment(\.reviewFocusCoordinator, coordinator)
+            .environment(\.reviewMetadataFieldOrder, fields.map(InspectorField.iptc)))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 360, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        for _ in 0..<8 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        let first = try #require(descendants(host).compactMap { $0 as? NSTextField }
+            .first { $0.isEditable && $0.stringValue == "Writer" })
+        try #require(window.makeFirstResponder(first))
+        let identities = fields.map { ReviewFocusTarget.metadata(.iptc(IPTCEditTarget(field: $0))) }
+        for expected in Array(identities.dropFirst()) + [identities[0]] {
+            try sendTab(in: window)
+            #expect(coordinator.actualTarget(in: window) == expected)
+        }
+        for expected in Array(identities.dropFirst().reversed()) + [identities[0]] {
+            try sendTab(in: window, backwards: true)
+            #expect(coordinator.actualTarget(in: window) == expected)
+        }
+    }
+
+    @Test func metadataEscapeRespectsNativeMarkedTextState() async throws {
+        _ = NSApplication.shared
+        let coordinator = ReviewFocusCoordinator(target: .grid)
+        var photoFocusRequests = 0
+        coordinator.focusPhoto = { photoFocusRequests += 1 }
+        let host = NSHostingView(rootView: CompositionFixture()
+            .environment(\.reviewFocusCoordinator, coordinator)
+            .environment(\.reviewMetadataFieldOrder, [.metadata(.caption)]))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 160),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        for _ in 0..<8 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        let field = try #require(descendants(host).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.setMarkedText("あ", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(editor.hasMarkedText())
+        #expect(!coordinator.handleMetadataEscape(in: window))
+        #expect(photoFocusRequests == 0)
+        #expect(field.currentEditor() === window.firstResponder)
+        editor.unmarkText()
+        #expect(coordinator.handleMetadataEscape(in: window))
+        #expect(photoFocusRequests == 1)
+    }
+
+    private struct CompositionFixture: View {
+        @State private var text = "Existing caption"
+        var body: some View {
+            TextField("Caption", text: $text)
+                .reviewMetadataFocus(.metadata(.caption), isFocused: false, focus: {})
+                .padding().metadataTabNavigation()
+        }
+    }
+
+    private struct ChoiceFieldsFixture: View {
+        let fields: [IPTCField]
+        @FocusState private var focus: IPTCEditTarget?
+        var body: some View {
+            VStack {
+                ForEach(fields, id: \.self) { field in
+                    IPTCFieldsEditor(value: { candidate in
+                        switch candidate {
+                        case .captionWriter: .text("Writer")
+                        case .city: .text("Tokyo")
+                        default: nil
+                        }
+                    }, edit: { _, _ in }, focus: $focus, captureID: "test-photo", visibleField: field)
+                }
+            }
+            .padding().metadataTabNavigation()
+        }
     }
 
     private func ownsFocus(_ view: NSView, in window: NSWindow) -> Bool {

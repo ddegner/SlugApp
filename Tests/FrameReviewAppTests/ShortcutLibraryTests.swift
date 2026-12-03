@@ -173,11 +173,11 @@ struct ShortcutLibraryTests {
 
     @Test func metadataEditorRoutingUsesOnlyTheRegisteredWindowAndEditor() throws {
         try withLibrary { _, url in
-            let workspace = Workspace(supportDirectory: url.deletingLastPathComponent())
+            let workspace = testWorkspace(supportDirectory: url.deletingLastPathComponent())
             let grid = NSWindow()
             let preview = NSWindow()
-            workspace.contactSheetWindow = grid
-            workspace.previewWindow = preview
+            workspace.windowRouter.register(grid, as: .contactSheet)
+            workspace.windowRouter.register(preview, as: .preview)
             let gridEditor = UUID()
             let previewEditor = UUID()
             var gridInvocations = 0
@@ -212,11 +212,11 @@ struct ShortcutLibraryTests {
 
     @Test func metadataAdvanceShortcutYieldsUntilCompositionIsCommitted() throws {
         try withLibrary { _, url in
-            let workspace = Workspace(supportDirectory: url.deletingLastPathComponent())
+            let workspace = testWorkspace(supportDirectory: url.deletingLastPathComponent())
             let window = NSWindow()
             let editor = NSTextView(frame: .zero)
             window.contentView = editor
-            workspace.contactSheetWindow = window
+            workspace.windowRouter.register(window, as: .contactSheet)
             try #require(window.makeFirstResponder(editor))
             let owner = UUID()
             var advances = 0

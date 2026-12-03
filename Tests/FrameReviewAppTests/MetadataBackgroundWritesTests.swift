@@ -198,11 +198,11 @@ struct MetadataBackgroundWritesTests {
             workspace.setReviewTag(true, surfaceMode: .grid)
             await workspace.writeTask?.value
             #expect(workspace.tagSaveIssue?.contains("Tags were not saved") == true)
-            #expect(frames.allSatisfy { workspace.saved.marks[$0.id]?.picked == true })
+            #expect(frames.allSatisfy { workspace.marksStore.localSnapshot[$0.id]?.picked == true })
             #expect(!workspace.canToggleReviewTag(surfaceMode: .preview))
             #expect(!workspace.canRename)
             workspace.setReviewTag(false, surfaceMode: .preview)
-            #expect(frames.allSatisfy { workspace.saved.marks[$0.id]?.picked == true })
+            #expect(frames.allSatisfy { workspace.marksStore.localSnapshot[$0.id]?.picked == true })
 
             try FileManager.default.removeItem(at: checkpoint)
             workspace.saveWorkspace()
@@ -211,8 +211,8 @@ struct MetadataBackgroundWritesTests {
             workspace.retryTagSave()
             await workspace.writeTask?.value
             #expect(workspace.tagSaveIssue == nil)
-            let reopened = Workspace(supportDirectory: support)
-            #expect(frames.allSatisfy { reopened.saved.marks[$0.id]?.picked == true })
+            let reopened = testWorkspace(supportDirectory: support)
+            #expect(frames.allSatisfy { reopened.marksStore.localSnapshot[$0.id]?.picked == true })
         }
     }
 
@@ -224,7 +224,7 @@ struct MetadataBackgroundWritesTests {
                 try? await Task.sleep(for: .seconds(30))
             }
             defer { inspection.cancel() }
-            workspace.metadataRecoveryTasks[tab.id] = inspection
+            workspace.beginMetadataRecovery(inspection, in: tab.id)
             #expect(tab.focused?.id == frame.id)
             #expect(!workspace.canWriteMetadata(for: frame, in: tab))
             #expect(workspace.handoffBlock(for: frame) == Workspace.metadataInspectionMessage)
@@ -234,7 +234,7 @@ struct MetadataBackgroundWritesTests {
 
             inspection.cancel()
             await inspection.value
-            workspace.metadataRecoveryTasks.removeValue(forKey: tab.id)
+            workspace.endMetadataRecovery(in: tab.id)
             workspace.notice = nil
             workspace.rate(3, surfaceMode: .grid)
             try await #require(workspace.focusedMetadataWrites[frame.id]).value
@@ -489,12 +489,12 @@ struct MetadataBackgroundWritesTests {
             try (data as Data).write(to: photos.appending(path: String(format: "%02d.jpg", index)))
         }
 
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support"), embeddingMetadataWriter: writer)
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), embeddingMetadataWriter: writer)
         workspace.preferences.metadataWriteMode = .sidecarAndJPEG
-        workspace.transferReservations = [:]
+        workspace.transferWorkflow.reservations = [:]
         let tab = ReviewTab(lease: FolderLease(photos))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         tab.isLoading = false
         for try await scan in PhotoLibrary.scan(photos) where scan.isComplete {
             tab.replaceCaptures(scan.captures, complete: true, marks: [:], ratings: [:])

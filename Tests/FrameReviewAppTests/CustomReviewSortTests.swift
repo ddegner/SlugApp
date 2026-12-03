@@ -53,7 +53,7 @@ struct CustomReviewSortTests {
             try cropPacket(#"c:HasCrop="False""#).write(to: photos.appending(path: "E.xmp"))
         }
 
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
         workspace.preferences.preferPairedJPEG = false
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
@@ -79,7 +79,7 @@ struct CustomReviewSortTests {
         for (stem, isTagged, color) in [("A", true, LocalLabel.red), ("B2", false, .blue),
                                        ("B10", false, .blue), ("D", true, .green)] {
             let capture = try #require(byStem[stem])
-            workspace.saved.marks[capture.id] = LocalMark(picked: isTagged, label: color)
+            workspace.marksStore.setLocalMark(LocalMark(picked: isTagged, label: color), for: capture.id)
         }
 
         // The second value is the paired RAW's position when the public fixture is enabled.
@@ -215,7 +215,7 @@ struct CustomReviewSortTests {
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
         try writeImage(photos.appending(path: "A.JPG"), width: 20, height: 9, orientation: 6)
         try writeImage(photos.appending(path: "B.JPG"), width: 12, height: 18)
-        let workspace = Workspace(supportDirectory: folder.appending(path: "Support", directoryHint: .isDirectory))
+        let workspace = testWorkspace(supportDirectory: folder.appending(path: "Support", directoryHint: .isDirectory))
         workspace.preferences.preferPairedJPEG = false
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)

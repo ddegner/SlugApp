@@ -43,11 +43,11 @@ struct CR3EmbeddingTests {
         )
         let originalSidecar = try Data(contentsOf: sidecar)
 
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
-        workspace.transferReservations = [:]
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.transferWorkflow.reservations = [:]
         let tab = ReviewTab(lease: FolderLease(photos))
-        workspace.tabs = [tab]
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         workspace.scan(tab)
         await tab.scanTask?.value
         defer { workspace.close(tab) }

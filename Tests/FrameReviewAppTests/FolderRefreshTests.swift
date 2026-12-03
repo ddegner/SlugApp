@@ -31,7 +31,7 @@ struct FolderRefreshTests {
         let store = XMPStore()
         let empty = try await store.read(sidecar)
         _ = try await store.apply(XMPPatch(caption: .set("Before")), to: sidecar, expected: empty.version)
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support"))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
         let tab = addUnwatchedTab(for: photos, to: workspace)
         defer { workspace.close(tab) }
         workspace.scan(tab)
@@ -99,7 +99,7 @@ struct FolderRefreshTests {
         let original = try #require(try await snapshots(in: photos).last)
 
         let feed = ScanFeed()
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support"), folderScanner: feed.scan)
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), folderScanner: feed.scan)
         let sibling = addUnwatchedTab(for: otherVolume, to: workspace)
         let tab = addUnwatchedTab(for: photos, to: workspace)
         defer { workspace.close(tab); workspace.close(sibling) }
@@ -183,7 +183,7 @@ struct FolderRefreshTests {
 
         let initial = try #require(try await snapshots(in: photos).last)
         let feed = ScanFeed()
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support"), folderScanner: feed.scan)
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), folderScanner: feed.scan)
         let tab = addUnwatchedTab(for: photos, to: workspace)
         defer { workspace.close(tab) }
         workspace.scan(tab)
@@ -239,7 +239,7 @@ struct FolderRefreshTests {
         try Data([1]).write(to: root.appendingPathComponent("frame-71.jpg"))
         let updated = try #require(try await snapshots(in: root).last)
         let feed = ScanFeed()
-        let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
+        let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
         let tab = addUnwatchedTab(for: root, to: workspace)
         defer { workspace.close(tab) }
 
@@ -279,7 +279,7 @@ struct FolderRefreshTests {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }
         let feed = ScanFeed()
-        let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
+        let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
         let tab = addUnwatchedTab(for: root, to: workspace)
         defer { workspace.close(tab) }
 
@@ -321,7 +321,7 @@ struct FolderRefreshTests {
         let unrelated = photos.appending(path: "Unreported.JPG")
         try Data([1]).write(to: raw)
         try Data([2]).write(to: jpeg)
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support"))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
         let tab = addUnwatchedTab(for: photos, to: workspace)
         defer { workspace.close(tab) }
         workspace.scan(tab)
@@ -365,7 +365,7 @@ struct FolderRefreshTests {
         let reference = try #require(original.captures.first { $0.filename == "Reference.jpg" })
 
         let feed = ScanFeed()
-        let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
+        let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
         let tab = addUnwatchedTab(for: photos, to: workspace)
         defer { workspace.close(tab) }
         let oldLease = tab.lease
@@ -425,7 +425,7 @@ struct FolderRefreshTests {
         let snapshot = try #require(try await snapshots(in: root).last)
         let capture = try #require(snapshot.captures.first)
         let request = reviewRequest(capture, representation: .thumbnail, pixels: 128, pairedJPEG: true)
-        let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+        let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"))
         let tile = PhotoTile(nibName: nil, bundle: nil)
         tile.view.appearance = NSAppearance(named: .aqua)
         tile.showsThumbnailPlaceholder = true
@@ -485,7 +485,7 @@ struct FolderRefreshTests {
         let snapshot = try #require(try await snapshots(in: root).last)
         let capture = try #require(snapshot.captures.first)
 
-        let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"))
+        let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"))
         let lease = FolderLease(root)
         let larger = reviewRequest(capture, representation: .thumbnail, pixels: 512, pairedJPEG: true)
         let ready = try await workspace.media.image(for: larger, priority: .visible)
@@ -541,7 +541,7 @@ struct FolderRefreshTests {
         _ = try await store.apply(XMPPatch(rating: .set(4), label: .set("Red")), to: sidecar, expected: originalSidecar.version)
         let original = try #require(try await snapshots(in: photos).last)
         let feed = ScanFeed()
-        let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
+        let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
         let tab = addUnwatchedTab(for: photos, to: workspace)
         defer { workspace.close(tab) }
         workspace.refresh()
@@ -554,7 +554,7 @@ struct FolderRefreshTests {
         let focused = try #require(tab.focused)
         let unread = try #require(tab.captures.first { $0.filename == "B.jpg" })
         #expect(focused.filename == "A.jpg")
-        let cleanVersion = try #require(workspace.draftVersions[focused.id])
+        let cleanVersion = try #require(workspace.draftStore.session(for: focused.id).revision)
         try #require(workspace.drafts[focused.id]?.isDirty == false)
 
         let manager = FileManager.default
@@ -568,7 +568,7 @@ struct FolderRefreshTests {
         await blockedFocus.value
         await blockedMarks.value
         #expect(workspace.metadataErrors[focused.id] != nil)
-        #expect(workspace.draftVersions[focused.id] == cleanVersion)
+        #expect(workspace.draftStore.session(for: focused.id).revision == cleanVersion)
         #expect(workspace.ratingVersions[unread.id] == nil)
         #expect(workspace.ratings[unread.id] == nil)
 
@@ -594,7 +594,7 @@ struct FolderRefreshTests {
         #expect(tab.lease === lease)
         #expect(tab.layoutGeneration > previousLayout)
         #expect(workspace.metadataErrors[focused.id] == nil)
-        #expect(workspace.draftVersions[focused.id] == cleanVersion)
+        #expect(workspace.draftStore.session(for: focused.id).revision == cleanVersion)
         #expect(workspace.ratingVersions[unread.id] != nil)
         #expect(workspace.ratings[unread.id] == 4)
         #expect(workspace.portableLabels[unread.id] == "Red")
@@ -609,7 +609,7 @@ struct FolderRefreshTests {
         let original = try #require(try await snapshots(in: root).last)
         let selected = try #require(original.captures.first)
         let feed = ScanFeed()
-        let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
+        let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
         let tab = addUnwatchedTab(for: root, to: workspace)
         defer { workspace.close(tab) }
         workspace.refreshHistory()
@@ -676,7 +676,7 @@ struct FolderRefreshTests {
         let previous = try #require(try await snapshots(in: actual).last)
 
         let feed = ScanFeed()
-        let workspace = Workspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
+        let workspace = testWorkspace(supportDirectory: root.appendingPathComponent(".support"), folderScanner: feed.scan)
         let service = try #require(workspace.operations)
         let job = try await service.planRename(groups: [[original]], recipe: RenameRecipe(prefix: "Renamed_"))
         let item = try #require(job.items.first)
@@ -721,8 +721,8 @@ struct FolderRefreshTests {
 
     private func addUnwatchedTab(for root: URL, to workspace: Workspace) -> ReviewTab {
         let tab = ReviewTab(lease: FolderLease(root))
-        workspace.tabs.append(tab)
-        workspace.activeID = tab.id
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
         return tab
     }
 

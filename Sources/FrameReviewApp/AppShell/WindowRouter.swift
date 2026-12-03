@@ -1,0 +1,79 @@
+import AppKit
+import Combine
+import Observation
+
+@MainActor @Observable
+final class WindowRouter {
+    private final class Registration {
+        weak var window: NSWindow?
+        var isActive = true
+        var becameKey: (() -> Void)?
+        init(_ window: NSWindow) { self.window = window }
+    }
+
+    @ObservationIgnored private var registrations: [ReviewWindow: Registration] = [:]
+    @ObservationIgnored private var keyChanges: AnyCancellable?
+    @ObservationIgnored var didBecomeKey: ((NSWindow) -> Void)?
+    @ObservationIgnored let contactSheetFocus = ReviewFocusCoordinator(target: .grid)
+    @ObservationIgnored let previewFocus = ReviewFocusCoordinator(target: .canvas)
+    private var keyRevision: UInt64 = 0
+    private var presentationRevision: UInt64 = 0
+
+    var keyWindow: NSWindow? { _ = keyRevision; return NSApp?.keyWindow }
+
+    func window(for role: ReviewWindow) -> NSWindow? {
+        guard let registration = registrations[role], registration.isActive else { return nil }
+        return registration.window
+    }
+
+    func isPresented(_ role: ReviewWindow) -> Bool {
+        _ = presentationRevision
+        guard let window = window(for: role) else { return true }
+        return window.isVisible && !window.isMiniaturized
+    }
+
+    func register(_ window: NSWindow?, as role: ReviewWindow, becameKey: (() -> Void)? = nil) {
+        guard let window else {
+            // SwiftUI can retain a closed window and reuse it without moving its registration view.
+            if registrations[role]?.isActive == true {
+                registrations[role]?.isActive = false
+                presentationRevision &+= 1
+            }
+            return
+        }
+        if registrations[role]?.window !== window {
+            registrations[role] = Registration(window)
+            presentationRevision &+= 1
+        } else if registrations[role]?.isActive == false {
+            registrations[role]?.isActive = true
+            presentationRevision &+= 1
+        }
+        if let becameKey { registrations[role]?.becameKey = becameKey }
+        startMonitoring()
+    }
+
+    func role(of window: NSWindow) -> ReviewWindow? {
+        let owner = window.sheetParent ?? window
+        return registrations.first { $0.value.window === owner }?.key
+    }
+
+    func startMonitoring() {
+        guard keyChanges == nil else { return }
+        let center = NotificationCenter.default
+        keyChanges = center.publisher(for: NSWindow.didBecomeKeyNotification)
+            .merge(with: center.publisher(for: NSWindow.didResignKeyNotification))
+            .merge(with: center.publisher(for: NSWindow.didChangeOcclusionStateNotification))
+            .merge(with: center.publisher(for: NSWindow.didMiniaturizeNotification))
+            .merge(with: center.publisher(for: NSWindow.didDeminiaturizeNotification))
+            .merge(with: center.publisher(for: NSWindow.willCloseNotification))
+            .sink { [weak self] notification in
+                guard let self else { return }
+                keyRevision &+= 1
+                presentationRevision &+= 1
+                guard notification.name == NSWindow.didBecomeKeyNotification,
+                      let window = notification.object as? NSWindow else { return }
+                if let role = role(of: window) { registrations[role]?.becameKey?() }
+                didBecomeKey?(window)
+            }
+    }
+}

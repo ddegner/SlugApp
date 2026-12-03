@@ -38,14 +38,74 @@ struct InspectorLayoutTests {
 
     @MainActor @Test func expandedSectionsAcceptDropsAcrossTheirFullHeight() {
         let rows: [(InspectorSection, CGRect)] = [
-            (.marks, CGRect(x: 0, y: 415, width: 240, height: 29)),
-            (.metadata, CGRect(x: 0, y: 80, width: 240, height: 335)),
-            (.photoInfo, CGRect(x: 0, y: 51, width: 240, height: 29)),
+            (.marks, CGRect(x: 0, y: 0, width: 240, height: 29)),
+            (.metadata, CGRect(x: 0, y: 29, width: 240, height: 335)),
+            (.photoInfo, CGRect(x: 0, y: 364, width: 240, height: 29)),
         ]
-        let upperBody = PaneDragController.dropTarget(for: .marks, at: 350, in: rows)
-        let lowerBody = PaneDragController.dropTarget(for: .marks, at: 155, in: rows)
+        let upperBody = PaneDragController.dropTarget(for: .marks, at: 94, in: rows)
+        let midpoint = PaneDragController.dropTarget(for: .marks, at: 196.5, in: rows)
+        let lowerBody = PaneDragController.dropTarget(for: .marks, at: 289, in: rows)
+        let selfDrop = PaneDragController.dropTarget(for: .marks, at: 15, in: rows)
         #expect(upperBody?.item == .metadata && upperBody?.edge == .top)
+        #expect(midpoint?.item == .metadata && midpoint?.edge == .top)
         #expect(lowerBody?.item == .metadata && lowerBody?.edge == .bottom)
+        #expect(selfDrop == nil)
+    }
+
+    @MainActor @Test func sectionEdgeSnappingPrefersUpperSectionOnTiedGapDistance() {
+        let rows: [(InspectorSection, CGRect)] = [
+            (.marks, CGRect(x: 0, y: 0, width: 240, height: 29)),
+            (.photoInfo, CGRect(x: 0, y: 49, width: 240, height: 29)),
+        ]
+        // Gap spans Y = 29..<49; midpoint Y = 39 is equidistant from both sections, preferring smaller minY.
+        let tied = PaneDragController.dropTarget(for: .metadata, at: 39, in: rows, snapToSectionEdges: true)
+        let lower = PaneDragController.dropTarget(for: .metadata, at: 45, in: rows, snapToSectionEdges: true)
+        #expect(tied == PaneDragController.Target(item: .marks, edge: .bottom))
+        #expect(lower == PaneDragController.Target(item: .photoInfo, edge: .top))
+    }
+
+    @MainActor @Test func spanningSectionUnionTracksMembersAndRejectsDropsOutsideViewport() {
+        let drag = PaneDragController<String>()
+        var drops: [(source: String, destination: String, edge: VerticalEdge)] = []
+        drag.setViewport(CGRect(x: 0, y: 0, width: 220, height: 300))
+        drag.register(item: "open", isEnabled: true, spansListSection: true) { source, edge in
+            drops.append((source, "open", edge))
+        }
+        drag.register(item: "favorites", isEnabled: true, spansListSection: true) { source, edge in
+            drops.append((source, "favorites", edge))
+        }
+        drag.updateGeometry(CGRect(x: 0, y: 0, width: 220, height: 29), for: "open", spansListSection: true)
+        drag.setMemberFrame(CGRect(x: 8, y: 30, width: 204, height: 24), for: "open", member: AnyHashable("row-1"))
+        drag.setMemberFrame(CGRect(x: 8, y: 54, width: 204, height: 24), for: "open", member: AnyHashable("row-2"))
+        drag.updateGeometry(CGRect(x: 0, y: 90, width: 220, height: 29), for: "favorites", spansListSection: true)
+        drag.setMemberFrame(CGRect(x: 8, y: 120, width: 204, height: 24), for: "favorites", member: AnyHashable("fav-1"))
+
+        #expect(drag.resolvedFrame(for: "open") == CGRect(x: 0, y: 0, width: 220, height: 78))
+
+        let outside = UUID()
+        drag.begin("favorites", session: outside, window: nil)
+        drag.track("favorites", session: outside, at: CGPoint(x: 100, y: 65))
+        #expect(drag.target == PaneDragController.Target(item: "open", edge: .bottom))
+        drag.finish("favorites", session: outside, at: CGPoint(x: 100, y: 340))
+        #expect(drops.isEmpty)
+
+        drag.removeMemberFrame(for: "open", member: AnyHashable("row-2"))
+        #expect(drag.resolvedFrame(for: "open") == CGRect(x: 0, y: 0, width: 220, height: 54))
+
+        let inside = UUID()
+        drag.begin("favorites", session: inside, window: nil)
+        drag.finish("favorites", session: inside, at: CGPoint(x: 100, y: 40))
+        #expect(drops.count == 1)
+        #expect(drops[0].source == "favorites" && drops[0].destination == "open" && drops[0].edge == .bottom)
+    }
+
+    @MainActor @Test func paneDragScrollDeltaFollowsYDownViewportEdges() {
+        let viewport = CGRect(x: 0, y: 0, width: 240, height: 200)
+        #expect(PaneDragController<InspectorSection>.scrollDelta(at: CGPoint(x: 80, y: 8), in: viewport) < 0)
+        #expect(PaneDragController<InspectorSection>.scrollDelta(at: CGPoint(x: 80, y: 192), in: viewport) > 0)
+        #expect(PaneDragController<InspectorSection>.scrollDelta(at: CGPoint(x: 80, y: 100), in: viewport) == 0)
+        #expect(PaneDragController<InspectorSection>.scrollDelta(at: CGPoint(x: 80, y: -40), in: viewport) == 0)
+        #expect(PaneDragController<InspectorSection>.scrollDelta(at: CGPoint(x: 80, y: 240), in: viewport) == 0)
     }
 
     @Test func movesSectionsInDisplayOrderAndIgnoresInvalidMoves() {

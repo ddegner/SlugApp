@@ -9,7 +9,7 @@ struct ArrangementWorkflowTests {
     @Test func filteredReverseMovePreservesHiddenOrderAndPersistsAcrossRelaunch() async throws {
         let fixture = try makeFixture(names: ["A", "B", "C", "D", "E", "F"])
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let workspace = Workspace(supportDirectory: fixture.support)
+        let workspace = testWorkspace(supportDirectory: fixture.support)
         let visibleNames = Set(["A.jpg", "C.jpg", "E.jpg", "F.jpg"])
         for try await batch in PhotoLibrary.scan(fixture.photos) where batch.isComplete {
             for capture in batch.captures {
@@ -58,7 +58,7 @@ struct ArrangementWorkflowTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
         workspace.close(tab)
 
-        let reopened = Workspace(supportDirectory: fixture.support)
+        let reopened = testWorkspace(supportDirectory: fixture.support)
         reopened.addTab(FolderLease(fixture.photos))
         let restored = try #require(reopened.activeTab)
         defer { reopened.close(restored) }
@@ -72,7 +72,7 @@ struct ArrangementWorkflowTests {
     @Test func realFileRenameAndReturnKeepTheSlotWhileNewAndReplacedFilesAppend() async throws {
         let fixture = try makeFixture(names: ["A", "B", "C"])
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let workspace = Workspace(supportDirectory: fixture.support)
+        let workspace = testWorkspace(supportDirectory: fixture.support)
         workspace.addTab(FolderLease(fixture.photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -122,7 +122,7 @@ struct ArrangementWorkflowTests {
     @Test func firstArrangementUsesFilenameOrderAndMakeArrangementUsesTheCurrentOrder() async throws {
         let fixture = try makeFixture(names: ["10", "2", "1"])
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let workspace = Workspace(supportDirectory: fixture.support)
+        let workspace = testWorkspace(supportDirectory: fixture.support)
         workspace.addTab(FolderLease(fixture.photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -142,7 +142,7 @@ struct ArrangementWorkflowTests {
     @Test func contactSheetReordersOnPointerReleaseWithoutANativeDragSession() async throws {
         let fixture = try makeFixture(names: ["A", "B", "C"])
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let workspace = Workspace(supportDirectory: fixture.support)
+        let workspace = testWorkspace(supportDirectory: fixture.support)
         workspace.addTab(FolderLease(fixture.photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }

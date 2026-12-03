@@ -14,7 +14,7 @@ struct MetadataDraftRecoveryTests {
         defer { fixture.remove() }
         let (workspace, capture) = try await fixture.open()
         let draft = try #require(workspace.inspectorDraft(for: capture))
-        let signature = try #require(workspace.draftVersions[capture.id])
+        let signature = try #require(workspace.draftStore.session(for: capture.id).revision)
         defer { if let tab = workspace.activeTab { workspace.close(tab) } }
 
         _ = try await workspace.metadata.apply(XMPPatch(caption: .set("New external caption")),
@@ -30,8 +30,8 @@ struct MetadataDraftRecoveryTests {
         #expect(updated.files != capture.files)
 
         await workspace.focusedMetadataTask?.value
-        workspace.drafts[capture.id] = draft
-        workspace.draftVersions[capture.id] = signature
+        workspace.draftStore.setDraft(draft, for: capture.id)
+        workspace.draftStore.session(for: capture.id).revision = signature
         workspace.focusedMetadataRequest = FocusedMetadataRequest(captureID: updated.id, revision: "test reload")
         #expect(workspace.inspectorDraft(for: updated) == nil)
 
@@ -578,7 +578,7 @@ struct MetadataDraftRecoveryTests {
 
         #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
         #expect(try await workspace.metadata.read(second.sidecar).metadata.caption == "Caption before quit")
-        let reopened = Workspace(supportDirectory: fixture.support)
+        let reopened = testWorkspace(supportDirectory: fixture.support)
         #expect(reopened.drafts[first.id]?.invalidKeywordInput == "\"Cambridge, MA")
     }
 
@@ -852,7 +852,7 @@ struct MetadataDraftRecoveryTests {
         #expect(try await writer.read(capture.sidecar) == published)
 
         try await flush(reopened)
-        let recovered = Workspace(supportDirectory: fixture.support)
+        let recovered = testWorkspace(supportDirectory: fixture.support)
         #expect(recovered.drafts[restoredCapture.id]?.isDirty != true)
     }
 
@@ -886,9 +886,9 @@ struct MetadataDraftRecoveryTests {
 
         func open(metadataWriter: XMPStore = XMPStore(),
                   embeddingWriter: XMPStore = XMPStore(qos: .utility)) async throws -> (Workspace, PhotoCapture) {
-            let workspace = Workspace(supportDirectory: support, metadataWriter: metadataWriter,
+            let workspace = testWorkspace(supportDirectory: support, metadataWriter: metadataWriter,
                                       embeddingMetadataWriter: embeddingWriter)
-            workspace.transferReservations = [:]
+            workspace.transferWorkflow.reservations = [:]
             workspace.addTab(FolderLease(photos))
             let scan = try #require(workspace.activeTab?.scanTask)
             await scan.value

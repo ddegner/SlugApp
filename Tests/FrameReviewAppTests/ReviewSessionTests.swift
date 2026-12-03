@@ -11,14 +11,14 @@ struct ReviewSessionTests {
         let support = root.appending(path: "Support", directoryHint: .isDirectory)
         let photos = try makePhotos(["Keep A.jpg", "Keep B.jpg", "Other.jpg"], in: root)
         let captures = try #require(try await scan(photos).last).captures
-        let initial = Workspace(supportDirectory: support)
+        let initial = testWorkspace(supportDirectory: support)
         for capture in captures {
             let snapshot = try await initial.metadata.read(capture.sidecar)
             _ = try await initial.metadata.apply(
                 XMPPatch(rating: .set(capture.filename == "Other.jpg" ? 2 : 5)),
                 to: capture.sidecar, expected: snapshot.version, sourceFiles: [capture.primary]
             )
-            initial.saved.marks[capture.id] = LocalMark(picked: true, label: .amber)
+            initial.marksStore.setLocalMark(LocalMark(picked: true, label: .amber), for: capture.id)
         }
         initial.saveWorkspace()
         await initial.writeTask?.value
@@ -41,7 +41,7 @@ struct ReviewSessionTests {
         await initial.flushReviewSessions()?.value
         initial.close(original)
 
-        let reopened = Workspace(supportDirectory: support)
+        let reopened = testWorkspace(supportDirectory: support)
         let restored = try open(photos, in: reopened)
         defer { reopened.close(restored) }
         #expect(restored.sort == .rating)
@@ -77,7 +77,7 @@ struct ReviewSessionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appending(path: "Support", directoryHint: .isDirectory)
         let photos = try makePhotos(["A.jpg", "B.jpg", "C.jpg"], in: root)
-        let initial = Workspace(supportDirectory: support)
+        let initial = testWorkspace(supportDirectory: support)
         let original = try open(photos, in: initial)
         await original.scanTask?.value
         let first = try #require(original.captures.first)
@@ -89,7 +89,7 @@ struct ReviewSessionTests {
         initial.close(original)
         await initial.flushReviewSessions()?.value
 
-        let reopened = Workspace(supportDirectory: support)
+        let reopened = testWorkspace(supportDirectory: support)
         let restored = try open(photos, in: reopened)
         defer { reopened.close(restored) }
         await restored.scanTask?.value
@@ -126,7 +126,7 @@ struct ReviewSessionTests {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: [legacy]).write(to: support.appending(path: "ReviewSessions.json"))
 
-        let reopened = Workspace(supportDirectory: support)
+        let reopened = testWorkspace(supportDirectory: support)
         reopened.addTab(lease)
         let restored = try #require(reopened.activeTab)
         defer { reopened.close(restored) }
@@ -150,7 +150,7 @@ struct ReviewSessionTests {
         let support = root.appending(path: "Support", directoryHint: .isDirectory)
         let names = (1...72).map { String(format: "Frame_%03d.jpg", $0) }
         let photos = try makePhotos(names, in: root)
-        let initial = Workspace(supportDirectory: support)
+        let initial = testWorkspace(supportDirectory: support)
         let original = try open(photos, in: initial)
         await original.scanTask?.value
         let last = try #require(original.captures.last)
@@ -162,7 +162,7 @@ struct ReviewSessionTests {
         let first = try #require(batches.first { !$0.isComplete })
         let final = try #require(batches.last)
         let feed = ScanFeed()
-        let reopened = Workspace(supportDirectory: support, folderScanner: feed.scan)
+        let reopened = testWorkspace(supportDirectory: support, folderScanner: feed.scan)
         let restored = try open(photos, in: reopened)
         defer { reopened.close(restored) }
         try #require(await eventually { feed.continuation != nil })
@@ -189,7 +189,7 @@ struct ReviewSessionTests {
         let support = root.appending(path: "Support", directoryHint: .isDirectory)
         let names = (1...72).map { String(format: "Frame_%03d.jpg", $0) }
         let photos = try makePhotos(names, in: root)
-        let initial = Workspace(supportDirectory: support)
+        let initial = testWorkspace(supportDirectory: support)
         let original = try open(photos, in: initial)
         await original.scanTask?.value
         let target = try #require(original.visible.first)
@@ -203,7 +203,7 @@ struct ReviewSessionTests {
         let first = try #require(batches.first { !$0.isComplete })
         let final = try #require(batches.last)
         let feed = ScanFeed()
-        let reopened = Workspace(supportDirectory: support, folderScanner: feed.scan)
+        let reopened = testWorkspace(supportDirectory: support, folderScanner: feed.scan)
         let restored = try open(photos, in: reopened)
         defer { reopened.close(restored) }
         try #require(await eventually { feed.continuation != nil })
@@ -226,7 +226,7 @@ struct ReviewSessionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appending(path: "Support", directoryHint: .isDirectory)
         let photos = try makePhotos(["A.jpg", "B.jpg", "C.jpg", "D.jpg"], in: root)
-        let initial = Workspace(supportDirectory: support)
+        let initial = testWorkspace(supportDirectory: support)
         let original = try open(photos, in: initial)
         await original.scanTask?.value
         let removed = try #require(original.visible.first { $0.filename == "B.jpg" })
@@ -235,7 +235,7 @@ struct ReviewSessionTests {
         initial.close(original)
         try FileManager.default.removeItem(at: removed.primary.url)
 
-        let reopened = Workspace(supportDirectory: support)
+        let reopened = testWorkspace(supportDirectory: support)
         let restored = try open(photos, in: reopened)
         defer { reopened.close(restored) }
         await restored.scanTask?.value
@@ -248,7 +248,7 @@ struct ReviewSessionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appending(path: "Support", directoryHint: .isDirectory)
         let photos = try makePhotos(["A.jpg", "B.jpg", "C.jpg"], in: root)
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         let tab = try open(photos, in: workspace)
         defer { workspace.close(tab) }
         await tab.scanTask?.value
@@ -275,7 +275,7 @@ struct ReviewSessionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appending(path: "Support", directoryHint: .isDirectory)
         let photos = try makePhotos(["A.jpg"], in: root)
-        let workspace = Workspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support)
         let tab = try open(photos, in: workspace)
         defer { workspace.close(tab) }
         await tab.scanTask?.value
@@ -306,7 +306,7 @@ struct ReviewSessionTests {
         }
         let captures = try #require(try await scan(photos).last).captures
         let target = try #require(captures.first { $0.filename == "A.jpg" })
-        let initial = Workspace(supportDirectory: support)
+        let initial = testWorkspace(supportDirectory: support)
         let snapshot = try await initial.metadata.read(target.sidecar)
         _ = try await initial.metadata.apply(
             XMPPatch(rating: .set(4)), to: target.sidecar, expected: snapshot.version, sourceFiles: [target.primary]
@@ -320,7 +320,7 @@ struct ReviewSessionTests {
         await initial.flushReviewSessions()?.value
         initial.close(original)
 
-        let reopened = Workspace(supportDirectory: support)
+        let reopened = testWorkspace(supportDirectory: support)
         let restored = try open(photos, in: reopened)
         defer { reopened.close(restored) }
         await restored.scanTask?.value
@@ -340,7 +340,7 @@ struct ReviewSessionTests {
             "3-red.jpg", "4-red.jpg", "5-cleared.jpg", "7-unknown.jpg"
         ], in: root)
         let captures = try #require(try await scan(photos).last).captures
-        let initial = Workspace(supportDirectory: support)
+        let initial = testWorkspace(supportDirectory: support)
         let values: [String: XMPChange<String>] = [
             "10-yellow.jpg": .set("aMbEr"), "2-blue.nef": .set("Blue"), "3-red.jpg": .set("Red"),
             "4-red.jpg": .set("RED"), "5-cleared.jpg": .clear, "7-unknown.jpg": .set("Studio")
@@ -353,7 +353,7 @@ struct ReviewSessionTests {
                 sourceFiles: capture.files.filter { $0.kind.isImage }
             )
             if capture.filename == "5-cleared.jpg" {
-                initial.saved.marks[capture.id] = LocalMark(label: .red)
+                initial.marksStore.setLocalMark(LocalMark(label: .red), for: capture.id)
             }
         }
         let original = try open(photos, in: initial)
@@ -374,7 +374,7 @@ struct ReviewSessionTests {
         await initial.flushReviewSessions()?.value
         initial.close(original)
 
-        let reopened = Workspace(supportDirectory: support)
+        let reopened = testWorkspace(supportDirectory: support)
         let restored = try open(photos, in: reopened)
         defer { reopened.close(restored) }
         await restored.scanTask?.value
@@ -390,7 +390,7 @@ struct ReviewSessionTests {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let photos = try makePhotos(["A.jpg", "B.jpg"], in: root)
-        let workspace = Workspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
         workspace.refreshHistory()
         await workspace.historyTask?.value
         let tab = try open(photos, in: workspace)

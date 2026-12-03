@@ -13,14 +13,14 @@ struct CaptionTemplateInterchangeTests {
                              iptcAppends: [.artworkOrObjects: artwork])
         let imported = try CaptionTemplate(importing: PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(patch)))
         var workspace = SavedWorkspace(template: imported)
-        workspace.ingestPresets = [IngestPreset(name: "Artwork", options: IngestOptions(metadata: .job, jobTemplate: imported))]
+        workspace.ingestOptions = IngestOptions(metadata: imported)
         let restored = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
 
         #expect(restored.template.iptcAction(for: .artworkOrObjects) == .append)
         #expect(restored.template.iptcAction(for: .subjectCodes) == .clear)
         #expect(restored.template.iptcAction(for: .dataMining) == .set)
         #expect(restored.template.xmpPatch == patch)
-        #expect(restored.ingestPresets?.first?.options.jobTemplate.xmpPatch == patch)
+        #expect(restored.ingestOptions?.metadata.xmpPatch == patch)
         #expect(try PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(restored.template.interchangePatch)) == patch)
     }
 
@@ -35,16 +35,16 @@ struct CaptionTemplateInterchangeTests {
         #expect(template.interchangePatch.headline == .unchanged)
     }
 
-    @Test func importedVariablesKeepTheirTextThroughWorkspaceAndIngestPresetCoding() throws {
+    @Test func importedVariablesKeepTheirTextThroughWorkspaceAndIngestSettingsCoding() throws {
         let patch = XMPPatch(caption: .set("At {loc} in {city}"), templateVariableStyle: .photoMechanic)
         let native = try PhotoMechanicTemplate.encode(patch)
         let imported = try CaptionTemplate(importing: PhotoMechanicTemplate.decode(native))
         var workspace = SavedWorkspace(template: imported)
-        workspace.ingestPresets = [IngestPreset(name: "Sports", options: IngestOptions(metadata: .job, jobTemplate: imported))]
+        workspace.ingestOptions = IngestOptions(metadata: imported)
         let restored = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
         #expect(restored.template.caption == "At {loc} in {city}")
         #expect(restored.template.xmpPatch == patch)
-        #expect(restored.ingestPresets?.first?.options.jobTemplate.xmpPatch == patch)
+        #expect(restored.ingestOptions?.metadata.xmpPatch == patch)
         #expect(try PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(restored.template.interchangePatch)) == patch)
         #expect(CaptionTemplateSummary(restored.template.xmpPatch).confirmationDetails == [
             "Expand Photo Mechanic variables separately for each frame."
@@ -220,7 +220,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(template.xmpPatch.iptc[field] == .clear)
     }
 
-    @Test func fixedDateInterchangePersistsThroughWorkspaceAndIngestPreset() throws {
+    @Test func fixedDateInterchangePersistsThroughWorkspaceAndIngestSettings() throws {
         let day = "2032-02-29"
         let patch = XMPPatch(dateCreatedSource: .fixedDay(day))
         let native = try PhotoMechanicTemplate.encode(patch)
@@ -230,10 +230,10 @@ struct CaptionTemplateInterchangeTests {
         #expect(try PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(template.interchangePatch)) == patch)
 
         var workspace = SavedWorkspace(template: template)
-        workspace.ingestPresets = [IngestPreset(name: "Assignment day", options: IngestOptions(metadata: .job, jobTemplate: template))]
+        workspace.ingestOptions = IngestOptions(metadata: template)
         let restored = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
         #expect(restored.template.xmpPatch == patch)
-        #expect(restored.ingestPresets?.first?.options.jobTemplate.xmpPatch == patch)
+        #expect(restored.ingestOptions?.metadata.xmpPatch == patch)
         let summary = CaptionTemplateSummary(restored.template.xmpPatch)
         #expect(restored.template.appliedFields == [.iptc(.dateCreated)])
         #expect(summary.confirmationDetails == [
@@ -241,7 +241,7 @@ struct CaptionTemplateInterchangeTests {
         ])
     }
 
-    @Test func todayStaysDynamicInWorkspaceAndIngestPresets() throws {
+    @Test func todayStaysDynamicInWorkspaceAndIngestSettings() throws {
         let field = IPTCField.dateCreated
         #expect(IPTCField.allCases.filter { IPTCTemplateAction.choices(for: $0).contains(.today) } == [field])
         var template = CaptionTemplate()
@@ -257,10 +257,10 @@ struct CaptionTemplateInterchangeTests {
         #expect(try CaptionTemplate(importing: patch) == template)
 
         var workspace = SavedWorkspace(template: template)
-        workspace.ingestPresets = [IngestPreset(name: "Same-day ingest", options: IngestOptions(metadata: .job, jobTemplate: template))]
+        workspace.ingestOptions = IngestOptions(metadata: template)
         let restored = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
         #expect(restored.template.xmpPatch == patch)
-        #expect(restored.ingestPresets?.first?.options.jobTemplate.xmpPatch == patch)
+        #expect(restored.ingestOptions?.metadata.xmpPatch == patch)
         let summary = CaptionTemplateSummary(restored.template.xmpPatch)
         #expect(restored.template.appliedFields == [.iptc(.dateCreated)])
         #expect(summary.confirmationDetails == [
@@ -272,7 +272,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(template.xmpPatch.iptc[field] == .clear)
     }
 
-    @Test func captureTimeInterchangeStaysStagedAndSurvivesWorkspaceAndIngestPresetCoding() throws {
+    @Test func captureTimeInterchangeStaysStagedAndSurvivesWorkspaceAndIngestSettingsCoding() throws {
         let patch = XMPPatch(dateCreatedSource: .captureTime)
         let incoming = try PhotoMechanicTemplate.encode(patch)
         let imported = try CaptionTemplate(importing: PhotoMechanicTemplate.decode(incoming))
@@ -285,11 +285,10 @@ struct CaptionTemplateInterchangeTests {
 
         session.didSave()
         var workspace = SavedWorkspace(template: session.saved)
-        workspace.ingestPresets = [IngestPreset(name: "Camera date", options: IngestOptions(metadata: .job, jobTemplate: imported))]
+        workspace.ingestOptions = IngestOptions(metadata: imported)
         let reopened = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
         #expect(reopened.template.xmpPatch == patch)
-        #expect(reopened.ingestPresets?.first?.options.jobTemplate.xmpPatch == patch)
-        #expect(reopened.ingestPresets?.first?.options.metadata == .job)
+        #expect(reopened.ingestOptions?.metadata.xmpPatch == patch)
 
         let summary = CaptionTemplateSummary(reopened.template.xmpPatch)
         #expect(reopened.template.appliedFields == [.iptc(.dateCreated)])
@@ -350,27 +349,27 @@ struct CaptionTemplateInterchangeTests {
         }
     }
 
-    @Test func creatorIdentityAppendSurvivesSavingWorkspaceAndIngestPreset() throws {
+    @Test func creatorIdentityAppendSurvivesSavingWorkspaceAndIngestSettings() throws {
         let identities = ["https://example.test/creators/b", "https://example.test/creators/a"]
         let wire = XMPPatch(iptcAppends: [.creatorIdentity: .list(identities)])
         let imported = try CaptionTemplate(importing: PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(wire)))
         var workspace = SavedWorkspace(template: imported)
-        workspace.ingestPresets = [IngestPreset(name: "Creators", options: IngestOptions(metadata: .job, jobTemplate: imported))]
+        workspace.ingestOptions = IngestOptions(metadata: imported)
         let saved = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
         #expect(saved.template.appliedFields == [.iptc(.creatorIdentity)])
         #expect(saved.template.iptcAction(for: .creatorIdentity) == .append)
         #expect(saved.template.iptcValue(for: .creatorIdentity) == .list(identities))
         #expect(saved.template.interchangePatch == wire)
-        #expect(saved.ingestPresets?.first?.options.jobTemplate.xmpPatch == wire)
+        #expect(saved.ingestOptions?.metadata.xmpPatch == wire)
     }
 
-    @Test func supplementalCategorySlotsStayPositionalInWorkspaceAndIngestPreset() throws {
+    @Test func supplementalCategorySlotsStayPositionalInWorkspaceAndIngestSettings() throws {
         let field = MetadataTemplateField.iptc(.supplementalCategories)
         let edits: [SupplementalCategorySlot: XMPChange<String>] = [.first: .clear, .third: .set("Desk")]
         let wire = XMPPatch(supplementalCategoryEdits: edits)
         let imported = try CaptionTemplate(importing: wire)
         var workspace = SavedWorkspace(template: imported)
-        workspace.ingestPresets = [IngestPreset(name: "Positioned", options: IngestOptions(metadata: .job, jobTemplate: imported))]
+        workspace.ingestOptions = IngestOptions(metadata: imported)
         let saved = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
         #expect(saved.template.appliedFields == [field])
         #expect(saved.template.iptcAction(for: .supplementalCategories) == .slots)
@@ -379,7 +378,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(saved.template.supplementalCategoryEdits == edits)
         #expect(saved.template.interchangePatch == wire)
         #expect(saved.template.xmpPatch == wire)
-        #expect(saved.ingestPresets?.first?.options.jobTemplate.xmpPatch == wire)
+        #expect(saved.ingestOptions?.metadata.xmpPatch == wire)
 
         #expect(throws: (any Error).self) {
             try CaptionTemplate(importing: XMPPatch(
@@ -522,12 +521,12 @@ struct CaptionTemplateInterchangeTests {
         let wire = XMPPatch(iptcAppends: [.licensors: .records(records)])
         let imported = try CaptionTemplate(importing: PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(wire)))
         var workspace = SavedWorkspace(template: imported)
-        workspace.ingestPresets = [IngestPreset(name: "Licensors", options: IngestOptions(metadata: .job, jobTemplate: imported))]
+        workspace.ingestOptions = IngestOptions(metadata: imported)
         let saved = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace))
         #expect(saved.template.iptcAction(for: .licensors) == .append)
         #expect(saved.template.iptcValue(for: .licensors) == .records(records))
         #expect(saved.template.interchangePatch == wire)
-        #expect(saved.ingestPresets?.first?.options.jobTemplate.xmpPatch == wire)
+        #expect(saved.ingestOptions?.metadata.xmpPatch == wire)
 
         let summary = CaptionTemplateSummary(saved.template.xmpPatch)
         #expect(saved.template.appliedFields == [.iptc(.licensors)])

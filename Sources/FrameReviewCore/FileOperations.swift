@@ -1247,6 +1247,36 @@ public actor FileOperations {
 
     public func jobs() throws -> [FileJob] { try journal.list() }
 
+    /// The primary output of the latest verified ingest of each source file, keyed by source path.
+    /// A file counts only while its size and modification time still match the ingested copy, so
+    /// a photo on a reformatted card that reuses an old path is treated as new.
+    public func verifiedIngestOutputs(for sources: [URL]) throws -> [String: URL] {
+        // The journal can spell a source differently from a scan, as /tmp and /private/tmp.
+        let wanted = Dictionary(sources.flatMap { [($0.path, $0.path), ($0.resolvingSymlinksInPath().path, $0.path)] },
+                                uniquingKeysWith: { first, _ in first })
+        guard !wanted.isEmpty else { return [:] }
+        var outputs: [String: (date: Date, url: URL)] = [:]
+        var current: [String: FileVersion?] = [:]
+        for job in try jobs() where job.isIngest {
+            for item in job.items where item.role == .primary && item.status == .complete && item.verifiedSHA256 != nil {
+                guard let path = wanted[item.source.path] else { continue }
+                try Task.checkCancellation()
+                if let previous = outputs[path], previous.date >= job.createdAt { continue }
+                let version: FileVersion?
+                if let known = current[path] {
+                    version = known
+                } else {
+                    version = try? FileVersion.readIfPresent(item.source)
+                    current[path] = version
+                }
+                guard let version, version.byteCount == item.sourceVersion.byteCount,
+                      version.modified == item.sourceVersion.modified else { continue }
+                outputs[path] = (job.createdAt, item.destination)
+            }
+        }
+        return outputs.mapValues(\.url)
+    }
+
     public func jobSummaries() throws -> [FileJobSummary] { try journal.summaries(migrating: true) }
 
     /// Loads only unfinished jobs. Verified siblings within those jobs remain available for recovery.

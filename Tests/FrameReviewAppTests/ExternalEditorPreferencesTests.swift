@@ -134,14 +134,14 @@ struct ExternalEditorPreferencesTests {
         #expect(request.source === tab.lease)
         #expect(request.originals.map(\.url.lastPathComponent) == ["A.JPG", "C.JPG"])
         #expect(request.unmatchedCount == 1)
-        workspace.captureOneCatalogRequest = nil
+        workspace.catalogDelivery.dismissRequest()
 
         workspace.externalEditorTarget = .photoshop
         workspace.externalEditorFiles = .rawOnly
         workspace.beginCaptureOneCatalog()
         let catalogRequest = try #require(workspace.captureOneCatalogRequest)
         #expect(catalogRequest.originals.map(\.url.lastPathComponent) == ["A.JPG", "C.JPG"])
-        workspace.captureOneCatalogRequest = nil
+        workspace.catalogDelivery.dismissRequest()
         workspace.close(tab)
         await workspace.writeTask?.value
     }
@@ -246,14 +246,14 @@ struct ExternalEditorPreferencesTests {
 
         @MainActor func workspace() throws -> Workspace {
             let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
-            return Workspace(supportDirectory: support, folderAccess: FolderAccess(defaults: defaults))
+            return testWorkspace(supportDirectory: support, folderAccess: FolderAccess(defaults: defaults))
         }
 
         @MainActor func open() async throws -> (Workspace, ReviewTab) {
             let workspace = try workspace()
             let tab = ReviewTab(lease: FolderLease(photos))
-            workspace.tabs = [tab]
-            workspace.activeID = tab.id
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
             workspace.refreshHistory()
             await workspace.historyTask?.value
             workspace.scan(tab)

@@ -28,7 +28,7 @@ struct ExportQuitTests {
         #expect(continued.interruptedOnQuit != true)
         #expect(!fixture.hasStopMarker(id))
 
-        fixture.workspace.transferTask = nil
+        fixture.workspace.transferWorkflow.task = nil
         transfer?.cancel()
         try fixture.releaseHelper()
         try await Self.waitUntil { !fixture.workflow.isWorking }
@@ -147,7 +147,7 @@ struct ExportQuitTests {
             for try await scan in PhotoLibrary.scan(source) where scan.isComplete { found = scan.captures }
             try #require(found.count == 2)
             captures = found
-            workspace = Workspace(supportDirectory: support)
+            workspace = testWorkspace(supportDirectory: support)
             initialized = true
         }
 
@@ -187,7 +187,7 @@ struct ExportQuitTests {
             let task = Task<Void, Never> {
                 _ = try? await Task.sleep(for: .seconds(10))
             }
-            workspace.transferTask = task
+            workspace.transferWorkflow.task = task
             return task
         }
 

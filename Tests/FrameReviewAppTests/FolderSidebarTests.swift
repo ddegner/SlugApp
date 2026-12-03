@@ -279,8 +279,8 @@ struct FolderSidebarTests {
         tab.focus = first.id
         tab.reverse = true
         tab.scope = .selected
-        workspace.ratings[first.id] = 4
-        workspace.portableLabels[first.id] = LocalLabel.amber.title
+        workspace.marksStore.setRating(4, for: first.id)
+        workspace.marksStore.setPortableLabel(LocalLabel.amber.title, for: first.id)
         workspace.knownLabelIDs.insert(first.id)
         tab.enabledRatings = Set(3...5)
         tab.enabledColors = [.amber]
@@ -325,7 +325,7 @@ struct FolderSidebarTests {
             root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
             defaultsDomain = "FrameReviewSidebar.\(root.lastPathComponent)"
             defaults = try #require(UserDefaults(suiteName: defaultsDomain))
-            workspace = Workspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
+            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
         }
 
         func makeFolder(_ parent: String) throws -> URL {
