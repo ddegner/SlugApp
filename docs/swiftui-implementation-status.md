@@ -1,6 +1,6 @@
 # SwiftUI implementation status — 2026-12-04
 
-The implementation is in the working tree. Existing Antigravity changes and the separately authorized concurrent Ingest work were preserved. No commits, pushes, deployment, or replacement of the existing `Build/Release/FrameReview.app` were performed.
+The SwiftUI implementation and the separately authorized concurrent Ingest changes were integrated on `main` in commit `7850291`. The independent interaction-fix patch remains available as a separate review artifact. This qualification did not push, deploy, or replace the existing `Build/Release/FrameReview.app`.
 
 ## Implemented
 
@@ -18,7 +18,7 @@ The viewport, filmstrip, drawer, Details, toolbars, and scenes remain SwiftUI. N
 
 ## Completed verification
 
-- Shipping Release build succeeded; strict recursive code-signature verification passed. The frozen build's Swift sources exactly match the working tree.
+- Shipping Release build succeeded; strict recursive code-signature verification passed. The SwiftUI source matched the frozen build when qualification finished. The integrated commit includes later changes to six Ingest-related source files and their workflow tests, outside that qualification snapshot; the earlier build result does not qualify those later changes.
 - Six native UI regressions passed; the runner's timed CGEvent test explicitly skipped because injection permission was unavailable to that runner. Trusted standalone checks cover the filmstrip timing separately.
 - Filmstrip release-to-Right at 50/200/700 ms passed in bottom/left orientations and 1-Up/Compare. Pinned-reference double-click passed in both orientations.
 - A standalone 237-line behavior patch against the original dirty baseline built independently and passed the same filmstrip/Compare timing checks. Artifact: `../Build/Diagnostics/swiftui-implementation-2026-12-04/interaction-fixes.patch`.
@@ -32,7 +32,7 @@ The viewport, filmstrip, drawer, Details, toolbars, and scenes remain SwiftUI. N
 
 The user asked to stop the long qualification runs. Both soaks and broad reruns were stopped, preserving partial reports. Neither soak completed the requested hour.
 
-Warm-preview p95 improved in the earlier matched runs, but the required repeatable 20% improvement was **not achieved**. The first three 2,000-photo pairs improved approximately 17.4%, 19.0%, and 14.8%; two 10,000-photo pairs improved approximately 13.6% and 16.4%. The third 10,000-photo pair was not completed. Later diagnostic candidate comparisons also fell short. The simpler Fit-only render experiment did not improve the matched run and was reverted.
+Warm-preview p95 improved in the earlier matched runs, but the required repeatable 20% improvement was **not achieved**. The first three 2,000-photo pairs improved approximately 17.4%, 19.0%, and 14.8%; two 10,000-photo pairs improved approximately 13.6% and 16.4%. The third 10,000-photo pair was not completed. Later diagnostic candidate comparisons also fell short. Two uninstrumented checks of the retained candidate measured 101.2 ms and 95.0 ms warm-preview p95 (98.1 ms mean of the two run p95s). The simpler Fit-only render experiment did not improve the matched run and was reverted.
 
 Capture cadence was approximately 16.7 ms median with roughly 33–35 ms p95 gaps, despite requesting 120 Hz. Decode, submission, display acknowledgment, and observed pixels are distinct. Instrumented runs are excluded from qualification.
 

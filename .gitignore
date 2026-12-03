@@ -4,3 +4,5 @@ DerivedData/
 xcuserdata/
 .DS_Store
 Build/
+FrameReview.xcodeproj/-I/
+FrameReview.xcodeproj/-Xcc/
