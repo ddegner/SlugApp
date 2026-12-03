@@ -48,10 +48,23 @@ enum PreviewMagnification: Equatable {
     }
 
     func pinched(by amount: CGFloat, fitLongSide: CGFloat, actualLongSide: CGFloat) -> Self {
+        guard amount.isFinite, amount != 0,
+              fitLongSide.isFinite, fitLongSide > 0,
+              actualLongSide.isFinite, actualLongSide > 0 else { return self }
         let distance = actualLongSide - fitLongSide
-        guard amount.isFinite, amount != 0, fitLongSide > 0, abs(distance) >= 0.5 else { return self }
-        let width = fitLongSide + CGFloat(progress) * distance
-        return Self(progress: (width * max(0, 1 + amount) - fitLongSide) / distance)
+        // The slider's progress stops at Fit and 100%; a pinch starts at the displayed scale.
+        let width = switch self {
+        case .belowFit(let scale): fitLongSide * scale
+        case .fit: fitLongSide
+        case .towardPixels(let progress): fitLongSide + progress * distance
+        case .pixels: actualLongSide
+        case .beyondPixels(let scale): actualLongSide * scale
+        }
+        let next = min(max(width * max(0, 1 + amount), fitLongSide * 0.000_001), actualLongSide * 16_384)
+        if next < min(fitLongSide, actualLongSide) { return .belowFit(next / fitLongSide) }
+        if next > max(fitLongSide, actualLongSide) { return .beyondPixels(next / actualLongSide) }
+        guard distance != 0 else { return .fit }
+        return Self(progress: (next - fitLongSide) / distance)
     }
 }
 

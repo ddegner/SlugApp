@@ -414,34 +414,33 @@ struct MarkNavigationTests {
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             tab.choose(captures[0].id, extending: false, toggling: false)
             let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
-            let viewer = PreviewScroll()
-            window.contentView = viewer
+            let presentation = PreviewPresentationDriver(workspace: workspace, window: window)
+            window.contentView = NSView()
             defer { window.contentView = nil }
             workspace.previewWindow = window
-            viewer.display(try previewMarkTestImage(), magnification: .fit)
             let rateTwo = try keyEvent(19, characters: "2")
             let rateFour = try keyEvent(21, characters: "4")
             let tag = try keyEvent(17, characters: "t")
 
-            viewer.stageMarkTarget(PreviewMarkTarget(tab: tab, capture: captures[0]), in: workspace)
+            presentation.stage(PreviewMarkTarget(tab: tab, capture: captures[0]))
             #expect(workspace.handleReviewShortcut(rateTwo, surfaceMode: .preview))
             #expect(workspace.focusedMetadataWrites.isEmpty)
             #expect(workspace.previewMarkNotice != nil)
             #expect(workspace.notice == nil)
-            viewer.recordMarkDisplay(at: CACurrentMediaTime())
+            presentation.acknowledge(at: CACurrentMediaTime())
             #expect(workspace.handleReviewShortcut(rateTwo, surfaceMode: .preview))
             #expect(tab.focus == captures[1].id)
             #expect(workspace.previewMarkNotice == nil)
 
             let previousFrame = CACurrentMediaTime()
-            viewer.stageMarkTarget(PreviewMarkTarget(tab: tab, capture: captures[1]), in: workspace)
-            viewer.recordMarkDisplay(at: previousFrame)
+            presentation.stage(PreviewMarkTarget(tab: tab, capture: captures[1]))
+            presentation.acknowledge(at: previousFrame)
             #expect(workspace.handleReviewShortcut(rateFour, surfaceMode: .preview))
             #expect(workspace.handleReviewShortcut(tag, surfaceMode: .preview))
             #expect(!workspace.isRatingWritePending(captures[1].id))
             #expect(workspace.saved.marks[captures[1].id]?.picked != true)
             #expect(tab.focus == captures[1].id)
-            viewer.recordMarkDisplay(at: CACurrentMediaTime())
+            presentation.acknowledge(at: CACurrentMediaTime())
             #expect(!workspace.isRatingWritePending(captures[1].id))
             #expect(workspace.handleReviewShortcut(rateFour, surfaceMode: .preview))
             #expect(tab.focus == captures[2].id)
@@ -460,12 +459,12 @@ struct MarkNavigationTests {
             tab.choose(captures[0].id, extending: false, toggling: false)
             let contactSheet = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
             let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: captures[0])
-            let viewer = try #require(preview.contentView as? PreviewScroll)
+            let presentation = workspace.previewPresentation
             defer { preview.contentView = nil }
             workspace.contactSheetWindow = contactSheet
             workspace.moveFocus(by: 1, surfaceMode: .preview)
             #expect(tab.focus == captures[1].id)
-            viewer.stageMarkTarget(nil, in: workspace)
+            presentation.reset()
             workspace.reviewWindowDidClose(.preview)
             #expect(tab.mode == .grid)
             #expect(tab.focus == captures[0].id)
@@ -485,30 +484,28 @@ struct MarkNavigationTests {
             let registration = ReviewWindowRegistration.RegistrationView()
             registration.workspace = workspace
             registration.role = .preview
-            let viewer = PreviewScroll()
+            let presentation = PreviewPresentationDriver(workspace: workspace, window: window)
             root.addSubview(registration)
-            root.addSubview(viewer)
             window.contentView = root
             defer { window.contentView = nil }
             tab.choose(capture.id, extending: false, toggling: false)
-            viewer.display(try previewMarkTestImage(), magnification: .fit)
-            viewer.stageMarkTarget(PreviewMarkTarget(tab: tab, capture: capture), in: workspace)
-            viewer.recordMarkDisplay(at: CACurrentMediaTime())
+            presentation.stage(PreviewMarkTarget(tab: tab, capture: capture))
+            presentation.acknowledge(at: CACurrentMediaTime())
             #expect(workspace.previewWindow === window)
-            #expect(viewer.readyMarkTarget != nil)
+            #expect(workspace.previewPresentation.readyTarget != nil)
 
             workspace.reviewWindowDidClose(.preview)
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: unrelated)
             #expect(workspace.previewWindow == nil)
-            #expect(workspace.previewCandidateView == nil)
+            #expect(workspace.previewPresentation.readyTarget == nil)
 
             tab.mode = .preview
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
             #expect(workspace.previewWindow === window)
             #expect(workspace.permitsReviewShortcuts(in: window, surfaceMode: .preview))
-            #expect(workspace.previewCandidateView === viewer)
-            #expect(viewer.readyMarkTarget == nil)
-            viewer.recordMarkDisplay(at: CACurrentMediaTime())
+            presentation.stage(PreviewMarkTarget(tab: tab, capture: capture))
+            #expect(workspace.previewPresentation.readyTarget == nil)
+            presentation.acknowledge(at: CACurrentMediaTime())
             #expect(workspace.permitsPreviewMark(in: .preview, for: capture))
             withExtendedLifetime(unrelated) {}
         }
@@ -646,12 +643,11 @@ struct MarkNavigationTests {
 @MainActor
 func makePresentedPreviewWindow(_ workspace: Workspace, tab: ReviewTab, capture: PhotoCapture) throws -> NSWindow {
     let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
-    let viewer = PreviewScroll()
-    window.contentView = viewer
+    window.contentView = NSView()
     workspace.previewWindow = window
-    viewer.display(try previewMarkTestImage(), magnification: .fit)
-    viewer.stageMarkTarget(PreviewMarkTarget(tab: tab, capture: capture), in: workspace)
-    viewer.recordMarkDisplay(at: CACurrentMediaTime())
+    let presentation = PreviewPresentationDriver(workspace: workspace, window: window)
+    presentation.stage(PreviewMarkTarget(tab: tab, capture: capture))
+    presentation.acknowledge(at: CACurrentMediaTime())
     return window
 }
 
@@ -661,4 +657,22 @@ private func previewMarkTestImage() throws -> CGImage {
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
     ))
     return try #require(context.makeImage())
+}
+
+@MainActor
+private final class PreviewPresentationDriver {
+    let workspace: Workspace
+    let window: NSWindow
+    let owner = UUID()
+    var generation = UUID()
+    init(workspace: Workspace, window: NSWindow) { self.workspace = workspace; self.window = window }
+    func stage(_ target: PreviewMarkTarget?) {
+        workspace.previewPresentation.isActive = true
+        generation = workspace.previewPresentation.submit(target, image: try? previewMarkTestImage(), owner: owner, window: window)
+    }
+    func acknowledge(at timestamp: CFTimeInterval) {
+        if let target = workspace.previewPresentation.acknowledge(owner: owner, generation: generation, at: timestamp) {
+            workspace.lastPresentedPreviewTarget = target
+        }
+    }
 }

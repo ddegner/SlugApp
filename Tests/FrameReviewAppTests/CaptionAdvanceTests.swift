@@ -10,6 +10,100 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct CaptionAdvanceTests {
+    @Test(arguments: [false, true])
+    func closingAFolderDefersDiscardUntilTheUserDecides(discard: Bool) async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let target = captures[0]
+            try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
+            defer { workspace.discardEditorialPaste(for: target) }
+            let original = try Data(contentsOf: target.primary.url)
+            let selection = tab.selection
+            workspace.close(tab)
+            let request = try #require(workspace.editorialDiscardRequest)
+            #expect(request.tabID == tab.id && request.window == .contactSheet)
+            #expect(workspace.tabs.contains { $0 === tab } && workspace.hasReviewModal)
+            workspace.close(tab)
+            #expect(workspace.editorialDiscardRequest?.id == request.id)
+
+            workspace.resolveEditorialDiscard(request, discard: discard)
+            #expect(workspace.editorialDiscardRequest == nil && !workspace.hasReviewModal)
+            #expect(workspace.tabs.contains { $0 === tab } == !discard)
+            #expect((workspace.editorialPastes[target.id] != nil) == !discard)
+            #expect(tab.selection == selection)
+            #expect(try Data(contentsOf: target.primary.url) == original)
+            #expect(!FileManager.default.fileExists(atPath: target.sidecar.path))
+        }
+    }
+
+    @Test func obsoleteDiscardConfirmationCannotCloseAFolderOrReplaceTheCurrentRequest() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let target = captures[0]
+            try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
+            defer { workspace.discardEditorialPaste(for: target) }
+            workspace.close(tab)
+            let old = try #require(workspace.editorialDiscardRequest)
+            workspace.resolveEditorialDiscard(old, discard: false)
+            workspace.close(tab)
+            let current = try #require(workspace.editorialDiscardRequest)
+            workspace.resolveEditorialDiscard(old, discard: true)
+            #expect(workspace.editorialDiscardRequest?.id == current.id)
+            #expect(workspace.tabs.contains { $0 === tab })
+            workspace.resolveEditorialDiscard(current, discard: false)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func cancelingQuitPreservesPastedMetadataAndTheRunningTransfer(discard: Bool) async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let target = captures[0]
+            try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
+            let transfer = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
+            workspace.transferTask = transfer
+            defer {
+                transfer.cancel()
+                workspace.transferTask = nil
+                workspace.discardEditorialPaste(for: target)
+            }
+            var discardPrompts = 0
+            var stopPrompts = 0
+            let quit = await workspace.prepareToQuit(confirmDiscardEditorialEdits: {
+                discardPrompts += 1
+                return discard
+            }, confirmStop: {
+                stopPrompts += 1
+                return false
+            }).value
+            #expect(!quit && !workspace.isQuitting)
+            #expect(discardPrompts == 1 && stopPrompts == (discard ? 1 : 0))
+            #expect(!transfer.isCancelled && workspace.editorialPastes[target.id] != nil)
+            #expect(workspace.editorialDiscardRequest == nil)
+            #expect(!FileManager.default.fileExists(atPath: target.sidecar.path))
+        }
+    }
+
+    @Test func closingAFolderRetainsAPasteWhoseSaveIsAlreadyPending() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let target = captures[0]
+            try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
+            workspace.metadataPending.insert(target.id)
+            workspace.close(tab)
+            #expect(workspace.editorialDiscardRequest == nil && workspace.tabs.isEmpty)
+            #expect(workspace.editorialPastes[target.id] != nil)
+            workspace.metadataPending.remove(target.id)
+            workspace.discardEditorialPaste(for: target)
+        }
+    }
+
+    private func stagePaste(from source: PhotoCapture, onto target: PhotoCapture,
+                            in tab: ReviewTab, workspace: Workspace) async throws {
+        let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: source)
+        let version = try await workspace.metadata.read(target.sidecar).version
+        workspace.editorialPastes[target.id] = SingleEditorialPaste(
+            tabID: tab.id, capture: target, expectedSidecarVersion: version,
+            clipboard: EditorialClipboard(sourceName: source.filename, snapshot: snapshot)
+        )
+    }
+
     @Test func cleanCaptionNavigatesInBothDirectionsWithoutWriting() async throws {
         try await withShortlist(mode: .grid) { workspace, tab, captures in
             let first = captures[0]

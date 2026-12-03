@@ -150,7 +150,7 @@ struct ArrangementWorkflowTests {
         workspace.makeArrangement(in: tab)
         let source = try #require(tab.visible.first)
 
-        let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
+        let controller = GridController(workspace: workspace, tab: tab)
         let scroll = try #require(controller.view as? NSScrollView)
         let grid = try #require(scroll.documentView as? GridSurface)
         let layout = try #require(grid.collectionViewLayout)

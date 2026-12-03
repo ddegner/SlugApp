@@ -3,6 +3,37 @@ import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Supplies the existing file-promise receiver to an otherwise SwiftUI-owned window.
+struct ReviewPhotoDropHost<Content: View>: NSViewRepresentable {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    func makeNSView(context: Context) -> Host {
+        Host(content: AnyView(content.environment(\.self, context.environment)))
+    }
+
+    func updateNSView(_ view: Host, context: Context) {
+        view.host.rootView = AnyView(content.environment(\.self, context.environment))
+    }
+
+    final class Host: ReviewPhotoDropContainer {
+        let host: NSHostingView<AnyView>
+        init(content: AnyView) {
+            host = NSHostingView(rootView: content)
+            super.init(frame: .zero)
+            host.sizingOptions = []
+            host.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(host)
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: leadingAnchor), host.trailingAnchor.constraint(equalTo: trailingAnchor),
+                host.topAnchor.constraint(equalTo: topAnchor), host.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ])
+        }
+        @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    }
+}
+
 extension View {
     func reviewPhotoDrop(workspace: Workspace, into destination: URL?, opensFolders: Bool = false) -> some View {
         overlay {
@@ -63,7 +94,7 @@ private final class ReviewPhotoDropAnchor: NSView {
 
 /// The pane is an AppKit drag destination while its hosted SwiftUI views retain ordinary mouse handling.
 @MainActor
-final class ReviewPhotoDropContainer: NSView {
+class ReviewPhotoDropContainer: NSView {
     private let anchors = NSHashTable<ReviewPhotoDropAnchor>.weakObjects()
     private weak var highlighted: ReviewPhotoDropAnchor?
     private struct Proposal {

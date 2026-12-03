@@ -29,6 +29,7 @@ struct ReviewCommands: Commands {
     @FocusedValue(\.reviewToolbarWindow) private var focusedReviewWindow
     @FocusedValue(\.reviewSidePanes) private var reviewSidePanes
     @FocusedValue(\.reviewLayoutCommands) private var reviewLayoutCommands
+    @FocusedValue(\.previewCommands) private var previewCommands
     @FocusedValue(\.previewFilmstrip) private var previewFilmstrip
     @FocusedValue(\.previewFilmstripPosition) private var previewFilmstripPosition
 
@@ -95,7 +96,7 @@ struct ReviewCommands: Commands {
                 item(.actualSize)
             }
             if surfaceMode == .compare {
-                checked(.linkZoom, selected: workspace.reviewShortcutSurfaces.isChecked(.linkZoom, in: .preview))
+                checked(.linkZoom, selected: previewCommands?.action(.linkZoom)?.isChecked == true)
                 item(.pinReference)
             }
             Divider()
@@ -224,15 +225,20 @@ struct ReviewCommands: Commands {
         return workspace.permitsReviewCommands(in: window)
     }
 
+    private func commandAction(_ command: ShortcutCommand) -> ReviewCommandAction {
+        if activeReviewWindow == .preview, let action = previewCommands?.action(command) { return action }
+        return workspace.reviewCommandAction(command, surfaceMode: surfaceMode)
+    }
+
     private func available(_ command: ShortcutCommand) -> Bool {
         canUse(command)
-            && workspace.reviewCommandAction(command, surfaceMode: surfaceMode).isEnabled
+            && commandAction(command).isEnabled
     }
 
     private func invoke(_ command: ShortcutCommand) {
         guard canUse(command) else { return }
         if let event = NSApp?.currentEvent, event.type == .keyDown, event.isARepeat, !command.allowsRepeat { return }
-        let action = workspace.reviewCommandAction(command, surfaceMode: surfaceMode)
+        let action = commandAction(command)
         if action.isEnabled { action.perform() }
     }
 

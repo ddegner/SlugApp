@@ -105,8 +105,8 @@ struct ReviewSplitConfiguration: Equatable {
 
 @MainActor @Observable
 final class ReviewSplitPresentation {
-    fileprivate(set) var visible: Set<ReviewResizablePane> = []
-    fileprivate(set) var isResizing = false
+    var visible: Set<ReviewResizablePane> = []
+    var isResizing = false
 }
 
 extension EnvironmentValues {
@@ -120,11 +120,10 @@ struct ReviewSplitHost: NSViewControllerRepresentable {
     let folders: AnyView
     let canvas: AnyView
     let details: AnyView
-    var filmstrip: AnyView? = nil
     let sizeChanged: (ReviewResizablePane, CGFloat) -> Void
 
     func makeNSViewController(context: Context) -> ReviewPaneController {
-        ReviewPaneController(presentation: presentation, hasFilmstrip: configuration.isPreview)
+        ReviewPaneController(presentation: presentation)
     }
 
     func updateNSViewController(_ controller: ReviewPaneController, context: Context) {
@@ -136,44 +135,33 @@ struct ReviewSplitHost: NSViewControllerRepresentable {
 final class ReviewPaneController: NSViewController {
     private let presentation: ReviewSplitPresentation
     private let outer: ReviewDividerController
-    private let inner: ReviewDividerController?
     private let folders = NSHostingController(rootView: AnyView(EmptyView()))
     private let canvas = NSHostingController(rootView: AnyView(EmptyView()))
     private let details = NSHostingController(rootView: AnyView(EmptyView()))
-    private let filmstrip = NSHostingController(rootView: AnyView(EmptyView()))
     private lazy var foldersItem = paneItem(folders)
     private lazy var detailsItem = paneItem(details)
-    private lazy var filmstripItem = paneItem(filmstrip)
     private var configuration = ReviewSplitConfiguration()
     private var appliedConfiguration: ReviewSplitConfiguration?
     private var appliedSize: CGSize?
-    private var currentPosition = FilmstripPosition.bottom
     private var applying = false
     private var dragging = false
     private var pendingVisibility: Set<ReviewResizablePane> = []
     private var sizeChanged: ((ReviewResizablePane, CGFloat) -> Void)?
 
-    init(presentation: ReviewSplitPresentation, hasFilmstrip: Bool) {
+    init(presentation: ReviewSplitPresentation) {
         self.presentation = presentation
         self.outer = ReviewDividerController(vertical: true)
-        self.inner = hasFilmstrip ? ReviewDividerController(vertical: false) : nil
         super.init(nibName: nil, bundle: nil)
-        for host in [folders, canvas, details, filmstrip] {
+        for host in [folders, canvas, details] {
             host.sizingOptions = []
         }
         foldersItem.isCollapsed = true
         detailsItem.isCollapsed = true
-        filmstripItem.isCollapsed = true
-        if let inner {
-            inner.addSplitViewItem(NSSplitViewItem(viewController: canvas))
-            inner.addSplitViewItem(filmstripItem)
-        }
         outer.addSplitViewItem(foldersItem)
-        outer.addSplitViewItem(NSSplitViewItem(viewController: (inner as NSViewController?) ?? canvas))
+        outer.addSplitViewItem(NSSplitViewItem(viewController: canvas))
         outer.addSplitViewItem(detailsItem)
         outer.didLayout = { [weak self] in self?.applyLayout() }
         configureDrag(outer)
-        if let inner { configureDrag(inner) }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -206,9 +194,6 @@ final class ReviewPaneController: NSViewController {
         folders.rootView = hosted(input.folders, visible: presentation.visible.contains(.folders), enabled: isEnabled)
         canvas.rootView = hosted(input.canvas, visible: true, enabled: isEnabled)
         details.rootView = hosted(input.details, visible: presentation.visible.contains(.details), enabled: isEnabled)
-        if let strip = input.filmstrip {
-            filmstrip.rootView = hosted(strip, visible: presentation.visible.contains(configuration.filmstripPane), enabled: isEnabled)
-        }
         if changed && isViewLoaded {
             Task { @MainActor [weak self] in self?.applyLayout() }
         }
@@ -244,18 +229,10 @@ final class ReviewPaneController: NSViewController {
         let visible = Set(extents.keys)
         let leavingFocus = relinquishFocus(whenHiding: [
             (foldersItem, !visible.contains(.folders)),
-            (detailsItem, !visible.contains(.details)),
-            (filmstripItem, !visible.contains(configuration.filmstripPane) || currentPosition != configuration.position)
+            (detailsItem, !visible.contains(.details))
         ])
         foldersItem.isCollapsed = !visible.contains(.folders)
         detailsItem.isCollapsed = !visible.contains(.details)
-        if let inner, currentPosition != configuration.position {
-            inner.removeSplitViewItem(filmstripItem)
-            inner.splitView.isVertical = configuration.position == .left
-            inner.insertSplitViewItem(filmstripItem, at: configuration.position == .left ? 0 : 1)
-            currentPosition = configuration.position
-        }
-        if inner != nil { filmstripItem.isCollapsed = !visible.contains(configuration.filmstripPane) }
         split.layoutSubtreeIfNeeded()
 
         let sides: [(ReviewResizablePane, NSSplitViewItem, Int, Bool)] = [
@@ -268,12 +245,7 @@ final class ReviewPaneController: NSViewController {
                 setExtent(extent, dividerAt: index, leading: leading, in: split)
             }
         }
-        if let inner, let extent = extents[configuration.filmstripPane] {
-            inner.splitView.layoutSubtreeIfNeeded()
-            setExtent(extent, dividerAt: 0, leading: configuration.position == .left, in: inner.splitView)
-        }
         outer.rememberGeometry()
-        inner?.rememberGeometry()
         if leavingFocus { focusCanvas() }
         if pendingVisibility != visible {
             pendingVisibility = visible
@@ -302,7 +274,7 @@ final class ReviewPaneController: NSViewController {
             guard let self, let controller else { return }
             dragging = true
             presentation.isResizing = true
-            if !configuration.isPreview { GridSurface.setSplitResizing(true, in: canvas.view) }
+            GridSurface.setSplitResizing(true, in: canvas.view)
             constrainDrag(in: controller)
         }
         controller.trackingView.dragEnded = { [weak self, weak controller] before in
@@ -314,14 +286,15 @@ final class ReviewPaneController: NSViewController {
             }
             dragging = false
             presentation.isResizing = false
-            if !configuration.isPreview { GridSurface.setSplitResizing(false, in: canvas.view) }
+            GridSurface.setSplitResizing(false, in: canvas.view)
             controller.rememberGeometry()
         }
     }
 
     @objc private func dividersDidResize(_ notification: Notification) {
         guard !applying, !dragging, let split = notification.object as? NSSplitView else { return }
-        let controller = split === outer.splitView ? outer : inner
+        guard split === outer.splitView else { return }
+        let controller: ReviewDividerController? = outer
         // Accessibility adjustments move a divider without entering mouse tracking.
         Task { @MainActor [weak self, weak controller] in
             guard let self, let controller, !applying, !dragging,
@@ -336,16 +309,9 @@ final class ReviewPaneController: NSViewController {
         let center: NSSplitViewItem
         let reserve: CGFloat
         let panes: [(NSSplitViewItem, ReviewResizablePane)]
-        if controller === outer {
-            center = controller.splitViewItems[1]
-            reserve = configuration.canvasMinimumWidth + (filmstripItem.isCollapsed || configuration.position != .left
-                ? 0 : filmstrip.view.frame.width + (inner?.splitView.dividerThickness ?? 0))
-            panes = [(foldersItem, .folders), (detailsItem, .details)]
-        } else {
-            center = controller.splitViewItems[configuration.position == .left ? 1 : 0]
-            reserve = configuration.position == .left ? configuration.canvasMinimumWidth : configuration.canvasMinimumHeight
-            panes = [(filmstripItem, configuration.filmstripPane)]
-        }
+        center = controller.splitViewItems[1]
+        reserve = configuration.canvasMinimumWidth
+        panes = [(foldersItem, .folders), (detailsItem, .details)]
         let vertical = controller.splitView.isVertical
         let frame = center.viewController.view.frame
         center.minimumThickness = min(reserve, vertical ? frame.width : frame.height)
@@ -359,9 +325,7 @@ final class ReviewPaneController: NSViewController {
     private func saveWidths(after before: [CGSize], in controller: ReviewDividerController) {
         let sizes = controller.trackingView.paneSizes
         guard sizes.count == before.count else { return }
-        let panes: [(ReviewResizablePane, NSSplitViewItem, Bool)] = controller === outer
-            ? [(.folders, foldersItem, true), (.details, detailsItem, true)]
-            : [(configuration.filmstripPane, filmstripItem, configuration.position == .left)]
+        let panes: [(ReviewResizablePane, NSSplitViewItem, Bool)] = [(.folders, foldersItem, true), (.details, detailsItem, true)]
         for (pane, item, isWidth) in panes {
             guard !item.isCollapsed, let index = controller.splitViewItems.firstIndex(of: item) else { continue }
             let previous = isWidth ? before[index].width : before[index].height
@@ -384,7 +348,7 @@ final class ReviewPaneController: NSViewController {
 
     private func focusCanvas() {
         func responder(in view: NSView) -> NSView? {
-            if view is GridSurface || (view as? PreviewScroll)?.prefersInitialFocus == true { return view }
+            if view is GridSurface { return view }
             return view.subviews.lazy.compactMap { responder(in: $0) }.first
         }
         guard let window = canvas.view.window else { return }

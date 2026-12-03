@@ -54,8 +54,8 @@ struct PreviewNeighborReplayTests {
         let frame = NSRect(x: 0, y: 0, width: 900, height: 640)
         let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace))
         host.frame = frame
-        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
-        defer { window.contentView = nil }
+        let window = PreviewReplayWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        defer { window.orderOut(nil); window.contentView = nil }
 
         func cachedFit(for capture: PhotoCapture, at bucket: Int) -> CGImage? {
             let request = reviewRequest(capture, representation: .fit, pixels: bucket,
@@ -66,8 +66,9 @@ struct PreviewNeighborReplayTests {
         // Preview rounds the physical viewport to a 256-pixel bucket, capped at 4,800.
         // Match the candidate's real cache image so a thumbnail or the reference cannot pass.
         let fitBuckets = Array(stride(from: 768, to: 4_800, by: 256)) + [4_800]
-        func displayedFit(_ capture: PhotoCapture, in viewer: PreviewScroll) -> (bucket: Int, image: CGImage)? {
-            let contents = viewer.documentView?.subviews.first?.layer?.contents as AnyObject?
+        func displayedFit(_ capture: PhotoCapture, in viewer: PreviewPresentation) -> (bucket: Int, image: CGImage)? {
+            let contents = viewer.image
+            guard viewer.target == PreviewMarkTarget(tab: tab, capture: capture) else { return nil }
             for bucket in fitBuckets {
                 if let image = cachedFit(for: capture, at: bucket), contents === image {
                     return (bucket, image)
@@ -77,7 +78,8 @@ struct PreviewNeighborReplayTests {
         }
         #expect(fitBuckets.allSatisfy { cachedFit(for: target, at: $0) == nil })
         window.contentView = host
-        try #require(!window.isVisible)
+        workspace.previewWindow = window
+
         let clock = ContinuousClock()
         func waitFor<Value>(_ read: () -> Value?) async throws -> Value? {
             let deadline = clock.now + .seconds(2)
@@ -89,13 +91,8 @@ struct PreviewNeighborReplayTests {
             return nil
         }
 
-        let ready = try await waitFor { () -> PreviewScroll? in
-            for viewer in viewers(in: host) where viewer.prefersInitialFocus {
-                if displayedFit(current, in: viewer) != nil { return viewer }
-            }
-            return nil
-        }
-        let viewer = try #require(ready)
+        let viewer = workspace.previewPresentation
+        try #require(await waitFor { displayedFit(current, in: viewer) } != nil, "Active \(viewer.isActive), image \(String(describing: viewer.image)), target \(String(describing: viewer.target)), frame \(host.frame), session \(workspace.previewSession != nil)")
         let prefetched = try await waitFor { () -> CGImage? in
             // Initial split-pane layout can settle after the first Fit image arrives.
             guard let current = displayedFit(current, in: viewer) else { return nil }
@@ -114,31 +111,35 @@ struct PreviewNeighborReplayTests {
         let displayed = try await waitFor { displayedFit(target, in: viewer) }
         try #require(displayed != nil)
         workspace.previewWindow = window
-        #expect(workspace.previewCandidateView === viewer)
-        viewer.recordMarkDisplay(at: CACurrentMediaTime())
+        if let owner = viewer.owner, let presented = viewer.acknowledge(owner: owner, generation: viewer.generation, at: CACurrentMediaTime()) {
+            workspace.lastPresentedPreviewTarget = presented
+        }
         #expect(workspace.permitsPreviewMark(in: mode, for: target))
         #expect(!workspace.permitsPreviewMark(in: mode, for: current))
         if mode == .compare {
-            let referenceViewer = try #require(viewers(in: host).first { !$0.prefersInitialFocus })
-            #expect(referenceViewer.readyMarkTarget == nil)
+            let referenceAnchor = workspace.previewSession?.reference.anchor
             workspace.select(pin.id, surfaceMode: .grid)
-            try #require(await waitFor {
-                let other = referenceViewer.documentView?.subviews.first?.layer?.contents
-                return displayedFit(pin, in: viewer) != nil && other == nil ? true : nil
-            } == true)
+            try #require(await waitFor { displayedFit(pin, in: viewer) } != nil)
             #expect(tab.mode == .compare)
+            #expect(workspace.previewSession?.reference.anchor == referenceAnchor)
             workspace.moveFocus(by: direction, surfaceMode: .compare)
+            try #require(await waitFor { displayedFit(target, in: viewer) } != nil)
             try #require(await waitFor {
-                displayedFit(target, in: viewer) != nil && displayedFit(pin, in: referenceViewer) != nil ? true : nil
-            } == true)
+                fitBuckets.lazy.compactMap { cachedFit(for: pin, at: $0) }.first
+            } != nil)
         }
 
         let actualSize = workspace.reviewCommandAction(.actualSize, surfaceMode: mode)
         try #require(actualSize.isEnabled)
         actualSize.perform()
+        let inspection = await reviewRequest(target, representation: .detail, pixels: 8192, pairedJPEG: false).inspectionRequest()
         try #require(await waitFor {
-            (viewer.accessibilityValue() as? String)?.hasSuffix("100 percent") == true ? true : nil
+            guard let image = workspace.media.peekCachedImage(for: inspection), image.isNativeResolution else { return nil as Bool? }
+            return viewer.image === image.image && workspace.previewSession?.magnification == .pixels ? true : nil
         } == true)
+        window.reportVisible(false)
+        try #require(await waitFor { viewer.isActive ? nil : true } == true)
+        for _ in 0..<4 { await Task.yield() }
         await workspace.media.discardDecodedImages()
         let distantIndex = currentIndex + direction * (mode == .compare ? 4 : 3)
         let distant = tab.visible[distantIndex]
@@ -146,13 +147,21 @@ struct PreviewNeighborReplayTests {
                                       pairedJPEG: workspace.preferences.preferPairedJPEG)
         #expect(workspace.media.peekCachedImage(for: thumbnail) == nil)
         workspace.select(current.id, surfaceMode: mode)
+        #expect(workspace.media.peekCachedImage(for: thumbnail) == nil)
+        window.reportVisible(true)
         try #require(await waitFor { workspace.media.peekCachedImage(for: thumbnail) } != nil,
                      "The third navigation target should warm even when Preview is inspecting source pixels.")
-        #expect(!window.isVisible)
+        #expect(window.isVisible)
     }
 
-    private func viewers(in view: NSView) -> [PreviewScroll] {
-        if let viewer = view as? PreviewScroll { return [viewer] }
-        return view.subviews.flatMap { viewers(in: $0) }
+}
+
+@MainActor
+private final class PreviewReplayWindow: NSWindow {
+    private var visibleForReplay = true
+    override var isVisible: Bool { visibleForReplay }
+    func reportVisible(_ visible: Bool) {
+        visibleForReplay = visible
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self)
     }
 }

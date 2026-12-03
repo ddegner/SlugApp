@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
@@ -289,104 +290,47 @@ struct JobLogTests {
         #expect(raises == 5)
     }
 
-    @MainActor @Test func saveLogSheetDrainsEventsEnqueuedWhileOpenEvenWhenHiddenByUIFilters() async throws {
-        _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-save-\(UUID())", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
+    @Test func logExporterDrainsEventsRecordedAfterOpeningAndIgnoresUIFilters() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path,
+                             limits: .init(pending: 32, entries: 64, bytes: 65_536, coalescingMilliseconds: 10_000))
+            let document = JobLogExportDocument(log: log)
+            #expect(JobLogExportDocument.defaultFilename == "Frame Review Log.jsonl")
+            // Even an early SwiftUI snapshot must not freeze the log before confirmation.
+            let snapshot = try await document.snapshot(contentType: .data)
+            let token = "while-dialog-open-\(UUID().uuidString)"
+            log.record(.init(jobID: UUID(), workflow: .ingest, severity: .info, step: "Live Step", message: token))
+            let uiFilter = JobLogQuery(workflow: .export, errorsOnly: true)
 
-        let log = JobLog(fileURL: root.appending(path: "Jobs.log"),
-                         limits: .init(pending: 32, entries: 64, bytes: 65_536, coalescingMilliseconds: 10_000))
-        let window = SheetOwnerWindow(contentRect: NSRect(x: -2000, y: -2000, width: 480, height: 320),
-                                      styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-
-        let destination = root.appending(path: "Exported.jsonl")
-        let uiFilter = JobLogQuery(workflow: .export, errorsOnly: true)
-        var presentedWindow: NSWindow?
-        var presentedTitle: String?
-        var presentedFilename: String?
-        var confirmHandler: (@MainActor (URL?) -> Void)?
-        var reportedError: String?
-        var completed = false
-        var saved = false
-
-        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
-                             styleMask: [.titled], backing: .buffered, defer: false)
-        sheet.isReleasedWhenClosed = false
-
-        JobLogView.beginSaveLog(
-            in: window,
-            log: log,
-            onError: { reportedError = $0 },
-            presentSheet: { owner, title, filename, completion in
-                presentedWindow = owner
-                presentedTitle = title
-                presentedFilename = filename
-                confirmHandler = completion
-                window.stubAttachedSheet = sheet
-            },
-            onComplete: { didSave in
-                saved = didSave
-                completed = true
-            }
-        )
-
-        #expect(presentedWindow === window)
-        #expect(presentedTitle == "Save Log")
-        #expect(presentedFilename == "Frame Review Log.jsonl")
-        #expect(window.attachedSheet === sheet)
-
-        // Duplicate invocation while a sheet is attached is ignored.
-        var duplicateOpened = false
-        JobLogView.beginSaveLog(in: window, log: log, onError: { _ in }, presentSheet: { _, _, _, _ in
-            duplicateOpened = true
-        })
-        #expect(!duplicateOpened)
-
-        // Enqueue a unique info event while the sheet is open; UI filters hide it, and the coalescing timer has not fired.
-        let token = "while-sheet-open-\(UUID().uuidString)"
-        log.record(.init(jobID: UUID(), workflow: .ingest, severity: .info, step: "Live Step", message: token))
-
-        // Confirm the sheet to trigger confirm-time queue drain and export.
-        window.stubAttachedSheet = nil
-        confirmHandler?(destination)
-        for _ in 0..<40 where !completed {
-            try await Task.sleep(for: .milliseconds(25))
+            let destination = path.deletingLastPathComponent().appending(path: "Exported.jsonl")
+            let progress = ProgressManager(totalCount: 1)
+            try await JobLogExportDocument.Writer().write(snapshot: snapshot, to: destination, previous: nil,
+                                                          progress: progress.subprogress(assigningCount: 1))
+            let exportedText = try String(contentsOf: destination, encoding: .utf8)
+            #expect(exportedText.split(separator: "\n").filter { $0.contains(token) }.count == 1)
+            #expect(await log.snapshot(matching: uiFilter).entries.isEmpty)
         }
-        #expect(completed)
-        #expect(saved)
-        #expect(reportedError == nil)
-
-        let exportedText = try String(contentsOf: destination, encoding: .utf8)
-        let matchingLines = exportedText.split(separator: "\n").filter { $0.contains(token) }
-        #expect(matchingLines.count == 1)
-        #expect(await log.snapshot(matching: uiFilter).entries.isEmpty)
-
-        // Canceling writes nothing to a fresh destination.
-        let canceledDestination = root.appending(path: "Canceled.jsonl")
-        completed = false
-        saved = true
-        JobLogView.beginSaveLog(
-            in: window,
-            log: log,
-            onError: { reportedError = $0 },
-            presentSheet: { _, _, _, completion in completion(nil) },
-            onComplete: { didSave in
-                saved = didSave
-                completed = true
-            }
-        )
-        #expect(completed)
-        #expect(!saved)
-        #expect(!FileManager.default.fileExists(atPath: canceledDestination.path))
     }
 
-    @MainActor
-    private final class SheetOwnerWindow: NSWindow {
-        var stubAttachedSheet: NSWindow?
-        override var attachedSheet: NSWindow? { stubAttachedSheet ?? super.attachedSheet }
+    @Test func logExporterPreservesTheLiveLogAndReportsWriteFailures() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path)
+            log.record(.init(jobID: nil, workflow: .application, step: "Before", message: "Existing event"))
+            await log.flush()
+            let document = JobLogExportDocument(log: log)
+            let snapshot = try await document.snapshot(contentType: .data)
+            let progress = ProgressManager(totalCount: 2)
+            // Selecting the live log as the destination must retain its append behavior.
+            try await JobLogExportDocument.Writer().write(snapshot: snapshot, to: path, previous: nil,
+                                                          progress: progress.subprogress(assigningCount: 1))
+            log.record(.init(jobID: nil, workflow: .application, step: "After", message: "Later event"))
+            await log.flush()
+            #expect(await log.snapshot().entries.map(\.step) == ["After", "Before"])
+            await #expect(throws: (any Error).self) {
+                try await JobLogExportDocument.Writer().write(snapshot: snapshot, to: path.appending(path: "Missing.jsonl"),
+                                                              previous: nil, progress: progress.subprogress(assigningCount: 1))
+            }
+        }
     }
 
     private func withLogPath(_ body: (URL) async throws -> Void) async throws {

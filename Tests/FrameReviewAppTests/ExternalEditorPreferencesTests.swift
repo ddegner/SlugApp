@@ -150,6 +150,83 @@ struct ExternalEditorPreferencesTests {
         choice.files(for: capture).map(\.url.lastPathComponent)
     }
 
+    @Test func editorPickerCancelsWithoutChangesAndIgnoresAnObsoleteResult() async throws {
+        let fixture = try Fixture([])
+        defer { fixture.remove() }
+        let editor = try fixture.makeEditor()
+        let workspace = try fixture.workspace()
+        workspace.chooseExternalEditor()
+        let canceled = try #require(workspace.externalEditorPicker)
+        #expect(canceled.owner == .settings && canceled.prompt == "Choose Editor")
+        #expect(workspace.hasReviewModal && !workspace.canChooseExternalEditor)
+        #expect(workspace.saved.externalEditorPath == nil)
+        var canceledFolderPicker = false
+        workspace.pickFolders("Folder", prompt: "Choose", onCancel: { canceledFolderPicker = true }) { _ in
+            Issue.record("An editor picker must exclude other file pickers.")
+        }
+        #expect(canceledFolderPicker && workspace.lastPicker == nil)
+
+        workspace.cancelExternalEditorPicker(canceled)
+        #expect(!workspace.hasReviewModal && workspace.canChooseExternalEditor)
+        #expect(workspace.saved.externalEditorPath == nil)
+        workspace.chooseExternalEditor()
+        let accepted = try #require(workspace.externalEditorPicker)
+        workspace.finishExternalEditorPicker(canceled, result: .success([editor]))
+        #expect(workspace.externalEditorPicker?.id == accepted.id)
+        #expect(workspace.saved.externalEditorPath == nil)
+        // SwiftUI resets the presentation binding before reporting the selected URLs.
+        workspace.externalEditorPicker?.isPresented = false
+        workspace.finishExternalEditorPicker(accepted, result: .success([editor]))
+        #expect(workspace.externalEditorPicker == nil && !workspace.hasReviewModal)
+        #expect(workspace.saved.externalEditorPath == editor.path)
+        await workspace.writeTask?.value
+        let reopened = try fixture.workspace()
+        #expect(reopened.externalEditor?.availableURL == editor)
+    }
+
+    @Test(arguments: [false, true])
+    func editorPickerKeepsTheOriginalSelectionAndRechecksItsFiles(sourceChanged: Bool) async throws {
+        let fixture = try Fixture(["A.ARW", "A.JPG", "B.JPG"])
+        defer { fixture.remove() }
+        let editor = try fixture.makeEditor()
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let pair = try #require(tab.visible.first { $0.filename == "A.ARW" })
+        let other = try #require(tab.visible.first { $0.filename == "B.JPG" })
+        tab.selection = [pair.id]
+        tab.focus = pair.id
+        workspace.externalEditorFiles = .allImageOriginals
+        var launches: [[String]] = []
+        workspace.openInEditor { files, app, lease in
+            #expect(app == editor && lease === tab.lease)
+            launches.append(files.map(\.lastPathComponent))
+        }
+        let request = try #require(workspace.externalEditorPicker)
+        #expect(request.owner == .review(.contactSheet) && request.prompt == "Open Photos")
+        #expect(launches.isEmpty)
+        tab.selection = [other.id]
+        if sourceChanged { try Data("Replacement".utf8).write(to: pair.primary.url) }
+        workspace.finishExternalEditorPicker(request, result: .success([editor]))
+        #expect(launches == (sourceChanged ? [] : [["A.ARW", "A.JPG"]]))
+        if sourceChanged { #expect(workspace.notice?.contains("source photo changed") == true) }
+        await workspace.writeTask?.value
+    }
+
+    @Test func editorPickerRejectsNonApplicationsAndTreatsCancellationAsSilent() throws {
+        let fixture = try Fixture([])
+        defer { fixture.remove() }
+        let workspace = try fixture.workspace()
+        workspace.chooseExternalEditor()
+        let canceled = try #require(workspace.externalEditorPicker)
+        workspace.finishExternalEditorPicker(canceled, result: .failure(CancellationError()))
+        #expect(workspace.notice == nil && workspace.saved.externalEditorPath == nil)
+        workspace.chooseExternalEditor()
+        let invalid = try #require(workspace.externalEditorPicker)
+        workspace.finishExternalEditorPicker(invalid, result: .success([fixture.photos]))
+        #expect(workspace.externalEditorPicker == nil && workspace.saved.externalEditorPath == nil)
+        #expect(workspace.notice == "Choose an installed application other than Frame Review.")
+    }
+
     private struct Fixture {
         let root: URL
         let photos: URL

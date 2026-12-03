@@ -8,13 +8,10 @@ import Testing
 struct FolderSidebarAppearanceTests {
     @Test func folderIconIsGrayAtRestAndColoredWhenHovered() async throws {
         _ = NSApplication.shared
-        let restingHost = NSHostingView(rootView: FolderSidebarIcon(includesSubfolders: false).padding(8))
-        let hoveredHost = NSHostingView(rootView: FolderSidebarIcon(includesSubfolders: false, isHovered: true).padding(8))
-        let stackedHost = NSHostingView(rootView: FolderSidebarIcon(includesSubfolders: true).padding(8))
-
-        let resting = try await renderBitmap(restingHost, size: CGSize(width: 34, height: 34))
-        let hovered = try await renderBitmap(hoveredHost, size: CGSize(width: 34, height: 34))
-        let stacked = try await renderBitmap(stackedHost, size: CGSize(width: 34, height: 34))
+        // AppKit cacheDisplay omits SwiftUI compositor effects such as saturation.
+        let resting = try iconBitmap(includesSubfolders: false)
+        let hovered = try iconBitmap(includesSubfolders: false, isHovered: true)
+        let stacked = try iconBitmap(includesSubfolders: true)
 
         #expect(chromaticPixels(resting) == 0)
         #expect(chromaticPixels(hovered) > 10)
@@ -170,14 +167,12 @@ struct FolderSidebarAppearanceTests {
 
     }
 
-    private func renderBitmap(_ host: NSView, size: CGSize) async throws -> NSBitmapImageRep {
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        defer { window.close() }
-        await layout(host)
-        return try bitmap(host)
+    private func iconBitmap(includesSubfolders: Bool, isHovered: Bool = false) throws -> NSBitmapImageRep {
+        let renderer = ImageRenderer(content: FolderSidebarIcon(
+            includesSubfolders: includesSubfolders, isHovered: isHovered
+        ).padding(8))
+        renderer.scale = 2
+        return NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
     }
 
     private func descendants(_ view: NSView) -> [NSView] {

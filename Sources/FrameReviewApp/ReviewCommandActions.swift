@@ -214,8 +214,8 @@ extension Workspace {
     func permitsPreviewMark(in surfaceMode: ReviewMode?, for capture: PhotoCapture?) -> Bool {
         guard (surfaceMode ?? activeTab?.mode) != .grid else { return true }
         if let window = previewWindow, let tab = activeTab, let capture, let current = tab.focused,
-           let viewer = previewCandidateView, viewer.window === window,
-           let target = viewer.readyMarkTarget,
+           previewPresentation.window === window,
+           let target = previewPresentation.readyTarget,
            target == PreviewMarkTarget(tab: tab, capture: current),
            target == PreviewMarkTarget(tab: tab, capture: capture) {
             previewMarkNotice = nil
@@ -252,6 +252,7 @@ extension Workspace {
         if command.scope == .preview, window != .preview { return .unavailable }
         if command.scope == .contactSheet, window != .contactSheet { return .unavailable }
         if let override = reviewShortcutSurfaces.action(command, in: window) { return override }
+        if window == .preview, let override = previewCommands?.action(command) { return override }
 
         let tab = activeTab
         let canReview = tab?.canReviewPhotos == true
@@ -345,7 +346,7 @@ extension Workspace {
             }
         case .focusCaption:
             guard canReview, capture != nil || currentSelection.count > 1,
-                  let revealDetails = reviewShortcutSurfaces.revealDetails(in: window)
+                  let revealDetails = (window == .preview ? previewCommands?.revealDetails : reviewShortcutSurfaces.revealDetails(in: window))
             else { return .unavailable }
             return action {
                 revealDetails()
@@ -354,7 +355,7 @@ extension Workspace {
         case .copyMetadata:
             return action(canCopyEditorialMetadata) { self.copyEditorialMetadata() }
         case .pasteMetadata:
-            guard let revealDetails = reviewShortcutSurfaces.revealDetails(in: window) else { return .unavailable }
+            guard let revealDetails = (window == .preview ? previewCommands?.revealDetails : reviewShortcutSurfaces.revealDetails(in: window)) else { return .unavailable }
             return action(canPasteEditorialMetadata) {
                 revealDetails()
                 self.pasteEditorialMetadata()

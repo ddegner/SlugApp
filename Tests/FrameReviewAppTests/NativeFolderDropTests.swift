@@ -3,11 +3,40 @@ import Foundation
 import FrameReviewCore
 import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 @testable import FrameReviewApp
 
 @MainActor
 @Suite(.serialized)
 struct NativeFolderDropTests {
+    @Test func previewDropHostAcceptsNativeFilePromises() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let image = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 24, pixelsHigh: 16,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        image.bitmapData?.initialize(repeating: 128, count: image.bytesPerRow * image.pixelsHigh)
+        let bytes = try #require(image.representation(using: .jpeg, properties: [:]))
+        let writer = PhotoPromiseWriter(bytes: bytes)
+        let provider = NSFilePromiseProvider(fileType: UTType.jpeg.identifier, delegate: writer)
+        let pasteboard = NSPasteboard.withUniqueName()
+        try #require(pasteboard.writeObjects([provider]))
+        let host = ReviewPhotoDropHost<EmptyView>.Host(content: AnyView(
+            Color.clear.reviewPhotoDrop(workspace: fixture.workspace, into: fixture.output)))
+        host.frame = fixture.container.frame
+        fixture.window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<3 { await Task.yield(); host.host.layoutSubtreeIfNeeded() }
+        let sender = FolderDraggingInfo(pasteboard: pasteboard, window: fixture.window)
+        #expect(host.draggingEntered(sender) == .copy)
+        // AppKit requires receipt itself to run inside a real dragging transaction.
+        // The signed GUI probe covers publication; here the host validates the native promise boundary.
+        #expect(host.prepareForDragOperation(sender))
+        fixture.workspace.showTemplateEditor = true
+        #expect(host.draggingUpdated(sender).isEmpty)
+        withExtendedLifetime((provider, writer)) {}
+    }
+
     @Test(arguments: [false, true], [false, true])
     func commandCanChangeWithoutMovingThePointerAndTheDropUsesTheLastProposal(move: Bool, filteredMask: Bool) async throws {
         let fixture = try Fixture()
@@ -234,4 +263,17 @@ private final class FolderDraggingInfo: NSObject, NSDraggingInfo {
     func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions, for view: NSView?,
                                 classes classArray: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
                                 using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
+
+private final class PhotoPromiseWriter: NSObject, NSFilePromiseProviderDelegate, @unchecked Sendable {
+    let bytes: Data
+    init(bytes: Data) { self.bytes = bytes }
+    func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+        "Promised.JPG"
+    }
+    func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, writePromiseTo url: URL,
+                             completionHandler: @escaping ((any Error)?) -> Void) {
+        do { try bytes.write(to: url, options: .withoutOverwriting); completionHandler(nil) }
+        catch { completionHandler(error) }
+    }
 }

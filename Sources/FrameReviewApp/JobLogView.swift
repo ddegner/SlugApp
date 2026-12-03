@@ -80,6 +80,8 @@ struct JobLogView: View {
     @State private var transferIndexError: String?
     @State private var exportIndexError: String?
     @State private var openError: String?
+    @State private var exportDocument: JobLogExportDocument?
+    @State private var showsLogExporter = false
 
     private var request: ReadRequest { ReadRequest(query: query, focus: workspace.jobLogRequest) }
 
@@ -142,10 +144,27 @@ struct JobLogView: View {
                     }
                 }
                 Button("Save Log…", systemImage: "square.and.arrow.down", action: saveLog)
+                    .disabled(exportDocument != nil)
                 Button("Clear Log…", systemImage: "trash") { confirmsClear = true }
                 Button("Open Log File", systemImage: "doc.text", action: openFile)
             }
         }
+        .fileExporter(
+            isPresented: $showsLogExporter,
+            document: exportDocument,
+            contentType: .data,
+            defaultFilename: JobLogExportDocument.defaultFilename
+        ) { result in
+            exportDocument = nil
+            switch result {
+            case .success: openError = nil
+            case .failure(let error): openError = error.localizedDescription
+            }
+        } onCancellation: {
+            exportDocument = nil
+        }
+        .fileDialogMessage("Save Log")
+        .fileDialogConfirmationLabel("Save")
         .confirmationDialog("Clear the log?", isPresented: $confirmsClear) {
             Button("Clear Log", role: .destructive) {
                 Task {
@@ -391,48 +410,9 @@ struct JobLogView: View {
     }
 
     private func saveLog() {
-        guard let window = workspace.jobLogWindow else { return }
-        Self.beginSaveLog(in: window, log: workspace.jobLog) { openError = $0 }
-    }
-
-    static func beginSaveLog(
-        in window: NSWindow,
-        log: JobLog,
-        onError: @escaping @MainActor (String?) -> Void,
-        presentSheet: @MainActor (NSWindow, String, String, @escaping @MainActor (URL?) -> Void) -> Void = presentSavePanel,
-        onComplete: (@MainActor (Bool) -> Void)? = nil
-    ) {
-        guard window.attachedSheet == nil else { return }
-        presentSheet(window, "Save Log", "Frame Review Log.jsonl") { url in
-            guard let url else {
-                onComplete?(false)
-                return
-            }
-            Task { @MainActor in
-                onError(nil)
-                do {
-                    try await log.save(to: url)
-                    onComplete?(true)
-                } catch {
-                    onError(error.localizedDescription)
-                    onComplete?(false)
-                }
-            }
-        }
-    }
-
-    private static func presentSavePanel(
-        in window: NSWindow, title: String, filename: String,
-        completion: @escaping @MainActor (URL?) -> Void
-    ) {
-        let picker = NSSavePanel()
-        picker.title = title
-        picker.nameFieldStringValue = filename
-        picker.beginSheetModal(for: window) { result in
-            MainActor.assumeIsolated {
-                completion(result == .OK ? picker.url : nil)
-            }
-        }
+        guard exportDocument == nil, let window = workspace.jobLogWindow, window.attachedSheet == nil else { return }
+        exportDocument = JobLogExportDocument(log: workspace.jobLog)
+        showsLogExporter = true
     }
 
     private func openFile() {

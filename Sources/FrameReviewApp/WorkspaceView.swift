@@ -263,7 +263,7 @@ struct WorkspaceView: View {
             }
             ZStack {
                 ReviewGrid(
-                    workspace: workspace, tab: tab, lease: tab.lease, filmstrip: false, surfaceMode: .grid, layout: tab.layoutGeneration,
+                    workspace: workspace, tab: tab, lease: tab.lease, surfaceMode: .grid, layout: tab.layoutGeneration,
                     selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
                     marks: workspace.saved.marks, ratings: workspace.ratings,
                     labels: workspace.portableLabels,
@@ -1043,6 +1043,7 @@ struct SettingsView: View {
         }
         .frame(width: workspace.settingsPane == .shortcuts || workspace.settingsPane == .defaultIngestMetadata ? 720 : 535,
                height: workspace.settingsPane.height)
+        .modifier(ExternalEditorFileImporter(workspace: workspace, owner: .settings))
     }
 
     private var reviewSettings: some View {

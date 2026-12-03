@@ -1,6 +1,5 @@
 import AppKit
 import FrameReviewCore
-import UniformTypeIdentifiers
 
 struct ExternalEditorSelection {
     let url: URL
@@ -131,49 +130,59 @@ extension Workspace {
         if let application = externalEditor?.availableURL {
             open(application)
         } else if target == .other {
-            pickExternalEditor(prompt: "Open Photos", onChoice: open)
+            pickExternalEditor(owner: .review(keyReviewWindow), prompt: "Open Photos", onChoice: open)
         } else {
             notice = "\(target.title) is unavailable. Choose an installed app in Settings → External Editor."
         }
     }
 
-    func chooseExternalEditor() { pickExternalEditor(prompt: "Choose Editor") }
+    func chooseExternalEditor() { pickExternalEditor(owner: .settings, prompt: "Choose Editor") }
 
-    private func pickExternalEditor(prompt: String, onChoice: (@MainActor (URL) -> Void)? = nil) {
+    private func pickExternalEditor(owner: ExternalEditorPickerRequest.Owner, prompt: String,
+                                    onChoice: (@MainActor (URL) -> Void)? = nil) {
         guard canChooseExternalEditor else { return }
-        let picker = NSOpenPanel()
-        picker.title = "Choose an external editor"
-        picker.prompt = prompt
-        picker.directoryURL = externalEditor?.availableURL?.deletingLastPathComponent()
-            ?? URL(filePath: "/Applications", directoryHint: .isDirectory)
-        picker.allowedContentTypes = [.applicationBundle]
-        picker.canChooseFiles = true
-        picker.canChooseDirectories = false
-        picker.allowsMultipleSelection = false
-        picker.canCreateDirectories = false
-        lastPicker = picker
-        picker.begin { [weak self, weak picker] response in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.lastPicker = nil
-                guard response == .OK, let chosen = picker?.url else { return }
-                guard let application = ExternalEditorSelection(url: chosen).availableURL else {
-                    self.notice = "Choose an installed application other than Frame Review."
-                    return
-                }
-                if self.saved.externalEditorPath == nil, var preferences = self.saved.externalEditorPreferences {
-                    let files = preferences.files(for: .other, customPath: nil)
-                    preferences.setFiles(files, for: .other, customPath: application.path)
-                    self.saved.externalEditorPreferences = preferences
-                }
-                self.saved.externalEditorPath = application.path
-                self.saved.externalEditorBookmark = try? application.bookmarkData(
-                    options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
-                    includingResourceValuesForKeys: nil, relativeTo: nil
-                )
-                self.saveWorkspace()
-                onChoice?(application)
-            }
+        externalEditorPicker = ExternalEditorPickerRequest(
+            owner: owner, prompt: prompt,
+            directory: externalEditor?.availableURL?.deletingLastPathComponent()
+                ?? URL(filePath: "/Applications", directoryHint: .isDirectory),
+            onChoice: onChoice
+        )
+    }
+
+    func cancelExternalEditorPicker(_ request: ExternalEditorPickerRequest) {
+        guard externalEditorPicker?.id == request.id else { return }
+        externalEditorPicker = nil
+    }
+
+    func finishExternalEditorPicker(_ request: ExternalEditorPickerRequest, result: Result<[URL], any Error>) {
+        guard externalEditorPicker?.id == request.id else { return }
+        externalEditorPicker = nil
+        guard !isQuitting else { return }
+        let chosen: URL
+        do {
+            guard let first = try result.get().first else { return }
+            chosen = first
+        } catch {
+            if !isUserCancelledError(error) { notice = error.localizedDescription }
+            return
         }
+        let scoped = chosen.startAccessingSecurityScopedResource()
+        defer { if scoped { chosen.stopAccessingSecurityScopedResource() } }
+        guard let application = ExternalEditorSelection(url: chosen).availableURL else {
+            notice = "Choose an installed application other than Frame Review."
+            return
+        }
+        if saved.externalEditorPath == nil, var preferences = saved.externalEditorPreferences {
+            let files = preferences.files(for: .other, customPath: nil)
+            preferences.setFiles(files, for: .other, customPath: application.path)
+            saved.externalEditorPreferences = preferences
+        }
+        saved.externalEditorPath = application.path
+        saved.externalEditorBookmark = try? application.bookmarkData(
+            options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+            includingResourceValuesForKeys: nil, relativeTo: nil
+        )
+        saveWorkspace()
+        request.onChoice?(application)
     }
 }

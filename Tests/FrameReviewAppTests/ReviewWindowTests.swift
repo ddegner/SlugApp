@@ -9,77 +9,20 @@ import os
 
 @MainActor
 struct ReviewWindowTests {
-    @Test func reviewSplitDividersProvideWideMouseTargetsAndPreserveDefaults() async throws {
-        let presentation = ReviewSplitPresentation()
-        let controller = ReviewPaneController(presentation: presentation, hasFilmstrip: true)
-        let window = NSWindow(contentViewController: controller)
-        var savedSizes: [ReviewResizablePane: CGFloat] = [:]
-        window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 1120, height: 720))
-        defer { window.close() }
-        controller.update(ReviewSplitHost(
-            configuration: .init(folders: 220, details: 240, filmstrip: 112, isPreview: true),
-            presentation: presentation, folders: AnyView(Color.clear), canvas: AnyView(Color.clear),
-            details: AnyView(Color.clear), filmstrip: AnyView(Color.clear), sizeChanged: { pane, size in savedSizes[pane] = size }
-        ), isEnabled: true)
-        controller.view.layoutSubtreeIfNeeded()
-        await Task.yield()
-        controller.view.layoutSubtreeIfNeeded()
-        let outer = try #require(controller.children.first as? NSSplitViewController)
-        let inner = try #require(outer.splitViewItems[1].viewController as? NSSplitViewController)
-
-        func check(_ split: NSSplitView, _ divider: Int) throws {
-            let view = split.arrangedSubviews[divider]
-            let line = split.isVertical
-                ? CGRect(x: view.frame.maxX, y: 0, width: split.dividerThickness, height: split.bounds.height)
-                : CGRect(x: 0, y: view.frame.maxY, width: split.bounds.width, height: split.dividerThickness)
-            let target = try #require(split.delegate?.splitView?(split, effectiveRect: line, forDrawnRect: line,
-                                                                 ofDividerAt: divider))
-            #expect(split.isVertical ? target.width >= 10 : target.height >= 10)
+    @Test func reviewSplitDividersPreserveDefaultsAcrossBothOrientations() {
+        let size = CGSize(width: 1120, height: 720)
+        let configuration = ReviewSplitConfiguration(folders: 220, details: 240, filmstrip: 112, isPreview: true)
+        let layout = PreviewPaneLayout(configuration: configuration)
+        let frames = layout.frames(in: size)
+        #expect(frames[0].width == 220)
+        #expect(frames[2].width == 240)
+        #expect(frames[3].height == 112)
+        for pane in [ReviewResizablePane.folders, .details, .filmstripBottom] {
+            let target = layout.dividerHitArea(for: pane, in: size)
+            #expect(pane == .filmstripBottom ? target.height >= 10 : target.width >= 10)
         }
-
-        try check(outer.splitView, 0)
-        try check(outer.splitView, 1)
-        try check(inner.splitView, 0)
-        #expect(abs(outer.splitView.arrangedSubviews[0].frame.width - 220) <= 1)
-        #expect(abs(outer.splitView.arrangedSubviews[2].frame.width - 240) <= 1)
-        #expect(abs(inner.splitView.arrangedSubviews[1].frame.height - 112) <= 1)
-
-        func drag(_ split: NSSplitView, divider: Int, delta: CGFloat) throws {
-            let frame = split.arrangedSubviews[divider].frame
-            let start = split.isVertical
-                ? CGPoint(x: frame.maxX + split.dividerThickness / 2, y: split.bounds.midY)
-                : CGPoint(x: split.bounds.midX, y: frame.maxY + split.dividerThickness / 2)
-            let application = try #require(NSApp)
-            let events: [(NSEvent.EventType, CGFloat)] = [(.leftMouseDown, 0), (.leftMouseDragged, delta / 2), (.leftMouseUp, delta)]
-            for (kind, offset) in events {
-                let point = start.applying(CGAffineTransform(translationX: split.isVertical ? offset : 0,
-                                                               y: split.isVertical ? 0 : offset))
-                let event = try #require(NSEvent.mouseEvent(
-                    with: kind, location: split.convert(point, to: nil), modifierFlags: [], timestamp: 0,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
-                ))
-                application.sendEvent(event)
-            }
-        }
-
-        try drag(outer.splitView, divider: 1, delta: -55)
-        try drag(outer.splitView, divider: 0, delta: 35)
-        try drag(inner.splitView, divider: 0, delta: -50)
-        #expect(abs((savedSizes[.details] ?? 0) - 295) <= 1)
-        #expect(abs((savedSizes[.folders] ?? 0) - 255) <= 1)
-        #expect(abs((savedSizes[.filmstripBottom] ?? 0) - 162) <= 1)
-
-        controller.update(ReviewSplitHost(
-            configuration: .init(folders: 255, details: 295, filmstrip: 144, position: .left, isPreview: true),
-            presentation: presentation, folders: AnyView(Color.clear), canvas: AnyView(Color.clear),
-            details: AnyView(Color.clear), filmstrip: AnyView(Color.clear), sizeChanged: { pane, size in savedSizes[pane] = size }
-        ), isEnabled: true)
-        await Task.yield()
-        controller.view.layoutSubtreeIfNeeded()
-        #expect(inner.splitView.isVertical)
-        try drag(inner.splitView, divider: 0, delta: 35)
-        #expect(abs((savedSizes[.filmstripLeft] ?? 0) - 179) <= 1)
+        let left = PreviewPaneLayout(configuration: .init(folders: 255, details: 295, filmstrip: 179, position: .left, isPreview: true))
+        #expect(left.frames(in: size)[3].width == 179)
     }
 
     @Test func nativeCustomizationPalettesOfferEachCommandOnce() async throws {
@@ -816,49 +759,29 @@ struct ReviewWindowTests {
 
     @Test func previewFilmstripPicksOneFrameAndKeepsAnInheritedBatchUntilAnAction() async throws {
         try await withReview { workspace, tab, captures in
-            let batch: Set<PhotoCapture.ID> = [captures[0].id, captures[1].id]
-            tab.mode = .preview
-            tab.focus = captures[0].id
-            tab.selection = batch
+            let batch: Set<String> = [captures[0].id, captures[1].id]
+            tab.mode = .preview; tab.focus = captures[0].id; tab.selection = batch
             workspace.preferences.autoAdvance = false
-
-            try await withPinchGrid(workspace, tab, filmstrip: true) { controller, _, filmstrip, _ in
-                controller.surfaceMode = .preview
-                controller.update(generation: tab.layoutGeneration, size: 106)
-                @MainActor func restoreBatch() {
-                    tab.focus = captures[0].id
-                    tab.selection = batch
-                }
-                #expect(!filmstrip.allowsMultipleSelection)
-                #expect(tab.selection == batch)
-                #expect(workspace.capturesForDragging(captures[0]).map(\.id) == Array(captures.prefix(2).map(\.id)))
-                filmstrip.selectAll(nil)
-                #expect(tab.selection == batch)
-                let selectAll = try keyEvent(0, characters: "a", modifiers: .command)
-                #expect(controller.handleFilmstripSelectionKey(selectAll))
-                #expect(tab.selection == batch)
-
-                let second = IndexPath(item: try #require(tab.position[captures[1].id]), section: 0)
-                controller.choose(at: second, modifiers: [.command, .shift])
-                #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
-                controller.choose(at: second, modifiers: .command)
-                #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
-
-                restoreBatch()
-                let arrow = try keyEvent(124, characters: "\u{F703}", modifiers: [.shift, .numericPad])
-                #expect(controller.handleFilmstripSelectionKey(arrow))
-                #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
-
-                restoreBatch()
-                let menu = try #require(controller.contextMenu(at: second))
-                #expect(tab.focus == captures[0].id && tab.selection == batch)
-                let tag = menu.indexOfItem(withTitle: "Tag Frame")
-                try #require(tag >= 0)
-                menu.performActionForItem(at: tag)
-                #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
-                #expect(workspace.saved.marks[captures[1].id]?.picked == true)
-                #expect(workspace.saved.marks[captures[0].id]?.picked != true)
-            }
+            let context = PreviewCommandContext()
+            #expect(workspace.capturesForDragging(captures[0]).map(\.id) == Array(captures.prefix(2).map(\.id)))
+            #expect(context.handle(ShortcutChord(key: "a", modifiers: .command), workspace: workspace, filmstrip: true))
+            #expect(tab.selection == batch)
+            let second = PreviewFilmstripActions(workspace: workspace, tab: tab, capture: captures[1])
+            second.choose()
+            #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+            second.choose()
+            #expect(tab.selection == [captures[1].id])
+            tab.focus = captures[0].id; tab.selection = batch
+            #expect(context.handle(ShortcutChord(key: "rightArrow", modifiers: .shift), workspace: workspace, filmstrip: true))
+            #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+            tab.focus = captures[0].id; tab.selection = batch
+            // Constructing a menu target leaves the inherited batch alone until the action runs.
+            let menu = PreviewFilmstripActions(workspace: workspace, tab: tab, capture: captures[1])
+            #expect(tab.selection == batch)
+            menu.perform(.tag)
+            #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+            #expect(workspace.saved.marks[captures[1].id]?.picked == true)
+            #expect(workspace.saved.marks[captures[0].id]?.picked != true)
         }
     }
 
@@ -878,17 +801,12 @@ struct ReviewWindowTests {
             workspace.editSelectionMetadata(.metadata(.headline), value: .text("Uncommitted headline"), in: draft.scope)
             try #require(draft.isDirty)
 
-            try await withPinchGrid(workspace, tab, filmstrip: filmstrip) { controller, _, _, _ in
-                controller.surfaceMode = filmstrip ? .compare : .grid
-                controller.update(generation: tab.layoutGeneration, size: 106)
-                let pin = IndexPath(item: try #require(tab.position[reference.id]), section: 0)
-                let menu = try #require(controller.contextMenu(at: pin))
-                let tag = menu.indexOfItem(withTitle: "Tag Frame")
-                try #require(tag >= 0)
+            tab.mode = .compare
+            @MainActor func verify(_ performTag: @MainActor () -> Void) throws {
                 #expect(workspace.selectionMetadataState.departure == nil)
                 #expect(tab.focus == candidate.id && tab.selection == batch)
 
-                menu.performActionForItem(at: tag)
+                performTag()
                 let cancelled = try #require(workspace.selectionMetadataState.departure)
                 #expect(tab.mode == .compare)
                 #expect(tab.focus == candidate.id && tab.selection == batch)
@@ -896,13 +814,27 @@ struct ReviewWindowTests {
                 workspace.resolveSelectionMetadataDeparture(cancelled, decision: .cancel)
                 #expect(tab.focus == candidate.id && tab.selection == batch && draft.isDirty)
 
-                menu.performActionForItem(at: tag)
+                performTag()
                 let discarded = try #require(workspace.selectionMetadataState.departure)
                 workspace.resolveSelectionMetadataDeparture(discarded, decision: .discard)
                 #expect(!draft.isDirty)
                 #expect(tab.focus == reference.id && tab.selection == [reference.id])
                 #expect(workspace.saved.marks[reference.id]?.picked == true)
                 #expect(workspace.saved.marks[candidate.id]?.picked != true)
+            }
+            if filmstrip {
+                let menu = PreviewFilmstripActions(workspace: workspace, tab: tab, capture: reference)
+                try verify { menu.perform(.tag) }
+            } else {
+                try await withPinchGrid(workspace, tab) { controller, _, _, _ in
+                    controller.surfaceMode = .grid
+                    controller.update(generation: tab.layoutGeneration, size: 106)
+                    let pin = IndexPath(item: try #require(tab.position[reference.id]), section: 0)
+                    let menu = try #require(controller.contextMenu(at: pin))
+                    let tag = menu.indexOfItem(withTitle: "Tag Frame")
+                    try #require(tag >= 0)
+                    try verify { menu.performActionForItem(at: tag) }
+                }
             }
         }
     }
@@ -914,39 +846,21 @@ struct ReviewWindowTests {
             tab.reference = reference.id
             workspace.select(candidate.id, surfaceMode: .compare)
             workspace.preferences.autoAdvance = false
-            try await withPinchGrid(workspace, tab, filmstrip: true) { controller, _, _, _ in
-                controller.surfaceMode = .compare
-                controller.update(generation: tab.layoutGeneration, size: 106)
-                let pin = IndexPath(item: try #require(tab.position[reference.id]), section: 0)
-                controller.choose(at: pin, modifiers: [])
-                #expect(tab.mode == .compare)
-                #expect(tab.focused == candidate)
-                #expect(tab.selection == [candidate.id])
-
-                controller.choose(at: pin, modifiers: .command)
-                #expect(tab.selection == [candidate.id])
-                #expect(tab.focused == candidate)
-                let menu = try #require(controller.contextMenu(at: pin))
-                #expect(tab.mode == .compare)
-                #expect(tab.focused == candidate)
-                #expect(tab.selection == [candidate.id])
-                let tagIndex = menu.indexOfItem(withTitle: "Tag Frame")
-                try #require(tagIndex >= 0)
-                menu.performActionForItem(at: tagIndex)
-                #expect(tab.mode == .preview)
-                #expect(tab.focused == reference)
-                #expect(tab.selection == [reference.id])
-                #expect(workspace.saved.marks[reference.id]?.picked == true)
-                #expect(workspace.saved.marks[candidate.id]?.picked != true)
-
-                workspace.setPreviewLayout(.horizontal)
-                controller.surfaceMode = .compare
-                #expect(tab.focused == candidate)
-                controller.choose(at: pin, modifiers: [], opensPreview: true)
-                #expect(tab.mode == .preview)
-                #expect(tab.focused == reference)
-                #expect(tab.pinned == reference)
-            }
+            let pin = PreviewFilmstripActions(workspace: workspace, tab: tab, capture: reference)
+            pin.choose()
+            #expect(tab.mode == .compare)
+            #expect(tab.focused == candidate && tab.selection == [candidate.id])
+            pin.choose()
+            #expect(tab.focused == candidate && tab.selection == [candidate.id])
+            pin.perform(.tag)
+            #expect(tab.mode == .preview)
+            #expect(tab.focused == reference && tab.selection == [reference.id])
+            #expect(workspace.saved.marks[reference.id]?.picked == true)
+            #expect(workspace.saved.marks[candidate.id]?.picked != true)
+            workspace.setPreviewLayout(.horizontal)
+            #expect(tab.focused == candidate)
+            pin.choose(opensReference: true)
+            #expect(tab.mode == .preview && tab.focused == reference && tab.pinned == reference)
         }
     }
 
@@ -1079,15 +993,16 @@ struct ReviewWindowTests {
             let fourKey = try keyEvent(118, characters: String(four), modifiers: [.command, .shift])
 
             try await withPinchGrid(workspace, tab) { contact, _, grid, _ in
-                try await withPinchGrid(workspace, tab, filmstrip: true) { preview, _, filmstrip, _ in
+                do {
                     @MainActor func verify(
                         _ indices: [Int], focus: Int, visibleBatch: [Int], sort: ReviewSort = .rating
                     ) throws {
                         let ids = indices.map { captures[$0].id }
-                        for (controller, view) in [(contact, grid), (preview, filmstrip)] {
+                        for (controller, view) in [(contact, grid)] {
                             controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
                             let source = try #require(view.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
                             #expect(source.snapshot().itemIdentifiers == ids)
+                            #expect(tab.visible.map(\.id) == ids)
                         }
                         #expect(tab.focus == captures[focus].id)
                         #expect(tab.selection == batch)
@@ -1361,7 +1276,7 @@ struct ReviewWindowTests {
             tab.scope = .picks
             tab.updateVisible(marks: workspace.saved.marks, ratings: [:])
             workspace.select(captures[0].id, surfaceMode: .grid)
-            let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
+            let controller = GridController(workspace: workspace, tab: tab)
             let scroll = try #require(controller.view as? NSScrollView)
             let grid = try #require(scroll.documentView as? GridSurface)
             let window = UnorderedTestWindow(
@@ -1397,7 +1312,7 @@ struct ReviewWindowTests {
             tab.scope = .picks
             tab.updateVisible(marks: workspace.saved.marks, ratings: [:])
             workspace.select(captures[1].id, surfaceMode: .grid)
-            let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
+            let controller = GridController(workspace: workspace, tab: tab)
             let scroll = try #require(controller.view as? NSScrollView)
             let grid = try #require(scroll.documentView as? GridSurface)
             let data = try #require(grid.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
@@ -1630,15 +1545,8 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func contactSheetIgnoresPinchDuringQuitAndInFilmstrip() async throws {
+    @Test func contactSheetIgnoresPinchDuringQuit() async throws {
         try await withReview { workspace, tab, _ in
-            try await withPinchGrid(workspace, tab, filmstrip: true) { controller, _, grid, _ in
-                let location = grid.convert(CGPoint(x: 100, y: 45), to: nil)
-                let event = TestPinchEvent(phase: .began, amount: 0.25, location: location)
-                #expect(!controller.handleThumbnailPinch(event))
-                #expect(workspace.preferences.thumbnailSize == 176)
-            }
-
             var quit: Task<Bool, Never>?
             try await withPinchGrid(workspace, tab) { controller, _, grid, _ in
                 let location = grid.convert(CGPoint(x: 100, y: 80), to: nil)
@@ -1663,11 +1571,11 @@ struct ReviewWindowTests {
     }
 
     private func withPinchGrid(
-        _ workspace: Workspace, _ tab: ReviewTab, filmstrip: Bool = false,
+        _ workspace: Workspace, _ tab: ReviewTab,
         _ body: @MainActor (GridController, NSScrollView, GridSurface, OriginalAspectLayout) async throws -> Void
     ) async throws {
         workspace.preferences.thumbnailSize = 176
-        let controller = GridController(workspace: workspace, tab: tab, filmstrip: filmstrip)
+        let controller = GridController(workspace: workspace, tab: tab)
         let scroll = try #require(controller.view as? NSScrollView)
         let grid = try #require(scroll.documentView as? GridSurface)
         let layout = try #require(grid.collectionViewLayout as? OriginalAspectLayout)
@@ -1676,7 +1584,7 @@ struct ReviewWindowTests {
             styleMask: [.titled], backing: .buffered, defer: true
         )
         window.contentView = scroll
-        if !filmstrip { workspace.contactSheetWindow = window }
+        workspace.contactSheetWindow = window
         defer {
             controller.cancelPrefetch()
             window.contentView = nil

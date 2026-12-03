@@ -24,7 +24,6 @@ struct ReviewGrid: NSViewControllerRepresentable {
     let workspace: Workspace
     let tab: ReviewTab
     let lease: FolderLease
-    let filmstrip: Bool
     let surfaceMode: ReviewMode
     // Value inputs keep SwiftUI updates tied to changes in the model AppKit reads.
     let layout: Int
@@ -36,29 +35,23 @@ struct ReviewGrid: NSViewControllerRepresentable {
     let labels: [String: String]
     let thumbnailSize: Double
     let preferPairedJPEG: Bool
-    var filmstripPosition: FilmstripPosition = .bottom
-    var filmstripIsVisible = true
-    var filmstripIsResizing = false
 
     func makeNSViewController(context: Context) -> GridController {
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let started = DispatchTime.now().uptimeNanoseconds
         defer {
             ReviewLatencyProfile.record(
-                filmstrip ? "filmstrip_created" : "grid_created", index: tab.focus.flatMap { tab.position[$0] } ?? -1,
+                "grid_created", index: tab.focus.flatMap { tab.position[$0] } ?? -1,
                 duration: DispatchTime.now().uptimeNanoseconds - started, count: tab.visible.count
             )
         }
         #endif
-        return GridController(workspace: workspace, tab: tab, filmstrip: filmstrip, surfaceMode: surfaceMode,
-                       filmstripPosition: filmstripPosition, filmstripIsVisible: filmstripIsVisible,
-                       filmstripIsResizing: filmstripIsResizing)
+        return GridController(workspace: workspace, tab: tab, surfaceMode: surfaceMode)
     }
 
     func updateNSViewController(_ controller: GridController, context: Context) {
         controller.surfaceMode = surfaceMode
         controller.lease = lease
-        controller.setFilmstrip(position: filmstripPosition, isVisible: filmstripIsVisible, isResizing: filmstripIsResizing)
         controller.update(generation: layout, size: thumbnailSize, revealRequest: revealRequest)
     }
 
@@ -186,20 +179,18 @@ final class GridSurface: NSCollectionView {
         super.viewDidMoveToWindow()
         if window == nil { cancelArrangementPointer() }
         owner?.contactSheetWindowDidChange(to: window)
-        owner?.filmstripWindowDidChange(to: window)
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        owner?.queueFilmstripRenditionUpdate()
     }
 
-    static func find(in view: NSView?, for tab: ReviewTab, filmstrip: Bool = false) -> GridSurface? {
+    static func find(in view: NSView?, for tab: ReviewTab) -> GridSurface? {
         guard let view else { return nil }
-        if let grid = view as? GridSurface, grid.owner?.tab === tab, grid.owner?.filmstrip == filmstrip {
+        if let grid = view as? GridSurface, grid.owner?.tab === tab {
             return grid
         }
-        return view.subviews.lazy.compactMap { find(in: $0, for: tab, filmstrip: filmstrip) }.first
+        return view.subviews.lazy.compactMap { find(in: $0, for: tab) }.first
     }
 
     static func setSplitResizing(_ isResizing: Bool, in view: NSView) {
@@ -217,7 +208,7 @@ final class GridSurface: NSCollectionView {
         guard let owner, !owner.workspace.hasReviewModal else { return }
         let location = convert(event.locationInWindow, from: nil)
         guard let index = indexPathForItem(at: location) else {
-            if !owner.filmstrip { owner.workspace.clearSelection(surfaceMode: owner.surfaceMode) }
+            owner.workspace.clearSelection(surfaceMode: owner.surfaceMode)
             return
         }
         let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
@@ -395,19 +386,12 @@ final class GridSurface: NSCollectionView {
             owner.tab.layoutGeneration == press.generation
     }
 
-    func handleFilmstripSelectionKey(_ event: NSEvent) -> Bool {
-        guard let owner, owner.filmstrip, let window,
-              owner.workspace.permitsReviewShortcuts(in: window, surfaceMode: owner.surfaceMode) else { return false }
-        return owner.handleFilmstripSelectionKey(event)
-    }
-
     override func keyDown(with event: NSEvent) {
-        if handleFilmstripSelectionKey(event) || owner?.handleGridKey(event) == true { return }
+        if owner?.handleGridKey(event) == true { return }
         super.keyDown(with: event)
     }
 
     override func selectAll(_ sender: Any?) {
-        if owner?.filmstrip == true { return }
         guard let owner, owner.workspace.activeID == owner.tab.id else {
             super.selectAll(sender)
             return
@@ -450,11 +434,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         let lease: ObjectIdentifier
     }
 
-    private struct ThumbnailAspect {
-        let file: PhotoFile
-        let ratio: CGFloat
-    }
-
     private struct ThumbnailResizeAnchor {
         let id: String
         let verticalFraction: CGFloat
@@ -463,7 +442,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     let workspace: Workspace
     let tab: ReviewTab
-    let filmstrip: Bool
     var surfaceMode: ReviewMode
     var lease: FolderLease
 
@@ -471,9 +449,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private let scroll = GridScrollView()
     private let layout: OriginalAspectLayout
     private var data: NSCollectionViewDiffableDataSource<Int, String>!
-    private var layoutOrder: [String] = []
-    private var aspects: [String: ThumbnailAspect] = [:]
-    private var aspectUpdate: Task<Void, Never>?
     private var prefetch: [String: Task<Void, Never>] = [:]
     private var prefetchRendition: ThumbnailRendition?
     private var viewportPrefetch: Task<Void, Never>?
@@ -498,12 +473,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var pendingPinchResize: (width: Double, anchor: ThumbnailResizeAnchor)?
     private var firstDisplay = true
     private var displayedThumbnail = false
-    private var filmstripIsVisible: Bool
-    private var filmstripIsResizing: Bool
-    private var filmstripResizeFocus: String?
-    private var filmstripRenditionPixels: Int?
-    private var filmstripRenditionTarget: Int?
-    private var filmstripRenditionUpdate: Task<Void, Never>?
     private var contactSheetSplitIsResizing = false
     private var contactSheetSplitPixels: Int?
     private var contactSheetSplitSettlement: Task<Void, Never>?
@@ -512,23 +481,17 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private let itemName = NSUserInterfaceItemIdentifier("FrameReviewPhotoTile")
 
     private var allowsThumbnailWork: Bool {
-        if filmstrip { return filmstripIsVisible && tab.canReviewPhotos }
         return contactSheetAllowsThumbnailWork &&
             observedContactSheetWindow?.isVisible == true &&
             observedContactSheetWindow?.isMiniaturized == false
     }
 
-    init(workspace: Workspace, tab: ReviewTab, filmstrip: Bool, surfaceMode: ReviewMode = .grid,
-         filmstripPosition: FilmstripPosition = .bottom, filmstripIsVisible: Bool = true,
-         filmstripIsResizing: Bool = false) {
+    init(workspace: Workspace, tab: ReviewTab, surfaceMode: ReviewMode = .grid) {
         self.workspace = workspace
         self.tab = tab
-        self.filmstrip = filmstrip
         self.surfaceMode = surfaceMode
-        self.filmstripIsVisible = filmstripIsVisible
-        self.filmstripIsResizing = filmstripIsResizing
-        layout = OriginalAspectLayout(filmstrip: filmstrip, filmstripPosition: filmstripPosition)
-        initialContactSheetViewportY = filmstrip ? nil : tab.contactSheetViewportY
+        layout = OriginalAspectLayout()
+        initialContactSheetViewportY = tab.contactSheetViewportY
         lease = tab.lease
         super.init(nibName: nil, bundle: nil)
     }
@@ -541,7 +504,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         scroll.drawsBackground = false
         updateScrollAxes()
         scroll.autohidesScrollers = true
-        if !filmstrip { scroll.verticalScrollElasticity = .allowed }
+        scroll.verticalScrollElasticity = .allowed
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.contentView.postsFrameChangedNotifications = true
@@ -556,29 +519,23 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         )
         sheet.owner = self
         sheet.isSelectable = true
-        sheet.allowsMultipleSelection = !filmstrip
+        sheet.allowsMultipleSelection = true
         sheet.backgroundColors = [.clear]
         sheet.delegate = self
-        if filmstrip { sheet.prefetchDataSource = self }
+
         sheet.collectionViewLayout = layout
         sheet.register(PhotoTile.self, forItemWithIdentifier: itemName)
-        sheet.setAccessibilityLabel(filmstrip ? "Preview filmstrip" : "Photo review grid")
-        if !filmstrip {
-            sheet.setAccessibilityCustomActions([
-                NSAccessibilityCustomAction(name: "Show Folder Shelf", target: scroll,
-                                            selector: #selector(GridScrollView.showFolderShelfForAccessibility))
-            ])
-        }
-        if filmstrip {
-            layout.aspectRatioAtIndex = { [weak self] index in
-                guard let self, !aspects.isEmpty, layoutOrder.indices.contains(index) else { return nil }
-                return aspects[layoutOrder[index]]?.ratio
-            }
-        }
+        sheet.setAccessibilityLabel("Photo review grid")
+
+        sheet.setAccessibilityCustomActions([
+            NSAccessibilityCustomAction(name: "Show Folder Shelf", target: scroll,
+                                        selector: #selector(GridScrollView.showFolderShelfForAccessibility))
+        ])
+
         data = NSCollectionViewDiffableDataSource<Int, String>(collectionView: sheet) { [weak self] view, index, id in
             guard let self, let capture = tab.byID[id],
                   let item = view.makeItem(withIdentifier: self.itemName, for: index) as? PhotoTile else { return nil }
-            item.showsThumbnailPlaceholder = !filmstrip
+            item.showsThumbnailPlaceholder = true
             self.configure(item, with: capture)
             return item
         }
@@ -586,76 +543,19 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func updateScrollAxes() {
-        let horizontal = filmstrip && layout.filmstripPosition.scrollsHorizontally
-        scroll.hasHorizontalScroller = horizontal
-        scroll.hasVerticalScroller = !horizontal
-    }
-
-    func setFilmstrip(position: FilmstripPosition, isVisible: Bool, isResizing: Bool) {
-        guard filmstrip else { return }
-        let positionChanged = layout.filmstripPosition != position
-        let visibilityChanged = filmstripIsVisible != isVisible
-        let resizingChanged = filmstripIsResizing != isResizing
-        guard positionChanged || visibilityChanged || resizingChanged else { return }
-
-        if resizingChanged, isResizing {
-            filmstripResizeFocus = isFocusedFilmstripTileVisible ? tab.focus : nil
-            cancelFilmstripRenditionUpdate()
-        }
-        filmstripIsResizing = isResizing
-        filmstripIsVisible = isVisible
-        if positionChanged {
-            layout.filmstripPosition = position
-            if isViewLoaded { updateScrollAxes() }
-        } else if visibilityChanged, isVisible {
-            layout.invalidateGeometry()
-        }
-        let keepFocusAtEnd = resizingChanged && !isResizing && filmstripResizeFocus != nil && filmstripResizeFocus == tab.focus
-        if positionChanged || (visibilityChanged && isVisible) || keepFocusAtEnd {
-            requestFilmstripFocusReveal()
-        }
-        if !isResizing || !isVisible { filmstripResizeFocus = nil }
-        if !isVisible { suspendFilmstripWork() }
-        else { queueFilmstripRenditionUpdate() }
-    }
-
-    private var isFocusedFilmstripTileVisible: Bool {
-        guard isViewLoaded, let id = tab.focus, let index = data.indexPath(for: id),
-              let frame = layout.frame(at: index) else { return false }
-        return scroll.documentVisibleRect.intersects(frame)
-    }
-
-    private func requestFilmstripFocusReveal() {
-        pendingFocusReveal = tab.focus
-        scheduledFocusReveal = false
-    }
-
-    fileprivate func filmstripWindowDidChange(to window: NSWindow?) {
-        guard filmstrip else { return }
-        if window == nil {
-            suspendFilmstripWork()
-        } else {
-            requestFilmstripFocusReveal()
-            queueFilmstripRenditionUpdate()
-        }
-    }
-
-    private func suspendFilmstripWork() {
-        cancelPrefetch()
-        guard isViewLoaded else { return }
-        for case let tile as PhotoTile in sheet.visibleItems() { tile.cancelVisible() }
+        scroll.hasHorizontalScroller = false
+        scroll.hasVerticalScroller = true
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
         refreshContactSheetVisibility()
-        if !filmstrip && firstDisplay {
+        if firstDisplay {
             firstDisplay = false
             if let window = view.window, !(window.firstResponder is NSTextView), !(window.firstResponder is NSControl) {
                 window.makeFirstResponder(sheet)
             }
         }
-        if filmstrip, allowsThumbnailWork { configureVisibleTiles() }
         restoreContactSheetViewport()
         revealPendingFocus()
         scheduleViewportRatings()
@@ -664,14 +564,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     override func viewDidLayout() {
         super.viewDidLayout()
         layout.updateViewportSize(scroll.contentSize)
-        if filmstrip {
-            queueFilmstripRenditionUpdate()
-            if let filmstripResizeFocus, filmstripResizeFocus == tab.focus, !isFocusedFilmstripTileVisible {
-                pendingFocusReveal = filmstripResizeFocus
-            }
-        } else {
+
             refreshContactSheetRenditionIfNeeded()
-        }
         revealPendingFocus()
     }
 
@@ -682,11 +576,11 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         sheet.cancelArrangementPointer()
         resetThumbnailPinch()
         cancelViewportRatings()
-        if filmstrip { suspendFilmstripWork() }
+
     }
 
     func contactSheetWindowDidChange(to window: NSWindow?) {
-        guard !filmstrip, observedContactSheetWindow !== window else { return }
+        guard observedContactSheetWindow !== window else { return }
         let notifications = NotificationCenter.default
         if let previousWindow = observedContactSheetWindow {
             notifications.removeObserver(self, name: nil, object: previousWindow)
@@ -719,7 +613,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func refreshContactSheetVisibility() {
-        guard !filmstrip else { return }
         // Occlusion changes also signal ordering changes. An open covered window still needs its grid.
         let visible = observedContactSheetWindow?.isVisible == true &&
             observedContactSheetWindow?.isMiniaturized == false
@@ -746,7 +639,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     fileprivate func setNativeSplitResizing(_ isResizing: Bool) {
-        guard !filmstrip, contactSheetSplitIsResizing != isResizing else { return }
+        guard contactSheetSplitIsResizing != isResizing else { return }
         contactSheetSplitIsResizing = isResizing
         if isResizing {
             contactSheetSplitSettlement?.cancel()
@@ -782,12 +675,11 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         loadViewIfNeeded()
         // Hidden surfaces resume from the current tab without applying intermediate snapshots.
         guard allowsThumbnailWork else {
-            if filmstrip { suspendFilmstripWork() }
-            return
+                return
         }
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let updateStarted = DispatchTime.now().uptimeNanoseconds
-        let profileSurface = filmstrip ? "filmstrip" : "grid"
+        let profileSurface = "grid"
         let profileIndex = tab.focus.flatMap { tab.position[$0] } ?? -1
         defer {
             ReviewLatencyProfile.record(
@@ -798,7 +690,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         #endif
         let focus = tab.focus
         var shouldReveal = false
-        if !filmstrip, let revealRequest, revealRequest.token != previousRevealRequest {
+        if let revealRequest, revealRequest.token != previousRevealRequest {
             previousRevealRequest = revealRequest.token
             shouldReveal = revealRequest.captureID == focus
         }
@@ -809,17 +701,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         let changedSize = currentSize != size
         let changedItems = generation != layoutGeneration
-        if changedSize, !filmstrip, !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
+        if changedSize, !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
         currentSize = size
         let rendition = thumbnailRendition()
-        if filmstrip, !aspects.isEmpty, changedItems || prefetchRendition?.pairedJPEG != rendition.pairedJPEG {
-            let previousCount = aspects.count
-            aspects = aspects.filter { id, aspect in
-                guard let capture = tab.byID[id] else { return false }
-                return aspect.file == reviewSource(capture, pairedJPEG: rendition.pairedJPEG)
-            }
-            if aspects.count != previousCount { layout.invalidateGeometry() }
-        }
+
         let resizeAnchor = pendingPinchResize?.width == size ? pendingPinchResize?.anchor : nil
         if pendingPinchResize != nil, size == workspace.preferences.thumbnailSize { pendingPinchResize = nil }
         if changedSize {
@@ -844,7 +729,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             var snapshot = data.snapshot()
             let previous = snapshot.itemIdentifiers
             if previous != ids {
-                if filmstrip { layoutOrder = ids }
                 pendingLayoutSnapshot = generation
                 if let removed = Self.singleDeletion(from: previous, to: ids) {
                     snapshot.deleteItems([removed])
@@ -909,21 +793,12 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             return
         }
         pendingFocusReveal = nil
-        if filmstrip {
-            moveViewport(to: centeredFilmstripOrigin(for: frame, in: viewport))
-        } else {
-            revealContactSheetFrame(frame, in: viewport)
-        }
-    }
 
-    private func centeredFilmstripOrigin(for frame: CGRect, in viewport: CGRect) -> CGPoint {
-        layout.filmstripPosition.scrollsHorizontally
-            ? CGPoint(x: frame.midX - viewport.width / 2, y: viewport.minY)
-            : CGPoint(x: viewport.minX, y: frame.midY - viewport.height / 2)
+            revealContactSheetFrame(frame, in: viewport)
     }
 
     fileprivate func handleGridKey(_ event: NSEvent) -> Bool {
-        guard !filmstrip, workspace.activeID == tab.id else { return false }
+        guard workspace.activeID == tab.id else { return false }
         if event.keyCode == 53, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
            let window = view.window, workspace.permitsReviewShortcuts(in: window, surfaceMode: surfaceMode),
            scroll.closeFolderShelf() {
@@ -965,7 +840,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func restoreContactSheetViewport() {
-        guard !filmstrip, allowsThumbnailWork, pendingLayoutSnapshot == nil, !tab.visible.isEmpty,
+        guard allowsThumbnailWork, pendingLayoutSnapshot == nil, !tab.visible.isEmpty,
               !contactSheetViewportIsReady else { return }
         scroll.layoutSubtreeIfNeeded()
         if let y = initialContactSheetViewportY {
@@ -981,7 +856,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     func handleThumbnailPinch(_ event: NSEvent) -> Bool {
-        guard !filmstrip, allowsThumbnailWork, workspace.activeID == tab.id, !workspace.isQuitting,
+        guard allowsThumbnailWork, workspace.activeID == tab.id, !workspace.isQuitting,
               let window = view.window, workspace.permitsReviewInteraction(in: window) else {
             resetThumbnailPinch()
             return false
@@ -1030,43 +905,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         moveViewport(to: CGPoint(x: scroll.contentView.bounds.minX, y: y))
     }
 
-    fileprivate func queueFilmstripRenditionUpdate() {
-        guard filmstrip, isViewLoaded, allowsThumbnailWork, !filmstripIsResizing,
-              let scale = view.window?.backingScaleFactor else { return }
-        let extent = layout.filmstripPosition.crossAxisExtent(of: scroll.contentView.bounds.size)
-        guard extent > 2 * OriginalAspectGeometry.inset else { return }
-        let pixels = Self.thumbnailPixelBucket(for: extent - 2 * OriginalAspectGeometry.inset, scale: scale)
-        if filmstripRenditionPixels == nil {
-            filmstripRenditionPixels = pixels
-            if visibleThumbnailRendition != thumbnailRendition() { configureVisibleTiles() }
-            return
-        }
-        if filmstripRenditionPixels == pixels {
-            cancelFilmstripRenditionUpdate()
-            return
-        }
-        guard filmstripRenditionTarget != pixels else { return }
-        cancelFilmstripRenditionUpdate()
-        filmstripRenditionTarget = pixels
-        // Geometry follows the divider immediately. Keep existing pixels until the viewport settles.
-        filmstripRenditionUpdate = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(100)) }
-            catch { return }
-            guard let self else { return }
-            filmstripRenditionUpdate = nil
-            filmstripRenditionTarget = nil
-            guard allowsThumbnailWork, !filmstripIsResizing, view.window != nil else { return }
-            filmstripRenditionPixels = pixels
-            configureVisibleTiles()
-        }
-    }
-
-    private func cancelFilmstripRenditionUpdate() {
-        filmstripRenditionUpdate?.cancel()
-        filmstripRenditionUpdate = nil
-        filmstripRenditionTarget = nil
-    }
-
     private static func thumbnailPixelBucket(for extent: CGFloat, scale: CGFloat) -> Int {
         let size = Int(min(CGFloat(MediaPipeline.maximumGridThumbnailPixelSize), (extent * scale).rounded(.up)))
         return max(128, ((size + 63) / 64) * 64)
@@ -1076,9 +914,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let viewportWidth = scroll.contentView.bounds.width
         let pixels: Int
-        if filmstrip {
-            pixels = filmstripRenditionPixels ?? Self.thumbnailPixelBucket(for: 106, scale: scale)
-        } else if let contactSheetSplitPixels {
+        if let contactSheetSplitPixels {
             pixels = contactSheetSplitPixels
         } else {
             let side = if viewportWidth > 0 {
@@ -1100,52 +936,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         return layout.verticalDestination(from: index, step: direction).map { $0 - index } ?? 0
     }
 
-    private func recordAspect(_ ratio: CGFloat, for request: ReviewImageRequest, id: String) {
-        guard filmstrip, allowsThumbnailWork, ratio.isFinite, ratio > 0, let capture = tab.byID[id] else { return }
-        let file = reviewSource(capture, pairedJPEG: workspace.preferences.preferPairedJPEG)
-        guard request.url == file.url, request.revision == file.revision else { return }
-        let previous = aspects[id]?.ratio ?? 1.5
-        guard abs(previous - ratio) > 0.015 else { return }
-        aspects[id] = ThumbnailAspect(file: file, ratio: ratio)
-        guard aspectUpdate == nil else { return }
-        aspectUpdate = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(65)) }
-            catch { return }
-            guard let self else { return }
-            aspectUpdate = nil
-            guard allowsThumbnailWork else { return }
-            repackMeasuredAspects()
-        }
-    }
-
-    private func repackMeasuredAspects() {
-        let viewport = scroll.documentVisibleRect
-        let followsFocus = tab.focus.flatMap { data.indexPath(for: $0) }
-            .flatMap { layout.frame(at: $0) }.map { frame in
-                let ideal = centeredFilmstripOrigin(for: frame, in: viewport)
-                let constrained = scroll.contentView.constrainBoundsRect(CGRect(origin: ideal, size: viewport.size)).origin
-                return abs(constrained.x - viewport.minX) <= 1 && abs(constrained.y - viewport.minY) <= 1
-            } == true
-        let anchor = sheet.indexPathsForVisibleItems().sorted { $0.item < $1.item }.lazy.compactMap { index in
-            self.layout.frame(at: index).flatMap { frame in
-                frame.intersects(viewport) ? (index, frame.origin) : nil
-            }
-        }.first
-        let shouldKeepAnchor = pendingFocusReveal == nil
-        layout.invalidateGeometry()
-        if followsFocus {
-            pendingFocusReveal = tab.focus
-            scroll.layoutSubtreeIfNeeded()
-            revealPendingFocus()
-            return
-        }
-        guard shouldKeepAnchor, let (index, oldOrigin) = anchor else { return }
-        scroll.layoutSubtreeIfNeeded()
-        guard let newOrigin = layout.frame(at: index)?.origin else { return }
-        moveViewport(to: CGPoint(x: viewport.minX + newOrigin.x - oldOrigin.x,
-                                 y: viewport.minY + newOrigin.y - oldOrigin.y))
-    }
-
     private func moveViewport(to origin: CGPoint) {
         let clip = scroll.contentView
         let proposed = CGRect(origin: origin, size: clip.bounds.size)
@@ -1156,7 +946,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     fileprivate var acceptsContactSheetScrolling: Bool {
-        !filmstrip && allowsThumbnailWork && workspace.activeTab === tab && !workspace.hasReviewModal
+        allowsThumbnailWork && workspace.activeTab === tab && !workspace.hasReviewModal
     }
 
     fileprivate func scrollContactSheet(by distance: CGFloat) {
@@ -1249,13 +1039,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         } else {
             request = nil
         }
-        if filmstrip {
-            item.imageAspectReady = { [weak self] request, ratio in
-                self?.recordAspect(ratio, for: request, id: id)
-            }
-        }
+
         item.imageReady = { [weak self] in
-            guard let self, !filmstrip else { return }
+            guard let self else { return }
             if !displayedThumbnail {
                 displayedThumbnail = true
                 workspace.signposter.emitEvent("FirstThumbnailLayerAssignment")
@@ -1268,10 +1054,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             guard let self, !workspace.hasReviewModal else { return }
             selectFrame(id)
         }
-        item.isFilmstrip = filmstrip
         item.show(
             capture: capture, request: request, mark: workspace.saved.marks[id] ?? LocalMark(),
-            rating: workspace.ratings[id], selected: tab.selection.contains(id) && (!filmstrip || tab.focus == id),
+            rating: workspace.ratings[id], selected: tab.selection.contains(id),
             focused: tab.focus == id, workspace: workspace, lease: lease,
             deferThumbnailUpgrade: { [weak self] in
                 guard let time = self?.lastSweepTime else { return false }
@@ -1302,7 +1087,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private func profileThumbnail(_ event: String, _ capture: PhotoCapture) {
         let window = view.window
         let state = window?.isMiniaturized == true ? 2 : (window?.isVisible == true ? 1 : 0)
-        let surface = filmstrip ? "filmstrip" : "grid"
+        let surface = "grid"
         ReviewLatencyProfile.record("\(surface)_thumbnail_\(event)", index: tab.position[capture.id] ?? -1, count: state)
     }
     #endif
@@ -1329,60 +1114,22 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     func choose(at index: IndexPath, modifiers: NSEvent.ModifierFlags, opensPreview: Bool = false) {
         guard let id = data.itemIdentifier(for: index) else { return }
         if opensPreview {
-            selectFrame(id, modifiers: modifiers, showsReference: true) { [weak self] in self?.workspace.openPreview() }
+            selectFrame(id, modifiers: modifiers) { [weak self] in self?.workspace.openPreview() }
         } else {
             selectFrame(id, modifiers: modifiers)
         }
     }
 
     fileprivate func selectFrame(
-        _ id: PhotoCapture.ID, modifiers: NSEvent.ModifierFlags = [], showsReference: Bool = false,
+        _ id: PhotoCapture.ID, modifiers: NSEvent.ModifierFlags = [],
         afterSelection: (@MainActor () -> Void)? = nil
     ) {
-        if showsReference, filmstrip, surfaceMode == .compare, tab.reference == id {
-            workspace.select(id, surfaceMode: .preview) { [weak self] in
-                self?.showReferenceAloneIfNeeded(id)
-                afterSelection?()
-            }
-        } else {
-            workspace.select(id, modifiers: filmstrip ? [] : modifiers,
-                             surfaceMode: surfaceMode, afterSelection: afterSelection)
-        }
-    }
+        workspace.select(id, modifiers: modifiers, surfaceMode: surfaceMode, afterSelection: afterSelection)
 
-    func handleFilmstripSelectionKey(_ event: NSEvent) -> Bool {
-        guard filmstrip, workspace.activeTab === tab, tab.canReviewPhotos,
-              !workspace.isQuitting, !workspace.hasReviewModal else { return false }
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "a" { return true }
-
-        let direction: Int
-        switch (event.keyCode, modifiers) {
-        case (125, []), (125, .shift), (124, .shift): direction = 1
-        case (126, []), (126, .shift), (123, .shift): direction = -1
-        default:
-            guard let chord = ShortcutChord(event: event) else { return false }
-            switch workspace.shortcutLibrary.command(for: chord, scope: .preview) {
-            case .previousFrame: direction = -1
-            case .nextFrame: direction = 1
-            default: return false
-            }
-        }
-        if let target = tab.navigationTarget(by: direction, surfaceMode: surfaceMode, allowsCurrent: true) {
-            selectFrame(target.id)
-        }
-        return true
-    }
-
-    private func showReferenceAloneIfNeeded(_ id: String) {
-        guard filmstrip, surfaceMode == .compare, tab.reference == id else { return }
-        // Opening the reference or invoking its file actions makes it the current photo.
-        workspace.setPreviewLayout(.single)
-        surfaceMode = .preview
     }
 
     fileprivate var canReorderArrangement: Bool {
-        !filmstrip && surfaceMode == .grid && pendingLayoutSnapshot == nil && layoutGeneration == tab.layoutGeneration &&
+        surfaceMode == .grid && pendingLayoutSnapshot == nil && layoutGeneration == tab.layoutGeneration &&
             workspace.canReorderArrangement(in: tab)
     }
 
@@ -1440,7 +1187,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                 capture, representation: .thumbnail, pixels: rendition.pixels, pairedJPEG: rendition.pairedJPEG
             )
             if let image = pipeline.peekCachedGridThumbnail(for: request) {
-                if filmstrip { recordAspect(CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight), for: request, id: id) }
                 continue
             }
             remaining -= 1
@@ -1452,9 +1198,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                 withExtendedLifetime(lease) {}
                 guard !Task.isCancelled, let self else { return }
                 prefetch.removeValue(forKey: id)
-                if filmstrip, let image {
-                    recordAspect(CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight), for: request, id: id)
-                }
+
             }
         }
     }
@@ -1473,10 +1217,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         lastSweepTime = nil
         cancelImagePrefetch()
         cancelViewportRatings()
-        cancelFilmstripRenditionUpdate()
         if !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
-        aspectUpdate?.cancel()
-        aspectUpdate = nil
     }
 
     private func reconcileImagePrefetch(for rendition: ThumbnailRendition) {
@@ -1491,7 +1232,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func scheduleViewportPrefetch() {
-        guard !filmstrip, allowsThumbnailWork, pendingLayoutSnapshot == nil, viewportPrefetch == nil else { return }
+        guard allowsThumbnailWork, pendingLayoutSnapshot == nil, viewportPrefetch == nil else { return }
         viewportPrefetch = Task(priority: .utility) { [weak self] in
             do { try await Task.sleep(for: .milliseconds(24)) }
             catch { return }
@@ -1530,8 +1271,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     @objc private func viewportDidChange(_ notification: Notification) {
         layout.updateViewportSize(scroll.contentSize)
-        if notification.name == NSView.frameDidChangeNotification { queueFilmstripRenditionUpdate() }
-        if !filmstrip, contactSheetViewportIsReady, pendingLayoutSnapshot == nil {
+        if contactSheetViewportIsReady, pendingLayoutSnapshot == nil {
             let viewport = scroll.documentVisibleRect
             let y = max(0, viewport.minY)
             tab.contactSheetViewportY = y
@@ -1590,7 +1330,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         let clickedFrame = PreviewMarkTarget(tab: tab, capture: tab.visible[position])
         let isReference = tab.mode == .compare && tab.reference == id
-        let selectsOnAction = filmstrip || workspace.hasUncommittedSelectionMetadata(in: tab.id)
+        let selectsOnAction = workspace.hasUncommittedSelectionMetadata(in: tab.id)
         if isReference && !selectsOnAction {
             if !tab.selection.contains(id) {
                 // Menu eligibility follows the clicked photo. Keep the candidate on screen during tracking.
@@ -1612,13 +1352,13 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         add("Open in Frame Review Preview", #selector(preview))
         add("Open in Preview", #selector(openInSystemPreview))
         add("Share…", #selector(sharePhotos(_:)))
-        if tab.canWrite && (filmstrip || !workspace.currentSelection.isEmpty) {
-            add(filmstrip ? "Duplicate Photo" : "Duplicate Photos", #selector(duplicatePhotos))
+        if tab.canWrite && !workspace.currentSelection.isEmpty {
+            add("Duplicate Photos", #selector(duplicatePhotos))
         }
-        if workspace.canOpenInEditor || (filmstrip && workspace.externalEditorTarget != .captureOne) {
+        if workspace.canOpenInEditor {
             add("Open in Editor", #selector(openInEditor))
         }
-        if workspace.canPinComparisonReference || (filmstrip && tab.visible.count > 1) {
+        if workspace.canPinComparisonReference {
             add("Compare From Here", #selector(compare))
         }
         menu.addItem(menuItem(workspace.saved.marks[id]?.picked == true ? "Untag Frame" : "Tag Frame",
@@ -1634,16 +1374,15 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         ratingItem.submenu = ratingMenu
         menu.addItem(ratingItem)
         menu.addItem(.separator())
-        if !filmstrip {
+
             if workspace.canEmbedMetadata(in: .jpeg) { add(MetadataEmbeddingFormat.jpeg.commandTitle, #selector(embedJPEG)) }
             if workspace.canEmbedMetadata(in: .dng) { add(MetadataEmbeddingFormat.dng.commandTitle, #selector(embedDNG)) }
             if workspace.canEmbedMetadata(in: .arw) { add(MetadataEmbeddingFormat.arw.commandTitle, #selector(embedARW)) }
             if workspace.canEmbedMetadata(in: .nef) { add(MetadataEmbeddingFormat.nef.commandTitle, #selector(embedNEF)) }
             if workspace.canBeginCopyPhotos { add("Copy Photos…", #selector(copyPhotos)) }
             if workspace.canBeginExport { add("Export Photos…", #selector(exportPhotos)) }
-        }
-        if workspace.canRename || (filmstrip && tab.canWrite) {
-            add(filmstrip ? "Rename Photo…" : "Rename Selection…", #selector(rename))
+        if workspace.canRename {
+            add("Rename Selection…", #selector(rename))
         }
         add("Reveal in Finder", #selector(reveal))
         return menu
@@ -1663,11 +1402,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                   self.tab.focused?.id == capture.id, self.tab.focused?.primary.url == capture.primary.url else { return }
             NSApp.sendAction(action, to: self, from: sender)
         }
-        if filmstrip {
-            selectFrame(capture.id, showsReference: true, afterSelection: perform)
-        } else {
+
             focusMenuFrame(capture.id, afterSelection: perform)
-        }
     }
 
     private func focusMenuFrame(_ id: String, afterSelection: (@MainActor () -> Void)? = nil) {
@@ -1849,11 +1585,6 @@ final class PhotoTile: NSCollectionViewItem {
     }
     var showsThumbnailPlaceholder = false
     var imageReady: (() -> Void)?
-    var imageAspectReady: ((ReviewImageRequest, CGFloat) -> Void)?
-    var isFilmstrip: Bool {
-        get { overlay.isFilmstrip }
-        set { overlay.isFilmstrip = newValue }
-    }
 
     var accessibilitySelect: (() -> Void)? {
         didSet { surface.onSelect = accessibilitySelect }
@@ -1925,8 +1656,8 @@ final class PhotoTile: NSCollectionViewItem {
         #if FRAME_REVIEW_PROFILE_PREVIEW
         profileLoads += 1
         #endif
-        let priority: ReviewImagePriority = isFilmstrip ? .prefetch : .visible
-        load = Task(priority: isFilmstrip ? .utility : .userInitiated) { [weak self] in
+        let priority: ReviewImagePriority = .visible
+        load = Task(priority: .userInitiated) { [weak self] in
             defer { withExtendedLifetime(lease) {} }
             do {
                 let useLocalGridParallelism = priority == .visible && lease.isOnInternalVolume
@@ -2043,7 +1774,6 @@ final class PhotoTile: NSCollectionViewItem {
         updateThumbnailPresentation()
         imageReady?()
         if image.pixelWidth > 0, image.pixelHeight > 0 {
-            imageAspectReady?(request, CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight))
         }
         return true
     }
@@ -2067,7 +1797,6 @@ final class PhotoTile: NSCollectionViewItem {
         surface.toolTip = nil
         accessibilitySelect = nil
         imageReady = nil
-        imageAspectReady = nil
     }
 }
 
@@ -2137,9 +1866,7 @@ private final class PhotoTileOverlay: NSView {
     var usesDarkTheme = false {
         didSet { if oldValue != usesDarkTheme { needsDisplay = true } }
     }
-    var isFilmstrip = false {
-        didSet { if oldValue != isFilmstrip { needsDisplay = true } }
-    }
+
     var thumbnailUnavailable = false {
         didSet { if oldValue != thumbnailUnavailable { needsDisplay = true } }
     }
@@ -2175,16 +1902,7 @@ private final class PhotoTileOverlay: NSView {
         case (true, false): Self.inactiveBadge
         }
         let showCurrent = metadata.focused && !metadata.selected
-        if isFilmstrip {
-            let top = bounds.maxY - inset - Self.badgeHeight
-            _ = drawMarks(metadata, right: right, bottom: top, available: available,
-                          filenameWidth: 0, narrow: narrow, style: style)
-            if available >= 29 {
-                drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: bottom),
-                             width: available, showCurrent: showCurrent, style: style)
-            }
-            return
-        }
+
         let nameInsets: CGFloat = showCurrent ? 14 : 8
         let titleWidth = ceil((metadata.filename as NSString).size(withAttributes: style.filename).width)
         let marksWidth = drawMarks(metadata, right: right, bottom: bottom, available: available,
@@ -2220,7 +1938,6 @@ private final class PhotoTileOverlay: NSView {
             }
         }
         context.saveGState()
-        // Filmstrip photos can fill the tile up to the corners.
         context.setLineWidth(width + 1.5)
         context.setStrokeColor(NSColor.black.withAlphaComponent(0.72).cgColor)
         context.addPath(path)

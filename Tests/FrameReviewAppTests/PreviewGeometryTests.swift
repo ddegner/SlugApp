@@ -37,23 +37,49 @@ struct PreviewGeometryTests {
         #expect(enlarged.imageRect.size == CGSize(width: 6400, height: 4800))
     }
 
-    @Test func pinchUsesIncrementalScaleAndClampsAtBothEndpoints() {
+    @Test func pinchUsesIncrementalScaleBeyondBothSliderEndpoints() {
         let preview = PreviewMagnification.fit.pinched(by: 0.25, fitLongSide: 400, actualLongSide: 800)
         let enlarged = preview.pinched(by: 0.2, fitLongSide: 400, actualLongSide: 800)
 
         #expect(preview == .towardPixels(0.25))
         #expect(enlarged == .towardPixels(0.5))
-        #expect(enlarged.pinched(by: 1, fitLongSide: 400, actualLongSide: 800) == .pixels)
-        #expect(enlarged.pinched(by: -0.8, fitLongSide: 400, actualLongSide: 800) == .fit)
+        #expect(enlarged.pinched(by: 1, fitLongSide: 400, actualLongSide: 800) == .beyondPixels(1.5))
+        #expect(enlarged.pinched(by: -0.75, fitLongSide: 400, actualLongSide: 800) == .belowFit(0.375))
         #expect(enlarged.pinched(by: .nan, fitLongSide: 400, actualLongSide: 800) == enlarged)
-        #expect(PreviewMagnification.fit.pinched(by: 0.2, fitLongSide: 400, actualLongSide: 400) == .fit)
+    }
+
+    @Test func repeatedPinchesContinueFromTheScaleOutsideTheSlider() {
+        let enlarged = PreviewMagnification.pixels.pinched(by: 1, fitLongSide: 400, actualLongSide: 800)
+        #expect(enlarged == .beyondPixels(2))
+        #expect(enlarged.pinched(by: 0.5, fitLongSide: 400, actualLongSide: 800) == .beyondPixels(3))
+        #expect(enlarged.pinched(by: -0.5, fitLongSide: 400, actualLongSide: 800) == .pixels)
+
+        let reduced = PreviewMagnification.fit.pinched(by: -0.5, fitLongSide: 400, actualLongSide: 800)
+        #expect(reduced == .belowFit(0.5))
+        #expect(reduced.pinched(by: -0.5, fitLongSide: 400, actualLongSide: 800) == .belowFit(0.25))
+        #expect(reduced.pinched(by: 1, fitLongSide: 400, actualLongSide: 800) == .fit)
+        #expect(reduced.pinched(by: 2, fitLongSide: 400, actualLongSide: 800) == .towardPixels(0.5))
+    }
+
+    @Test func pinchCanZoomWhenFitIsAlready100Percent() {
+        #expect(PreviewMagnification.fit.pinched(by: 0.25, fitLongSide: 400, actualLongSide: 400) == .beyondPixels(1.25))
+        #expect(PreviewMagnification.fit.pinched(by: -0.5, fitLongSide: 400, actualLongSide: 400) == .belowFit(0.5))
+    }
+
+    @Test func pinchRetainsFiniteGeometryBounds() {
+        #expect(PreviewMagnification.pixels.pinched(by: .greatestFiniteMagnitude, fitLongSide: 400, actualLongSide: 800)
+            == .beyondPixels(16_384))
+        #expect(PreviewMagnification.fit.pinched(by: -1, fitLongSide: 400, actualLongSide: 800)
+            == .belowFit(0.000_001))
+        #expect(PreviewMagnification.fit.pinched(by: .infinity, fitLongSide: 400, actualLongSide: 800) == .fit)
+        #expect(PreviewMagnification.pixels.pinched(by: 1, fitLongSide: 400, actualLongSide: 0) == .pixels)
     }
 
     @Test func pinchingInCanReachActualPixelsOfATinyPhoto() {
         let zoom = PreviewMagnification.fit.pinched(by: -0.25, fitLongSide: 400, actualLongSide: 200)
         #expect(zoom == .towardPixels(0.5))
-        #expect(zoom.pinched(by: -0.5, fitLongSide: 400, actualLongSide: 200) == .pixels)
-        #expect(zoom.pinched(by: 0.5, fitLongSide: 400, actualLongSide: 200) == .fit)
+        #expect(zoom.pinched(by: -0.5, fitLongSide: 400, actualLongSide: 200) == .belowFit(0.375))
+        #expect(zoom.pinched(by: 0.5, fitLongSide: 400, actualLongSide: 200) == .beyondPixels(2.25))
     }
 
     @Test func dragContinuesFromTheUpdatedOriginWhenGeometryChanges() {

@@ -265,7 +265,7 @@ struct ReviewTabTests {
             tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
             workspace.setFilenameQuery("Frame_10", in: tab)
             let visible = try #require(tab.visible.first)
-            let controller = GridController(workspace: workspace, tab: tab, filmstrip: false)
+            let controller = GridController(workspace: workspace, tab: tab)
             let grid = try #require((controller.view as? NSScrollView)?.documentView as? GridSurface)
 
             grid.selectAll(nil)

@@ -32,112 +32,93 @@ struct ReviewSplitHostTests {
         #expect(configuration.resolve(in: CGSize(width: 620, height: 500), divider: 1) == [.filmstripBottom: 160])
     }
 
-    @Test func reordersTheNativeFilmstripWithoutReplacingTheCanvas() async throws {
+    @Test func movingFilmstripKeepsCanvasAndInspectorIdentity() async throws {
         let fixture = PreviewSplitFixture()
         var configuration = ReviewSplitConfiguration(folders: 220, details: 294, filmstrip: 112,
                                                      position: .bottom, isPreview: true)
         try await fixture.apply(configuration, size: CGSize(width: 1160, height: 800))
-        let inner = try fixture.innerSplit()
-        let canvas = try #require(inner.splitViewItems.first?.viewController)
-        let canvasView = canvas.view
-        let filmstrip = try #require(inner.splitViewItems.last?.viewController)
-        #expect(!inner.splitView.isVertical)
-        #expect(abs(filmstrip.view.frame.height - 112) < 0.5)
-
+        #expect(fixture.appearances == [0: 1, 1: 1, 2: 1, 3: 1])
+        let bottom = PreviewPaneLayout(configuration: configuration).frames(in: fixture.size)
+        #expect(bottom[3].height == 112)
         configuration.position = .left
         configuration.filmstrip = 144
         try await fixture.apply(configuration)
-        #expect(inner.splitView.isVertical)
-        #expect(inner.splitViewItems.first?.viewController === filmstrip)
-        #expect(inner.splitViewItems.last?.viewController === canvas)
-        #expect(canvas.view === canvasView)
-        #expect(abs(filmstrip.view.frame.width - 144) < 0.5)
-
+        #expect(PreviewPaneLayout(configuration: configuration).frames(in: fixture.size)[3].width == 144)
         configuration.position = .bottom
         configuration.filmstrip = 112
         try await fixture.apply(configuration)
-        #expect(!inner.splitView.isVertical)
-        #expect(inner.splitViewItems.first?.viewController === canvas)
-        #expect(inner.splitViewItems.last?.viewController === filmstrip)
-        #expect(abs(filmstrip.view.frame.height - 112) < 0.5)
+        #expect(fixture.appearances == [0: 1, 1: 1, 2: 1, 3: 1])
         #expect(fixture.savedSizes.isEmpty)
     }
 
-    @Test func narrowWindowTemporarilyCollapsesPanelsWithoutSavingNewWidths() async throws {
+    @Test func narrowWindowCollapsesPanelsWithoutSavingPreferredWidths() async throws {
         let fixture = PreviewSplitFixture()
         let configuration = ReviewSplitConfiguration(folders: 265, details: 343, filmstrip: 188,
                                                      position: .left, isPreview: true)
         let wide = CGSize(width: 1320, height: 800)
         try await fixture.apply(configuration, size: wide)
-        let outer = try fixture.outerSplit()
-        let inner = try fixture.innerSplit()
-        let folders = try #require(outer.splitViewItems.first)
-        let details = try #require(outer.splitViewItems.last)
-        let filmstrip = try #require(inner.splitViewItems.first)
-
+        #expect(fixture.presentation.visible == [.folders, .details, .filmstripLeft])
         try await fixture.apply(configuration, size: CGSize(width: 620, height: 440))
-        #expect(folders.isCollapsed)
-        #expect(filmstrip.isCollapsed)
-        #expect(!details.isCollapsed)
+        #expect(fixture.presentation.visible == [.details])
         #expect(fixture.savedSizes.isEmpty)
-
         try await fixture.apply(configuration, size: wide)
-        #expect(!folders.isCollapsed)
-        #expect(!filmstrip.isCollapsed)
-        #expect(abs(folders.viewController.view.frame.width - 265) < 0.5)
-        #expect(abs(details.viewController.view.frame.width - 343) < 0.5)
-        #expect(abs(filmstrip.viewController.view.frame.width - 188) < 0.5)
+        let frames = PreviewPaneLayout(configuration: configuration).frames(in: wide)
+        #expect(frames[0].width == 265)
+        #expect(frames[2].width == 343)
+        #expect(frames[3].width == 188)
         #expect(fixture.savedSizes.isEmpty)
     }
 
-    @Test func recordsAnExplicitNativeDividerAdjustmentAtTheSameWindowSize() async throws {
-        let fixture = PreviewSplitFixture()
-        let configuration = ReviewSplitConfiguration(folders: 220, details: 294, isPreview: true)
-        try await fixture.apply(configuration, size: CGSize(width: 1160, height: 800))
-        let outer = try fixture.outerSplit()
-        outer.splitView.setPosition(275, ofDividerAt: 0)
-        try await Task.sleep(for: .milliseconds(120))
-        #expect(fixture.savedSizes[.folders].map { abs($0 - 275) < 0.5 } == true)
-        #expect(fixture.savedSizes[.details] == nil)
+    @Test func savedDividerSizesKeepTheExistingPreferenceKeysAndLimits() {
+        let preferences = UserDefaults.standard
+        let keys = ["reviewLayout.preview.folders", "reviewLayout.preview.details", "reviewLayout.preview.filmstripBottom", "reviewLayout.preview.filmstripLeft"]
+        let saved = keys.map { preferences.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { if let value { preferences.set(value, forKey: key) } else { preferences.removeObject(forKey: key) } } }
+        let sizes = ReviewPaneSizes(window: .preview)
+        sizes[.folders] = 275
+        sizes[.details] = 295
+        sizes[.filmstripBottom] = 162
+        sizes[.filmstripLeft] = 179
+        #expect(keys.map { preferences.double(forKey: $0) } == [275, 295, 162, 179])
+        sizes[.folders] = 1
+        #expect(preferences.double(forKey: keys[0]) == 160)
     }
 }
 
-@MainActor
+@MainActor @Observable
 private final class PreviewSplitFixture {
-    private let presentation = ReviewSplitPresentation()
-    private let controller: ReviewPaneController
-    private let window: NSWindow
-    private(set) var savedSizes: [ReviewResizablePane: CGFloat] = [:]
-
-    init() {
-        _ = NSApplication.shared
-        controller = ReviewPaneController(presentation: presentation, hasFilmstrip: true)
-        window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1160, height: 800),
-                          styleMask: [.titled, .resizable], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentViewController = controller
-    }
+    var configuration = ReviewSplitConfiguration()
+    let presentation = ReviewSplitPresentation()
+    var appearances: [Int: Int] = [:]
+    var savedSizes: [ReviewResizablePane: CGFloat] = [:]
+    var size = CGSize(width: 1160, height: 800)
+    private var host: NSHostingView<AnyView>?
+    private var window: NSWindow?
 
     func apply(_ configuration: ReviewSplitConfiguration, size: CGSize? = nil) async throws {
-        let content = AnyView(Color.clear)
-        controller.update(ReviewSplitHost(configuration: configuration, presentation: presentation,
-                                          folders: content, canvas: content, details: content, filmstrip: content,
-                                          sizeChanged: { [weak self] pane, extent in
-            self?.savedSizes[pane] = extent
-        }), isEnabled: true)
-        if let size { window.setContentSize(size) }
-        window.contentView?.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(120))
-        window.contentView?.layoutSubtreeIfNeeded()
+        self.configuration = configuration
+        if let size { self.size = size }
+        if host == nil {
+            let host = NSHostingView(rootView: AnyView(PreviewSplitContents(fixture: self)))
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: self.size), styleMask: [.titled], backing: .buffered, defer: true)
+            window.contentView = host
+            self.host = host; self.window = window
+        }
+        window?.setContentSize(self.size)
+        host?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(30))
+        host?.layoutSubtreeIfNeeded()
     }
+}
 
-    func outerSplit() throws -> NSSplitViewController {
-        try #require(controller.children.first as? NSSplitViewController)
+private struct PreviewSplitContents: View {
+    let fixture: PreviewSplitFixture
+    var body: some View {
+        PreviewPanes(configuration: fixture.configuration, presentation: fixture.presentation,
+            folders: { probe(0) }, canvas: { probe(1) }, details: { probe(2) }, filmstrip: { probe(3) },
+            sizeChanged: { fixture.savedSizes[$0] = $1 })
     }
-
-    func innerSplit() throws -> NSSplitViewController {
-        let outer = try outerSplit()
-        try #require(outer.splitViewItems.count == 3)
-        return try #require(outer.splitViewItems[1].viewController as? NSSplitViewController)
+    private func probe(_ index: Int) -> some View {
+        Color.clear.onAppear { fixture.appearances[index, default: 0] += 1 }
     }
 }

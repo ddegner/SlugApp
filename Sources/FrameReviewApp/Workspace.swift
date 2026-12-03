@@ -150,6 +150,8 @@ final class Workspace {
     var metadataAutosaves: [String: MetadataAutosave] = [:]
     var editorialClipboard: EditorialClipboard?
     var editorialPastes: [String: SingleEditorialPaste] = [:]
+    private(set) var editorialDiscardRequest: EditorialDiscardRequest?
+    var externalEditorPicker: ExternalEditorPickerRequest?
     var captionFocusRequest: (window: ReviewWindow, token: UUID)?
     var editorialCopyRequest: UUID?
     @ObservationIgnored var editorialCopyTask: Task<Void, Never>?
@@ -266,7 +268,9 @@ final class Workspace {
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
     @ObservationIgnored weak var contactSheetWindow: NSWindow?
     @ObservationIgnored weak var previewWindow: NSWindow?
-    @ObservationIgnored weak var previewCandidateView: PreviewScroll?
+    let previewPresentation = PreviewPresentation()
+    @ObservationIgnored weak var previewSession: PreviewSession?
+    @ObservationIgnored weak var previewCommands: PreviewCommandContext?
     @ObservationIgnored var lastPresentedPreviewTarget: PreviewMarkTarget?
     var previewMarkNotice: UUID?
     @ObservationIgnored weak var jobLogWindow: NSWindow?
@@ -306,7 +310,7 @@ final class Workspace {
     var hasReviewModal: Bool {
         let hasWorkflowPicker = transferPickerDraftID != nil && transferPickerDraftID == dialog?.id
         let hasReviewPicker = lastPicker != nil && !hasWorkflowPicker
-        return selectionMetadataState.departure != nil
+        return selectionMetadataState.departure != nil || editorialDiscardRequest != nil || externalEditorPicker != nil
             || folderRenameInProgress || dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker || showTemplateEditor
             || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil || pairedJPEGImport != nil
     }
@@ -352,7 +356,7 @@ final class Workspace {
     }
 
     func registerTransferPicker(_ picker: NSOpenPanel, for draft: TransferDraft) -> NSWindow? {
-        guard lastPicker == nil, canEditTransferDraft(draft), let window = transferWindow(for: draft),
+        guard lastPicker == nil, externalEditorPicker == nil, canEditTransferDraft(draft), let window = transferWindow(for: draft),
               window.isVisible, window.attachedSheet == nil else { return nil }
         lastPicker = picker
         transferPickerDraftID = draft.id
@@ -652,12 +656,14 @@ final class Workspace {
     func prepareToQuit(
         confirmExport: @escaping @MainActor (_ includesTransfer: Bool) -> Bool = { _ in true },
         confirmCaptureOne: @escaping @MainActor () -> Bool = { true },
+        confirmDiscardEditorialEdits: (@MainActor () -> Bool)? = nil,
         confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil,
         confirmStop: @escaping @MainActor () -> Bool
     ) -> Task<Bool, Never> {
         quitPhase = .confirming
         return Task {
-            guard !hasUncommittedSelectionMetadata(), confirmDiscardEditorialEdits() else {
+            guard editorialDiscardRequest == nil, !hasUncommittedSelectionMetadata(),
+                  !hasPendingEditorialPastes() || confirmDiscardEditorialEdits?() == true else {
                 resumeAfterCancelledQuit()
                 return false
             }
@@ -869,7 +875,7 @@ final class Workspace {
         profile: FolderOpenProfile? = nil, transferDraft: TransferDraft? = nil, onCancel: (@MainActor () -> Void)? = nil,
         onChoice: @escaping @MainActor ([URL]) -> Void
     ) {
-        guard lastPicker == nil else { onCancel?(); return }
+        guard lastPicker == nil, externalEditorPicker == nil else { onCancel?(); return }
         let picker = NSOpenPanel()
         picker.title = title
         picker.prompt = prompt
@@ -1224,12 +1230,20 @@ final class Workspace {
     }
 
     func close(_ tab: ReviewTab) {
+        close(tab, discardingEditorialEdits: false)
+    }
+
+    private func close(_ tab: ReviewTab, discardingEditorialEdits: Bool) {
+        guard editorialDiscardRequest == nil else { return }
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         if deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self, weak tab] in
             guard let tab else { return }
             self?.close(tab)
         }) { return }
-        guard confirmDiscardEditorialEdits(in: tab.id) else { return }
+        if !discardingEditorialEdits, hasPendingEditorialPastes(in: tab.id) {
+            editorialDiscardRequest = EditorialDiscardRequest(tabID: tab.id, window: keyReviewWindow)
+            return
+        }
         discardSelectionMetadata(in: tab.id)
         editorialPastes = editorialPastes.filter { $0.value.tabID != tab.id || metadataPending.contains($0.key) }
         cancelMetadataEmbedding(for: tab)
@@ -1253,18 +1267,18 @@ final class Workspace {
         }
     }
 
-    private func confirmDiscardEditorialEdits(in tabID: UUID? = nil) -> Bool {
-        let hasPaste = editorialPastes.contains {
+    func resolveEditorialDiscard(_ request: EditorialDiscardRequest, discard: Bool) {
+        guard editorialDiscardRequest?.id == request.id else { return }
+        editorialDiscardRequest = nil
+        if discard, let tab = tabs.first(where: { $0.id == request.tabID }) {
+            close(tab, discardingEditorialEdits: true)
+        }
+    }
+
+    private func hasPendingEditorialPastes(in tabID: UUID? = nil) -> Bool {
+        editorialPastes.contains {
             (tabID == nil || $0.value.tabID == tabID) && !metadataPending.contains($0.key)
         }
-        guard hasPaste else { return true }
-        guard NSApp != nil else { return false }
-        let alert = NSAlert()
-        alert.messageText = "Discard unsaved metadata edits?"
-        alert.informativeText = "Selections and pasted metadata can be saved from Details."
-        alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "Discard").hasDestructiveAction = true
-        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func toggleFavorite() {
@@ -1334,7 +1348,7 @@ final class Workspace {
             let window = role == .preview ? previewWindow : contactSheetWindow
             activityReturnResponder = window?.firstResponder as? NSView
             if activityReturnResponder == nil, let tab = activeTab {
-                activityReturnResponder = role == .preview ? previewCandidateView : GridSurface.find(in: window?.contentView, for: tab)
+                activityReturnResponder = role == .preview ? nil : GridSurface.find(in: window?.contentView, for: tab)
             }
             activityKeyboardDismissal = nil
         }
@@ -1344,6 +1358,10 @@ final class Workspace {
     func restoreActivityFocusAfterClose(in role: ReviewWindow) {
         guard activityKeyboardDismissal == role else { return }
         activityKeyboardDismissal = nil
+        if role == .preview, !(activityReturnResponder is NSTextView), !(activityReturnResponder is NSControl) {
+            previewSession?.restoreFocus()
+            return
+        }
         let owner = role == .preview ? previewWindow : contactSheetWindow
         // Let AppKit finish its default key-view selection before restoring the caller.
         DispatchQueue.main.async { [weak self, weak owner, weak responder = activityReturnResponder] in
@@ -1351,6 +1369,11 @@ final class Workspace {
                   let responder, responder.window === owner else { return }
             owner.makeFirstResponder(responder)
         }
+    }
+
+    func dismissActivityDetailsFromKeyboard(in role: ReviewWindow) {
+        activityKeyboardDismissal = role
+        activityDetailsWindow = nil
     }
 
     private func monitorFooterIssues() {
@@ -1428,8 +1451,12 @@ final class Workspace {
             window?.isVisible == true && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true
         }
         guard !windows.isEmpty else { return }
-        let captures = windows.flatMap { window, filmstrip in
-            GridSurface.find(in: window?.contentView, for: tab, filmstrip: filmstrip)?.owner?.capturesInViewport() ?? []
+        let captures = windows.flatMap { window, isPreview -> [PhotoCapture] in
+            if isPreview {
+                return ((previewSession?.filmstripVisibleIDs ?? []).compactMap { tab.byID[$0] }
+                    + [tab.focused, tab.pinned].compactMap { $0 })
+            }
+            return GridSurface.find(in: window?.contentView, for: tab)?.owner?.capturesInViewport() ?? []
         }
         await checkReviewFolder(in: tab, visible: captures)
     }
@@ -1822,7 +1849,8 @@ final class Workspace {
     private func finishPreviewClose(revealInContactSheet: Bool) {
         let lastPresented = lastPresentedPreviewTarget
         lastPresentedPreviewTarget = nil
-        previewCandidateView = nil
+        previewSession?.cancelInteractions()
+        previewPresentation.reset()
         previewMarkNotice = nil
         if let tab = activeTab {
             tab.mode = .grid

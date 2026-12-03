@@ -207,6 +207,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
                                                 isRename: workspace.currentJob?.kind == .rename)
             },
             confirmCaptureOne: Self.confirmLeavingCaptureOne,
+            confirmDiscardEditorialEdits: Self.confirmDiscardingEditorialEdits,
             confirmUnsavedReviewState: Self.confirmQuittingWithUnsavedReviewState,
             confirmStop: { Self.confirmStoppingTransfer(isRename: workspace.currentJob?.kind == .rename) }
         )
@@ -216,6 +217,15 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: finished)
         }
         return .terminateLater
+    }
+
+    private static func confirmDiscardingEditorialEdits() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Discard unsaved metadata edits?"
+        alert.informativeText = "Selections and pasted metadata can be saved from Details."
+        alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Discard").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     private static func confirmInterruptingExport(includesTransfer: Bool, isRename: Bool) -> Bool {
@@ -352,8 +362,9 @@ private struct ReviewScene: ViewModifier {
     @Environment(\.dismissWindow) private var dismissWindow
 
     func body(content: Content) -> some View {
-        content
+        discardConfirmation(content)
             .focusedSceneValue(\.reviewToolbarWindow, role)
+            .modifier(ExternalEditorFileImporter(workspace: workspace, owner: .review(role)))
             .safeAreaInset(edge: .top, spacing: 0) {
                 if !workspace.workspaceRecoveryNotices.isEmpty || workspace.tagSaveIssue != nil {
                     VStack(spacing: 0) {
@@ -400,6 +411,9 @@ private struct ReviewScene: ViewModifier {
                 if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
                 if workspace.captureOneCatalogRequest?.window == role { workspace.captureOneCatalogRequest = nil }
                 if workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil }
+                if let request = workspace.editorialDiscardRequest, request.window == role {
+                    workspace.resolveEditorialDiscard(request, discard: false)
+                }
                 workspace.reviewWindowDidClose(role)
             }
             .sheet(item: Binding(
@@ -458,6 +472,24 @@ private struct ReviewScene: ViewModifier {
                 Button("Cancel", role: .cancel) {}
             } message: { request in
                 Text(request.scopeText)
+            }
+    }
+
+    private func discardConfirmation(_ content: Content) -> some View {
+        content
+            .alert("Discard unsaved metadata edits?", isPresented: Binding(
+                get: { workspace.editorialDiscardRequest?.window == role },
+                set: { _ in }
+            ), presenting: workspace.editorialDiscardRequest) { request in
+                Button("Keep Editing", role: .cancel) {
+                    workspace.resolveEditorialDiscard(request, discard: false)
+                }
+                .keyboardShortcut(.defaultAction)
+                Button("Discard", role: .destructive) {
+                    workspace.resolveEditorialDiscard(request, discard: true)
+                }
+            } message: { _ in
+                Text("Selections and pasted metadata can be saved from Details.")
             }
     }
 

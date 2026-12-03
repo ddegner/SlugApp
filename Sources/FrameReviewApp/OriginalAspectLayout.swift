@@ -42,7 +42,7 @@ struct OriginalAspectGeometry {
         return (0..<itemCount).map { contactSheet.frame(at: $0) }
     }
 
-    init(itemCount: Int, viewportExtent: CGFloat, preferredWidth: CGFloat, filmstrip: Bool,
+    init(itemCount: Int, viewportExtent: CGFloat, preferredWidth: CGFloat, filmstrip: Bool = false,
          filmstripPosition: FilmstripPosition = .bottom,
          aspectRatioAtIndex: (Int) -> CGFloat?) {
         self.filmstripPosition = filmstrip ? filmstripPosition : nil
@@ -200,7 +200,6 @@ struct OriginalAspectGeometry {
 
 @MainActor
 final class OriginalAspectLayout: NSCollectionViewLayout {
-    private let filmstrip: Bool
     private var geometry: OriginalAspectGeometry?
     private var preparedCount = 0
     private var preparedExtent: CGFloat = 0
@@ -208,26 +207,13 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
 
     var preferredWidth: CGFloat = 174 {
         didSet {
-            guard oldValue != preferredWidth, !filmstrip, geometry != nil else { return }
+            guard oldValue != preferredWidth, geometry != nil else { return }
             let previous = OriginalAspectGeometry.contactSheetColumns(width: preparedExtent, preferredWidth: oldValue)
             let updated = OriginalAspectGeometry.contactSheetColumns(width: preparedExtent, preferredWidth: preferredWidth)
             if previous.capacity != updated.capacity { invalidateGeometry() }
         }
     }
-    var aspectRatioAtIndex: (Int) -> CGFloat? = { _ in nil }
-    var filmstripPosition: FilmstripPosition {
-        didSet {
-            guard filmstrip, oldValue != filmstripPosition else { return }
-            viewportExtent = 0
-            invalidateGeometry()
-        }
-    }
-
-    init(filmstrip: Bool, filmstripPosition: FilmstripPosition = .bottom) {
-        self.filmstrip = filmstrip
-        self.filmstripPosition = filmstripPosition
-        super.init()
-    }
+    override init() { super.init() }
 
     required init?(coder: NSCoder) { nil }
 
@@ -305,13 +291,12 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
         let extent = max(1, measuredExtent > 0 ? measuredExtent : viewportExtent)
         guard geometry == nil || count != preparedCount || extent != preparedExtent else { return }
         geometry = OriginalAspectGeometry(itemCount: count, viewportExtent: extent, preferredWidth: preferredWidth,
-                                          filmstrip: filmstrip, filmstripPosition: filmstripPosition,
-                                          aspectRatioAtIndex: aspectRatioAtIndex)
+                                          filmstrip: false, aspectRatioAtIndex: { _ in nil })
         preparedCount = count
         preparedExtent = extent
     }
 
     private func relevantExtent(_ size: NSSize) -> CGFloat {
-        filmstrip ? filmstripPosition.crossAxisExtent(of: size) : size.width
+        size.width
     }
 }
