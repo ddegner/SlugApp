@@ -23,6 +23,19 @@ actor ReviewArrangementStore {
         try JSONEncoder().encode(arrangement).write(to: location(for: folderIdentity), options: .atomic)
     }
 
+    func restore(_ arrangement: ReviewArrangement?, replacing expected: ReviewArrangement?, for folder: String) throws -> ReviewArrangement? {
+        let current = try load(for: folder)
+        guard current?.historyOrder == expected?.historyOrder else { throw CocoaError(.fileWriteFileExists) }
+        let replacement = arrangement?.rebindingHistoryIdentities(from: current)
+        if let replacement {
+            try save(replacement, for: folder)
+        } else if current != nil {
+            try FileManager.default.removeItem(at: location(for: folder))
+        }
+        guard try load(for: folder) == replacement else { throw CocoaError(.fileWriteUnknown) }
+        return replacement
+    }
+
     private func location(for folderIdentity: String) -> URL {
         let digest = SHA256.hash(data: Data(folderIdentity.utf8)).map { String(format: "%02x", $0) }.joined()
         return directory.appending(path: "\(digest).json")

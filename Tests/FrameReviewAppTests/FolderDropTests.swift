@@ -280,6 +280,86 @@ struct FolderDropTests {
         }
     }
 
+    @Test func moveUndoAndRedoKeepACompleteCaptureAndAvoidAConflictingFile() async throws {
+        try await withWorkspace { workspace, root in
+            let source = try makeFolder("Source", in: root)
+            let destination = try makeFolder("Destination", in: root)
+            let stem = "FrameReviewUndo-" + UUID().uuidString
+            defer {
+                if let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                            appropriateFor: source, create: false),
+                   let files = try? FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
+                    for file in files where file.lastPathComponent.hasPrefix(stem) {
+                        try? FileManager.default.removeItem(at: file)
+                    }
+                }
+            }
+            let files = ["NEF", "JPG", "xmp"].map { source.appending(path: stem).appendingPathExtension($0) }
+            for (index, file) in files.enumerated() { try Data([UInt8(index + 1)]).write(to: file) }
+            _ = workspace.access.authorize(root)
+            workspace.transferWorkflow.reservations = [:]
+            workspace.openDroppedFolders([FolderLease(destination)])
+            await workspace.activeTab?.scanTask?.value
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            #expect(pasteboard.writeObjects([files[1] as NSURL]))
+            try #require(workspace.receivePhotoDrop(pasteboard, into: destination, opensFolders: false, move: true))
+            await workspace.dropTransferTask?.value
+            let action = try #require(workspace.reviewUndoHistory.next(.undo))
+            #expect(action.name == "photo move")
+            #expect(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+
+            let foreign = files[0]
+            try Data([9]).write(to: foreign)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: foreign) == Data([9]))
+            #expect(workspace.reviewUndoHistory.next(.undo) === action)
+            #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+            try FileManager.default.removeItem(at: foreign)
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == "Undid photo move")
+            for (index, file) in files.enumerated() {
+                #expect(try Data(contentsOf: file) == Data([UInt8(index + 1)]))
+                #expect(!FileManager.default.fileExists(atPath: destination.appending(path: file.lastPathComponent).path))
+            }
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == "Redid photo move")
+            for (index, file) in files.enumerated() {
+                #expect(!FileManager.default.fileExists(atPath: file.path))
+                #expect(try Data(contentsOf: destination.appending(path: file.lastPathComponent)) == Data([UInt8(index + 1)]))
+            }
+        }
+    }
+
+    @Test func folderUndoAndRedoPreserveItsContents() async throws {
+        try await withWorkspace { workspace, root in
+            let source = try makeFolder("Source", in: root)
+            let destination = try makeFolder("Destination", in: root)
+            let bytes = Data([6, 7])
+            try bytes.write(to: source.appending(path: "Image.JPG"))
+            _ = workspace.access.authorize(root)
+            workspace.transferWorkflow.reservations = [:]
+            let drop = try #require(workspace.previewFolderDrop([source], into: destination))
+            #expect(workspace.moveDroppedFolders(drop))
+            await workspace.dropTransferTask?.value
+            let moved = destination.appending(path: "Source").appending(path: "Image.JPG")
+            #expect(try Data(contentsOf: moved) == bytes)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == "Undid folder move")
+            #expect(try Data(contentsOf: source.appending(path: "Image.JPG")) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: moved.path))
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == "Redid folder move")
+            #expect(try Data(contentsOf: moved) == bytes)
+        }
+    }
+
     @Test func outboundDragOffersEveryVisibleSelectedPairAndItsXMP() async throws {
         try await withWorkspace { workspace, root in
             let folder = try makeFolder("Photos", in: root)

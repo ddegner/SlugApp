@@ -181,7 +181,7 @@ private struct PhotoDropDestination {
 @MainActor
 extension Workspace {
     var canAcceptPhotoDrop: Bool {
-        !isQuitting && !hasReviewModal && !runningTransfer && dropTransferTask == nil
+        !isQuitting && !hasReviewModal && !runningTransfer && dropTransferTask == nil && reviewFileReplayID == nil
     }
 
     func capturesForDragging(_ capture: PhotoCapture) -> [PhotoCapture] {
@@ -416,9 +416,24 @@ extension Workspace {
                 originalGroupCount = groups.count
             } else {
                 groups = photoCopyGroups(for: received.files, into: destinationURL, failures: &failures)
+                if move {
+                    let requested = groups
+                    groups = try await Task.detached(priority: .userInitiated) {
+                        try requested.map { group in
+                            let anchor = group.files.first { PhotoFile.Kind.from(extension: $0.pathExtension)?.isImage == true }
+                            guard let anchor, let capture = try PhotoLibrary.currentCapture(containing: anchor),
+                                  Set(group.files.map { $0.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent($0.lastPathComponent) })
+                                    .isSubset(of: Set(capture.files.map(\.url))) else {
+                                throw HandoffAdmissionError(reason: "Couldn’t verify the companions for \(group.files[0].lastPathComponent).")
+                            }
+                            return PhotoCopyGroup(files: capture.files.map(\.url), reviewedCapture: capture)
+                        }
+                    }.value
+                }
                 originalGroupCount = groups.count
                 groups += photoCopyGroups(for: received.stagedFiles, into: destinationURL, failures: &failures)
             }
+            if move, !failures.isEmpty { throw HandoffAdmissionError(reason: failures.joined(separator: "\n")) }
             guard !groups.isEmpty else {
                 if !failures.isEmpty { throw HandoffAdmissionError(reason: failures.joined(separator: "\n")) }
                 return
@@ -429,10 +444,23 @@ extension Workspace {
             defer { withExtendedLifetime((received, selection, lease)) {} }
             let preview = try await operations.previewPhotoCopy(groups: groups, destination: lease.url, conflicts: .unique)
             let plan = try await operations.confirmPhotoCopy(preview, after: nil)
+            let movedGroups = Set(0..<originalGroupCount)
+            let history: ReviewHistoryAction?
+            if move, !movedGroups.isEmpty {
+                let members = plan.items.filter { movedGroups.contains($0.group) }
+                let parents = Set(members.map { $0.source.deletingLastPathComponent() })
+                let initialLeases = received.files + [selection?.lease, lease].compactMap { $0 }
+                let leases = access.authorizations(for: parents, retaining: initialLeases)
+                history = beginReviewAction(originalGroupCount == 1 ? "photo move" : "move of \(originalGroupCount) photos",
+                                            leases: leases, targets: reviewFileTargets(members))
+            } else {
+                history = nil
+            }
+            defer { if let history { reviewUndoHistory.finish(history, with: nil) } }
             dropJobStatus = JobStatus(id: id, workflow: .application, phase: .running,
                                       progress: .init(completed: 0, total: plan.items.count),
                                       destination: lease.url.path, titleOverride: move ? "Moving Photos" : "Copying Photos")
-            let (copy, _) = try await operations.runReportingProgress(jobID: plan.id) { [weak self] result in
+            let (copy, _) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: move) { [weak self] result in
                 Task { @MainActor [weak self] in
                     guard self?.dropJobStatus?.id == id else { return }
                     self?.dropJobStatus?.progress = .init(completed: result.completedCount, total: result.totalCount)
@@ -441,12 +469,16 @@ extension Workspace {
             guard copy.isComplete else {
                 throw HandoffAdmissionError(reason: copy.items.first { $0.status == .failed }?.error ?? "Some files could not be copied.")
             }
-            if move, originalGroupCount > 0 {
-                do {
-                    try await operations.trashVerifiedCopySources(copy, groups: Set(0..<originalGroupCount))
-                } catch {
-                    throw HandoffAdmissionError(reason: "Verified copies remain in the destination. Some originals may still be in the source folder. \(error.localizedDescription)")
+            if let history {
+                let receipt = try await operations.fileHistoryReceipt(for: copy, groups: movedGroups)
+                let log = jobLog
+                try await operations.trashVerifiedCopySources(copy, groups: movedGroups) { member in
+                    log.record(.init(jobID: id, workflow: .application, severity: .info,
+                                     step: "Verified move source retired", message: member.source.lastPathComponent,
+                                     affectedPath: member.source.path))
                 }
+                updateMarksAfterRename(copy, tabs: tabs, selectionTab: nil, movedGroups: movedGroups)
+                reviewUndoHistory.finish(history, with: .files(ReviewFileHistory(receipt)))
             }
             let finished = move && originalGroupCount > 0 ? "Photos Moved" : "Photos Copied"
             showJobOutcome(JobStatus(id: id, workflow: .application, phase: failures.isEmpty ? .done : .needsAttention,
@@ -456,7 +488,9 @@ extension Workspace {
                 .map { $0.source.deletingLastPathComponent().resolvingSymlinksInPath() })
             for tab in tabs where !tab.isLoading {
                 let folder = tab.lease.url.resolvingSymlinksInPath()
-                if folder == destinationURL || touchedSources.contains(folder) { scan(tab) }
+                if (touchedSources.union([destinationURL])).contains(where: {
+                    Self.includesDirectory($0.pathComponents, under: folder.pathComponents, includingSubfolders: tab.includesSubfolders)
+                }) { scan(tab) }
             }
         } catch {
             reportDropFailure(error, at: destination.requestedURL, title: title, id: id)

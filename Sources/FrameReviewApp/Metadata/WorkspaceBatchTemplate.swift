@@ -90,6 +90,7 @@ struct BatchTemplateResult {
     let jobID: UUID
     let review: BatchTemplateReview
     let outcomes: [Outcome]
+    let history: ReviewHistoryAction
 
     var isSuccessful: Bool { !outcomes.contains { $0.status.needsAttention } }
 
@@ -272,6 +273,17 @@ extension Workspace {
             throw BatchTemplateReviewError("The retry must include only the unwritten files.")
         }
         let execution = BatchTemplateExecution(review: review, prior: prior)
+        let history: ReviewHistoryAction
+        if let prior {
+            let original = prior.history
+            history = beginReviewAction(original.name, leases: original.leases, targets: original.targets, recorder: original.recorder)
+            prepareMetadataReviewAction(history, captures: captures)
+            history.metadataCaptures.append(contentsOf: original.metadataCaptures.filter { !ids.contains($0.id) })
+            history.previousLabels.merge(original.previousLabels) { _, before in before }
+        } else {
+            let name = captures.count == 1 ? "metadata edit" : "metadata edits on \(captures.count) photos"
+            history = beginMetadataReviewAction(name, captures: captures, lease: review.lease)
+        }
         let taskID = execution.jobID.uuidString
         batchTemplateExecutions.append(execution)
         startMetadataJobProgress(execution.jobID)
@@ -293,24 +305,27 @@ extension Workspace {
                 marksStore.endWrites(ids)
                 loadFocusedMetadata()
             }
-            let outcomes = await performBatchTemplate(review, in: tab, execution: execution)
+            let outcomes = await performBatchTemplate(review, in: tab, execution: execution, recordingChanges: history.recorder)
             let result: BatchTemplateResult
             if let prior {
                 let updates = Dictionary(uniqueKeysWithValues: outcomes.map { ($0.id, $0) })
                 result = BatchTemplateResult(
-                    jobID: execution.jobID, review: prior.review, outcomes: prior.outcomes.map { updates[$0.id] ?? $0 }
+                    jobID: execution.jobID, review: prior.review,
+                    outcomes: prior.outcomes.map { updates[$0.id] ?? $0 }, history: history
                 )
             } else {
-                result = BatchTemplateResult(jobID: execution.jobID, review: review, outcomes: outcomes)
+                result = BatchTemplateResult(jobID: execution.jobID, review: review, outcomes: outcomes, history: history)
             }
             execution.result = result
+            finishMetadataReviewAction(history, succeeded: result.isSuccessful)
             showBatchTemplateOutcome(result, destination: execution.destination)
         }
         return execution
     }
 
     private func performBatchTemplate(
-        _ review: BatchTemplateReview, in tab: ReviewTab, execution: BatchTemplateExecution
+        _ review: BatchTemplateReview, in tab: ReviewTab, execution: BatchTemplateExecution,
+        recordingChanges: MetadataChangeRecorder
     ) async -> [BatchTemplateResult.Outcome] {
         let captures = review.targets.map(\.capture)
         var preflight: [String: BatchTemplateResult.Outcome] = [:]
@@ -351,7 +366,8 @@ extension Workspace {
             let capture = target.capture
             let outcome: BatchTemplateResult.Outcome
             do {
-                let (write, pending) = try await commitCaptureMetadata(target.write, for: capture, in: tab, lease: review.lease)
+                let (write, pending) = try await commitCaptureMetadata(target.write, for: capture, in: tab, lease: review.lease,
+                                                                       recordingChanges: recordingChanges)
                 let result = write.snapshot
                 marksStore.removeError(for: capture.id)
                 await recordBatchTemplateMetadata(result, applying: target.authoredPatch ?? review.edit.patch,
@@ -362,7 +378,8 @@ extension Workspace {
                 if let pending {
                     let current = write.sidecarFile.map { capture.publishingSidecar($0, replacing: write.previousSidecar) } ?? capture
                     let imageWrite = enqueueMetadataEmbedding(pending, for: current, in: tab, lease: review.lease,
-                                                              jobID: pending.id, workflow: .saveMetadata, priority: .batch)
+                                                              jobID: pending.id, workflow: .saveMetadata, priority: .batch,
+                                                              recordingChanges: recordingChanges)
                     embedded = await metadataEmbeddingResult(imageWrite, for: current)
                 } else {
                     embedded = nil

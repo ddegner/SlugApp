@@ -7,13 +7,15 @@ final class MetadataAutosave {
     let lease: FolderLease
     var capture: PhotoCapture
     let surfaceMode: ReviewMode
+    var history: ReviewHistoryAction?
     var timer: Task<Void, Never>?
 
-    init(capture: PhotoCapture, tab: ReviewTab, surfaceMode: ReviewMode) {
+    init(capture: PhotoCapture, tab: ReviewTab, surfaceMode: ReviewMode, history: ReviewHistoryAction) {
         self.capture = capture
         self.tab = tab
         lease = tab.lease
         self.surfaceMode = surfaceMode
+        self.history = history
     }
 
     func matches(_ current: PhotoCapture) -> Bool {
@@ -59,7 +61,8 @@ extension Workspace {
 
     private func scheduleMetadataAutosave(_ capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode?) {
         let id = capture.id
-        guard draftStore.session(for: id).draft?.isDirty == true, draftStore.session(for: id).draft?.invalidKeywordInput == nil, marksStore.entry(for: id).error == nil else {
+        guard let draft = draftStore.session(for: id).draft, draft.isDirty, draft.invalidKeywordInput == nil,
+              marksStore.entry(for: id).error == nil else {
             if marksStore.entry(for: id).isPending {
                 draftStore.session(for: id).autosave?.timer?.cancel()
                 draftStore.session(for: id).autosave?.timer = nil
@@ -69,13 +72,15 @@ extension Workspace {
             return
         }
         let request: MetadataAutosave
-        if let scheduled = draftStore.session(for: id).autosave, scheduled.tab === tab, scheduled.lease === tab.lease,
+        if let scheduled = draftStore.session(for: id).autosave, scheduled.tab === tab, scheduled.lease === tab.lease, scheduled.history != nil,
            scheduled.matches(capture) {
             request = scheduled
             request.timer?.cancel()
         } else {
             cancelMetadataAutosave(for: id)
-            request = MetadataAutosave(capture: capture, tab: tab, surfaceMode: surfaceMode ?? tab.mode)
+            let name = draft.value.caption == draft.baseline.caption ? "metadata edit" : "caption edit"
+            let history = beginReviewAction(name, leases: [tab.lease], targets: [id])
+            request = MetadataAutosave(capture: capture, tab: tab, surfaceMode: surfaceMode ?? tab.mode, history: history)
             draftStore.setAutosave(request, for: id)
         }
         request.timer = Task { [weak self, weak request] in
@@ -91,7 +96,21 @@ extension Workspace {
     }
 
     func cancelMetadataAutosave(for id: String) {
-        draftStore.removeAutosave(for: id)?.timer?.cancel()
+        guard let request = draftStore.removeAutosave(for: id) else { return }
+        request.timer?.cancel()
+        if let history = request.history { reviewUndoHistory.finish(history, with: nil) }
+    }
+
+    func takeMetadataAutosaveHistory(for capture: PhotoCapture, in tab: ReviewTab) -> ReviewHistoryAction? {
+        guard let request = draftStore.session(for: capture.id).autosave, let history = request.history else { return nil }
+        guard request.tab === tab, request.lease === tab.lease, request.matches(capture) else {
+            cancelMetadataAutosave(for: capture.id)
+            return nil
+        }
+        request.timer?.cancel()
+        request.timer = nil
+        request.history = nil
+        return history
     }
 
     func finishMetadataAutosave(for id: String, in tabID: UUID? = nil) {

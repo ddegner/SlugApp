@@ -536,6 +536,14 @@ struct ReviewFooter<Content: View>: View {
             Divider()
             HStack(spacing: 8) {
                 ReviewActivityControls(workspace: workspace, window: window)
+                if let status = workspace.reviewStatusMessage.text {
+                    Text(verbatim: status)
+                        .font(.caption)
+                        .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                        .lineLimit(1)
+                        .help(status)
+                        .accessibilityIdentifier("reviewFooterStatusMessage")
+                }
                 content()
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }

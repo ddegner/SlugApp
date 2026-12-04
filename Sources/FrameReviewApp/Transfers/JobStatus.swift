@@ -195,6 +195,9 @@ extension Workspace {
                       destination: $0.value, titleOverride: "Reading subfolders")
         }
         if let dropJobStatus { statuses.append(dropJobStatus) }
+        if let status = reviewUndoProgress, includingBriefMetadataJobs || visibleMetadataJobs.contains(status.id) {
+            statuses.append(status)
+        }
         if runningTransfer, let summary = currentJobSummary {
             statuses.append(.transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running))
         }

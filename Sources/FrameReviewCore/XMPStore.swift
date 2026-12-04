@@ -764,6 +764,47 @@ fileprivate struct MetadataDirectoryIdentity: Equatable, Sendable {
     let inode: ino_t
 }
 
+public struct MetadataFileChange: Sendable {
+    public struct State: Equatable, Sendable {
+        public let version: XMPVersion
+        public let file: PhotoFile?
+    }
+
+    public let url: URL
+    public private(set) var before: State
+    public private(set) var after: State
+    fileprivate let kind: MetadataFileDirectory.Kind
+    fileprivate let directoryIdentity: MetadataDirectoryIdentity
+    fileprivate let bytes: MetadataByteChanges
+
+    public var byteCount: Int { bytes.byteCount + 512 }
+
+    public func source(for direction: ReviewHistoryDirection) -> State { direction == .undo ? after : before }
+    public func destination(for direction: ReviewHistoryDirection) -> State { direction == .undo ? before : after }
+
+    /// A verified replay replaces the inode while restoring the same bytes. Older entries then use the new receipt.
+    public mutating func rebind(_ expected: State, to verified: State) {
+        guard expected.version.exists, expected.version.digest == verified.version.digest else { return }
+        if before == expected { before = verified }
+        if after == expected { after = verified }
+    }
+
+    fileprivate init(url: URL, before: MetadataFileContents, after: MetadataFileContents,
+                     kind: MetadataFileDirectory.Kind, identity: MetadataDirectoryIdentity, bytes: MetadataByteChanges) {
+        self.url = url
+        self.before = Self.state(before, at: url, kind: kind)
+        self.after = Self.state(after, at: url, kind: kind)
+        self.kind = kind
+        directoryIdentity = identity
+        self.bytes = bytes
+    }
+
+    fileprivate static func state(_ contents: MetadataFileContents, at url: URL, kind: MetadataFileDirectory.Kind) -> State {
+        State(version: contents.version,
+              file: contents.state.map { PhotoFile(url: url, kind: kind.imageKind ?? .xmp, fileState: $0) })
+    }
+}
+
 public actor XMPStore {
     private let queue: DispatchSerialQueue
     private let beforePublish: (@Sendable () throws -> Void)?
@@ -2655,7 +2696,7 @@ public actor XMPStore {
     }
 
     public func applyCaptureSidecar(
-        _ plan: CaptureMetadataWritePlan,
+        _ plan: CaptureMetadataWritePlan, recordingChanges: MetadataChangeRecorder? = nil,
         beforeSidecarPublish: (@Sendable ([CaptureMetadataProjection]) throws -> Void)? = nil
     ) throws -> CaptureMetadataSidecarResult {
         guard plan.strictProjections == nil else {
@@ -2674,7 +2715,7 @@ public actor XMPStore {
                 CaptureMetadataProjection(image: $0, sidecar: plan.sidecar, sidecarVersion: version, recipe: recipe)
             }
         }
-        let result = try applySidecar(plan.sidecarWrite) { recipe, version in
+        let result = try applySidecar(plan.sidecarWrite, recordingChanges: recordingChanges) { recipe, version in
             guard let beforeSidecarPublish else { return }
             let pending = projections(for: recipe, version: version)
             if !pending.isEmpty { try beforeSidecarPublish(pending) }
@@ -2774,7 +2815,7 @@ public actor XMPStore {
     }
 
     private func applySidecar(
-        _ plan: XMPSidecarWritePlan,
+        _ plan: XMPSidecarWritePlan, recordingChanges: MetadataChangeRecorder? = nil,
         beforePublishProjection: ((MetadataProjectionRecipe, XMPVersion) throws -> Void)? = nil
     ) throws -> (snapshot: XMPSnapshot, previousSidecar: PhotoFile?, sidecarFile: PhotoFile?,
                  projection: MetadataProjectionRecipe?) {
@@ -2783,7 +2824,7 @@ public actor XMPStore {
         do {
             try Task.checkCancellation()
             let directory = try Self.reviewedDirectory(for: plan)
-            let current = try directory.checked(plan.expectedVersion, keepingData: plan.prepared == nil)
+            let current = try directory.checked(plan.expectedVersion, keepingData: plan.prepared == nil || recordingChanges != nil)
             let previous = current.state.map { PhotoFile(url: plan.sidecar, kind: .xmp, fileState: $0) }
             try Self.requireCurrentSources(plan.sources)
             let prepared: PreparedSidecarWrite
@@ -2815,6 +2856,7 @@ public actor XMPStore {
                 }
                 return (prepared.before, previous, previous, prepared.projection)
             }
+            let history = try recordingChanges?.prepare(from: current.data, to: replacement.data)
             let saved = try directory.publish(
                 replacement.data, replacing: current, keepingData: false,
                 didPublish: { publication = .uncertain },
@@ -2839,6 +2881,10 @@ public actor XMPStore {
                 hasExplicitLabel: verified.hasExplicitLabel
             )
             let published = saved.state.map { PhotoFile(url: plan.sidecar, kind: .xmp, fileState: $0) }
+            if let history, let recordingChanges {
+                recordingChanges.record(MetadataFileChange(url: plan.sidecar, before: current, after: saved,
+                                                            kind: .sidecar, identity: plan.folderIdentity, bytes: history))
+            }
             return (snapshot, previous, published, prepared.projection)
         } catch {
             throw XMPSidecarWriteFailure(publication: publication, underlyingError: error, intendedVersion: intendedVersion)
@@ -3004,14 +3050,15 @@ public actor XMPStore {
     }
 
     public func embedSavedMetadata(
-        to image: PhotoFile, capture: PhotoCapture, willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)? = nil
+        to image: PhotoFile, capture: PhotoCapture, recordingChanges: MetadataChangeRecorder? = nil,
+        willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)? = nil
     ) throws -> PhotoFile {
         var publication = XMPSidecarWriteFailure.Publication.notPublished
         do {
             let sources = capture.files.filter { $0.kind.isImage && $0 != image }
             return try embedSavedMetadata(from: capture.sidecar, in: image, sourceFiles: sources, willExchange: willExchange,
                                           validatingCapture: capture, didPublish: { publication = .uncertain },
-                                          didRestoreDisplacedVersion: { publication = .notPublished })
+                                          didRestoreDisplacedVersion: { publication = .notPublished }, recordingChanges: recordingChanges)
         } catch {
             throw MetadataProjectionWriteFailure(publication: publication, underlyingError: error)
         }
@@ -3020,7 +3067,8 @@ public actor XMPStore {
     private func embedSavedMetadata(
         from sidecar: URL, in image: PhotoFile, sourceFiles: [PhotoFile],
         willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)?, validatingCapture: PhotoCapture?,
-        didPublish: (() -> Void)?, didRestoreDisplacedVersion: (() -> Void)?
+        didPublish: (() -> Void)?, didRestoreDisplacedVersion: (() -> Void)?,
+        recordingChanges: MetadataChangeRecorder? = nil
     ) throws -> PhotoFile {
         guard let format = MetadataEmbeddingFormat(image: image) else { throw XMPStoreError.invalidLocation }
         let kind = MetadataFileDirectory.Kind(format)
@@ -3031,7 +3079,8 @@ public actor XMPStore {
         return try embedImageXMP(patch, in: image, kind: kind, expected: nil, sourceFiles: sourceFiles,
                                  expectedSidecar: (sidecar, sidecarContents.version), savedFields: fields,
                                  willExchange: willExchange, validatingCapture: validatingCapture,
-                                 didPublish: didPublish, didRestoreDisplacedVersion: didRestoreDisplacedVersion).image
+                                 didPublish: didPublish, didRestoreDisplacedVersion: didRestoreDisplacedVersion,
+                                 recordingChanges: recordingChanges).image
     }
 
     /// Renders a reviewed saved sidecar into a deliverable without exchanging the source JPEG.
@@ -3078,6 +3127,7 @@ public actor XMPStore {
 
     public func applyCaptureProjection(
         _ projection: CaptureMetadataProjection, capture: PhotoCapture,
+        recordingChanges: MetadataChangeRecorder? = nil,
         willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)? = nil,
         recordIntendedImageVersion: (@Sendable (XMPVersion) throws -> Void)? = nil
     ) throws -> PhotoFile {
@@ -3096,7 +3146,8 @@ public actor XMPStore {
                                                   creatorSequence: recipe.creatorSequence, localized: recipe.localized ?? []),
                 willExchange: willExchange, resolvedReaderVersion: recipe.readerVersion, validatingCapture: capture,
                 didPublish: { publication = .uncertain }, didRestoreDisplacedVersion: { publication = .notPublished },
-                beforeExchange: recordIntendedImageVersion, verifiesOnDisk: recordIntendedImageVersion != nil
+                beforeExchange: recordIntendedImageVersion, verifiesOnDisk: recordIntendedImageVersion != nil,
+                recordingChanges: recordingChanges
             )
             if recordIntendedImageVersion != nil, image == capture.primary {
                 let updated = capture.replacingFile(image, with: result.image)
@@ -3110,6 +3161,90 @@ public actor XMPStore {
         } catch {
             throw MetadataProjectionWriteFailure(publication: publication, underlyingError: error)
         }
+    }
+
+    public func historyState(at url: URL, matching file: PhotoFile) throws -> MetadataFileChange.State {
+        guard file.url == url else { throw XMPStoreError.sourceChanged }
+        let kind: MetadataFileDirectory.Kind
+        if file.kind == .xmp {
+            kind = .sidecar
+        } else if let format = MetadataEmbeddingFormat(image: file) {
+            kind = .init(format)
+        } else {
+            throw XMPStoreError.invalidLocation
+        }
+        let current = try MetadataFileDirectory(url, kind: kind).read(keepingData: false)
+        let state = MetadataFileChange.state(current, at: url, kind: kind)
+        guard state.file == file else { throw XMPStoreError.sourceChanged }
+        return state
+    }
+
+    public func validateHistoryChange(_ change: MetadataFileChange, direction: ReviewHistoryDirection) throws {
+        let directory = try historyDirectory(for: change)
+        let source = change.source(for: direction)
+        let current = try directory.checked(source.version, keepingData: false)
+        guard MetadataFileChange.state(current, at: change.url, kind: change.kind) == source else {
+            throw XMPStoreError.sourceChanged
+        }
+    }
+
+    /// Replays only bytes captured from an actual verified writer. In particular, this does not
+    /// derive an inverse from the merged editor metadata or synchronize independent JPEG blocks.
+    public func restoreHistoryChange(
+        _ change: MetadataFileChange, direction: ReviewHistoryDirection, matching capture: PhotoCapture? = nil,
+        beforeExchange: (@Sendable (XMPVersion) throws -> Void)? = nil,
+        willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)? = nil
+    ) throws -> MetadataFileChange.State {
+        let directory = try historyDirectory(for: change)
+        let source = change.source(for: direction)
+        let target = change.destination(for: direction)
+        let current = try directory.checked(source.version)
+        guard MetadataFileChange.state(current, at: change.url, kind: change.kind) == source else {
+            throw XMPStoreError.sourceChanged
+        }
+        let preflight: @Sendable () throws -> Void = {
+            let currentPath = try MetadataFileDirectory(change.url, kind: change.kind)
+            guard try currentPath.identity() == change.directoryIdentity else { throw XMPStoreError.sourceChanged }
+            if change.kind.imageKind != nil { try currentPath.checkForManifestSidecars() }
+            if let capture, try PhotoLibrary.captureGroupHasChanged(capture) { throw XMPStoreError.sourceChanged }
+            let checked = try currentPath.checked(source.version, keepingData: false)
+            guard MetadataFileChange.state(checked, at: change.url, kind: change.kind) == source else {
+                throw XMPStoreError.sourceChanged
+            }
+        }
+        let saved: MetadataFileContents
+        if target.version.exists {
+            let replacement = try change.bytes.applying(direction, to: current.data ?? Data())
+            guard target.version.digest == Data(SHA256.hash(data: replacement)) else { throw XMPStoreError.conflict }
+            let observeStaged: (@Sendable (stat) -> Void)?
+            if let willExchange, let file = source.file {
+                observeStaged = { willExchange(StagedMetadataEmbedding(original: file, staged: $0)) }
+            } else {
+                observeStaged = nil
+            }
+            saved = try directory.publish(replacement, replacing: current, keepingData: false,
+                                          willExchange: observeStaged, beforeExchange: beforeExchange) { [beforePublish] in
+                try beforePublish?()
+                try preflight()
+            }
+        } else {
+            guard change.kind == .sidecar else { throw XMPStoreError.conflict }
+            try beforeExchange?(.missing)
+            try directory.removeVerifiedSidecar(current, didPublish: {}, didRestoreDisplacedVersion: {}, afterMove: afterExchange) { [beforePublish] in
+                try beforePublish?()
+                try preflight()
+            }
+            saved = try directory.checked(.missing, keepingData: false)
+        }
+        let visible = try historyDirectory(for: change).checked(saved.version, keepingData: false)
+        return MetadataFileChange.state(visible, at: change.url, kind: change.kind)
+    }
+
+    private func historyDirectory(for change: MetadataFileChange) throws -> MetadataFileDirectory {
+        let directory = try MetadataFileDirectory(change.url, kind: change.kind)
+        guard try directory.identity() == change.directoryIdentity else { throw XMPStoreError.sourceChanged }
+        if change.kind.imageKind != nil { try directory.checkForManifestSidecars() }
+        return directory
     }
 
     public func publishedImageVersion(for image: PhotoFile) throws -> XMPVersion {
@@ -3300,7 +3435,8 @@ public actor XMPStore {
         willExchange: (@Sendable (StagedMetadataEmbedding) -> Void)? = nil,
         resolvedReaderVersion: ImageMetadataReaderVersion? = nil, validatingCapture: PhotoCapture? = nil,
         didPublish: (() -> Void)? = nil, didRestoreDisplacedVersion: (() -> Void)? = nil,
-        beforeExchange: ((XMPVersion) throws -> Void)? = nil, verifiesOnDisk: Bool = false
+        beforeExchange: ((XMPVersion) throws -> Void)? = nil, verifiesOnDisk: Bool = false,
+        recordingChanges: MetadataChangeRecorder? = nil
     ) throws -> (snapshot: XMPSnapshot, image: PhotoFile) {
         let directory = try MetadataFileDirectory(image.url, kind: kind)
         let checksManifestSidecars = kind == .jpeg || kind.writesRAWPacket || resolvedReaderVersion != nil
@@ -3384,6 +3520,7 @@ public actor XMPStore {
         } else {
             verifyStaged = nil
         }
+        let history = try recordingChanges?.prepare(from: data, to: output)
         let saved = try directory.publish(
             output, replacing: current, keepingData: verifiesOnDisk, willExchange: observeStagedFile, didPublish: didPublish,
             didRestoreDisplacedVersion: didRestoreDisplacedVersion, afterExchange: afterExchange,
@@ -3407,6 +3544,10 @@ public actor XMPStore {
                 saved, image: updated, kind: kind, readerVersion: resolvedReaderVersion ?? .current, checksManifestReferences: true
             )
             guard try publishedPacket.snapshot(version: saved.version) == intended else { throw XMPStoreError.conflict }
+        }
+        if let history, let recordingChanges {
+            recordingChanges.record(MetadataFileChange(url: image.url, before: current, after: saved,
+                                                        kind: kind, identity: try directory.identity(), bytes: history))
         }
         return (intended, updated)
     }
@@ -5520,6 +5661,61 @@ private final class MetadataFileDirectory: Sendable {
         }
         cleanup = true
         return saved
+    }
+
+    func removeVerifiedSidecar(
+        _ current: MetadataFileContents,
+        didPublish: () -> Void,
+        didRestoreDisplacedVersion: () -> Void,
+        afterMove: (@Sendable () -> Void)?,
+        beforeRemove: @Sendable () throws -> Void
+    ) throws {
+        try requireWritableAPFS()
+        guard current.version.exists else { throw XMPStoreError.conflict }
+        _ = try checked(current.version, keepingData: false)
+        try beforeRemove()
+        try Task.checkCancellation()
+        let temporary = ".frame-review-xmp-\(UUID().uuidString).tmp"
+        guard renameatx_np(descriptor, name, descriptor, temporary, UInt32(RENAME_EXCL)) == 0 else {
+            let code = errno
+            if code == EEXIST || code == ENOENT { throw XMPStoreError.conflict }
+            throw XMPStoreError.io("Move sidecar for removal", code)
+        }
+        didPublish()
+        afterMove?()
+        let displaced = try recoveryRead(temporary)
+        guard displaced.version.exists else { throw XMPStoreError.conflict }
+        if displaced.version != current.version {
+            var restoredName = false
+            do {
+                try requireCurrentDirectory()
+                _ = try checked(.missing, keepingData: false)
+                guard try read(temporary, keepingData: false).version == displaced.version,
+                      renameatx_np(descriptor, temporary, descriptor, name, UInt32(RENAME_EXCL)) == 0 else {
+                    throw XMPStoreError.conflict
+                }
+                restoredName = true
+                if let code = syncDirectoryDescriptor(descriptor) { throw XMPStoreError.io("Sync XMP folder", code) }
+                _ = try checked(displaced.version, keepingData: false)
+                try requireCurrentDirectory()
+            } catch {
+                if restoredName { throw error }
+                throw recoveryError(temporary)
+            }
+            didRestoreDisplacedVersion()
+            throw XMPStoreError.conflict
+        }
+
+        do {
+            try requireCurrentDirectory()
+            _ = try checked(.missing, keepingData: false)
+            if let code = syncDirectoryDescriptor(descriptor) { throw XMPStoreError.io("Sync XMP folder", code) }
+            guard try read(temporary, keepingData: false).version == current.version,
+                  unlinkat(descriptor, temporary, 0) == 0 else { throw XMPStoreError.conflict }
+        } catch {
+            throw recoveryError(temporary)
+        }
+        _ = try checked(.missing, keepingData: false)
     }
 
     private func restoreDisplacedVersion(_ displaced: XMPVersion, published: XMPVersion, using temporary: String) throws {

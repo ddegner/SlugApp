@@ -31,5 +31,7 @@ struct ReviewMarkRequest {
     let policy: MetadataWritePolicy
     var isSelection = false
     var presentedRating = false
+    var queuedHistory: ReviewHistoryAction?
+    var ownsQueuedHistory = false
 }
 
