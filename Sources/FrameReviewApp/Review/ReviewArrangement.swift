@@ -23,6 +23,22 @@ struct ReviewArrangement: Codable, Equatable, Sendable {
 
     private var entries: [Entry]
 
+    var historyOrder: [String] { entries.map(\.id) }
+
+    func rebindingHistoryIdentities(from current: ReviewArrangement?) -> Self {
+        guard let current else { return self }
+        let observed = Dictionary(current.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var result = self
+        result.entries = entries.map { observed[$0.id] ?? $0 }
+        return result
+    }
+
+    var historyByteCount: Int {
+        entries.reduce(0) { bytes, entry in
+            bytes + 128 + entry.id.utf8.count + entry.imageIdentities.reduce(0) { $0 + $1.utf8.count }
+        }
+    }
+
     init(captures: [Capture]) {
         entries = captures.map(Entry.init).filter { !$0.imageIdentities.isEmpty }
     }

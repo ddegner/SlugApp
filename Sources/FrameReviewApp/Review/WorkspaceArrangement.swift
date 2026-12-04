@@ -17,7 +17,7 @@ extension Workspace {
 
     func synchronizeArrangement(in tab: ReviewTab) {
         guard tab.sort == .arrangement || tab.arrangement != nil,
-              let folder = tab.arrangementFolderIdentity, !tab.isLoading else { return }
+              let folder = tab.arrangementFolderIdentity, !tab.isLoading, !replayingArrangement(in: folder) else { return }
         if tab.arrangementFolder != folder {
             resetArrangement(in: tab)
             tab.arrangementFolder = folder
@@ -74,8 +74,9 @@ extension Workspace {
     }
 
     func canMakeArrangement(in tab: ReviewTab) -> Bool {
-        tab.id == activeID && tab.canReviewPhotos && !tab.isLoading && !tab.arrangementLoading
-            && !hasReviewModal && !isQuitting && !tab.visible.isEmpty && tab.arrangementFolderIdentity != nil
+        guard let folder = tab.arrangementFolderIdentity else { return false }
+        return tab.id == activeID && tab.canReviewPhotos && !tab.isLoading && !tab.arrangementLoading
+            && !hasReviewModal && !isQuitting && !tab.visible.isEmpty && !replayingArrangement(in: folder)
     }
 
     func makeArrangement(in tab: ReviewTab) {
@@ -85,12 +86,13 @@ extension Workspace {
         let idsByCapture = Dictionary(uniqueKeysWithValues: identities.map { ($0.id, $0) })
         let ordered = visible.map(\.id) + identities.lazy.filter { tab.position[$0.id] == nil }.map(\.id)
         let arrangement = ReviewArrangement(captures: ordered.compactMap { idsByCapture[$0] })
+        let before = tab.arrangement
         tab.cancelPendingReviewPosition()
         tab.sort = .arrangement
         tab.reverse = false
         tab.arrangementFolder = folder
         installArrangement(arrangement, frames: identities, ids: ordered, in: tab)
-        saveArrangement(arrangement, for: folder)
+        saveArrangement(arrangement, for: folder, history: recordArrangementAction(before: before, after: arrangement, in: tab, folder: folder))
         changeFilters()
     }
 
@@ -102,12 +104,12 @@ extension Workspace {
     @discardableResult
     func moveArrangement(_ ids: Set<String>, to boundary: Int, in tab: ReviewTab) -> Bool {
         guard canReorderArrangement(in: tab), let folder = tab.arrangementFolder,
-              var arrangement = tab.arrangement,
+              let before = tab.arrangement, var arrangement = tab.arrangement,
               let ordered = arrangement.move(ids, to: boundary, visible: tab.visible.map(\.id),
                                              captures: tab.arrangementCaptures, reversed: tab.reverse) else { return false }
         tab.cancelPendingReviewPosition()
         installArrangement(arrangement, frames: tab.arrangementCaptures, ids: ordered, in: tab)
-        saveArrangement(arrangement, for: folder)
+        saveArrangement(arrangement, for: folder, history: recordArrangementAction(before: before, after: arrangement, in: tab, folder: folder))
         return true
     }
 
@@ -174,17 +176,70 @@ extension Workspace {
         }
     }
 
-    private func saveArrangement(_ arrangement: ReviewArrangement, for folder: String) {
+    private func recordArrangementAction(before: ReviewArrangement?, after: ReviewArrangement, in tab: ReviewTab,
+                                         folder: String) -> (ReviewHistoryAction, ReviewArrangementChange) {
+        let action = beginReviewAction("photo arrangement", leases: [tab.lease], targets: [])
+        return (action, ReviewArrangementChange(folder: folder, before: before, after: after))
+    }
+
+    private func replayingArrangement(in folder: String) -> Bool {
+        guard case .arrangement(let change) = reviewUndoHistory.replaying?.effect else { return false }
+        return change.folder == folder
+    }
+
+    func replayHistoryArrangement(_ change: ReviewArrangementChange, direction: ReviewHistoryDirection) async throws {
+        let openTabs = tabs.filter { $0.arrangementFolderIdentity == change.folder }
+        for tab in openTabs { await tab.arrangementTask?.value }
+        await arrangementWrites[change.folder]?.value
+        guard pendingArrangements[change.folder] == nil else {
+            throw HandoffAdmissionError(reason: "The arrangement has an unsaved change.")
+        }
+        let before = direction == .undo ? change.after : change.before
+        let after = direction == .undo ? change.before : change.after
+        let restored = try await arrangementStore.restore(after, replacing: before, for: change.folder)
+        for tab in tabs where tab.arrangementFolderIdentity == change.folder {
+            if let restored {
+                tab.arrangementFolder = change.folder
+                if change.before == nil, direction == .redo, tab.sort == .filename { tab.sort = .arrangement }
+                let frames = Self.arrangementCaptures(tab.captures, replacing: tab.arrangementReplacements).frames
+                installArrangement(restored, frames: frames, ids: restored.orderedIDs(in: frames), in: tab)
+            } else {
+                resetArrangement(in: tab)
+                if tab.sort == .arrangement {
+                    tab.sort = .filename
+                    tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                }
+            }
+        }
+    }
+
+    private func saveArrangement(_ arrangement: ReviewArrangement, for folder: String,
+                                 history: (ReviewHistoryAction, ReviewArrangementChange)? = nil) {
+        if let history { arrangementUndoWrites[folder, default: []].append(history) }
         pendingArrangements[folder] = arrangement
         guard arrangementWrites[folder] == nil else { return }
         arrangementWrites[folder] = Task { [weak self, arrangementStore] in
             guard let self else { return }
             defer { arrangementWrites[folder] = nil }
             while let snapshot = pendingArrangements[folder] {
+                let histories = arrangementUndoWrites.removeValue(forKey: folder) ?? []
                 do {
+                    var stored = histories.isEmpty ? nil : try await arrangementStore.load(for: folder)
                     try await arrangementStore.save(snapshot, for: folder)
+                    if !histories.isEmpty, try await arrangementStore.load(for: folder) != snapshot {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    for (action, change) in histories {
+                        let verified = ReviewArrangementChange(folder: folder, before: stored, after: change.after)
+                        reviewUndoHistory.finish(action, with: .arrangement(verified))
+                        stored = change.after
+                    }
                     if pendingArrangements[folder] == snapshot { pendingArrangements[folder] = nil }
                 } catch {
+                    for (action, _) in histories { reviewUndoHistory.finish(action, with: nil) }
+                    for (action, _) in arrangementUndoWrites.removeValue(forKey: folder) ?? [] {
+                        reviewUndoHistory.finish(action, with: nil)
+                    }
                     notice = "Couldn’t save the arrangement. \(error.localizedDescription)"
                     return
                 }

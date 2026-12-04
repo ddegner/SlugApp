@@ -6,6 +6,109 @@ import os
 
 struct FileOperationsTests {
     @Test(arguments: [false, true])
+    func historyRenameStopsAndVerifiesTheJournalBeforeRetrying(_ externalEdit: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let one = try fixture.makeFile("First.NEF", bytes: Data([1]))
+        let originalModification = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: originalModification], ofItemAtPath: one.path)
+        let companion = try fixture.makeFile("First.xmp", bytes: Data([2]))
+        let two = try fixture.makeFile("Second.JPG", bytes: Data([3]))
+        let stop = OSAllocatedUnfairLock(initialState: true)
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.destination == one, case .afterPublish = checkpoint, stop.withLock({ $0 }) {
+                throw InjectedInterruption.stop
+            }
+        }
+        let forward = try await operations.planRename(groups: [[one, companion], [two]], recipe: .init(prefix: "Rename"))
+        let sources = try await operations.fileHistorySources(for: forward)
+        let changed = try await operations.run(jobID: forward.id)
+        let receipt = try await operations.fileHistoryReceipt(for: changed, renameSources: sources)
+        let undo = try await operations.planFileHistoryReplay(receipt, direction: .undo)
+        let interrupted = try await operations.runFileHistoryReplay(jobID: undo.id) { _ in }
+        #expect(interrupted.items.map(\.status) == [.failed, .pending, .pending])
+        #expect(try Data(contentsOf: one) == Data([1]))
+        #expect(!FileManager.default.fileExists(atPath: companion.path))
+        #expect(!FileManager.default.fileExists(atPath: two.path))
+        let unfinished = try await operations.unfinishedJobs()
+        #expect(unfinished.isEmpty)
+
+        if externalEdit {
+            // Preserve inode, size, and mtime just as some external metadata editors do.
+            let writer = try FileHandle(forWritingTo: one)
+            try writer.write(contentsOf: Data([9]))
+            try writer.close()
+            try FileManager.default.setAttributes([.modificationDate: originalModification], ofItemAtPath: one.path)
+            await #expect(throws: FileOperationError.self) {
+                try await operations.validateFileHistoryReplay(interrupted, receipt: receipt, direction: .undo)
+            }
+            stop.withLock { $0 = false }
+            let retry = try await operations.runFileHistoryReplay(jobID: undo.id) { _ in }
+            #expect(!retry.isComplete)
+            #expect(try Data(contentsOf: one) == Data([9]))
+            #expect(!FileManager.default.fileExists(atPath: companion.path))
+            #expect(!FileManager.default.fileExists(atPath: two.path))
+            return
+        }
+        try await operations.validateFileHistoryReplay(interrupted, receipt: receipt, direction: .undo)
+        stop.withLock { $0 = false }
+        let completed = try await operations.runFileHistoryReplay(jobID: undo.id) { _ in }
+        let rebound = try await operations.finishFileHistoryReplay(completed, receipt: receipt, direction: .undo)
+        #expect(try Data(contentsOf: companion) == Data([2]))
+        #expect(try Data(contentsOf: two) == Data([3]))
+
+        let redo = try await operations.planFileHistoryReplay(rebound, direction: .redo)
+        let redone = try await operations.runFileHistoryReplay(jobID: redo.id) { _ in }
+        _ = try await operations.finishFileHistoryReplay(redone, receipt: rebound, direction: .redo)
+        #expect(redone.isComplete)
+        for (index, member) in rebound.members.enumerated() {
+            #expect(try Data(contentsOf: member.moved.url) == Data([UInt8(index + 1)]))
+            #expect(!FileManager.default.fileExists(atPath: member.original.url.path))
+        }
+    }
+
+    @Test func moveReplayKeepsTheRemainingSourceWhenARestoredCopyChangesMidRetirement() async throws {
+        let fixture = try OperationFixture()
+        let stem = "FrameReviewUndoRetirement-" + UUID().uuidString
+        defer {
+            if let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                        appropriateFor: fixture.output, create: false),
+               let files = try? FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
+                for file in files where file.lastPathComponent.hasPrefix(stem) {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
+            fixture.cleanUp()
+        }
+        let first = try fixture.makeFile(stem + "-1.JPG", bytes: Data([1]))
+        let second = try fixture.makeFile(stem + "-2.JPG", bytes: Data([2]))
+        let movedSecond = fixture.output.appending(path: second.lastPathComponent)
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let move = try await operations.planCopy(groups: [[first], [second]], primary: fixture.output)
+        let copy = try await operations.run(jobID: move.id)
+        let receipt = try await operations.fileHistoryReceipt(for: copy)
+        try await operations.trashVerifiedCopySources(copy)
+        let undo = try await operations.planFileHistoryReplay(receipt, direction: .undo)
+        let replay = try await operations.runFileHistoryReplay(jobID: undo.id) { _ in }
+
+        let retirement = OSAllocatedUnfairLock(initialState: Set<UUID>())
+        await #expect(throws: FileOperationError.self) {
+            _ = try await operations.finishFileHistoryReplay(replay, receipt: receipt, direction: .undo) { item in
+                retirement.withLock { _ = $0.insert(item.id) }
+                if item.destination == first { try? Data([9]).write(to: second, options: .atomic) }
+            }
+        }
+        #expect(retirement.withLock { $0.count } == 1)
+        #expect(try Data(contentsOf: first) == Data([1]))
+        #expect(try Data(contentsOf: second) == Data([9]))
+        #expect((try? Data(contentsOf: movedSecond)) == Data([2]))
+        let retired = retirement.withLock { $0 }
+        await #expect(throws: FileOperationError.self) {
+            try await operations.validateFileHistoryReplay(replay, receipt: receipt, direction: .undo, retiredSources: retired)
+        }
+    }
+
+    @Test(arguments: [false, true])
     func copyStopsAtFirstFailureAndLeavesPublishedFilesUntouched(_ afterPublish: Bool) async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }

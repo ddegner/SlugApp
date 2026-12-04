@@ -1,7 +1,8 @@
+import AppKit
 import CoreGraphics
 import Dispatch
 import Foundation
-import FrameReviewCore
+@testable import FrameReviewCore
 import ImageIO
 import os
 import Testing
@@ -758,6 +759,409 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test func undoAndRedoRestoreTheExactJPEGAndSidecarBytes() async throws {
+        let policy = MetadataWritePolicy(embedsJPEG: true, embedsRAW: false)
+        try await withShortlist(mode: .grid, writeMode: policy) { workspace, tab, captions in
+            let photo = captions[0]
+            let original = try Data(contentsOf: photo.primary.url)
+            try await editCaption("A verified caption", for: photo, in: workspace)
+            workspace.saveMetadata(photo)
+            await workspace.focusedMetadataWrites[photo.id]?.value
+            let writtenJPEG = try Data(contentsOf: photo.primary.url)
+            let writtenSidecar = try Data(contentsOf: photo.sidecar)
+            #expect(writtenJPEG != original)
+            let writtenCaption = try await workspace.metadata.read(photo.sidecar).metadata.caption
+            #expect(writtenCaption == "A verified caption")
+            #expect(workspace.reviewUndoHistory.next(.undo)?.settled == true)
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == "Undid caption edit")
+            #expect(try Data(contentsOf: photo.primary.url) == original)
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            #expect(tab.byID[photo.id]?.files.count == 1)
+            #expect(workspace.drafts[photo.id]?.value.caption == nil)
+
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == "Redid caption edit")
+            #expect(try Data(contentsOf: photo.primary.url) == writtenJPEG)
+            #expect(try Data(contentsOf: photo.sidecar) == writtenSidecar)
+            #expect(workspace.drafts[photo.id]?.value.caption == "A verified caption")
+        }
+    }
+
+    @Test func undoQueuesBehindAutosaveAndKeepsNewerNavigation() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let photo = captures[0]
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "Waiting to save" }
+            #expect(workspace.hasScheduledMetadataAutosave(for: photo))
+
+            workspace.runReviewHistory(.undo)
+            tab.focus = captures[2].id
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == "Undid caption edit")
+            #expect(tab.focus == captures[2].id)
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            let restoredCaption = try await workspace.metadata.read(photo.sidecar).metadata.caption
+            #expect(restoredCaption == "Waiting to save")
+        }
+    }
+
+    @Test func undoChoosesTheNewestCaptionWhenTwoAutosavesOverlap() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let photo = captures[0]
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "First caption" }
+            workspace.saveMetadata(photo)
+            #expect(workspace.metadataPending.contains(photo.id))
+
+            workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "Second caption" }
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            let undone = try await workspace.metadata.read(photo.sidecar)
+            #expect(undone.metadata.caption == "First caption")
+            #expect(workspace.reviewUndoHistory.next(.undo) != nil)
+
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            let redone = try await workspace.metadata.read(photo.sidecar)
+            #expect(redone.metadata.caption == "Second caption")
+        }
+    }
+
+    @Test func appKitKeepsUnsubmittedTypingNativeAndSharesSavedHistoryAcrossWindows() async throws {
+        _ = NSApplication.shared
+        try await withShortlist(mode: .grid, writeMode: .sidecar) { workspace, tab, captures in
+            let photo = captures[0]
+            tab.selection = [photo.id]
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            let preview = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 320, height: 200),
+                                   styleMask: [.titled], backing: .buffered, defer: false)
+            let sheet = NSWindow(contentRect: preview.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            preview.isReleasedWhenClosed = false
+            sheet.isReleasedWhenClosed = false
+            defer {
+                workspace.windowRouter.register(nil, as: .preview)
+                workspace.windowRouter.register(nil, as: .contactSheet)
+                preview.close()
+                sheet.close()
+            }
+            workspace.windowRouter.register(preview, as: .preview)
+            workspace.windowRouter.register(sheet, as: .contactSheet)
+            let editor = NSTextView(frame: preview.contentView!.bounds)
+            editor.allowsUndo = true
+            let updates = CaptionHistoryObserver { value in
+                guard let current = tab.focused else { return }
+                workspace.updateInspectorMetadata(current, in: tab, surfaceMode: .preview) { $0.caption = value.isEmpty ? nil : value }
+            }
+            editor.delegate = updates
+            preview.contentView?.addSubview(editor)
+            let field = ReviewFieldIdentity.metadata(.caption)
+            let focus = workspace.focusCoordinator(for: .preview)
+            let owner = UUID()
+            focus.register(field, owner: owner, order: [0], focus: {})
+            focus.attach(editor, to: field, owner: owner)
+            try #require(preview.makeFirstResponder(editor))
+            editor.insertText("A caption", replacementRange: NSRange(location: 0, length: 0))
+            editor.breakUndoCoalescing()
+            #expect(editor.string == "A caption")
+            #expect(workspace.drafts[photo.id]?.value.caption == "A caption")
+            #expect(!workspace.usesWorkspaceHistory(.undo, in: preview))
+
+            #expect(workspace.handleReviewHistoryShortcut(.undo, in: preview))
+            #expect(editor.string.isEmpty)
+            #expect(workspace.reviewUndoTask == nil)
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+
+            #expect(workspace.handleReviewHistoryShortcut(.redo, in: preview))
+            #expect(editor.string == "A caption")
+            workspace.saveMetadata(photo)
+            await workspace.focusedMetadataWrites[photo.id]?.value
+            editor.breakUndoCoalescing()
+            editor.insertText(" with unsaved words", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+            editor.breakUndoCoalescing()
+            try #require(workspace.drafts[photo.id]?.value.caption == "A caption with unsaved words")
+            #expect(workspace.handleReviewHistoryShortcut(.undo, in: preview))
+            #expect(editor.string == "A caption")
+            #expect(editor.undoManager?.canRedo == true)
+            // Deliver the edit notification the Inspector's SwiftUI text binding observes.
+            editor.didChangeText()
+            #expect(!workspace.usesWorkspaceHistory(.redo, in: preview))
+            let restoredDraft = try #require(workspace.drafts[photo.id])
+            #expect(restoredDraft.value.caption == "A caption")
+            #expect(restoredDraft.baseline.caption == "A caption")
+            #expect(!restoredDraft.isDirty)
+
+            #expect(workspace.usesWorkspaceHistory(.undo, in: preview))
+            #expect(workspace.handleReviewHistoryShortcut(.undo, in: preview))
+            await workspace.reviewUndoTask?.value
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            #expect(workspace.reviewStatusMessage.text == "Undid caption edit")
+            #expect(workspace.usesWorkspaceHistory(.redo, in: preview))
+
+            #expect(workspace.handleReviewHistoryShortcut(.redo, in: sheet))
+            await workspace.reviewUndoTask?.value
+            let verified = try await workspace.metadata.read(photo.sidecar)
+            #expect(verified.metadata.caption == "A caption")
+            #expect(workspace.reviewStatusMessage.text == "Redid caption edit")
+            withExtendedLifetime(updates) {}
+        }
+    }
+
+    @Test func anEarlierAutosaveCanFinishAfterUndoWithoutLosingRedo() async throws {
+        let gate = HistoryPublishGate()
+        try await withShortlist(mode: .grid, writeMode: .sidecar,
+                                metadataWriter: XMPStore(beforePublish: gate.pause)) { workspace, tab, captures in
+            defer { gate.resume() }
+            let (caption, tagged) = (captures[0], captures[2])
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.updateInspectorMetadata(caption, in: tab, surfaceMode: .grid) { $0.caption = "Earlier draft" }
+            tab.selection = [tagged.id]
+            workspace.setPickedForSelection(false, surfaceMode: .grid)
+            let tagChange = try #require(workspace.reviewUndoHistory.next(.undo))
+            try #require(await tagChange.result())
+
+            gate.arm()
+            workspace.runReviewHistory(.undo)
+            try await waitUntil { gate.entered }
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == "Undid tag change on one photo")
+            #expect(workspace.marksStore.entry(for: tagged.id).localMark?.picked == true)
+            #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+
+            gate.resume()
+            await workspace.focusedMetadataWrites[caption.id]?.value
+            let published = try Data(contentsOf: caption.sidecar)
+            #expect(workspace.reviewUndoHistory.next(.redo) === tagChange)
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.marksStore.entry(for: tagged.id).localMark?.picked == false)
+            #expect(try Data(contentsOf: caption.sidecar) == published)
+            #expect(workspace.reviewStatusMessage.text == "Redid tag change on one photo")
+        }
+    }
+
+    @Test func editableSecondFolderCannotInvalidateTheReceiptOfAnInFlightRedo() async throws {
+        let gate = HistoryPublishGate()
+        try await withShortlist(mode: .grid, writeMode: .sidecar,
+                                metadataWriter: XMPStore(beforePublish: gate.pause)) { workspace, tab, captures in
+            defer { gate.resume() }
+            let photo = captures[0]
+            let destination = tab.lease.url.deletingLastPathComponent().appending(path: "Second Folder")
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            let secondJPEG = destination.appending(path: "Second.JPG")
+            let original = try testJPEG()
+            try original.write(to: secondJPEG)
+            workspace.addTab(FolderLease(destination))
+            let second = try #require(workspace.activeTab)
+            try #require(second !== tab)
+            await second.scanTask?.value
+            let other = try #require(second.captures.first)
+            workspace.activate(tab)
+
+            try await editCaption("Replay this caption", for: photo, in: workspace)
+            workspace.saveMetadata(photo)
+            await workspace.focusedMetadataWrites[photo.id]?.value
+            let saved = try Data(contentsOf: photo.sidecar)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            try #require(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+
+            gate.arm()
+            workspace.runReviewHistory(.redo)
+            try await waitUntil { gate.entered }
+            #expect(workspace.reviewStatusMessage.text != "Redid caption edit")
+            workspace.folderTabs.activate(second.id)
+            second.focus = other.id
+            second.selection = [other.id]
+            workspace.setPickedForSelection(true, surfaceMode: .grid)
+            let tagChange = try #require(workspace.reviewUndoHistory.next(.undo))
+            try #require(await tagChange.result())
+
+            gate.resume()
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.activeTab === second)
+            #expect(second.focus == other.id && second.selection == [other.id])
+            #expect(try Data(contentsOf: photo.sidecar) == saved)
+            #expect(workspace.reviewStatusMessage.text == "Redid caption edit")
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.marksStore.entry(for: other.id).localMark?.picked == false)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            #expect(try Data(contentsOf: secondJPEG) == original)
+            #expect(workspace.activeTab === second && second.focus == other.id)
+            await workspace.jobLog.flush()
+            let log = await workspace.jobLog.snapshot()
+            #expect(!log.entries.contains { $0.severity == .error })
+            #expect(workspace.reviewStatusMessage.text == "Undid caption edit")
+        }
+    }
+
+    @Test func failedMetadataReplayVerifiesTheCompletedPartBeforeResuming() async throws {
+        let publications = OSAllocatedUnfairLock(initialState: 0)
+        let writer = XMPStore(beforePublish: {
+            let call = publications.withLock { count in count += 1; return count }
+            if call == 4 { throw CocoaError(.fileWriteOutOfSpace) }
+        })
+        try await withShortlist(mode: .grid, writeMode: .sidecar, metadataWriter: writer) { workspace, tab, captures in
+            let (first, last) = (captures[0], captures[2])
+            tab.selection = [first.id, last.id]
+            let rate = try #require(workspace.rate(4, surfaceMode: .grid))
+            await rate.value
+            let savedFirst = try Data(contentsOf: first.sidecar)
+            let savedLast = try Data(contentsOf: last.sidecar)
+            let action = try #require(workspace.reviewUndoHistory.next(.undo))
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            try #require(!FileManager.default.fileExists(atPath: last.sidecar.path))
+            #expect(try Data(contentsOf: first.sidecar) == savedFirst)
+            #expect(workspace.reviewUndoHistory.next(.undo) === action)
+            #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+            #expect(workspace.reviewStatusMessage.text == nil)
+
+            let external = XMPStore()
+            let version = try await external.read(last.sidecar).version
+            _ = try await external.apply(.init(caption: .set("External caption")), to: last.sidecar, expected: version)
+            let foreign = try Data(contentsOf: last.sidecar)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: last.sidecar) == foreign)
+            #expect(try Data(contentsOf: first.sidecar) == savedFirst)
+            #expect(workspace.reviewUndoHistory.next(.undo) === action)
+            await workspace.jobLog.flush()
+            let failed = await workspace.jobLog.snapshot()
+            #expect(failed.entries.filter { $0.step == "Undo failed" && $0.severity == .error }.count == 2)
+            #expect(!failed.entries.contains { $0.step == "Undid" })
+
+            try FileManager.default.removeItem(at: last.sidecar)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+            #expect(!FileManager.default.fileExists(atPath: last.sidecar.path))
+            #expect(workspace.reviewStatusMessage.text == "Undid rating changes on 2 photos")
+
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: first.sidecar) == savedFirst)
+            #expect(try Data(contentsOf: last.sidecar) == savedLast)
+            #expect(workspace.reviewStatusMessage.text == "Redid rating changes on 2 photos")
+        }
+    }
+
+    @Test func undoRefusesToChangeASidecarForAReplacedImage() async throws {
+        try await withShortlist(mode: .grid) { workspace, _, captures in
+            let photo = captures[0]
+            try await editCaption("Preserve this caption", for: photo, in: workspace)
+            workspace.saveMetadata(photo)
+            await workspace.focusedMetadataWrites[photo.id]?.value
+            let sidecar = try Data(contentsOf: photo.sidecar)
+            let replacement = try testJPEG(red: 0.9)
+            try replacement.write(to: photo.primary.url, options: .atomic)
+            let entry = try #require(workspace.reviewUndoHistory.next(.undo))
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewUndoHistory.next(.undo) === entry)
+            #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+            #expect(workspace.reviewStatusMessage.text == nil)
+            #expect(workspace.jobStatuses(includingBriefMetadataJobs: true).contains { $0.phase == .failed })
+            #expect(try Data(contentsOf: photo.sidecar) == sidecar)
+            #expect(try Data(contentsOf: photo.primary.url) == replacement)
+        }
+    }
+
+    @Test func aFailedUndoDoesNotLeaveThePriorConfirmationVisible() async throws {
+        try await withShortlist(mode: .grid, writeMode: .sidecar) { workspace, tab, captures in
+            let (first, next) = (captures[0], captures[2])
+            for photo in [first, next] {
+                tab.focus = photo.id
+                try await editCaption("Saved caption", for: photo, in: workspace)
+                workspace.saveMetadata(photo)
+                await workspace.focusedMetadataWrites[photo.id]?.value
+            }
+            let foreign = try testJPEG(red: 0.9)
+            try foreign.write(to: first.primary.url, options: .atomic)
+            let untouched = try Data(contentsOf: first.sidecar)
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            try #require(workspace.reviewStatusMessage.text == "Undid caption edit")
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == nil)
+            #expect(try Data(contentsOf: first.primary.url) == foreign)
+            #expect(try Data(contentsOf: first.sidecar) == untouched)
+            await workspace.jobLog.flush()
+            let entries = await workspace.jobLog.snapshot().entries
+            #expect(entries.contains { $0.step == "Undo failed" && $0.severity == .error })
+
+            workspace.postReviewStatus("Copied filename")
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewStatusMessage.text == "Copied filename")
+        }
+    }
+
+    @Test func undoKeepsQueuedRatingAndColorChangesSeparate() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let photo = captures[0]
+            tab.selection = [photo.id]
+            let rating = try #require(workspace.rate(4, surfaceMode: .grid))
+            let color = try #require(workspace.setLabel(.blue, surfaceMode: .grid))
+            await rating.value
+            await color.value
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            let undoneLabel = try await workspace.metadata.read(photo.sidecar)
+            #expect(undoneLabel.metadata.rating == 4)
+            #expect(undoneLabel.metadata.label == nil)
+            #expect(workspace.reviewStatusMessage.text == "Undid color label change")
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            #expect(workspace.reviewStatusMessage.text == "Undid rating change")
+        }
+    }
+
+    @Test func batchUndoReevaluatesTheFilterWithoutRevealingOnePhoto() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let targets = Set([captures[0].id, captures[2].id])
+            tab.selection = targets
+            workspace.setPickedForSelection(false, surfaceMode: .grid)
+            let action = try #require(workspace.reviewUndoHistory.next(.undo))
+            #expect(await action.result())
+            #expect(targets.isDisjoint(with: tab.visible.map(\.id)))
+            let focus = tab.focus
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(targets.isSubset(of: Set(tab.visible.map(\.id))))
+            #expect(tab.focus == focus)
+            #expect(tab.contactSheetReveal == nil)
+
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(targets.isDisjoint(with: tab.visible.map(\.id)))
+        }
+    }
+
     private func editCaption(_ caption: String, for capture: PhotoCapture, in workspace: Workspace) async throws {
         workspace.loadFocusedMetadata()
         await workspace.focusedMetadataTask?.value
@@ -801,6 +1205,7 @@ struct CaptionAdvanceTests {
     private func withShortlist(
         mode: ReviewMode, writeMode: MetadataWritePolicy = .default,
         transferFault: @escaping FileOperations.FaultInjection = { _, _ in },
+        metadataWriter: XMPStore = XMPStore(),
         _ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
         let manager = FileManager.default
@@ -814,7 +1219,8 @@ struct CaptionAdvanceTests {
         for name in names { try jpeg.write(to: photos.appending(path: name)) }
 
         let workspace = testWorkspace(
-            supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory), transferFault: transferFault
+            supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
+            transferFault: transferFault, metadataWriter: metadataWriter
         )
         workspace.preferences.autoAdvance = false
         workspace.preferences.metadataWriteMode = writeMode
@@ -851,4 +1257,41 @@ struct CaptionAdvanceTests {
         try #require(CGImageDestinationFinalize(encoder))
         return bytes as Data
     }
+}
+
+@MainActor
+private final class CaptionHistoryObserver: NSObject, NSTextViewDelegate {
+    let onChange: (String) -> Void
+
+    init(onChange: @escaping (String) -> Void) {
+        self.onChange = onChange
+    }
+
+    func textDidChange(_ notification: Notification) {
+        if let editor = notification.object as? NSTextView { onChange(editor.string) }
+    }
+}
+
+
+private final class HistoryPublishGate: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (armed: false, entered: false))
+    private let release = DispatchSemaphore(value: 0)
+
+    var entered: Bool { state.withLock { $0.entered } }
+
+    func arm() { state.withLock { $0.armed = true } }
+
+    func pause() throws {
+        let pause = state.withLock { state in
+            guard state.armed else { return false }
+            state.armed = false
+            state.entered = true
+            return true
+        }
+        if pause, release.wait(timeout: .now() + .seconds(10)) != .success {
+            throw CocoaError(.userCancelled)
+        }
+    }
+
+    func resume() { release.signal() }
 }

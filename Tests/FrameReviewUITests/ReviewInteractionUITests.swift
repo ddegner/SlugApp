@@ -203,6 +203,63 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.expectPhoto(2)
     }
 
+    func testSavedCaptionUndoAndRedoInPreview() async throws {
+        try await verifyCaptionUndoAndRedo(openPreview: true)
+    }
+
+    func testSavedCaptionUndoAndRedoInContactSheet() async throws {
+        try await verifyCaptionUndoAndRedo(openPreview: false)
+    }
+
+    private func verifyCaptionUndoAndRedo(openPreview: Bool) async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: openPreview)
+        fixture.app.typeKey("i", modifierFlags: [])
+        let window = openPreview ? fixture.preview : fixture.app.windows.firstMatch
+        let caption = window.textViews["Caption"]
+        let status = window.staticTexts["reviewFooterStatusMessage"]
+        let jpeg = fixture.root.appending(path: ReviewUIFixture.filename(1))
+        let sidecar = jpeg.deletingPathExtension().appendingPathExtension("xmp")
+        let originalImage = try Data(contentsOf: jpeg)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+
+        func captionIsFocused() -> Bool {
+            caption.exists && caption.debugDescription.contains("Keyboard Focused")
+        }
+        func statusMatches(_ text: String) -> Bool {
+            status.exists && (status.label == text || status.value as? String == text)
+        }
+        try await fixture.wait { captionIsFocused() }
+        caption.typeText("P")
+        XCTAssertEqual(caption.value as? String, "P")
+        fixture.app.typeKey("s", modifierFlags: .command)
+        try await fixture.wait {
+            guard let document = try? XMLDocument(contentsOf: sidecar),
+                  let values = try? document.nodes(forXPath: "//*[local-name()='description']/*[local-name()='Alt']/*[local-name()='li']")
+            else { return false }
+            return values.first?.stringValue == "P" && captionIsFocused()
+        }
+        let savedBytes = try Data(contentsOf: sidecar)
+
+        fixture.app.typeKey("z", modifierFlags: .command)
+        try await fixture.wait {
+            !FileManager.default.fileExists(atPath: sidecar.path)
+                && captionIsFocused()
+                && (caption.value as? String ?? "").isEmpty
+                && statusMatches("Undid caption edit")
+        }
+
+        fixture.app.typeKey("z", modifierFlags: [.command, .shift])
+        try await fixture.wait {
+            (try? Data(contentsOf: sidecar)) == savedBytes
+                && captionIsFocused()
+                && caption.value as? String == "P"
+                && statusMatches("Redid caption edit")
+        }
+        XCTAssertEqual(try Data(contentsOf: jpeg), originalImage)
+    }
+
     func testTwentyCaptionSavesHaveExactReadbackAndKeepFieldFocus() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

@@ -568,31 +568,29 @@ extension Workspace {
         guard transferTask != nil else { throw FileOperationError.noFiles }
     }
 
-    private func updateMarksAfterRename(_ job: FileJob, tabs: [ReviewTab], selectionTab: ReviewTab?) {
-        let groups = Dictionary(grouping: job.items, by: \.group).values
+    func updateMarksAfterRename(_ job: FileJob, tabs: [ReviewTab], selectionTab: ReviewTab?, movedGroups: Set<Int>? = nil) {
+        let groups = Dictionary(grouping: job.items.filter { movedGroups?.contains($0.group) ?? true }, by: \.group).values
         let selectionRoot = selectionTab.flatMap { tab in
             tab.selection.isEmpty ? reviewDirectory(for: tab.lease.url).pathComponents : nil
         }
         var directories: [URL: (url: URL, caseSensitive: Bool)] = [:]
+        func directory(for parent: URL) -> (url: URL, caseSensitive: Bool) {
+            if let known = directories[parent] { return known }
+            let url = reviewDirectory(for: parent)
+            let entry = (url, PhotoLibrary.caseSensitiveNames(at: url))
+            directories[parent] = entry
+            return entry
+        }
         var remappedMarks = false
         for entries in groups {
             guard let item = entries.first, entries.allSatisfy({ $0.status == .complete }) else { continue }
-            let parent = item.source.deletingLastPathComponent()
-            let directory: (url: URL, caseSensitive: Bool)
-            if let known = directories[parent] {
-                directory = known
-            } else {
-                let url = reviewDirectory(for: parent)
-                directory = (url, PhotoLibrary.caseSensitiveNames(at: url))
-                directories[parent] = directory
-            }
+            let input = directory(for: item.source.deletingLastPathComponent())
+            let output = directory(for: item.destination.deletingLastPathComponent())
             let source = PhotoLibrary.captureID(
-                for: directory.url.appendingPathComponent(item.source.lastPathComponent),
-                caseSensitive: directory.caseSensitive
+                for: input.url.appendingPathComponent(item.source.lastPathComponent), caseSensitive: input.caseSensitive
             )
             let id = PhotoLibrary.captureID(
-                for: directory.url.appendingPathComponent(item.destination.lastPathComponent),
-                caseSensitive: directory.caseSensitive
+                for: output.url.appendingPathComponent(item.destination.lastPathComponent), caseSensitive: output.caseSensitive
             )
             guard id != source else { continue }
             if var mark = marksStore.removeLocalMark(for: source) {
@@ -600,7 +598,7 @@ extension Workspace {
                 marksStore.setLocalMark(mark, for: id)
                 remappedMarks = true
             }
-            let directoryPath = directory.url.pathComponents
+            let directoryPath = output.url.pathComponents
             for tab in tabs {
                 let selected = tab.selection.remove(source) != nil
                 let restoreHere = tab === selectionTab && selectionRoot.map {
@@ -620,7 +618,7 @@ extension Workspace {
         if remappedMarks { saveTagChanges() } else { saveWorkspace() }
     }
 
-    private static func includesDirectory(_ directory: [String], under root: [String], includingSubfolders: Bool) -> Bool {
+    static func includesDirectory(_ directory: [String], under root: [String], includingSubfolders: Bool) -> Bool {
         root == directory || (includingSubfolders && directory.starts(with: root))
     }
 
@@ -696,6 +694,7 @@ extension Workspace {
     }
 
     private func transferPlanBlock(for job: FileJob) -> String? {
+        if reviewFileReplayID != nil { return "Wait for Undo or Redo to finish." }
         guard let transferReservations else {
             if historyTask == nil { refreshHistory() }
             return transferHistoryBlock
@@ -718,6 +717,7 @@ extension Workspace {
     }
 
     func newTransferPlanBlock(for paths: some Sequence<URL>) -> String? {
+        if reviewFileReplayID != nil { return "Wait for Undo or Redo to finish." }
         guard let transferReservations else {
             if historyTask == nil { refreshHistory() }
             return transferHistoryBlock
@@ -733,6 +733,7 @@ extension Workspace {
 
     func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab, recoveringImageOnlyWrite: Bool = false) -> Bool {
         tab.canReviewPhotos && tab.canWrite && !capture.hasAmbiguousCompanions
+            && !reviewHistoryBlocksWrites(to: capture.id)
             && !metadataRecoveryTabIDs.contains(tab.id)
             && transferBlock(for: capture) == nil
             && sidecarWriteProblem(for: capture, recoveringImageOnlyWrite: recoveringImageOnlyWrite) == nil
@@ -774,7 +775,7 @@ extension Workspace {
         onPrimaryDirectories: @escaping @MainActor ([URL]) -> Void = { _ in },
         onCompletion: @escaping @MainActor (FileJob, CopyDestinations) -> Void
     ) -> Task<Void, Never>? {
-        guard let operations else { return nil }
+        guard let operations, reviewFileReplayID == nil else { return nil }
         let renameTabs: [ReviewTab]
         if job.kind == .rename {
             let parents = Set(job.items.lazy.map { $0.source.deletingLastPathComponent() })
@@ -802,8 +803,13 @@ extension Workspace {
         operationMessage = nil
         transferWorkflow.isRunning = true
         let isIngest = job.isIngest
+        let history = job.kind == .rename && job.items.allSatisfy { $0.status == .pending }
+            ? beginReviewAction(job.items.map(\.group).max() == 0 ? "rename" : "photo renames", leases: leases,
+                                targets: reviewFileTargets(job.items))
+            : nil
         let task = Task {
             defer { withExtendedLifetime(leases) {} }
+            defer { if let history { reviewUndoHistory.finish(history, with: nil) } }
             defer {
                 transferWorkflow.liveProgress = nil
                 transferWorkflow.stopRequested = false
@@ -871,6 +877,7 @@ extension Workspace {
                 recordJobLog(jobID: job.id, workflow: logWorkflow, step: "Start",
                              message: "Working on \(jobSummary.totalCount) file actions.",
                              affectedPath: jobSummary.primaryDirectory?.path)
+                let originalFiles: [URL: PhotoFile] = if history != nil { try await operations.fileHistorySources(for: job) } else { [:] }
                 let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true) { update in
                     mailbox.append(update)
                     continuation.yield(())
@@ -881,6 +888,9 @@ extension Workspace {
                 reconcileTransferReservation(for: latest)
                 if job.kind == .rename {
                     updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
+                    if let history, latest.isComplete {
+                        try await registerFileHistory(latest, action: history, renameSources: originalFiles)
+                    }
                 }
                 onCompletion(latest, destinations)
                 let issue = latest.items.first { $0.error != nil }.flatMap { item in

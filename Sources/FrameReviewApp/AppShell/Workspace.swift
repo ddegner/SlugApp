@@ -43,6 +43,14 @@ final class Workspace {
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
     @ObservationIgnored let metadataEmbeddingJournal: MetadataEmbeddingJournal
     @ObservationIgnored let metadataImageWriteQueue = MetadataImageWriteQueue()
+    let reviewUndoHistory = ReviewUndoHistory()
+    let reviewStatusMessage = ReviewStatusMessage()
+    @ObservationIgnored var reviewHistoryStatusID: UUID?
+    @ObservationIgnored var reviewUndoTask: Task<Void, Never>?
+    var reviewUndoProgress: JobStatus?
+    @ObservationIgnored var reviewFileReplayID: UUID?
+    var submittedInspectorMetadata: [String: XMPMetadata] = [:]
+    @ObservationIgnored var nativeMetadataRedo: [ReviewWindow: MetadataEditorIdentity] = [:]
     @ObservationIgnored var queuedMarkEmbeddings: [String: UUID] = [:]
     @ObservationIgnored var manualMetadataImageWriteID: UUID?
     @ObservationIgnored var metadataBatchSidecarsReady: Set<String> = []
@@ -256,7 +264,7 @@ final class Workspace {
     var dropJobStatus: JobStatus?
     @ObservationIgnored var dropTransferTask: Task<Void, Never>?
     @ObservationIgnored private var folderRenameTask: Task<Void, Never>?
-    private var folderRenameInProgress = false
+    var folderRenameInProgress = false
 
     var keyReviewWindow: ReviewWindow {
         if let key = NSApp?.keyWindow {
@@ -355,6 +363,7 @@ final class Workspace {
     @ObservationIgnored private(set) var workspaceSaveError: String?
     @ObservationIgnored var arrangementWrites: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var pendingArrangements: [String: ReviewArrangement] = [:]
+    @ObservationIgnored var arrangementUndoWrites: [String: [(ReviewHistoryAction, ReviewArrangementChange)]] = [:]
     @ObservationIgnored private var reviewSessions: [SavedReviewSession]
     @ObservationIgnored private var reviewSessionsDirty = false
     @ObservationIgnored private var reviewSessionSaveTimer: Task<Void, Never>?
@@ -573,6 +582,9 @@ final class Workspace {
         }
         folderTabs.activeChanged = { [weak self] previous in self?.activeFolderDidChange(from: previous) }
         windowRouter.didBecomeKey = { [weak self] window in self?.reviewWindowDidBecomeKey(window) }
+        windowRouter.reviewHistoryKey = { [weak self] direction, window in
+            self?.handleReviewHistoryShortcut(direction, in: window) == true
+        }
         marksStore.writesReleased = { [weak self] ids in self?.reviewWritesReleased(ids) }
         syncReferences()
         if let problem = sidebarRoots.persistenceProblem ?? browser.persistenceProblem { notice = problem }
@@ -681,6 +693,7 @@ final class Workspace {
             await transferTask?.value
             await dropTransferTask?.value
             await folderRenameTask?.value
+            await reviewUndoTask?.value
             await drainMetadataAutosaves()
             let saved = await flushPendingSaves(confirmUnsavedReviewState: confirmUnsavedReviewState)?.value ?? true
             await jobLog.flush()
@@ -891,6 +904,10 @@ final class Workspace {
             (try? FileOperations.previewReviewFolderMove($0.source, into: drop.destination.url)) == $0
         }) else { return false }
         let id = UUID()
+        let captures = folderMoveCaptures(drop.moves)
+        for capture in captures { finishMetadataAutosave(for: capture.id) }
+        let history = beginReviewAction(drop.moves.count == 1 ? "folder move" : "move of \(drop.moves.count) folders",
+                                        leases: drop.sources + drop.sourceParents + [drop.destination], targets: [])
         dropJobStatus = JobStatus(id: id, workflow: .application, phase: .preparing,
                                   destination: drop.destination.url.path, titleOverride: "Moving Folders")
         dropTransferTask = Task {
@@ -899,12 +916,17 @@ final class Workspace {
                 dropJobStatus = nil
                 dropTransferTask = nil
                 withExtendedLifetime(drop) {}
+                reviewUndoHistory.finish(history, with: nil)
             }
             do {
-                try await awaitMetadataForDelivery(folderMoveCaptures(drop.moves))
+                try await awaitMetadataForDelivery(captures)
                 guard !isQuitting, !hasReviewModal, !runningTransfer, !exports.isWorking,
                       captureOneCatalogTask == nil, dialog == nil else { return }
                 if let block = folderMoveBlock(drop.moves) { throw HandoffAdmissionError(reason: block) }
+                let records = try zip(drop.moves, drop.sources).map { move, source in
+                    try folderHistory(from: move.source, to: move.destination,
+                                      originalLease: source, movedLease: drop.destination)
+                }
                 folderRenameInProgress = true
                 for (index, move) in drop.moves.enumerated() {
                     let canonicalSource = reviewDirectory(for: move.source)
@@ -913,7 +935,10 @@ final class Workspace {
                     let lease = FolderLease(move.destination, parent: drop.destination)
                     relocateReviewFolder(from: drop.sources[index].url, into: lease,
                                          canonicalSource: canonicalSource, caseSensitive: caseSensitive)
+                    recordJobLog(jobID: id, workflow: .application, step: "Verified folder move",
+                                 message: move.source.path, affectedPath: move.destination.path)
                 }
+                reviewUndoHistory.finish(history, with: .folders(records))
                 showJobOutcome(JobStatus(id: id, workflow: .application, phase: .done,
                                          destination: drop.destination.url.path, titleOverride: "Folders Moved"))
             } catch {
@@ -958,13 +983,19 @@ final class Workspace {
     private func performFolderRename(_ tab: ReviewTab, source: URL, destination: URL,
                                      identity: FolderScanRootIdentity, parent: FolderLease) {
         guard let operations, !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking,
-              dropJobStatus == nil, folderRenameTask == nil, tab.lease.url == source, activeTab === tab else { return }
+              dropJobStatus == nil, folderRenameTask == nil, reviewFileReplayID == nil,
+              tab.lease.url == source, activeTab === tab else { return }
         let sourcePrefix = source.path + "/"
         let affected = tabs.filter { $0.lease.url.path == source.path || $0.lease.url.path.hasPrefix(sourcePrefix) }
         let captures = affected.flatMap(\.captures)
         let originalLease = tab.lease
+        for capture in captures { finishMetadataAutosave(for: capture.id) }
+        let history = beginReviewAction("folder rename", leases: [originalLease, parent], targets: [])
         folderRenameTask = Task {
-            defer { folderRenameTask = nil }
+            defer {
+                folderRenameTask = nil
+                reviewUndoHistory.finish(history, with: nil)
+            }
             do {
                 try await awaitMetadataForDelivery(captures)
                 guard !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking, dropJobStatus == nil,
@@ -977,10 +1008,12 @@ final class Workspace {
                 let oldCase = PhotoLibrary.caseSensitiveNames(at: canonicalSource)
                 folderRenameInProgress = true
                 defer { folderRenameInProgress = false }
+                let change = try folderHistory(from: source, to: destination, originalLease: parent, movedLease: parent)
                 try await operations.renameReviewFolder(source, to: destination, identity: identity)
                 let newLease = FolderLease(destination, parent: parent)
                 relocateReviewFolder(from: source, into: newLease,
                                      canonicalSource: canonicalSource, caseSensitive: oldCase)
+                reviewUndoHistory.finish(history, with: .folders([change]))
             } catch {
                 showJobOutcome(JobStatus(id: UUID(), workflow: .rename, phase: .failed, destination: source.path,
                                          message: error.localizedDescription, titleOverride: "Rename Folder"))
@@ -2016,6 +2049,7 @@ final class Workspace {
 
     private func setFocusedPicked(_ picked: Bool, surfaceMode: ReviewMode?) {
         guard tagSaveIssue == nil, let tab = activeTab, let capture = tab.focused,
+              !reviewHistoryBlocksWrites(to: capture.id),
               (marksStore.entry(for: capture.id).localMark?.picked == true) != picked else { return }
         if tab.scope.filtersByTag, hasUncommittedSelectionMetadata(in: tab.id) {
             var marks = marksStore.localSnapshot
@@ -2023,7 +2057,9 @@ final class Workspace {
             if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, marks: marks),
                                                resume: { [weak self] in self?.setFocusedPicked(picked, surfaceMode: surfaceMode) }) { return }
         }
+        let change = ReviewTagChange(capture: capture, before: !picked, after: picked)
         updateMark(for: capture) { $0.picked = picked }
+        recordTagAction([change], in: tab)
         updateAfterMark(in: tab, refresh: tab.scope.filtersByTag, advance: .focusedFrame, surfaceMode: surfaceMode)
     }
 
@@ -2058,26 +2094,39 @@ final class Workspace {
     }
 
     private func setPicked(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab, surfaceMode: ReviewMode?) {
-        guard tagSaveIssue == nil else { return }
+        guard tagSaveIssue == nil, !captures.contains(where: { reviewHistoryBlocksWrites(to: $0.id) }) else { return }
         var marks = marksStore.localSnapshot
-        var changed = false
+        var changes: [ReviewTagChange] = []
         for capture in captures {
             var mark = marks[capture.id] ?? LocalMark()
             guard mark.picked != picked else { continue }
+            changes.append(ReviewTagChange(capture: capture, before: mark.picked, after: picked))
             mark.picked = picked
             mark.usesStemID = !capture.hasAmbiguousCompanions
             marks[capture.id] = mark
-            changed = true
         }
-        guard changed else { return }
+        guard !changes.isEmpty else { return }
         if tab.scope.filtersByTag, deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, marks: marks),
             resume: { [weak self] in self?.setPickedForSelection(picked, surfaceMode: surfaceMode) }) { return }
         tab.cancelPendingReviewPosition()
         marksStore.replaceLocalMarks(marks)
         saveTagChanges()
+        recordTagAction(changes, in: tab)
         synchronizeCustomSort(in: tab, forceRefresh: true)
         if tab.scope.filtersByTag {
             updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
+        }
+    }
+
+    private func recordTagAction(_ changes: [ReviewTagChange], in tab: ReviewTab) {
+        let count = changes.count
+        let action = beginReviewAction("tag change on \(count == 1 ? "one photo" : "\(count) photos")",
+                                       leases: [tab.lease], targets: Set(changes.map(\.capture.id)))
+        let revision = tagWriteRevision
+        let write = writeTask
+        Task {
+            await write?.value
+            reviewUndoHistory.finish(action, with: savedTagWriteRevision >= revision ? .tags(changes) : nil)
         }
     }
 

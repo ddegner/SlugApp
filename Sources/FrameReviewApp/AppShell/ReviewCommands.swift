@@ -1,4 +1,5 @@
 import AppKit
+import FrameReviewCore
 import SwiftUI
 
 struct ReviewCommands: Commands {
@@ -25,7 +26,37 @@ struct ReviewCommands: Commands {
         return workspace.activeTab?.mode == .compare ? .compare : .preview
     }
 
+    private func historyItem(_ direction: ReviewHistoryDirection) -> some View {
+        let window = menuFocus.keyWindow
+        let native = window?.firstResponder?.undoManager ?? window?.undoManager
+        let ownsReviewHistory = window.map { workspace.usesWorkspaceHistory(direction, in: $0) } == true
+        let action = ownsReviewHistory ? workspace.reviewUndoHistory.next(direction) : nil
+        let available = ownsReviewHistory ? action != nil && workspace.reviewUndoTask == nil
+            : (direction == .undo ? native?.canUndo == true : native?.canRedo == true)
+        let title: String
+        if ownsReviewHistory {
+            title = action.map { "\(direction.name) \($0.name)" } ?? direction.name
+        } else {
+            title = (direction == .undo ? native?.undoMenuItemTitle : native?.redoMenuItemTitle) ?? direction.name
+        }
+        return Button(title) {
+            guard let current = menuFocus.keyWindow else { return }
+            if workspace.handleReviewHistoryShortcut(direction, in: current) { return }
+            if let manager = current.firstResponder?.undoManager ?? current.undoManager {
+                if direction == .undo, manager.canUndo { manager.undo() }
+                else if direction == .redo, manager.canRedo { manager.redo() }
+                else { NSSound.beep() }
+            }
+        }
+        .keyboardShortcut("z", modifiers: direction == .undo ? .command : [.command, .shift])
+        .disabled(!available)
+    }
+
     var body: some Commands {
+        CommandGroup(replacing: .undoRedo) {
+            historyItem(.undo)
+            historyItem(.redo)
+        }
         CommandGroup(replacing: .newItem) {
             item(.openFolder)
             Menu("Open Recent") {

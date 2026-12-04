@@ -130,6 +130,8 @@ extension Workspace {
                      message: "Embedding saved metadata in \(progress.total) \(request.format.rawValue) files.",
                      affectedPath: progress.destination)
         metadataEmbeddingRequest = nil
+        let history = beginMetadataReviewAction("metadata embedding on \(ids.count) \(ids.count == 1 ? "photo" : "photos")",
+                                                captures: request.captures, lease: lease)
         let task = Task {
             defer {
                 withExtendedLifetime(lease) {}
@@ -150,7 +152,7 @@ extension Workspace {
                 do {
                     let priorIssue = metadataEmbeddingIssue(for: capture, format: request.format)
                     let savedVersion = try await metadata.read(capture.sidecar).version
-                    let updated = try await embedSavedMetadata(from: capture, in: file, tab: tab, lease: lease)
+                    let updated = try await embedSavedMetadata(from: capture, in: file, tab: tab, lease: lease, recordingChanges: history.recorder)
                     if try await retireVerifiedMetadataReceipts(
                            for: capture, from: file, to: updated, in: lease, at: savedVersion,
                            requiresReceipt: priorIssue?.publicationUncertain == true
@@ -199,6 +201,7 @@ extension Workspace {
             let failureText = publicationUncertain ? "couldn’t be verified" : "couldn’t be updated"
             let summary = "\(written) \(noun) updated, \(unchanged) unchanged, \(failed) \(failureText)."
                 + (untouched > 0 ? " \(untouched) not attempted." : "")
+            finishMetadataReviewAction(history, succeeded: firstFailure == nil && !stopped)
             let result = stopped ? "Embedding stopped. " + summary : summary
             let message = firstFailure.map { "\($0)\n\(result)" } ?? result
             showJobOutcome(JobStatus(id: progress.jobID, workflow: .embedMetadata,
@@ -211,10 +214,11 @@ extension Workspace {
     }
 
     private func embedSavedMetadata(
-        from capture: PhotoCapture, in file: PhotoFile, tab: ReviewTab, lease: FolderLease
+        from capture: PhotoCapture, in file: PhotoFile, tab: ReviewTab, lease: FolderLease,
+        recordingChanges: MetadataChangeRecorder? = nil
     ) async throws -> PhotoFile {
         try await scheduleMetadataImageWrite(file, capture: capture, in: tab, lease: lease) { writer, staged in
-            try await writer.embedSavedMetadata(to: file, capture: capture, willExchange: staged)
+            try await writer.embedSavedMetadata(to: file, capture: capture, recordingChanges: recordingChanges, willExchange: staged)
         }
     }
 
@@ -311,7 +315,8 @@ extension Workspace {
 
     func commitCaptureMetadata(
         _ plan: CaptureMetadataWritePlan, for capture: PhotoCapture, in tab: ReviewTab, lease: FolderLease,
-        superseding old: PendingMetadataEmbedding? = nil, writtenDraftValue: XMPMetadata? = nil
+        superseding old: PendingMetadataEmbedding? = nil, writtenDraftValue: XMPMetadata? = nil,
+        recordingChanges: MetadataChangeRecorder? = nil
     ) async throws -> (result: CaptureMetadataSidecarResult, pending: PendingMetadataEmbedding?) {
         let id = UUID()
         let folder = lease.url
@@ -331,7 +336,7 @@ extension Workspace {
                                                   editorialDraft: writtenDraftValue.map { .init(source: capture.primary, writtenValue: $0) })
             try await Task.detached(priority: .utility) { try journal.save(record) }.value
             let outcome = await embedAcceptedMetadata(record, for: capture, in: tab, lease: lease,
-                                                      jobID: id, workflow: .saveMetadata)
+                                                      jobID: id, workflow: .saveMetadata, recordingChanges: recordingChanges)
             if let problem = outcome.problem {
                 throw ImageOnlyMetadataWriteFailure(
                     problem: problem, publicationPossible: outcome.capture != capture
@@ -353,7 +358,7 @@ extension Workspace {
                                      supersededReceipts: superseded)
         }
         do {
-            let commit = try await metadata.applyCaptureSidecar(plan, beforeSidecarPublish: { projections in
+            let commit = try await metadata.applyCaptureSidecar(plan, recordingChanges: recordingChanges, beforeSidecarPublish: { projections in
                 try journal.save(pending(projections))
             })
             if let sidecar = commit.sidecarFile, sidecar != commit.previousSidecar {
@@ -381,21 +386,22 @@ extension Workspace {
 
     func embedAcceptedMetadata(
         _ record: PendingMetadataEmbedding?, for capture: PhotoCapture, in tab: ReviewTab, lease: FolderLease,
-        jobID: UUID, workflow: JobLogWorkflow
+        jobID: UUID, workflow: JobLogWorkflow, recordingChanges: MetadataChangeRecorder? = nil
     ) async -> MetadataProjectionOutcome {
         guard let record else { return MetadataProjectionOutcome(capture: capture, problem: nil) }
         let write = enqueueMetadataEmbedding(record, for: capture, in: tab, lease: lease,
-                                             jobID: jobID, workflow: workflow)
+                                             jobID: jobID, workflow: workflow, recordingChanges: recordingChanges)
         return await metadataEmbeddingResult(write, for: capture)
     }
 
     func enqueueMetadataEmbedding(
         _ record: PendingMetadataEmbedding, for capture: PhotoCapture, in tab: ReviewTab, lease: FolderLease,
-        jobID: UUID, workflow: JobLogWorkflow, priority: MetadataImageWriteQueue.Priority = .interactive
+        jobID: UUID, workflow: JobLogWorkflow, priority: MetadataImageWriteQueue.Priority = .interactive,
+        recordingChanges: MetadataChangeRecorder? = nil
     ) -> MetadataImageWrite<MetadataProjectionOutcome> {
         metadataImageWriteQueue.submit(priority: priority) {
             await self.embedRecordedMetadata(record, for: capture, in: tab, lease: lease,
-                                             jobID: jobID, workflow: workflow)
+                                             jobID: jobID, workflow: workflow, recordingChanges: recordingChanges)
         }
     }
 
@@ -411,7 +417,7 @@ extension Workspace {
 
     private func embedRecordedMetadata(
         _ original: PendingMetadataEmbedding, for capture: PhotoCapture, in tab: ReviewTab, lease: FolderLease,
-        jobID: UUID, workflow: JobLogWorkflow
+        jobID: UUID, workflow: JobLogWorkflow, recordingChanges: MetadataChangeRecorder? = nil
     ) async -> MetadataProjectionOutcome {
         var current = capture
         var record = original
@@ -473,7 +479,8 @@ extension Workspace {
                         beforeExchange = nil
                     }
                     let updated = try await performMetadataImageWrite(file, capture: latest, in: tab, lease: lease) { writer, staged in
-                        try await writer.applyCaptureProjection(projection, capture: latest, willExchange: staged,
+                        try await writer.applyCaptureProjection(projection, capture: latest,
+                                                                recordingChanges: recordingChanges, willExchange: staged,
                                                                 recordIntendedImageVersion: beforeExchange)
                     }
                     current = latest.replacingFile(file, with: updated)

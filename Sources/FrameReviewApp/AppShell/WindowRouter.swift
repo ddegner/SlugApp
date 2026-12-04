@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import FrameReviewCore
 import Observation
 
 @MainActor @Observable
@@ -13,6 +14,9 @@ final class WindowRouter {
 
     @ObservationIgnored private var registrations: [ReviewWindow: Registration] = [:]
     @ObservationIgnored private var keyChanges: AnyCancellable?
+    @ObservationIgnored private var undoMonitor: Any?
+    @ObservationIgnored private var undoChanges: AnyCancellable?
+    @ObservationIgnored var reviewHistoryKey: ((ReviewHistoryDirection, NSWindow) -> Bool)?
     @ObservationIgnored var didBecomeKey: ((NSWindow) -> Void)?
     @ObservationIgnored let contactSheetFocus = ReviewFocusCoordinator(target: .grid)
     @ObservationIgnored let previewFocus = ReviewFocusCoordinator(target: .canvas)
@@ -57,9 +61,27 @@ final class WindowRouter {
         return registrations.first { $0.value.window === owner }?.key
     }
 
+    isolated deinit {
+        if let undoMonitor { NSEvent.removeMonitor(undoMonitor) }
+    }
+
     func startMonitoring() {
         guard keyChanges == nil else { return }
         let center = NotificationCenter.default
+        let undoNotifications: [Notification.Name] = [
+            .NSUndoManagerDidCloseUndoGroup, .NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange
+        ]
+        undoChanges = Publishers.MergeMany(undoNotifications.map { center.publisher(for: $0) })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.keyRevision &+= 1 }
+        undoMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            guard modifiers == .command || modifiers == [.command, .shift],
+                  event.charactersIgnoringModifiers?.lowercased() == "z", let window = NSApp?.keyWindow,
+                  (event.window ?? window) === window else { return event }
+            let direction: ReviewHistoryDirection = modifiers.contains(.shift) ? .redo : .undo
+            return self?.reviewHistoryKey?(direction, window) == true ? nil : event
+        }
         keyChanges = center.publisher(for: NSWindow.didBecomeKeyNotification)
             .merge(with: center.publisher(for: NSWindow.didResignKeyNotification))
             .merge(with: center.publisher(for: NSWindow.didChangeOcclusionStateNotification))

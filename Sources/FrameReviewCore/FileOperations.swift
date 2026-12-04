@@ -78,6 +78,8 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     fileprivate var expectedNoSidecar: URL?
     fileprivate var verifiedOutputByteCount: Int64?
     fileprivate var manualPhotoCopy: Bool?
+    fileprivate var reviewHistoryReplay: Bool?
+    fileprivate var publishedRenameVersion: FileVersion?
     fileprivate var manualIngest: Bool?
     fileprivate var copyFinishAction: PhotoCopyFinishAction?
     fileprivate var ingestFinishAction: IngestFinishAction?
@@ -97,6 +99,10 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
             ?? copyImageMetadata?.strictProjection?.byteCount ?? sourceVersion.byteCount
     }
     fileprivate var transformsCopy: Bool { copyMetadata != nil || copyImageMetadata != nil }
+
+    fileprivate func matchesPublishedRename(_ version: FileVersion) -> Bool {
+        reviewHistoryReplay == true ? version == publishedRenameVersion : version.matchesAfterRename(sourceVersion)
+    }
 
     fileprivate func checkPhotoCopySourceVersion() throws {
         if let copyMetadata { try copyMetadata.checkSources() }
@@ -360,6 +366,28 @@ private func requireMissingCopySidecar(_ sidecar: URL) throws {
     guard try FileVersion.readIfPresent(sidecar) == nil else { throw FileOperationError.changed(sidecar) }
 }
 
+/// The actual names and file identities of a completed local move or rename.
+public struct ReviewFileHistoryReceipt: Sendable {
+    public struct Member: Sendable {
+        public let group: Int
+        public var original: PhotoFile
+        public var moved: PhotoFile
+        fileprivate let originalFolder: FolderScanRootIdentity
+        fileprivate let movedFolder: FolderScanRootIdentity
+    }
+
+    public fileprivate(set) var members: [Member]
+    fileprivate let isRename: Bool
+
+    public mutating func rebind(_ expected: PhotoFile, to actual: PhotoFile) {
+        guard expected.url == actual.url else { return }
+        for index in members.indices {
+            if members[index].original == expected { members[index].original = actual }
+            if members[index].moved == expected { members[index].moved = actual }
+        }
+    }
+}
+
 public struct FileJob: Identifiable, Sendable {
     public let id: UUID
     public let kind: FileJobKind
@@ -370,6 +398,7 @@ public struct FileJob: Identifiable, Sendable {
     public var isComplete: Bool { items.allSatisfy { $0.status == .complete } }
     public var completedCount: Int { items.count { $0.status == .complete } }
     public var failedCount: Int { items.filter { $0.status == .failed }.count }
+    fileprivate var isHistoryReplay: Bool { items.first?.reviewHistoryReplay == true }
     public var isPhotoCopy: Bool { items.first?.manualPhotoCopy == true || copyFinishAction != nil }
     public var copyFinishAction: PhotoCopyFinishAction? { items.first?.copyFinishAction }
     public var ingestFinishAction: IngestFinishAction? { items.first?.ingestFinishAction }
@@ -1223,27 +1252,215 @@ public actor FileOperations {
         }
     }
 
+    /// Capture the original file identities before a rename changes their revisions.
+    public func fileHistorySources(for plan: FileJob) throws -> [URL: PhotoFile] {
+        var result: [URL: PhotoFile] = [:]
+        for item in plan.items where item.source != item.destination {
+            try Task.checkCancellation()
+            guard let kind = PhotoFile.Kind.from(extension: item.source.pathExtension),
+                  let file = PhotoFile(url: item.source, kind: kind),
+                  try FileVersion.read(item.source, matching: file) == item.sourceVersion else {
+                throw FileOperationError.changed(item.source)
+            }
+            result[item.source] = file
+        }
+        return result
+    }
+
+    public func fileHistoryReceipt(for completed: FileJob, groups: Set<Int>? = nil,
+                                   renameSources: [URL: PhotoFile] = [:]) throws -> ReviewFileHistoryReceipt {
+        guard completed.isComplete else { throw FileOperationError.invalidRecipe }
+        let isRename = completed.kind == .rename
+        let items = completed.items.filter { (groups?.contains($0.group) ?? true) && $0.source != $0.destination }
+        let members = try items.map { item -> ReviewFileHistoryReceipt.Member in
+            guard let kind = PhotoFile.Kind.from(extension: item.source.pathExtension),
+                  let moved = PhotoFile(url: item.destination, kind: kind),
+                  let originalFolder = FolderScanRootIdentity.identity(at: item.source.deletingLastPathComponent()),
+                  let movedFolder = FolderScanRootIdentity.identity(at: item.destination.deletingLastPathComponent()) else {
+                throw FileOperationError.changed(item.destination)
+            }
+            let original: PhotoFile
+            if isRename {
+                guard let source = renameSources[item.source],
+                      try FileVersion.read(item.destination, matching: moved).matchesAfterRename(item.sourceVersion),
+                      try FileVersion.readIfPresent(item.source) == nil else {
+                    throw FileOperationError.changed(item.destination)
+                }
+                original = source
+            } else {
+                guard try item.ingestReceiptProof() != nil,
+                      let file = PhotoFile(url: item.source, kind: kind),
+                      try FileVersion.read(item.source, matching: file) == item.sourceVersion else {
+                    throw FileOperationError.changed(item.source)
+                }
+                original = file
+            }
+            return .init(group: item.group, original: original, moved: moved,
+                         originalFolder: originalFolder, movedFolder: movedFolder)
+        }
+        return ReviewFileHistoryReceipt(members: members, isRename: isRename)
+    }
+
+    /// Freeze the exact paths and all source versions before persisting a reversal job.
+    public func planFileHistoryReplay(_ receipt: ReviewFileHistoryReceipt, direction: ReviewHistoryDirection) throws -> FileJob {
+        let kind: FileJobKind = receipt.isRename ? .rename : .copy
+        try checkCaptureOneProtectionAvailable()
+        var destinations: [URL: JobDirectory] = [:]
+        var sources: [URL: JobDirectory] = [:]
+        var items: [FileJobItem] = []
+        items.reserveCapacity(receipt.members.count)
+        for member in receipt.members {
+            let source = direction == .undo ? member.moved : member.original
+            let destination = direction == .undo ? member.original : member.moved
+            let sourceParent = source.url.deletingLastPathComponent()
+            let destinationParent = destination.url.deletingLastPathComponent()
+            guard FolderScanRootIdentity.identity(at: sourceParent) == (direction == .undo ? member.movedFolder : member.originalFolder),
+                  FolderScanRootIdentity.identity(at: destinationParent) == (direction == .undo ? member.originalFolder : member.movedFolder) else {
+                throw FileOperationError.changed(source.url)
+            }
+            let input = try sources[sourceParent] ?? JobDirectory(url: sourceParent, writable: true)
+            let output = try destinations[destinationParent] ?? JobDirectory(url: destinationParent, writable: true)
+            sources[sourceParent] = input
+            destinations[destinationParent] = output
+            try input.checkCaptureOne()
+            try output.checkCaptureOne()
+            try checkCaptureOneSource(source.url, in: input)
+            let version = try FileVersion.read(source.url, matching: source)
+            guard try output.state(destination.url.lastPathComponent) == nil else {
+                throw FileOperationError.duplicateDestination(destination.url)
+            }
+            items.append(FileJobItem(id: UUID(), group: member.group, source: source.url, destination: destination.url,
+                                     role: receipt.isRename ? .rename : .primary, sourceVersion: version,
+                                     folderIdentity: output.identity, volumeUUID: output.volumeUUID,
+                                     manualPhotoCopy: !receipt.isRename, reviewHistoryReplay: true))
+        }
+        let plan = FileJob(id: UUID(), kind: kind, createdAt: Date(), items: items)
+        if receipt.isRename {
+            try confirmRename(plan)
+        } else {
+            var index = DestinationCaptureIndex(items: items)
+            for folder in destinations.values {
+                try index.checkPlan(in: folder, kind: .copy, items: items)
+                try folder.checkPathIdentity()
+            }
+            try persist(plan)
+        }
+        return plan
+    }
+
+    public func validateFileHistoryReplay(_ job: FileJob, receipt: ReviewFileHistoryReceipt,
+                                          direction: ReviewHistoryDirection, retiredSources: Set<UUID> = []) throws {
+        _ = try checkedFileHistoryReplay(job, receipt: receipt, direction: direction, retiredSources: retiredSources)
+    }
+
+    private func checkedFileHistoryReplay(_ job: FileJob, receipt: ReviewFileHistoryReceipt,
+                                          direction: ReviewHistoryDirection, retiredSources: Set<UUID>) throws -> [UUID: IngestFileProof] {
+        guard job.isHistoryReplay, job.items.count == receipt.members.count else { throw FileOperationError.invalidRecipe }
+        var copies: [UUID: IngestFileProof] = [:]
+        for (item, member) in zip(job.items, receipt.members) {
+            try Task.checkCancellation()
+            let source = direction == .undo ? member.moved : member.original
+            let destination = direction == .undo ? member.original : member.moved
+            guard source.url == item.source, destination.url == item.destination,
+                  FolderScanRootIdentity.identity(at: source.url.deletingLastPathComponent()) ==
+                      (direction == .undo ? member.movedFolder : member.originalFolder),
+                  FolderScanRootIdentity.identity(at: destination.url.deletingLastPathComponent()) ==
+                      (direction == .undo ? member.originalFolder : member.movedFolder) else {
+                throw FileOperationError.changed(item.source)
+            }
+            let version = try FileVersion.readIfPresent(item.source)
+            if item.status == .complete {
+                if job.kind == .copy {
+                    guard let copy = try item.ingestReceiptProof() else { throw FileOperationError.changed(item.destination) }
+                    guard version == (retiredSources.contains(item.id) ? nil : item.sourceVersion) else {
+                        throw FileOperationError.changed(item.source)
+                    }
+                    copies[item.id] = copy
+                } else {
+                    guard version == nil, try item.matchesPublishedRename(FileVersion.read(item.destination)) else {
+                        throw FileOperationError.changed(item.destination)
+                    }
+                }
+            } else if job.kind == .rename, version == nil, let moved = try FileVersion.readIfPresent(item.destination) {
+                guard item.matchesPublishedRename(moved) else { throw FileOperationError.changed(item.destination) }
+            } else {
+                guard version == item.sourceVersion else { throw FileOperationError.changed(item.source) }
+            }
+        }
+        return copies
+    }
+
+    public func finishFileHistoryReplay(
+        _ job: FileJob, receipt: ReviewFileHistoryReceipt, direction: ReviewHistoryDirection,
+        retiredSources: Set<UUID> = [], didRetire: (@Sendable (FileJobItem) -> Void)? = nil
+    ) throws -> ReviewFileHistoryReceipt {
+        guard job.isComplete else { throw FileOperationError.invalidRecipe }
+        let copies = try checkedFileHistoryReplay(job, receipt: receipt, direction: direction, retiredSources: retiredSources)
+        if job.kind == .copy {
+            try retirePhotoCopySources(job, groups: nil, skipping: retiredSources, copies: copies, didRetire: didRetire)
+        }
+        var result = receipt
+        for (index, item) in job.items.enumerated() {
+            let member = result.members[index]
+            let expected = direction == .undo ? member.original : member.moved
+            guard let restored = PhotoFile(url: expected.url, kind: expected.kind) else {
+                throw FileOperationError.changed(item.destination)
+            }
+            if let copy = copies[item.id] {
+                try copy.revalidate()
+                guard restored.isCurrent() else { throw FileOperationError.changed(item.destination) }
+            } else if try !item.matchesPublishedRename(FileVersion.read(restored.url, matching: restored)) {
+                throw FileOperationError.changed(item.destination)
+            }
+            if direction == .undo { result.members[index].original = restored }
+            else { result.members[index].moved = restored }
+        }
+        return result
+    }
+
     /// A requested move can retire the originals only after proving every copy and source again.
-    public func trashVerifiedCopySources(_ completed: FileJob, groups: Set<Int>? = nil) throws {
+    public func trashVerifiedCopySources(_ completed: FileJob, groups: Set<Int>? = nil,
+                                         skipping retired: Set<UUID> = [],
+                                         didRetire: (@Sendable (FileJobItem) -> Void)? = nil) throws {
+        try retirePhotoCopySources(completed, groups: groups, skipping: retired, copies: [:], didRetire: didRetire)
+    }
+
+    private func retirePhotoCopySources(_ completed: FileJob, groups: Set<Int>?, skipping retired: Set<UUID>,
+                                        copies: [UUID: IngestFileProof], didRetire: (@Sendable (FileJobItem) -> Void)?) throws {
         guard completed.kind == .copy, completed.isComplete, !completed.items.isEmpty,
               completed.items.allSatisfy({ !$0.transformsCopy && $0.role == .primary }) else {
             throw FileOperationError.invalidRecipe
         }
-        let originals = completed.items.filter { groups?.contains($0.group) ?? true }
+        let originals = completed.items.filter { (groups?.contains($0.group) ?? true) && !retired.contains($0.id) }
         guard !originals.isEmpty else { return }
         try checkCaptureOneProtectionAvailable()
+        let groupsByIndex = Dictionary(grouping: completed.items.indices) { completed.items[$0].group }
+        var verifiedStems = Set<String>()
+        var outputs: [IngestFileProof] = []
+        outputs.reserveCapacity(originals.count)
         for item in originals {
             try Task.checkCancellation()
             let folder = try JobDirectory(url: item.source.deletingLastPathComponent(), writable: true)
             try folder.checkCaptureOne()
             try checkCaptureOneSource(item.source, in: folder)
             try item.checkPhotoCopySourceVersion()
-            guard try item.ingestReceiptProof() != nil else { throw FileOperationError.changed(item.destination) }
+            if let indices = groupsByIndex[item.group], verifiedStems.insert(CopyDestinations.captureID(for: item.source)).inserted {
+                try checkRenameSource(item, indexes: indices, in: completed, folder: folder)
+            }
+            guard let copy = try copies[item.id] ?? item.ingestReceiptProof() else {
+                throw FileOperationError.changed(item.destination)
+            }
+            outputs.append(copy)
         }
-        for item in originals {
+        for (item, copy) in zip(originals, outputs) {
+            try Task.checkCancellation()
+            try copy.revalidate()
             try item.checkPhotoCopySourceVersion()
             try FileManager.default.trashItem(at: item.source, resultingItemURL: nil)
+            guard try FileVersion.readIfPresent(item.source) == nil else { throw FileOperationError.changed(item.source) }
+            didRetire?(item)
         }
+        for copy in outputs { try copy.revalidate() }
     }
 
     public func planRename(groups: [[URL]], recipe: RenameRecipe) throws -> FileJob {
@@ -1312,14 +1529,21 @@ public actor FileOperations {
         try run(jobID: jobID, callback: .updates(progress), stopOnCopyFailure: stopOnCopyFailure)
     }
 
+    public func runFileHistoryReplay(
+        jobID: UUID, progress: @escaping @Sendable (TransferProgressUpdate) -> Void
+    ) throws -> FileJob {
+        try run(jobID: jobID, callback: .updates(progress), stopOnCopyFailure: true, historyReplay: true).job
+    }
+
     private typealias VerifiedCopyCompletion = (index: Int, digest: String)
 
     private func run(
-        jobID: UUID, callback: ProgressReporter.Callback, stopOnCopyFailure: Bool = false
+        jobID: UUID, callback: ProgressReporter.Callback, stopOnCopyFailure: Bool = false, historyReplay: Bool = false
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
         guard var job = try journal.load(jobID) else { throw FileOperationError.unknownJob(jobID) }
+        guard job.isHistoryReplay == historyReplay else { throw FileOperationError.invalidRecipe }
         var reporter = ProgressReporter(job: job, callback: callback)
         reporter.report(job, force: true)
         var captures = DestinationCaptureIndex(items: job.items)
@@ -1386,6 +1610,7 @@ public actor FileOperations {
                 guard let indexes = groups[key] else { continue }
                 try runRenames(indexes, in: &job, captures: &captures, reporter: &reporter,
                                captureOneCatalogs: &captureOneCatalogs)
+                if historyReplay, indexes.contains(where: { job.items[$0].status == .failed }) { break }
             }
         }
         return (job, reporter.finish(job))
@@ -2209,6 +2434,7 @@ public actor FileOperations {
                     try checkRenameSource(item, indexes: indexes, in: job, folder: folder)
                 }
                 if old == nil, let new, new.matchesAfterRename(item.sourceVersion) {
+                    guard item.matchesPublishedRename(new) else { throw FileOperationError.changed(item.destination) }
                     try folder.sync()
                     try captures.check(index, in: folder, job: job)
                     guard try folder.version(to) == new else { throw FileOperationError.changed(item.destination) }
@@ -2258,10 +2484,18 @@ public actor FileOperations {
                 try captures.check(index, in: folder, job: job)
                 try folder.move(from, to: to)
                 try folder.sync()
+                if item.reviewHistoryReplay == true {
+                    guard let published = try folder.version(to), published.matchesAfterRename(item.sourceVersion) else {
+                        throw FileOperationError.unverified(item.destination)
+                    }
+                    // Pin the exact revision before another member can move or a replay can resume.
+                    job.items[index].publishedRenameVersion = published
+                    try journal.update(job.items[index], jobID: job.id)
+                }
                 try fault(item, .afterPublish)
                 try checkRenameSource(item, indexes: indexes, in: job, folder: folder)
                 try captures.check(index, in: folder, job: job)
-                guard try folder.version(to)?.matchesAfterRename(item.sourceVersion) == true else {
+                guard let published = try folder.version(to), job.items[index].matchesPublishedRename(published) else {
                     throw FileOperationError.unverified(item.destination)
                 }
                 try markComplete(index, in: &job, reporter: &reporter)
@@ -3600,7 +3834,10 @@ private final class OperationJournal {
         let kindFilter = kind.map { " AND j.kind = '\($0.rawValue)'" } ?? ""
         return try list("""
             SELECT j.id, j.kind, j.created, s.manual_ingest FROM file_job_summaries AS s JOIN file_jobs AS j ON j.id = s.job_id
-            WHERE s.completed_count < s.total_count\(kindFilter) ORDER BY j.created DESC, j.rowid
+            WHERE s.completed_count < s.total_count\(kindFilter)
+              AND COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.reviewHistoryReplay')
+                    FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), 0) = 0
+            ORDER BY j.created DESC, j.rowid
             """)
     }
 
@@ -3657,6 +3894,8 @@ private final class OperationJournal {
                    p.primary_destination, p.backup_destination, p.manual_photo_copy, p.copy_finish_action,
                    p.ingest_finish_action, p.auto_ingest_rule_id, p.manual_ingest
             FROM file_jobs AS j JOIN \(projection) AS p ON j.id = p.job_id
+            WHERE COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.reviewHistoryReplay')
+                    FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), 0) = 0
             ORDER BY j.created DESC, j.rowid
             """) { stmt in
             var results: [FileJobSummary] = []

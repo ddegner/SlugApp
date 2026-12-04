@@ -161,6 +161,17 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
                             hasAmbiguousCompanions: hasAmbiguousCompanions)
     }
 
+    public func restoringMetadataFile(_ updated: PhotoFile?, replacing original: PhotoFile?) -> PhotoCapture {
+        if let updated {
+            if updated.kind == .xmp { return publishingSidecar(updated, replacing: original) }
+            if let original { return replacingFile(original, with: updated) }
+        } else if let original, original.kind == .xmp, files.contains(original) {
+            return PhotoCapture(id: id, files: files.filter { $0 != original }, directory: directory,
+                                storageStem: storageStem, hasAmbiguousCompanions: hasAmbiguousCompanions)
+        }
+        return self
+    }
+
     public func publishingSidecar(_ updated: PhotoFile, replacing original: PhotoFile?) -> PhotoCapture {
         guard reviewSidecar == updated.url, updated.kind == .xmp,
               files.first(where: { $0.kind == .xmp }) == original else { return self }
@@ -499,7 +510,20 @@ public enum PhotoLibrary {
     public static func captureGroupHasChanged(_ capture: PhotoCapture) throws -> Bool {
         try Task.checkCancellation()
         guard !capture.hasAmbiguousCompanions else { return true }
-        let directory = capture.directory
+        return try captureGroupHasChanged(capture, members: nearbyCaptureFiles(stem: capture.storageStem, in: capture.directory))
+    }
+
+    /// Resolves a dropped regular photo to the group the review grid would move together.
+    public static func currentCapture(containing photo: URL) throws -> PhotoCapture? {
+        let directory = photo.deletingLastPathComponent().resolvingSymlinksInPath()
+        let url = directory.appendingPathComponent(photo.lastPathComponent)
+        let stem = url.deletingPathExtension().lastPathComponent
+        let files = try nearbyCaptureFiles(stem: stem, in: directory).sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+        let id = captureID(for: url, caseSensitive: caseSensitiveNames(at: directory))
+        return groupFiles(key: id, files: files).first { !$0.hasAmbiguousCompanions && $0.files.contains { $0.url == url } }
+    }
+
+    private static func nearbyCaptureFiles(stem: String, in directory: URL) throws -> [PhotoFile] {
         let descriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard descriptor >= 0 else { throw directoryReadError(errno, at: directory) }
         defer { close(descriptor) }
@@ -507,7 +531,7 @@ public enum PhotoLibrary {
         let sensitivity = fpathconf(descriptor, _PC_CASE_SENSITIVE)
         let caseSensitive = sensitivity == -1 ? caseSensitiveNames(at: directory) : sensitivity != 0
         let suffixes = caseSensitive ? caseSensitiveExtensions : PhotoFile.Kind.extensions
-        let base = capture.storageStem.precomposedStringWithCanonicalMapping
+        let base = stem.precomposedStringWithCanonicalMapping
         let parentPath = directory.path
         var members: [PhotoFile] = []
         for suffix in suffixes {
@@ -520,7 +544,7 @@ public enum PhotoLibrary {
             members.append(PhotoFile(url: url, kind: kind, fileState: state))
         }
         try Task.checkCancellation()
-        return captureGroupHasChanged(capture, members: members)
+        return members
     }
 
     private static func captureGroupHasChanged(_ capture: PhotoCapture, members: [PhotoFile]) -> Bool {

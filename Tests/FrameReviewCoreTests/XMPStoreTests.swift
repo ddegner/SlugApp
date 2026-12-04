@@ -897,6 +897,61 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
+    func testMetadataHistoryRecoversDifferentExistingJPEGCaptionBlocksExactly() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEG(jpeg, properties: [
+                kCGImagePropertyIPTCDictionary: [kCGImagePropertyIPTCCaptionAbstract: "Older IPTC caption"]
+            ] as CFDictionary)
+            let originalPacket = Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Different XMP caption</rdf:li></rdf:Alt></dc:description>
+                  </rdf:Description>
+                </rdf:RDF>
+                """.utf8)
+            let original = try JPEGTestFixture.inserting([JPEGTestFixture.xmpSegment(originalPacket)], in: Data(contentsOf: jpeg))
+            try original.write(to: jpeg)
+            let before = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(jpeg, includesAllLegacyFields: true))
+            XCTAssertEqual(before.legacy.caption, "Older IPTC caption")
+            XCTAssertEqual(before.packet, originalPacket)
+            var photos: [PhotoCapture] = []
+            for try await batch in PhotoLibrary.scan(jpeg.deletingLastPathComponent()) where batch.isComplete {
+                photos = batch.captures
+            }
+            let capture = try XCTUnwrap(photos.first)
+            let writer = XMPStore()
+            let recorder = MetadataChangeRecorder()
+            let plan = try await writer.planCaptureWrite(
+                .init(caption: .set("Edited caption")), to: capture, policy: .init(embedsJPEG: true, embedsRAW: false)
+            )
+            let sidecarResult = try await writer.applyCaptureSidecar(plan, recordingChanges: recorder)
+            let sidecarFile = try XCTUnwrap(sidecarResult.sidecarFile)
+            let withSidecar = capture.publishingSidecar(sidecarFile, replacing: nil)
+            let projection = try XCTUnwrap(sidecarResult.projections.first)
+            let saved = try await writer.applyCaptureProjection(projection, capture: withSidecar, recordingChanges: recorder)
+            let after = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(jpeg, includesAllLegacyFields: true))
+            let writtenXMP = try await writer.readJPEG(saved)
+            XCTAssertEqual(writtenXMP.metadata.caption, "Edited caption")
+            XCTAssertEqual(after.legacy.caption, "Edited caption")
+            let edited = try Data(contentsOf: jpeg)
+
+            var changes = recorder.changes
+            XCTAssertEqual(changes.count, 2)
+            for index in changes.indices.reversed() {
+                let restored = try await writer.restoreHistoryChange(changes[index], direction: .undo)
+                changes[index].rebind(changes[index].before, to: restored)
+            }
+            XCTAssertEqual(try Data(contentsOf: jpeg), original)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+
+            for change in changes { _ = try await writer.restoreHistoryChange(change, direction: .redo) }
+            XCTAssertEqual(try Data(contentsOf: jpeg), edited)
+            let redone = try await writer.read(sidecar)
+            XCTAssertEqual(redone.metadata.caption, "Edited caption")
+        }
+    }
+
     func testReadsLegacyEmbeddedIPTCCaptionsAndKeywords() async throws {
         try await withFixture { sidecar in
             let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")

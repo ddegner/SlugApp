@@ -69,6 +69,32 @@ struct ArrangementWorkflowTests {
         #expect(try contents(of: fixture.photos) == originals)
     }
 
+    @Test func undoAndRedoRestoreManualOrderAndPreserveSelection() async throws {
+        let fixture = try makeFixture(names: ["A", "B", "C"])
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let workspace = testWorkspace(supportDirectory: fixture.support)
+        workspace.addTab(FolderLease(fixture.photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await settle(tab)
+        workspace.makeArrangement(in: tab)
+        let c = try #require(tab.captures.first { $0.filename == "C.jpg" })
+        tab.focus = c.id
+        tab.selection = [c.id]
+        #expect(workspace.moveArrangement([c.id], to: 0, in: tab))
+        #expect(names(tab) == ["C.jpg", "A.jpg", "B.jpg"])
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(names(tab) == ["A.jpg", "B.jpg", "C.jpg"])
+        #expect(tab.focus == c.id && tab.selection == [c.id])
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        #expect(names(tab) == ["C.jpg", "A.jpg", "B.jpg"])
+        let folder = try #require(tab.arrangementFolderIdentity)
+        let stored = try await workspace.arrangementStore.load(for: folder)
+        #expect(stored == tab.arrangement)
+    }
+
     @Test func realFileRenameAndReturnKeepTheSlotWhileNewAndReplacedFilesAppend() async throws {
         let fixture = try makeFixture(names: ["A", "B", "C"])
         defer { try? FileManager.default.removeItem(at: fixture.root) }
