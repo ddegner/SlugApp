@@ -1960,14 +1960,14 @@ struct ReviewWindowTests {
     }
 
     @Test func fullContactSheetWindowSupportsMetadataTabOrderAndSaveAndNextFocusRestoration() async throws {
-        let sourcesKey = "reviewContactSheetShowsSources"
         let root = FileManager.default.temporaryDirectory
             .appending(path: "frame-review-full-tab-next-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let metadata = XMPStore()
-        for name in ["First", "Second"] {
+        let names = ["First", "Second"] + (1...48).map { String(format: "Third_%02d", $0) }
+        for name in names {
             try Data([1]).write(to: photos.appending(path: name + ".JPG"))
             let sidecar = photos.appending(path: name + ".xmp")
             let empty = try await metadata.read(sidecar)
@@ -1988,7 +1988,7 @@ struct ReviewWindowTests {
         await workspace.focusedMetadataTask?.value
         tab.mode = .grid
 
-        let host = NSHostingController(rootView: WorkspaceView(workspace: workspace))
+        let host = NSHostingController(rootView: WorkspaceView(workspace: workspace).metadataTabNavigation(workspace: workspace))
         let window = NSWindow(contentViewController: host)
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 1120, height: 720))
@@ -2039,7 +2039,29 @@ struct ReviewWindowTests {
         #expect(window.firstResponder === caption)
         await settle()
 
-        // Edit caption and trigger Save & Next through MetadataInspector's registered command action.
+        let grid = try #require(GridSurface.find(in: host.view, for: tab))
+        let scroll = try #require(grid.enclosingScrollView)
+        let firstFrame = try #require(grid.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, grid.bounds.height - scroll.contentView.bounds.height)))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        #expect(!scroll.documentVisibleRect.intersects(firstFrame))
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\u{19}", ignoring: "\t", modifiers: .shift))
+        #expect(window.firstResponder === grid)
+        await settle()
+        #expect(scroll.documentVisibleRect.intersects(firstFrame))
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
+        #expect(window.firstResponder === caption)
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
+        #expect(window.firstResponder === headline)
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
+        #expect(workspace.windowRouter.contactSheetFocus.actualTarget(in: window) == .metadata(.metadata(.keywords)))
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
+        #expect(window.firstResponder === grid)
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
+        #expect(window.firstResponder === caption)
+        await settle()
+
+        // Exercise the inspector's registered save-and-advance actions in both directions.
         caption.insertText(" edited", replacementRange: NSRange(location: caption.string.utf16.count, length: 0))
         await settle()
         for _ in 0..<20 where !workspace.reviewCommandAction(.saveAndNext, surfaceMode: .grid).isEnabled {
@@ -2057,7 +2079,26 @@ struct ReviewWindowTests {
         }
         #expect(tab.focused == tab.visible[1])
         #expect((window.firstResponder as? NSTextView)?.string == "Second caption")
+        await workspace.focusedMetadataWrites[tab.visible[0].id]?.value
         #expect(try await metadata.read(photos.appending(path: "First.xmp")).metadata.caption == "First caption edited")
+
+        let secondCaption = try #require(window.firstResponder as? NSTextView)
+        secondCaption.insertText(" edited", replacementRange: NSRange(location: secondCaption.string.utf16.count, length: 0))
+        await settle()
+        let saveAndPrevious = workspace.reviewCommandAction(.saveAndPrevious, surfaceMode: .grid)
+        try #require(saveAndPrevious.isEnabled)
+        saveAndPrevious.perform()
+
+        for _ in 0..<40 where tab.focused != tab.visible[0]
+            || (window.firstResponder as? NSTextView)?.string != "First caption edited"
+        {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(tab.focused == tab.visible[0])
+        #expect((window.firstResponder as? NSTextView)?.string == "First caption edited")
+        await workspace.focusedMetadataWrites[tab.visible[1].id]?.value
+        #expect(try await metadata.read(photos.appending(path: "Second.xmp")).metadata.caption == "Second caption edited")
     }
 
     @Test func sectionDragCancelsOnEscapeWhileGridRetainsFocus() async throws {

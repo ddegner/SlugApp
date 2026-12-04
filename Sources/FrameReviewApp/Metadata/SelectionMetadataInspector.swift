@@ -4,7 +4,8 @@ import SwiftUI
 struct SelectionMetadataInspector<Marks: View>: View {
     let workspace: Workspace
     let session: SelectionMetadataSession
-    let fields: [InspectorField]
+    @Binding var layout: InspectorLayout
+    var revealsCaption = false
     let fieldFocus: FocusState<InspectorField?>.Binding
     let iptcFocus: FocusState<IPTCEditTarget?>.Binding
     let marks: Marks
@@ -22,6 +23,7 @@ struct SelectionMetadataInspector<Marks: View>: View {
                         Button("Choose metadata fields", systemImage: "pencil", action: configure)
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
+                            .focusable(false)
                     }
                     marks
                     if let source = session.pasteSourceName {
@@ -34,21 +36,31 @@ struct SelectionMetadataInspector<Marks: View>: View {
                     if let execution = session.execution, let result = execution.result, !result.isSuccessful {
                         BatchTemplateIssuesView(result: result)
                     }
-                    ForEach(fields.filter(\.isSelectionEditorialField)) { field in
-                        fieldEditor(field)
+                    Text("Metadata").font(SidebarTypography.sectionHeading)
+                    fieldGrid(displayedLayout.metadataFields, collection: .metadata)
+                    InspectorExtendedMetadata(isExpanded: Binding(
+                        get: { layout.isExtendedMetadataExpanded },
+                        set: { layout.setExtendedMetadataExpanded($0) }
+                    )) {
+                        fieldGrid(displayedLayout.extendedMetadataFields, collection: .extendedMetadata)
                     }
                     actions
                 }
                 .font(SidebarTypography.item)
                 .padding(8)
-                .metadataTabNavigation()
-                .environment(\.reviewMetadataFieldOrder, fields)
+                .environment(\.reviewMetadataFieldOrder, displayedLayout.visibleMetadataFields)
             }
         }
         .onChange(of: session.scope) { _, _ in replacing.removeAll() }
         .onChange(of: session.isDirty) { _, dirty in
             if !dirty { replacing.removeAll() }
         }
+    }
+
+    private var displayedLayout: InspectorLayout {
+        var displayed = layout
+        if revealsCaption { displayed.setShown(true, field: .metadata(.caption), section: .metadata) }
+        return displayed
     }
 
     @ViewBuilder
@@ -88,13 +100,24 @@ struct SelectionMetadataInspector<Marks: View>: View {
         replacing.removeAll()
     }
 
-    private func fieldEditor(_ field: InspectorField) -> some View {
+    private var permitsReordering: Bool { !workspace.hasReviewModal && !workspace.isQuitting }
+
+    private func fieldGrid(_ fields: [InspectorField], collection: InspectorFieldCollection) -> some View {
+        InspectorFieldGrid(fields: fields.filter(\.isSelectionEditorialField), isEnabled: permitsReordering,
+                           move: { fields, target in
+            guard permitsReordering else { return }
+            layout.moveFields(fields, before: target, in: collection)
+        }) { field, title in
+            fieldEditor(field, title: title)
+        }
+    }
+
+    private func fieldEditor(_ field: InspectorField, title: InspectorFieldTitle) -> some View {
         let value = session.value(for: field)
         let mixed = value == .mixed
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
-                Text(field.title)
-                Spacer()
+                title
                 if session.edits[field] == .clear {
                     Text("Will clear").font(.caption).foregroundStyle(.secondary)
                 }
@@ -118,21 +141,24 @@ struct SelectionMetadataInspector<Marks: View>: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .accessibilityLabel("\(field.title) actions")
+                    .focusable(false)
                 }
             }
-            if value == .failed {
-                Text("Unavailable").font(.callout).foregroundStyle(.secondary)
-            } else if mixed && field.requiresSelectionReplacement && !replacing.contains(field) {
-                HStack {
-                    Text("Multiple values").font(.callout).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Replace") { replacing.insert(field) }.controlSize(.small)
+            Group {
+                if value == .failed {
+                    Text("Unavailable").font(.callout).foregroundStyle(.secondary)
+                } else if mixed && field.requiresSelectionReplacement && !replacing.contains(field) {
+                    HStack {
+                        Text("Multiple values").font(.callout).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Replace") { replacing.insert(field) }.controlSize(.small)
+                    }
+                } else {
+                    editor(field, value: value, mixed: mixed)
                 }
-            } else {
-                editor(field, value: value, mixed: mixed)
             }
+            .disabled(!session.canEdit || workspace.activeTab?.canWrite != true)
         }
-        .disabled(!session.canEdit || workspace.activeTab?.canWrite != true)
     }
 
     @ViewBuilder
@@ -187,6 +213,7 @@ struct SelectionMetadataInspector<Marks: View>: View {
                 return nil
             }, edit: { field, value in set(.iptc(field), value) }, focus: iptcFocus,
                              visibleField: iptc, showsFieldTitle: false, labelFont: SidebarTypography.item)
+                .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0, skipsHeaderFocus: true))
         case .capture:
             EmptyView()
         }

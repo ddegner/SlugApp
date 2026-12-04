@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 
+/// Cached folder review contexts. Sidebar locations and browser history have separate owners.
 @MainActor @Observable
 final class FolderTabsStore {
     private(set) var tabs: [ReviewTab] = []

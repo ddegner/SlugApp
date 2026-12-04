@@ -59,6 +59,9 @@ struct ReviewCommands: Commands {
             item(.findByFilename)
         }
         CommandGroup(before: .toolbar) {
+            item(.folderBack)
+            item(.folderForward)
+            Divider()
             Menu("Preview Layout") {
                 checked(.singlePhoto, selected: surfaceMode == .preview)
                 checked(.compareHorizontally, selected: surfaceMode == .compare && workspace.activeTab?.previewLayout == .horizontal)
@@ -274,6 +277,7 @@ struct FrameReviewHelpView: View {
                 Text("Edit captions in Details. Save Metadata uses the write destinations selected in Settings.")
                 Text("While editing metadata, Escape returns keyboard control to the photo and keeps Details open. Composition, completion menus, and dialogs handle Escape first. Tab and Shift-Tab follow the displayed metadata fields.")
                 Text("Pull down at the top of the Contact Sheet to show subfolder icons and Up One Folder.")
+                Text("Folders and Favorites share one browser. Select a folder to show its photos; use Back, Forward, or the path above the photos to navigate. Removing a sidebar location keeps its photos open.")
                 Text("Choose File → Copy Photos or Export Photos to hand off the selection. Window → Log shows the job history.")
                 Text("Use Help → Keyboard Shortcuts to see the active set, or Settings → Keyboard Shortcuts to change it.")
             }

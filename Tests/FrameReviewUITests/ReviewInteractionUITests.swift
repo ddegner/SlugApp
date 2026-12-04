@@ -3,6 +3,167 @@ import XCTest
 
 @MainActor
 final class ReviewInteractionUITests: XCTestCase {
+    func testSidebarReflowsAndFieldTitlesReorderInEverySection() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start()
+        let preview = fixture.preview
+        let caption = preview.textViews["Caption"]
+        XCTAssertTrue(caption.waitForExistence(timeout: 5))
+        caption.click()
+        let divider = preview.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Details divider")).firstMatch
+        let dividerStart = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        dividerStart.press(forDuration: 0.1, thenDragTo: dividerStart.withOffset(CGVector(dx: -380, dy: 0)))
+        let headline = preview.textViews["Headline"]
+        try await fixture.wait { headline.frame.minX > caption.frame.maxX }
+        XCTAssertTrue(caption.debugDescription.contains("Keyboard Focused"))
+
+        func title(_ name: String) -> XCUIElement { preview.staticTexts["inspector-field-title-" + name] }
+        func move(_ name: String, before target: String) {
+            title(name).coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(
+                forDuration: 0.2, thenDragTo: title(target).coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.05)))
+        }
+        move("Headline", before: "Caption")
+        try await fixture.wait { title("Headline").frame.minX < title("Caption").frame.minX }
+        XCTAssertFalse(preview.textFields["Credit"].exists)
+        preview.disclosureTriangles["Extended Metadata"].click()
+        try await fixture.wait { title("Credit").exists && title("Copyright").exists }
+        move("Copyright", before: "Credit")
+        try await fixture.wait { title("Copyright").frame.minY < title("Credit").frame.minY }
+        preview.disclosureTriangles["Extended Metadata"].click()
+        try await fixture.wait { !preview.textFields["Credit"].exists }
+        preview.disclosureTriangles["Photo Info"].click()
+        try await fixture.wait { title("ISO").exists && title("Aperture").exists }
+        move("ISO", before: "Aperture")
+        try await fixture.wait { title("ISO").frame.minY < title("Aperture").frame.minY }
+    }
+
+    func testContactSheetTabCyclesBetweenMetadataAndTheSelectedGridPhoto() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        fixture.app.typeKey("i", modifierFlags: .command)
+        fixture.app.typeKey(.tab, modifierFlags: [])
+        let contact = fixture.app.windows["review"]
+        let caption = contact.textViews["Caption"]
+        try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: [])
+        let headline = contact.textViews["Headline"]
+        try await fixture.wait { headline.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: [])
+        let keywords = contact.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ AND (elementType == %d OR elementType == %d)", "Keywords",
+            XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
+        try await fixture.wait { keywords.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: [])
+        let grid = contact.scrollViews["contact-sheet-scroll"]
+        let first = grid.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
+        let second = grid.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(2))).firstMatch
+        fixture.app.typeKey(.rightArrow, modifierFlags: [])
+        try await fixture.wait { (second.value as? String)?.hasPrefix("Selected") == true }
+        fixture.app.typeKey(.leftArrow, modifierFlags: [])
+        try await fixture.wait { (first.value as? String)?.hasPrefix("Selected") == true }
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
+        try await fixture.wait { keywords.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
+        try await fixture.wait { headline.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
+        try await fixture.wait { caption.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
+        fixture.app.typeKey("i", modifierFlags: .command)
+        let tabModifiers: [XCUIElement.KeyModifierFlags] = [[], .shift, []]
+        for modifiers in tabModifiers {
+            fixture.app.typeKey(.tab, modifierFlags: modifiers)
+            fixture.app.typeKey(.rightArrow, modifierFlags: [])
+            try await fixture.wait { (second.value as? String)?.hasPrefix("Selected") == true }
+            fixture.app.typeKey(.leftArrow, modifierFlags: [])
+            try await fixture.wait { (first.value as? String)?.hasPrefix("Selected") == true }
+        }
+    }
+
+    func testDefaultBracketShortcutsSaveBothWaysAndKeepTheSameFieldFocused() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start()
+        fixture.app.typeKey("i", modifierFlags: [])
+        fixture.app.typeKey(.tab, modifierFlags: [])
+        let headline = fixture.preview.textViews["Headline"]
+        try await fixture.wait { headline.exists && headline.debugDescription.contains("Keyboard Focused") }
+        headline.typeText("First headline")
+        fixture.app.typeKey(.leftArrow, modifierFlags: .command)
+        headline.typeText("Start ")
+        fixture.app.typeKey(.rightArrow, modifierFlags: .command)
+        headline.typeText(" end")
+        XCTAssertEqual(headline.value as? String, "Start First headline end")
+        try await fixture.expectPhoto(1)
+
+        fixture.app.typeKey("]", modifierFlags: .command)
+        try await fixture.expectPhoto(2)
+        try await fixture.wait { headline.exists && headline.debugDescription.contains("Keyboard Focused") }
+        XCTAssertEqual(headline.value as? String, "")
+        headline.typeText("Second headline")
+        fixture.app.typeKey("[", modifierFlags: .command)
+        try await fixture.expectPhoto(1)
+        try await fixture.wait {
+            headline.debugDescription.contains("Keyboard Focused")
+                && headline.value as? String == "Start First headline end"
+        }
+        XCTAssertEqual(try savedMetadata("headline", for: 1, in: fixture), "Start First headline end")
+        XCTAssertEqual(try savedMetadata("headline", for: 2, in: fixture), "Second headline")
+    }
+
+    func testDefaultMetadataClipboardShortcutsPasteToPhotoAndSelection() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start()
+        fixture.app.typeKey("i", modifierFlags: [])
+        let caption = fixture.preview.textViews["Caption"]
+        XCTAssertTrue(caption.waitForExistence(timeout: 5))
+        caption.typeText("Copied photo caption")
+        fixture.app.typeKey("c", modifierFlags: [.command, .shift])
+        fixture.app.typeKey("]", modifierFlags: .command)
+        try await fixture.expectPhoto(2)
+        try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }
+        fixture.app.menuBars.menuBarItems["Metadata"].click()
+        try await fixture.wait { fixture.app.menuItems["Paste Metadata"].isEnabled }
+        fixture.app.typeKey(.escape, modifierFlags: [])
+        fixture.app.typeKey("v", modifierFlags: [.command, .shift])
+        try await fixture.wait { fixture.preview.buttons["Apply Paste"].exists }
+        fixture.app.typeKey("s", modifierFlags: .command)
+        try await fixture.wait { (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption" }
+
+        fixture.app.typeKey("1", modifierFlags: [.command, .option])
+        let grid = fixture.app.scrollViews["contact-sheet-scroll"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        let second = grid.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(2))).firstMatch
+        second.click()
+        fixture.app.typeKey(.rightArrow, modifierFlags: .shift)
+        fixture.app.typeKey("v", modifierFlags: [.command, .shift])
+        try await fixture.wait { fixture.app.staticTexts.matching(identifier: "2 Photos Selected").firstMatch.exists }
+        let save = fixture.app.windows["review"].buttons.matching(identifier: "save-selection-metadata").firstMatch
+        try await fixture.wait { save.exists && save.isEnabled }
+        fixture.app.typeKey("s", modifierFlags: .command)
+        try await fixture.wait {
+            (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption"
+                && (try? self.savedMetadata("description", for: 3, in: fixture)) == "Copied photo caption"
+        }
+    }
+
+    private func savedMetadata(_ field: String, for index: Int, in fixture: ReviewUIFixture) throws -> String? {
+        let name = URL(filePath: ReviewUIFixture.filename(index)).deletingPathExtension().lastPathComponent + ".xmp"
+        let document = try XMLDocument(contentsOf: fixture.root.appending(path: name))
+        let propertyName = field == "headline" ? "Headline" : field
+        let path = field == "description"
+            ? "//*[local-name()='description']/*[local-name()='Alt']/*[local-name()='li']"
+            : "//*[local-name()='\(propertyName)'] | //@*[local-name()='\(propertyName)']"
+        let nodes = try document.nodes(forXPath: path)
+        return nodes.first?.stringValue
+    }
+
     func testMetadataTabOrderAndHidingAnotherPaneKeepFieldFocus() async throws {
         let fixture = try ReviewUIFixture(showsFolders: true)
         defer { fixture.stop() }
@@ -21,8 +182,18 @@ final class ReviewInteractionUITests: XCTestCase {
             XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
         try await fixture.wait { keywords.exists && keywords.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: [])
-        // The default displayed model has three fields; Tab wraps to Caption.
+        // The selected filmstrip photo is the one stop between the last and first fields.
+        fixture.app.typeKey(.rightArrow, modifierFlags: [])
+        try await fixture.expectPhoto(2)
+        fixture.app.typeKey(.leftArrow, modifierFlags: [])
+        try await fixture.expectPhoto(1)
+        fixture.app.typeKey(.tab, modifierFlags: [])
         try await fixture.wait { caption.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
+        fixture.app.typeKey(.rightArrow, modifierFlags: [])
+        try await fixture.expectPhoto(2)
+        fixture.app.typeKey(.leftArrow, modifierFlags: [])
+        try await fixture.expectPhoto(1)
         fixture.app.typeKey(.tab, modifierFlags: .shift)
         try await fixture.wait { keywords.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey("i", modifierFlags: [.command, .shift])

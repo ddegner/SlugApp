@@ -6,7 +6,7 @@ enum ReviewResizablePane: String, Hashable {
     var limits: ClosedRange<CGFloat> {
         switch self {
         case .folders: 160...400
-        case .details: 220...520
+        case .details: 220...900
         case .filmstripBottom: 72...260
         case .filmstripLeft: 88...300
         }

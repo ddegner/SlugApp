@@ -223,8 +223,6 @@ struct PreviewWindowView: View {
             ReviewFooter(workspace: workspace, window: .preview, height: 34) {
                 if let content {
                     content.informationBar
-                } else if let tab {
-                    ReviewFolderPath(url: tab.lease.url)
                 }
             }
         }
@@ -343,13 +341,16 @@ private struct PreviewPaneContents: View {
     private func previewCanvas(_ content: PreviewContent?, tab: ReviewTab?, focus: FocusState<PreviewFocus?>.Binding)
         -> some View
     {
-        if let content {
-            PreviewCanvasView(content: content, focus: focus, showsMarks: !splitPresentation.visible.contains(.details))
-                .id(content.tab.id)
-        } else if let tab {
-            ReviewFolderUnavailableView(workspace: workspace, tab: tab)
-        } else {
-            ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
+        VStack(spacing: 0) {
+            FolderBrowserNavigationBar(workspace: workspace, window: .preview)
+            if let content {
+                PreviewCanvasView(content: content, focus: focus, showsMarks: !splitPresentation.visible.contains(.details))
+                    .id(content.tab.id)
+            } else if let tab {
+                ReviewFolderUnavailableView(workspace: workspace, tab: tab)
+            } else {
+                ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
+            }
         }
     }
 
@@ -462,7 +463,6 @@ private struct PreviewContent {
 
     var informationBar: some View {
         HStack(spacing: 8) {
-            ReviewFolderPath(url: tab.lease.url)
             informationControls
                 .layoutPriority(1)
         }

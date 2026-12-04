@@ -125,7 +125,7 @@ struct FolderSidebarTests {
         #expect(workspace.tabs.count == 1)
     }
 
-    @Test func anOpenFolderCanDiscloseAndOpenItsChildAsAnIndependentTab() async throws {
+    @Test func anOpenFolderCanDiscloseAndBrowseItsChildWithoutAnotherRoot() async throws {
         let fixture = try FolderFixture()
         defer { fixture.remove() }
         let workspace = fixture.workspace
@@ -156,17 +156,19 @@ struct FolderSidebarTests {
         let opened = try #require(workspace.activeTab)
         await opened.scanTask?.value
         #expect(workspace.tabs.map(\.id) == [parent.id, opened.id])
+        #expect(workspace.sidebarRoots.roots.map(\.path) == [root.standardizedFileURL.path])
         #expect(opened.lease.url.path == child.path)
         #expect(parent.captures.map(\.filename) == ["Parent.JPG"])
         #expect(opened.captures.map(\.filename) == ["Child.JPG"])
 
         workspace.activate(parent)
         workspace.openSidebarChild(reference, of: parent)
+        await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === opened)
         #expect(workspace.tabs.count == 2)
 
         workspace.setFolderIncludesSubfolders(true, at: root)
-        #expect(!workspace.listsSidebarChildren(in: parent))
+        #expect(workspace.listsSidebarChildren(in: parent))
         await parent.scanTask?.value
     }
 
@@ -221,14 +223,23 @@ struct FolderSidebarTests {
         let last = try #require(opened.visible.last)
         workspace.select(last.id)
         workspace.close(opened)
+        #expect(workspace.activeTab == nil)
+        #expect(workspace.browser.current == nil)
+        #expect(workspace.browser.backHistory.isEmpty && workspace.browser.forwardHistory.isEmpty)
+        #expect(workspace.sidebarRoots.roots.map(\.path) == [root.standardizedFileURL.path])
+        let rootLocation = try #require(workspace.sidebarRoots.root(containing: root))
+        workspace.openSidebarRoot(rootLocation)
+        await workspace.sidebarFolderTask?.value
+        while let scan = parent.scanTask { await scan.value }
         #expect(workspace.activeTab === parent)
         workspace.openContactSheetShelfFolder(childReference, from: parent)
         await workspace.sidebarFolderTask?.value
         let reopened = try #require(workspace.activeTab)
         await reopened.scanTask?.value
-        #expect(reopened.focused?.filename == "First.JPG")
+        #expect(reopened.focused?.filename == "Last.JPG")
 
         workspace.openContactSheetShelfFolder(FolderReference(path: root.path, bookmark: nil), from: reopened)
+        await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === parent)
         #expect(workspace.tabs.count == 2)
     }

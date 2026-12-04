@@ -77,12 +77,12 @@ struct FolderDropTests {
         }
     }
 
-    @Test func multipleFoldersOpenOnceInOrderAndADuplicateDropRenewsTheTab() async throws {
+    @Test func multipleFoldersAddRootsInOrderAndADuplicateDropRenewsTheFirstReviewContext() async throws {
         try await withWorkspace { workspace, root in
             let first = try makeFolder("First", in: root)
             let second = try makeFolder("Second", in: root)
             for filename in ["Keep.jpg", "Reference.jpg"] {
-                try Data([0]).write(to: second.appendingPathComponent(filename))
+                try Data([0]).write(to: first.appendingPathComponent(filename))
             }
             let firstLease = try #require(FolderLease.droppedFolder(first))
             let extraFirstLease = try #require(FolderLease.droppedFolder(first))
@@ -90,11 +90,14 @@ struct FolderDropTests {
 
             workspace.openDroppedFolders([firstLease, extraFirstLease, secondLease])
 
-            #expect(workspace.tabs.map { $0.lease.url.path } == [first.path, second.path])
+            #expect(workspace.sidebarRoots.roots.map(\.path) == [first.path, second.path])
+            let rootIDs = workspace.sidebarRoots.roots.map(\.id)
+            #expect(workspace.tabs.map { $0.lease.url.path } == [first.path])
             #expect(workspace.tabs.first?.lease === firstLease)
-            #expect(workspace.recents.map(\.path) == [second.path, first.path])
+            #expect(workspace.recents.map(\.path) == [first.path, second.path])
             let tab = try #require(workspace.activeTab)
-            #expect(tab.lease === secondLease)
+            #expect(tab.lease === firstLease)
+            #expect(workspace.browser.current?.reference.path == first.path)
             for item in workspace.tabs { await item.scanTask?.value }
             let keep = try #require(tab.captures.first { $0.filename == "Keep.jpg" })
             let pinned = try #require(tab.captures.first { $0.filename == "Reference.jpg" })
@@ -105,13 +108,15 @@ struct FolderDropTests {
             tab.anchor = keep.id
             tab.reference = pinned.id
             tab.mode = .compare
-            let updatedLease = try #require(FolderLease.droppedFolder(second))
-            let extraUpdatedLease = try #require(FolderLease.droppedFolder(second))
+            let updatedLease = try #require(FolderLease.droppedFolder(first))
+            let extraUpdatedLease = try #require(FolderLease.droppedFolder(first))
 
             workspace.openDroppedFolders([updatedLease, extraUpdatedLease])
             await tab.scanTask?.value
 
-            #expect(workspace.tabs.count == 2)
+            #expect(workspace.tabs.count == 1)
+            #expect(workspace.sidebarRoots.roots.map(\.id) == rootIDs)
+            #expect(workspace.sidebarRoots.roots.map(\.path) == [first.path, second.path])
             #expect(workspace.activeTab === tab)
             #expect(tab.lease === updatedLease)
             #expect(tab.focused == keep)
@@ -144,10 +149,13 @@ struct FolderDropTests {
             try #require(firstProvider.deliver(first))
 
             // AppKit can share the main actor with other window tests while the typed provider resolves.
-            try #require(await eventually(timeout: .seconds(6)) { workspace.tabs.count == 3 })
-            #expect(workspace.tabs.map { $0.lease.url.path } == [first.path, second.path, typed.path])
-            #expect(workspace.activeTab?.lease.url.path == typed.path)
-            #expect(workspace.recents.map(\.path) == [typed.path, second.path, first.path])
+            try #require(await eventually(timeout: .seconds(6)) {
+                workspace.sidebarRoots.roots.count == 3 && workspace.activeTab?.lease.url.path == first.path
+            })
+            #expect(workspace.sidebarRoots.roots.map(\.path) == [first.path, second.path, typed.path])
+            #expect(workspace.tabs.map { $0.lease.url.path } == [first.path])
+            #expect(workspace.activeTab?.lease.url.path == first.path)
+            #expect(workspace.recents.map(\.path) == [first.path, typed.path, second.path])
             for tab in workspace.tabs { await tab.scanTask?.value }
         }
     }

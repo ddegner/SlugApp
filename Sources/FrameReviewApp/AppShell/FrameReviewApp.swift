@@ -406,31 +406,11 @@ private struct ReviewScene: ViewModifier {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            .onAppear {
-                applicationDelegate.workspace = workspace
-                workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
-                workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
-                workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
-                workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
-                workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
-                workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
-                workspace.claimPendingNotice(in: role)
-                workspace.startReviewMonitoring()
-                applicationDelegate.openPendingFolders()
-            }
+            .onAppear(perform: registerScene)
             .onChange(of: workspace.hasReviewModal) { _, blocked in
                 if !blocked { applicationDelegate.openPendingFolders() }
             }
-            .onDisappear {
-                if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
-                if workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() }
-                if workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil }
-                if workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil }
-                if let request = workspace.editorialDiscardRequest, request.window == role {
-                    workspace.resolveEditorialDiscard(request, discard: false)
-                }
-                workspace.reviewWindowDidClose(role)
-            }
+            .onDisappear(perform: unregisterScene)
             .sheet(isPresented: Binding(
                 get: { workspace.customSortEditorWindow == role },
                 set: { if !$0, workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil } }
@@ -513,6 +493,36 @@ private struct ReviewScene: ViewModifier {
             } message: { _ in
                 Text("Selections and pasted metadata can be saved from Details.")
             }
+    }
+
+    private func registerScene() {
+        applicationDelegate.workspace = workspace
+        workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
+        workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
+        workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
+        workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
+        workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
+        workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
+        workspace.claimPendingNotice(in: role)
+        workspace.startReviewMonitoring()
+        applicationDelegate.openPendingFolders()
+        if role == .contactSheet {
+            Task { @MainActor in
+                await Task.yield()
+                workspace.restoreFolderBrowserIfNeeded()
+            }
+        }
+    }
+
+    private func unregisterScene() {
+        if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
+        if workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() }
+        if workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil }
+        if workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil }
+        if let request = workspace.editorialDiscardRequest, request.window == role {
+            workspace.resolveEditorialDiscard(request, discard: false)
+        }
+        workspace.reviewWindowDidClose(role)
     }
 
     private func recoveryNotice(_ notice: WorkspaceStateNotice) -> some View {

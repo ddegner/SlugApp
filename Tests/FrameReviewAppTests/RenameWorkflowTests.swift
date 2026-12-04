@@ -308,11 +308,15 @@ struct RenameWorkflowTests {
         tab.reference = originalA.id
         workspace.setPickedForSelection(true)
 
-        workspace.addTab(FolderLease(childB), activateTab: false)
-        let childTab = try #require(workspace.tabs.last)
+        // Visit the child before caching it; inactive contexts do not perform an initial photo scan.
+        workspace.addTab(FolderLease(childB))
+        let childTab = try #require(workspace.activeTab)
         defer { workspace.close(childTab) }
-        await childTab.scanTask?.value
+        while let scan = childTab.scanTask { await scan.value }
         childTab.choose(originalB.id, extending: false, toggling: false)
+        #expect(childTab.selection == [originalB.id])
+        workspace.activate(tab)
+        while let scan = tab.scanTask { await scan.value }
 
         workspace.beginRename()
         let draft = try #require(workspace.dialog)
@@ -334,6 +338,10 @@ struct RenameWorkflowTests {
         #expect(try Data(contentsOf: rootPhoto) == Data([1]))
         #expect(tab.selection == [renamedA.id, renamedB.id])
         #expect(tab.pinned?.id == renamedA.id)
+        #expect(childTab.selection == [renamedB.id])
+        // Rename remaps the cached selection immediately; its capture listing refreshes on return.
+        workspace.activate(childTab)
+        while let scan = childTab.scanTask { await scan.value }
         #expect(childTab.selection == [renamedB.id])
         #expect(childTab.focused?.id == renamedB.id)
         #expect(workspace.marksStore.localSnapshot[renamedA.id]?.picked == true)

@@ -82,6 +82,13 @@ final class Workspace {
 
     @ObservationIgnored let folderTabs = FolderTabsStore()
     var tabs: [ReviewTab] { folderTabs.tabs }
+    let sidebarRoots: SidebarRootStore
+    let browser: FolderBrowserState
+    @ObservationIgnored var folderBrowserSnapshots: [String: FolderReviewSnapshot] = [:]
+    @ObservationIgnored var folderBrowserSuspended: Set<UUID> = []
+    @ObservationIgnored var folderBrowserUsage: [UUID: UInt64] = [:]
+    @ObservationIgnored var folderBrowserUsageCounter: UInt64 = 0
+    @ObservationIgnored var browserRestorationStarted = false
     var activeID: UUID? { folderTabs.activeID }
     @ObservationIgnored var ingestTabActivationRevision = UUID()
 
@@ -89,7 +96,8 @@ final class Workspace {
             ingestTabActivationRevision = UUID()
             lastPresentedPreviewTarget = nil
             previewMarkNotice = nil
-            if let previous = tabs.first(where: { $0.id == previousID }) { cancelCustomSort(in: previous) }
+            if let previous = tabs.first(where: { $0.id == previousID }) { suspendFolderBrowserContext(previous) }
+            if let tab = activeTab { touchFolderBrowserContext(tab) }
             if let tab = activeTab {
                 // A parent Contact Sheet and an open subfolder can contain the same captures.
                 if tab.completedOnce, tab.canReviewPhotos, tab.scope.filtersByTag || tab.usesFolderReviewMarks {
@@ -102,6 +110,7 @@ final class Workspace {
     var favorites: [FolderReference] = []
     var browseFolders: [FolderReference] = []
     var browseFolderRevision = 0
+    let folderObservationBudget = FolderObservationBudget()
     var folderReconnectProblems: [String: String] = [:]
     var preferences: ReviewPreferences
     var settingsPane: WorkspaceSettingsPane = .review
@@ -470,6 +479,8 @@ final class Workspace {
         metadataProgressDelay: Duration = .milliseconds(500)
     ) {
         self.defaults = defaults
+        sidebarRoots = SidebarRootStore(defaults: defaults)
+        browser = FolderBrowserState(defaults: defaults)
         draftStore = MetadataDraftStore(clock: metadataClock)
         self.folderScanner = folderScanner ?? { PhotoLibrary.scan($0, previousCaptures: $1, observe: $2) }
         usesTargetedFolderRefresh = folderScanner == nil
@@ -564,6 +575,7 @@ final class Workspace {
         windowRouter.didBecomeKey = { [weak self] window in self?.reviewWindowDidBecomeKey(window) }
         marksStore.writesReleased = { [weak self] ids in self?.reviewWritesReleased(ids) }
         syncReferences()
+        if let problem = sidebarRoots.persistenceProblem ?? browser.persistenceProblem { notice = problem }
     }
 
     isolated deinit {
@@ -852,11 +864,16 @@ final class Workspace {
         guard !hasReviewModal, !isQuitting, !transferReconnectIsKey else { return }
         if !fromSidebar, keyReviewWindow == .preview { showGrid() }
         let profile = FolderOpenProfile.enabled ? FolderOpenProfile() : nil
-        pickFolder("Open a photo folder", prompt: "Open Folder", profile: profile) { [weak self] url in
+        pickFolders("Open a photo folder", prompt: "Open Folder", multiple: true, profile: profile) { [weak self] urls in
             guard let self else { return }
             profile?.record(.authorizationStarted)
-            openReviewFolder(FolderLease(url), profile: profile)
-            showGrid()
+            let leases = urls.compactMap(FolderLease.droppedFolder)
+            for lease in leases {
+                access.remember(lease, asRecent: true)
+                _ = sidebarRoots.add(folderReference(for: lease))
+            }
+            if let lease = leases.first { openReviewFolder(lease, profile: profile) }
+            if !fromSidebar || keyReviewWindow != .preview { showGrid() }
             refreshHistory()
         }
     }
@@ -1009,7 +1026,8 @@ final class Workspace {
                                       enabledRatings: session.enabledRatings, enabledColors: session.enabledColors,
                                       query: session.query, position: position,
                                       selectedIDs: session.selectedIDs.map { Set($0.map(relocatedID)) },
-                                      customSortSlot: session.customSortSlot)
+                                      customSortSlot: session.customSortSlot, findSelectsMatches: session.findSelectsMatches,
+                                      referenceID: session.referenceID.map(relocatedID), viewportY: session.viewportY)
         }
         reviewSessionsDirty = true
         _ = writeReviewSessions()
@@ -1038,6 +1056,9 @@ final class Workspace {
                 stale.cancel()
             } else { scan(opened) }
         }
+        sidebarRoots.relocate(from: source, to: destination)
+        browser.relocate(from: source, to: destination)
+        relocateFolderBrowserSnapshots(from: source, to: destination, remapID: relocatedID)
         if !markKeys.isEmpty { saveTagChanges() } else { saveWorkspace() }
         browseFolderRevision += 1
         syncReferences()
@@ -1051,9 +1072,12 @@ final class Workspace {
         }
         if deferSelectionMetadataDeparture(resume: { [weak self] in self?.openDroppedFolders(leases) }) { return }
         var visited = Set<URL>()
-        for lease in leases where visited.insert(lease.url).inserted {
-            openReviewFolder(lease)
+        let unique = leases.filter { visited.insert($0.url).inserted }
+        for lease in unique {
+            access.remember(lease, asRecent: true)
+            _ = sidebarRoots.add(folderReference(for: lease))
         }
+        if let lease = unique.first { openReviewFolder(lease) }
         showGrid()
         refreshHistory()
     }
@@ -1065,17 +1089,18 @@ final class Workspace {
     }
 
     func addTab(_ lease: FolderLease, profile: FolderOpenProfile? = nil, reauthorizing: Bool = false,
-                activateTab: Bool = true, restoringPosition: Bool = true) {
+                activateTab: Bool = true, restoringPosition: Bool = true, recordsBrowserVisit: Bool = true) {
         let current = activeTab
         let replacesActiveLease = reauthorizing && current?.lease.url.path == lease.url.path
         let switchesFolder = activateTab && current?.lease.url.path != lease.url.path
         if switchesFolder || replacesActiveLease {
             if deferSelectionMetadataDeparture(resume: { [weak self] in
                 self?.addTab(lease, profile: profile, reauthorizing: reauthorizing, activateTab: activateTab,
-                             restoringPosition: restoringPosition)
+                             restoringPosition: restoringPosition, recordsBrowserVisit: recordsBrowserVisit)
             }) { return }
         }
-        if activateTab { cancelSidebarFolderOpen() }
+        if activateTab, recordsBrowserVisit { cancelSidebarFolderOpen() }
+        if recordsBrowserVisit { _ = sidebarRoots.add(folderReference(for: lease)) }
         if let existing = tabs.first(where: { $0.lease.url.path == lease.url.path }) {
             if reauthorizing {
                 cancelMetadataEmbedding(for: existing)
@@ -1097,13 +1122,17 @@ final class Workspace {
                 }
                 syncReferences()
             } else if activateTab {
-                activate(existing)
+                activate(existing, recordsBrowserVisit: false)
             }
+            if activateTab, recordsBrowserVisit { recordExternalFolderVisit(lease) }
+            if activateTab { resumeFolderBrowserContext(existing) }
+            else { suspendFolderBrowserContext(existing) }
             return
         }
-        let session = reviewSessions.first { $0.folderPath == lease.url.path }
+        let session = folderBrowserSnapshots[lease.url.path]?.session ?? reviewSessions.first { $0.folderPath == lease.url.path }
         let tab = ReviewTab(lease: lease, session: session, includesSubfolders: folderIncludesSubfolders(at: lease.url))
-        if !restoringPosition { tab.cancelPendingReviewPosition() }
+        if let snapshot = folderBrowserSnapshots[lease.url.path] { snapshot.restore(in: tab) }
+        else if !restoringPosition { tab.cancelPendingReviewPosition() }
         tab.previewTargetChanged = { [weak self, weak tab] in
             guard let self, self.activeTab === tab else { return }
             self.publishPreviewTargets()
@@ -1114,10 +1143,17 @@ final class Workspace {
         observeReviewSession(tab)
         watchFolder(in: tab)
         scan(tab)
+        if activateTab, recordsBrowserVisit { recordExternalFolderVisit(lease) }
+        if !activateTab { suspendFolderBrowserContext(tab) }
+        trimFolderBrowserContexts()
         syncReferences()
     }
 
-    private func watchFolder(in tab: ReviewTab) {
+    func watchFolder(in tab: ReviewTab) {
+        guard !folderBrowserSuspended.contains(tab.id) else {
+            tab.watcher = nil
+            return
+        }
         let lease = tab.lease
         let scopeGeneration = tab.folderScopeGeneration
         tab.watcher = FolderEvents(
@@ -1152,7 +1188,7 @@ final class Workspace {
         }
     }
 
-    func activate(_ tab: ReviewTab) {
+    func activate(_ tab: ReviewTab, recordsBrowserVisit: Bool = true) {
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let started = DispatchTime.now().uptimeNanoseconds
         defer {
@@ -1165,10 +1201,12 @@ final class Workspace {
         guard tabs.contains(where: { $0 === tab }) else { return }
         if activeID != tab.id, deferSelectionMetadataDeparture(resume: { [weak self, weak tab] in
             guard let tab else { return }
-            self?.activate(tab)
+            self?.activate(tab, recordsBrowserVisit: recordsBrowserVisit)
         }) { return }
-        cancelSidebarFolderOpen()
+        if recordsBrowserVisit { cancelSidebarFolderOpen() }
         folderTabs.activate(tab.id)
+        resumeFolderBrowserContext(tab)
+        if recordsBrowserVisit { recordExternalFolderVisit(tab.lease, addsRoot: false) }
         loadFocusedMetadata()
     }
 
@@ -1178,7 +1216,7 @@ final class Workspace {
 
     private func close(_ tab: ReviewTab, discardingEditorialEdits: Bool) {
         guard editorialDiscardRequest == nil else { return }
-        guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        guard tabs.contains(where: { $0 === tab }) else { return }
         if deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self, weak tab] in
             guard let tab else { return }
             self?.close(tab)
@@ -1187,6 +1225,12 @@ final class Workspace {
             editorialDiscardRequest = EditorialDiscardRequest(tabID: tab.id, window: keyReviewWindow)
             return
         }
+        releaseFolderBrowserContext(tab)
+    }
+
+    func releaseFolderBrowserContext(_ tab: ReviewTab) {
+        guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        folderBrowserSnapshots[tab.lease.url.path] = FolderReviewSnapshot(tab)
         discardSelectionMetadata(in: tab.id)
         editorialPastes = editorialPastes.filter { $0.value.tabID != tab.id || marksStore.entry(for: $0.key).isPending }
         cancelMetadataEmbedding(for: tab)
@@ -1204,8 +1248,12 @@ final class Workspace {
         tab.watcher = nil
         metadataRecoveryTabs.remove(tab.id)
         folderTabs.remove(at: index)
+        folderBrowserSuspended.remove(tab.id)
+        folderBrowserUsage[tab.id] = nil
         if activeID == tab.id {
-            folderTabs.activate(tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id)
+            cancelSidebarFolderOpen()
+            folderTabs.activate(nil)
+            browser.clear()
             loadFocusedMetadata()
         }
     }
@@ -1262,7 +1310,7 @@ final class Workspace {
 
     func reviewVolumeDidMount(at volume: URL) {
         invalidateBrowseFolders(on: volume)
-        for tab in reviewTabs(on: volume) where tab.isDriveDisconnected && tab.canScanCurrentLease() {
+        for tab in reviewTabs(on: volume) where tab.isDriveDisconnected && tab.canScanCurrentLease() && !folderBrowserSuspended.contains(tab.id) {
             watchFolder(in: tab)
             scan(tab)
         }
@@ -1279,7 +1327,7 @@ final class Workspace {
         guard volume.isFileURL else { return }
         let path = volume.standardizedFileURL.pathComponents
         let resolved = volume.resolvingSymlinksInPath().pathComponents
-        if browseFolders.contains(where: { root in
+        if (browseFolders + favorites + sidebarRoots.roots.map(\.reference)).contains(where: { root in
             root.url.pathComponents.starts(with: path) || root.url.resolvingSymlinksInPath().pathComponents.starts(with: resolved)
         }) {
             browseFolderRevision += 1
@@ -1431,7 +1479,7 @@ final class Workspace {
     }
 
     func scheduleRefresh(_ tab: ReviewTab, change: FolderEvents.Change = .fullScan) {
-        guard !tab.isRenaming, !tab.isDriveDisconnected, tabs.contains(where: { $0.id == tab.id }) else { return }
+        guard !folderBrowserSuspended.contains(tab.id), !tab.isRenaming, !tab.isDriveDisconnected, tabs.contains(where: { $0.id == tab.id }) else { return }
         tab.pendingFolderRefresh = tab.pendingFolderRefresh?.including(change) ?? change
         guard tab.scanTask == nil, tab.debounce == nil else { return }
         if case .files = tab.pendingFolderRefresh, canRefreshChangedNames(in: tab) {
@@ -1459,7 +1507,7 @@ final class Workspace {
     }
 
     private func startFolderRefresh(_ tab: ReviewTab) {
-        guard !tab.isRenaming, tabs.contains(where: { $0.id == tab.id }), let change = tab.pendingFolderRefresh else { return }
+        guard !folderBrowserSuspended.contains(tab.id), !tab.isRenaming, tabs.contains(where: { $0.id == tab.id }), let change = tab.pendingFolderRefresh else { return }
         tab.debounce?.cancel()
         tab.debounce = nil
         guard tab.scanTask == nil else { return }

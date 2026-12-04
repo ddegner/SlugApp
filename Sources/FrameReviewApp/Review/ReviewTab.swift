@@ -203,6 +203,8 @@ final class ReviewTab: Identifiable {
             filenameQuery = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
             showsFilenameFind = !filenameQuery.isEmpty
             if scope == .selected { selection = session.selectedIDs ?? [] }
+            reference = session.referenceID
+            contactSheetViewportY = session.viewportY.map { CGFloat($0) }
             pendingReviewPosition = session.position
         }
     }
@@ -213,7 +215,7 @@ final class ReviewTab: Identifiable {
             folderPath: lease.url.path, scope: scope, sort: sort, reverse: reverse,
             enabledRatings: enabledRatings, enabledColors: enabledColors, query: filenameQuery,
             position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selection : nil,
-            customSortSlot: customSortSlot
+            customSortSlot: customSortSlot, referenceID: reference, viewportY: contactSheetViewportY.map { Double($0) }
         )
     }
 

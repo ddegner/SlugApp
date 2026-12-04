@@ -1124,7 +1124,9 @@ struct JPEGEmbeddingTests {
         workspace.activate(other)
         if stopFromFooter {
             workspace.stopJob(status)
-            #expect(workspace.displayedJobStatus?.phase == .stopping && workspace.displayedJobStatus?.canStop == false)
+            let stopping = try #require(workspace.displayedJobStatuses.first { $0.id == status.id })
+            #expect(stopping.phase == .stopping && !stopping.canStop)
+            #expect(workspace.metadataEmbeddingProgress?.stopRequested == true)
         } else {
             release.signal()
             try await awaitPublish(2)

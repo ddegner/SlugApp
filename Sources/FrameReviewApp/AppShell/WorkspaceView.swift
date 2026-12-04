@@ -66,6 +66,10 @@ struct WorkspaceView: View {
         }
         .foregroundStyle(ReviewTheme.text(in: colorScheme))
         .background(ReviewTheme.background(ReviewTheme.canvas, in: colorScheme, light: .background))
+        .background {
+            ReviewWindowKeyMonitor(workspace: workspace, role: .contactSheet)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
         .environment(\.reviewDefaults, workspace.defaults)
         .environment(\.reviewFocusCoordinator, workspace.focusCoordinator(for: .contactSheet))
         .focusedSceneValue(\.reviewWindowCommands, commandContext)
@@ -272,18 +276,21 @@ private struct ContactSheetPaneContents: View {
 
     @ViewBuilder
     private func centerPane(_ tab: ReviewTab?) -> some View {
-        if let tab {
-            if tab.canReviewPhotos {
-                ContactSheetReviewArea(
-                    workspace: workspace, tab: tab, filenameFocus: input.$filenameFocus,
-                    restoreFocus: input.restoreFocus
-                )
-                .id(tab.id)
+        VStack(spacing: 0) {
+            FolderBrowserNavigationBar(workspace: workspace, window: .contactSheet)
+            if let tab {
+                if tab.canReviewPhotos {
+                    ContactSheetReviewArea(
+                        workspace: workspace, tab: tab, filenameFocus: input.$filenameFocus,
+                        restoreFocus: input.restoreFocus
+                    )
+                    .id(tab.id)
+                } else {
+                    ReviewFolderUnavailableView(workspace: workspace, tab: tab)
+                }
             } else {
-                ReviewFolderUnavailableView(workspace: workspace, tab: tab)
+                landing
             }
-        } else {
-            landing
         }
     }
 
@@ -430,7 +437,6 @@ struct WorkspaceStatusBar: View {
         ReviewFooter(workspace: workspace, window: .contactSheet, height: 32) {
             HStack(spacing: 10) {
                 if let tab {
-                    ReviewFolderPath(url: tab.lease.url)
                     if tab.canReviewPhotos {
                         findCount(findStatus)
                         browseOnly(tab)
@@ -537,58 +543,6 @@ struct ReviewFooter<Content: View>: View {
             .padding(.trailing, 12)
             .frame(height: height)
             .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))
-        }
-    }
-}
-
-struct ReviewFolderPath: View {
-    let url: URL
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var showsFullPath = false
-    @State private var showsPathPopover = false
-    @State private var width: CGFloat = 0
-    @State private var fullPathWidth: CGFloat = 0
-
-    var body: some View {
-        let path = url.path
-        let breadcrumb = url.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: " › ")
-        Button {
-            showsFullPath.toggle()
-            showsPathPopover = showsFullPath && fullPathWidth > width
-        } label: {
-            Text(verbatim: showsFullPath || breadcrumb.isEmpty ? path : breadcrumb)
-                .font(.caption)
-                .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                .lineLimit(1)
-                .truncationMode(showsFullPath ? .middle : .head)
-                .frame(minWidth: 45, maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
-        .background {
-            Text(verbatim: path).font(.caption)
-                .fixedSize(horizontal: true, vertical: false)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { fullPathWidth = $0 }
-                .hidden()
-                .accessibilityHidden(true)
-        }
-        .popover(isPresented: $showsPathPopover, arrowEdge: .bottom) {
-            Text(verbatim: path)
-                .font(.system(.callout, design: .monospaced))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(idealWidth: 400, maxWidth: 500, alignment: .leading)
-                .padding(14)
-        }
-        .accessibilityLabel("Folder Path")
-        .accessibilityValue(path)
-        .accessibilityIdentifier("review-folder-path")
-        .help(path)
-        .contextMenu {
-            Button("Copy Full Folder Path") {
-                ReviewPasteboard.copy(path)
-            }
         }
     }
 }

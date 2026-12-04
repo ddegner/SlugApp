@@ -726,6 +726,14 @@ struct CaptionAdvanceTests {
                 let primaryTab = try #require(workspace.tabs.first { $0.lease.url == lease.url })
                 #expect(workspace.activeTab === (primaryAlreadyOpen ? review : primaryTab))
                 workspace.close(primaryTab)
+                if !primaryAlreadyOpen {
+                    // Close Folder clears the single browser. The user can explicitly return to
+                    // the review root; later ingest publications must not reopen the closed output.
+                    #expect(workspace.activeTab == nil)
+                    #expect(workspace.browser.current == nil)
+                    #expect(workspace.browser.backHistory.isEmpty && workspace.browser.forwardHistory.isEmpty)
+                    workspace.activate(review)
+                }
                 workspace.moveFocus(by: 1)
                 #expect(review.focused == captures[1])
                 #expect(review.selection == [captures[1].id])

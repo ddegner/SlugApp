@@ -632,6 +632,9 @@ extension Workspace {
         let patch = changedFields(draft)
         let savedValue = paste?.preview(on: draft.baseline) ?? draft.value
         let policy = preferences.metadataWriteMode
+        // Copy reads a versioned snapshot of the current draft. Let an already requested copy
+        // finish before our own save changes that version (autosave uses this same write path).
+        let pendingEditorialCopy = editorialCopyTask
         beginReviewMetadataWrite()
         metadataWriteGeneration[id, default: 0] += 1
         marksStore.removeError(for: id)
@@ -641,6 +644,7 @@ extension Workspace {
                 finishFocusedMetadataWrite(id, in: tab)
                 endReviewMetadataWrite()
             }
+            await pendingEditorialCopy?.value
             @MainActor func advanceIfStillFocused() {
                 guard advance, activeTab === tab, tab.focus == id,
                       let next = advanceMetadata(in: tab, from: id, surfaceMode: sourceMode, direction: direction)

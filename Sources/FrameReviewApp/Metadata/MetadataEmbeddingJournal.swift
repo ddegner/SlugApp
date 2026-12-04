@@ -18,6 +18,7 @@ struct PendingMetadataEmbedding: Codable, Sendable {
     var imageOnly: Bool?
     var intendedImageVersions: [URL: XMPVersion]?
     var editorialDraft: EditorialDraft?
+    var lastFailure: String?
 }
 
 actor MetadataEmbeddingJournal {

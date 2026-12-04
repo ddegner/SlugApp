@@ -30,10 +30,10 @@ struct ShortcutLibraryTests {
             #expect(!ShortcutCommand.configurableCommands.contains(.untag))
             #expect(standard[.tag] == nil)
             #expect(standard[.focusCaption] == chord("i"))
-            #expect(standard[.copyMetadata] == chord("c", [.option, .command]))
-            #expect(standard[.pasteMetadata] == chord("v", [.option, .command]))
-            #expect(standard[.saveAndNext] == chord("return", .command))
-            #expect(standard[.saveAndPrevious] == nil)
+            #expect(standard[.copyMetadata] == chord("c", [.shift, .command]))
+            #expect(standard[.pasteMetadata] == chord("v", [.shift, .command]))
+            #expect(standard[.saveAndNext] == chord("]", .command))
+            #expect(standard[.saveAndPrevious] == chord("[", .command))
 
             let photoMechanic = presets[1].bindings
             #expect(photoMechanic[.rename] == chord("m"))
@@ -107,20 +107,23 @@ struct ShortcutLibraryTests {
         try withLibrary { library, _ in
             let caption = chord("i")
             let save = chord("s", .command)
-            let next = chord("return", .command)
-            let copy = chord("c", [.option, .command])
-            let paste = chord("v", [.option, .command])
+            let previous = chord("[", .command)
+            let next = chord("]", .command)
+            let copy = chord("c", [.shift, .command])
+            let paste = chord("v", [.shift, .command])
             for scope in [ShortcutScope.contactSheet, .preview] {
                 #expect(library.command(for: caption, scope: scope) == .focusCaption)
                 #expect(library.command(for: copy, scope: scope) == .copyMetadata)
                 #expect(library.command(for: paste, scope: scope) == .pasteMetadata)
                 #expect(library.command(for: save, scope: scope) == .saveMetadata)
+                #expect(library.command(for: previous, scope: scope) == .saveAndPrevious)
                 #expect(library.command(for: next, scope: scope) == .saveAndNext)
             }
             #expect(library.metadataEditorCommand(for: caption) == nil)
             #expect(library.metadataEditorCommand(for: copy) == .copyMetadata)
             #expect(library.metadataEditorCommand(for: paste) == .pasteMetadata)
             #expect(library.metadataEditorCommand(for: save) == .saveMetadata)
+            #expect(library.metadataEditorCommand(for: previous) == .saveAndPrevious)
             #expect(library.metadataEditorCommand(for: next) == .saveAndNext)
             #expect(library.metadataEditorCommand(for: chord("c", .command)) == nil)
             #expect(library.metadataEditorCommand(for: chord("v", .command)) == nil)
@@ -128,15 +131,17 @@ struct ShortcutLibraryTests {
             #expect(!ShortcutCommand.copyMetadata.usesNativeShortcut(copy))
             #expect(!ShortcutCommand.pasteMetadata.usesNativeShortcut(paste))
             #expect(!ShortcutCommand.saveMetadata.usesNativeShortcut(save))
+            #expect(!ShortcutCommand.saveAndPrevious.usesNativeShortcut(previous))
             #expect(!ShortcutCommand.saveAndNext.usesNativeShortcut(next))
 
             let custom = try library.duplicatePreset(library.activePresetID, name: "Metadata")
-            let previous = chord("[", .command)
-            try library.setBinding(previous, for: .saveAndPrevious, in: custom.id)
+            let customPrevious = chord("[", [.control, .command])
+            try library.setBinding(customPrevious, for: .saveAndPrevious, in: custom.id)
             try library.selectPreset(custom.id)
-            #expect(library.metadataEditorCommand(for: previous) == .saveAndPrevious)
-            #expect(library.command(for: previous, scope: .contactSheet) == .saveAndPrevious)
-            #expect(library.command(for: previous, scope: .preview) == .saveAndPrevious)
+            #expect(library.metadataEditorCommand(for: customPrevious) == .saveAndPrevious)
+            #expect(library.command(for: customPrevious, scope: .contactSheet) == .saveAndPrevious)
+            #expect(library.command(for: customPrevious, scope: .preview) == .saveAndPrevious)
+            #expect(library.metadataEditorCommand(for: previous) == nil)
         }
     }
 
@@ -147,17 +152,17 @@ struct ShortcutLibraryTests {
             let records = try #require(legacy["commands"] as? [[String: Any]])
             let additions: Set<String> = ["focusCaption", "copyMetadata", "pasteMetadata", "saveAndPrevious"]
             let old = records.filter { !additions.contains($0["command"] as? String ?? "") }
-            let reassigned = replacing(.findByFilename, in: old, key: "c", modifiers: ["option", "command"])
+            let reassigned = replacing(.findByFilename, in: old, key: "c", modifiers: ["shift", "command"])
             legacy["name"] = "Prior keyboard set"
             legacy["commands"] = reassigned.map {
                 $0["command"] as? String == "saveMetadata" ? ["command": "saveMetadata", "binding": NSNull()] : $0
             }
 
             let imported = try library.importPreset(JSONSerialization.data(withJSONObject: legacy))
-            #expect(imported.bindings[.findByFilename] == chord("c", [.option, .command]))
+            #expect(imported.bindings[.findByFilename] == chord("c", [.shift, .command]))
             #expect(imported.bindings[.saveMetadata] == nil)
             #expect(imported.bindings[.copyMetadata] == nil)
-            #expect(imported.bindings[.pasteMetadata] == chord("v", [.option, .command]))
+            #expect(imported.bindings[.pasteMetadata] == chord("v", [.shift, .command]))
             #expect(imported.bindings[.focusCaption] == chord("i"))
 
             let store: [String: Any] = [
@@ -190,7 +195,7 @@ struct ShortcutLibraryTests {
                 .copyMetadata: ReviewCommandAction(isEnabled: true) { previewInvocations += 1 },
             ], acceptsTextEditingShortcuts: true)
 
-            let copy = try event("c", flags: [.option, .command], keyCode: 8)
+            let copy = try event("C", flags: [.shift, .command], keyCode: 8)
             let copyText = try event("c", flags: .command, keyCode: 8)
             #expect(!workspace.handleMetadataEditorShortcut(copy, in: grid, role: .preview, owner: previewEditor))
             #expect(!workspace.handleMetadataEditorShortcut(copy, in: grid, role: .contactSheet, owner: UUID()))
@@ -222,21 +227,26 @@ struct ShortcutLibraryTests {
             var advances = 0
             workspace.reviewShortcutSurfaces.update(window: .contactSheet, kind: .metadata, owner: owner, actions: [
                 .saveAndNext: ReviewCommandAction(isEnabled: true) { advances += 1 },
+                .saveAndPrevious: ReviewCommandAction(isEnabled: true) { advances -= 1 },
             ], acceptsTextEditingShortcuts: true)
 
             let enter = try event("\r", flags: [], keyCode: 36)
-            let saveAndNext = try event("\r", flags: .command, keyCode: 36)
+            let saveAndNext = try event("]", flags: .command, keyCode: 30)
+            let saveAndPrevious = try event("[", flags: .command, keyCode: 33)
             editor.setMarkedText("にほんご", selectedRange: NSRange(location: 4, length: 0),
                                  replacementRange: NSRange(location: NSNotFound, length: 0))
             try #require(editor.hasMarkedText())
             #expect(!workspace.handleMetadataEditorShortcut(enter, in: window, role: .contactSheet, owner: owner))
             #expect(!workspace.handleMetadataEditorShortcut(saveAndNext, in: window, role: .contactSheet, owner: owner))
+            #expect(!workspace.handleMetadataEditorShortcut(saveAndPrevious, in: window, role: .contactSheet, owner: owner))
             #expect(advances == 0)
 
             editor.insertText("日本語", replacementRange: NSRange(location: NSNotFound, length: 0))
             try #require(!editor.hasMarkedText() && editor.string == "日本語")
             #expect(workspace.handleMetadataEditorShortcut(saveAndNext, in: window, role: .contactSheet, owner: owner))
             #expect(advances == 1)
+            #expect(workspace.handleMetadataEditorShortcut(saveAndPrevious, in: window, role: .contactSheet, owner: owner))
+            #expect(advances == 0)
         }
     }
 

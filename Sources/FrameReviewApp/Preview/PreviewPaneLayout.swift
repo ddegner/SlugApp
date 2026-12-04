@@ -230,7 +230,7 @@ private struct ReviewDivider: View {
             .contentShape(Rectangle())
             .pointerStyle(horizontal ? .rowResize : .columnResize)
             .gesture(
-                DragGesture(minimumDistance: 0).onChanged { value in
+                DragGesture(minimumDistance: 0, coordinateSpace: .global).onChanged { value in
                     if start == nil {
                         start = extent
                         began()

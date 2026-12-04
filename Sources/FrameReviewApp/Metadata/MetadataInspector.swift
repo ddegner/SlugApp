@@ -122,7 +122,8 @@ struct MetadataInspector: View {
         VStack(spacing: 0) {
             if let scope {
                 if let session, session.scope == scope {
-                    SelectionMetadataInspector(workspace: workspace, session: session, fields: layout.metadataFields,
+                    SelectionMetadataInspector(workspace: workspace, session: session, layout: layoutBinding,
+                                               revealsCaption: revealsCaption,
                                                fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
                                                marks: selectionMarks(scope)) {
                         configuredSection = .metadata
@@ -372,7 +373,7 @@ struct MetadataInspector: View {
     private var captureInfoRequest: CaptureRead? {
         guard isPaneVisible, let source = displayedCapture?.primary else { return nil }
         var fields = layout.expanded.contains(.photoInfo) ? layout.photoInfoFields : layout.summaryFields
-        if layout.expanded.contains(.metadata) { fields += layout.metadataFields }
+        if layout.expanded.contains(.metadata) { fields += layout.visibleMetadataFields }
         let requested = fields.compactMap { field -> CaptureInfoField? in
             if case .capture(let fact) = field { return fact }
             return nil
@@ -661,37 +662,73 @@ struct MetadataInspector: View {
                 }
             }
         }
+        .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0, skipsHeaderFocus: true))
         .accessibilityIdentifier("inspector-selection-marks")
     }
 
     private func photoInfo(_ camera: CaptureInfo, metadata: XMPMetadata?) -> some View {
-        InspectorPhotoInfoSection(values: layout.photoInfoFields.map {
-            InspectorReadoutValue(field: $0, text: $0.value(captureInfo: camera, metadata: metadata))
-        }).equatable()
+        InspectorFieldGrid(fields: layout.photoInfoFields, minimumColumnWidth: 100,
+                           isEnabled: permitsFieldReordering,
+                           move: { moveFields($0, before: $1, in: .photoInfo) }) { field, title in
+            VStack(alignment: .leading, spacing: 1) {
+                title.foregroundStyle(.secondary)
+                readout(field, camera: camera, metadata: metadata)
+            }
+        }
+        .padding(.horizontal, Self.chromeInset)
     }
 
     private func readout(_ field: InspectorField, camera: CaptureInfo, metadata: XMPMetadata?) -> some View {
         InspectorReadout(value: InspectorReadoutValue(field: field,
-            text: field.value(captureInfo: camera, metadata: metadata)))
+            text: field.value(captureInfo: camera, metadata: metadata)), showsTitle: false).equatable()
+    }
+
+    private var permitsFieldReordering: Bool {
+        deferredSnapshot == nil && !workspace.hasReviewModal && !workspace.isQuitting && configuredSection == nil
+    }
+
+    private func moveFields(_ fields: [InspectorField], before target: InspectorField?, in collection: InspectorFieldCollection) {
+        guard permitsFieldReordering else { return }
+        layoutBinding.wrappedValue.moveFields(fields, before: target, in: collection)
+    }
+
+    private var extendedMetadataExpanded: Binding<Bool> {
+        Binding(get: { layout.isExtendedMetadataExpanded }, set: { layoutBinding.wrappedValue.setExtendedMetadataExpanded($0) })
     }
 
     private func metadataFields(
         _ capture: PhotoCapture, camera: CaptureInfo, editable: Bool, readOnlyValue: XMPMetadata?
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(layout.metadataFields) { field in
+        VStack(alignment: .leading, spacing: 12) {
+            metadataGrid(capture, fields: layout.metadataFields, collection: .metadata,
+                         camera: camera, editable: editable, readOnlyValue: readOnlyValue)
+            InspectorExtendedMetadata(isExpanded: extendedMetadataExpanded) {
+                metadataGrid(capture, fields: layout.extendedMetadataFields, collection: .extendedMetadata,
+                             camera: camera, editable: editable, readOnlyValue: readOnlyValue)
+            }
+        }
+        .padding(.horizontal, Self.chromeInset)
+        .font(SidebarTypography.item)
+        .environment(\.reviewMetadataFieldOrder, layout.visibleMetadataFields)
+    }
+
+    private func metadataGrid(
+        _ capture: PhotoCapture, fields: [InspectorField], collection: InspectorFieldCollection,
+        camera: CaptureInfo, editable: Bool, readOnlyValue: XMPMetadata?
+    ) -> some View {
+        InspectorFieldGrid(fields: fields, isEnabled: permitsFieldReordering,
+                           move: { moveFields($0, before: $1, in: collection) }) { field, title in
+            VStack(alignment: .leading, spacing: 3) {
+                title
                 if case .capture = field {
                     readout(field, camera: camera, metadata: nil)
-                        .padding(.horizontal, Self.chromeInset)
                 } else {
-                    // Keep the field in the section while the focused photo's draft is being read.
+                    // Keep the editor mounted while the focused photo's draft is being read.
                     let editor = metadataEditor(field, in: capture).disabled(!editable)
                     if let readOnlyValue,
                        let value = field.value(captureInfo: camera, metadata: readOnlyValue), !value.isEmpty {
                         editor.contextMenu {
-                            Button("Copy \(field.title)", systemImage: "doc.on.doc") {
-                                ReviewPasteboard.copy(value)
-                            }
+                            Button("Copy \(field.title)", systemImage: "doc.on.doc") { ReviewPasteboard.copy(value) }
                         }
                     } else {
                         editor
@@ -699,9 +736,6 @@ struct MetadataInspector: View {
                 }
             }
         }
-        .font(SidebarTypography.item)
-        .metadataTabNavigation()
-        .environment(\.reviewMetadataFieldOrder, layout.metadataFields)
     }
 
     @ViewBuilder
@@ -723,9 +757,8 @@ struct MetadataInspector: View {
                 guard deferredSnapshot == nil else { return }
                 workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: surfaceMode) { $0.iptc[field] = value }
             }, focus: $focusedIPTC, captureID: capture.id, visibleField: iptc,
-                             reservesInputSpace: true, labelFont: SidebarTypography.item)
-            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0))
-            .padding(.horizontal, Self.chromeInset)
+                             showsFieldTitle: false, reservesInputSpace: true, labelFont: SidebarTypography.item)
+            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0, skipsHeaderFocus: true))
         case .capture:
             EmptyView()
         }
@@ -734,16 +767,12 @@ struct MetadataInspector: View {
     private func caption(in capture: PhotoCapture) -> some View {
         let caption = edit(capture, .metadata(.caption), \.caption)
         let focus = fieldFocus(.metadata(.caption), in: capture)
-        return VStack(alignment: .leading, spacing: 3) {
-            Text("Caption")
-            InspectorLongText("Caption", text: caption, isFocused: focusedField == focus)
-                .focused($focusedField, equals: focus)
-                .reviewMetadataFocus(.metadata(.caption), scope: capture.id, isFocused: focusedField == focus) {
-                    focusedIPTC = nil
-                    focusedField = focus
-                }
-        }
-        .padding(.horizontal, Self.chromeInset)
+        return InspectorLongText("Caption", text: caption, isFocused: focusedField == focus)
+            .focused($focusedField, equals: focus)
+            .reviewMetadataFocus(.metadata(.caption), scope: capture.id, isFocused: focusedField == focus) {
+                focusedIPTC = nil
+                focusedField = focus
+            }
     }
 
     @ViewBuilder
@@ -824,8 +853,7 @@ struct MetadataInspector: View {
     ) -> some View {
         let wraps = field == .headline || field == .copyright || field == .keywords
         let focus = fieldFocus(.metadata(field), in: capture)
-        return VStack(alignment: .leading, spacing: 3) {
-            Text(field.title)
+        return Group {
             if field == .headline {
                 InspectorLongText(field.title, text: binding, isFocused: focusedField == focus)
                     .focused($focusedField, equals: focus)
@@ -843,7 +871,6 @@ struct MetadataInspector: View {
                     .focused($focusedField, equals: focus)
             }
         }
-        .padding(.horizontal, Self.chromeInset)
         .reviewMetadataFocus(.metadata(field), scope: capture.id, isFocused: focusedField == focus) {
             focusedIPTC = nil
             focusedField = focus
@@ -950,7 +977,7 @@ struct MetadataInspector: View {
     private var readyFocusRestoration: FocusRestoration? {
         guard deferredSnapshot == nil, let request = focusRestoration, workspace.activeID == request.target.tabID,
               !sectionDrag.isDragging, configuredSection == nil, layout.expanded.contains(.metadata),
-              layout.metadataFields.contains(request.target.field.inspectorField),
+              layout.visibleMetadataFields.contains(request.target.field.inspectorField),
               let capture = tab.focused, capture.id == request.target.captureID,
               !workspace.marksStore.entry(for: capture.id).isPending, workspace.inspectorDraft(for: capture) != nil,
               workspace.canWriteMetadata(for: capture, in: tab) else { return nil }
@@ -985,16 +1012,23 @@ struct MetadataInspector: View {
 
 struct InspectorDisclosureStyle: DisclosureGroupStyle {
     let labelInset: CGFloat
+    var skipsHeaderFocus = false
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            DisclosureGroup(isExpanded: configuration.$isExpanded) {
+            let header = DisclosureGroup(isExpanded: configuration.$isExpanded) {
                 EmptyView()
             } label: {
                 configuration.label
             }
             .disclosureGroupStyle(.automatic)
             .padding(.horizontal, labelInset)
+
+            if skipsHeaderFocus {
+                header.focusable(false)
+            } else {
+                header
+            }
 
             if configuration.isExpanded {
                 configuration.content

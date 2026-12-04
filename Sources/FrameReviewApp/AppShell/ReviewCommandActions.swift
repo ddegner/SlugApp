@@ -163,8 +163,12 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
             // Escape reaches the native editor first, allowing composition/completion to consume it.
             // The field's onExitCommand forwards an unclaimed cancel command to the focus owner.
             guard event.keyCode != 53, acceptsTextEditingShortcuts, let window, window === NSApp?.keyWindow,
-                  (event.window ?? window) === window, window.firstResponder is NSTextView,
+                  (event.window ?? window) === window,
                   let workspace else { return false }
+            let ownsMetadataFocus: Bool
+            if case .metadata = workspace.focusCoordinator(for: role).actualTarget(in: window) { ownsMetadataFocus = true }
+            else { ownsMetadataFocus = false }
+            guard window.firstResponder is NSTextView || ownsMetadataFocus else { return false }
             return workspace.handleMetadataEditorShortcut(event, in: window, role: role, owner: owner)
         }
     }
@@ -186,7 +190,7 @@ extension ShortcutCommand {
         switch self {
         case .findByFilename, .recheckFolder, .rename,
              .copyPhotos, .exportPhotos, .openInEditor, .batchTemplate, .toggleFolders,
-             .toggleDetails, .togglePanels:
+             .toggleDetails, .togglePanels, .folderBack, .folderForward:
             return true
         default:
             return false
@@ -279,6 +283,10 @@ extension Workspace {
 
         switch command {
         case .openFolder: return action { self.openFolder() }
+        case .folderBack:
+            return action(browser.backDestination != nil) { self.navigateFolderBack() }
+        case .folderForward:
+            return action(browser.forwardDestination != nil) { self.navigateFolderForward() }
         case .showContactSheet: return action { self.showGrid() }
         case .showPreview:
             return action(previewWindow?.isVisible == true || canReview && tab?.visible.isEmpty == false) {

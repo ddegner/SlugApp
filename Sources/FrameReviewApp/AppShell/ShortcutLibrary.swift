@@ -24,8 +24,9 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
                 .toggleFolders: chord("i", [.command, .shift]), .toggleDetails: chord("i", .command),
                 .togglePanels: chord("p", [.control, .command]), .previousFrame: chord("leftArrow"),
                 .nextFrame: chord("rightArrow"), .toggleTag: chord("t"),
-                .focusCaption: chord("i"), .saveMetadata: chord("s", .command), .saveAndNext: chord("return", .command),
-                .copyMetadata: chord("c", [.option, .command]), .pasteMetadata: chord("v", [.option, .command]),
+                .focusCaption: chord("i"), .saveMetadata: chord("s", .command),
+                .saveAndPrevious: chord("[", .command), .saveAndNext: chord("]", .command),
+                .copyMetadata: chord("c", [.shift, .command]), .pasteMetadata: chord("v", [.shift, .command]),
                 .showContactSheet: chord("1", [.option, .command]),
                 .showPreview: chord("r", .command), .showLog: chord("j", .command),
             ]
@@ -357,6 +358,7 @@ private struct ShortcutSetDocument: Codable {
     private static let addedMetadataCommands: [ShortcutCommand] = [
         .focusCaption, .copyMetadata, .pasteMetadata, .saveAndPrevious,
     ]
+    private static let addedFolderHistoryCommands: [ShortcutCommand] = [.folderBack, .folderForward]
 
     var format: String
     var schemaVersion: Int
@@ -385,16 +387,19 @@ private struct ShortcutSetDocument: Codable {
             bindings[item.command] = binding
         }
         let currentCommands = Set(ShortcutCommand.allCases)
-        if seen == currentCommands.subtracting(Self.addedMetadataCommands) {
+        let missing = currentCommands.subtracting(seen)
+        let addedMetadata = Set(Self.addedMetadataCommands)
+        let addedHistory = Set(Self.addedFolderHistoryCommands)
+        if missing == addedMetadata || missing == addedHistory || missing == addedMetadata.union(addedHistory) {
             // Preserve the photographer’s bindings, including commands they explicitly cleared.
             let defaults = ShortcutLibrary.basePreset(id: basePresetID).bindings
-            for command in Self.addedMetadataCommands {
+            for command in Self.addedMetadataCommands where missing.contains(command) {
                 guard let binding = defaults[command],
                       ShortcutLibrary.conflicts(for: binding, command: command, bindings: bindings).isEmpty
                 else { continue }
                 bindings[command] = binding
             }
-        } else if seen != currentCommands {
+        } else if !missing.isEmpty {
             throw ShortcutLibraryError.incompleteSet
         }
         return bindings

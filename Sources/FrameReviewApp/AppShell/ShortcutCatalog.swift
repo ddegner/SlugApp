@@ -186,6 +186,7 @@ enum ShortcutScope: String, CaseIterable, Sendable {
 
 enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case openFolder, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
+    case folderBack, folderForward
     case ingest, rename, copyPhotos, exportPhotos, openInEditor, revealInFinder
     case deselectPhotos, findByFilename
     case singlePhoto, compareHorizontally, compareVertically, zoomIn, zoomOut, toggleFit, zoomToEye
@@ -270,7 +271,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var usesMetadataEditor: Bool {
         switch self {
-        case .saveMetadata, .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata: true
+        case .saveMetadata, .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
+             .folderBack, .folderForward: true
         default: false
         }
     }
@@ -321,6 +323,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         return switch self {
         case .openFolder: "Open Folder…"
         case .closeFolder: "Close Folder"
+        case .folderBack: "Back to Previous Folder"
+        case .folderForward: "Forward to Next Folder"
         case .recheckFolder: "Recheck Folder"
         case .reconnectFolder: "Reconnect Folder…"
         case .includeSubfolders: "Include Subfolders"

@@ -1,0 +1,264 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@testable import FrameReviewApp
+
+@MainActor
+@Suite(.serialized)
+struct FolderSidebarNavigationTests {
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func nativeArrowAndTypeaheadNavigationKeepsItsOriginAndNeverAddsDuplicateRoots(role: ReviewWindow) async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let folder = try fixture.folder("Shoot")
+        let alpha = try fixture.folder("Shoot/Alpha")
+        let beta = try fixture.folder("Shoot/Beta")
+        let favorite = try fixture.folder("Favorite")
+        let delivery = try fixture.folder("Favorite/Delivery")
+        for (directory, name) in [(folder, "Root.JPG"), (alpha, "Alpha.JPG"), (beta, "Beta.JPG"),
+                                  (favorite, "Favorite.JPG"), (delivery, "Delivery.JPG")] {
+            try Data([1]).write(to: directory.appending(path: name))
+        }
+        let workspace = fixture.workspace()
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        workspace.setFolderFavorite(true, at: favorite)
+        workspace.addTab(FolderLease(folder))
+        await settle(workspace)
+        let root = try #require(workspace.sidebarRoots.root(containing: folder))
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults, role: role)
+        defer { window.close() }
+        let outline = try await outline(in: host)
+        try await wait(host) { outline.numberOfRows == 6 && expandable(outline, at: 2) }
+        outline.expandItem(try #require(outline.item(atRow: 2)))
+        try await wait(host) { outline.numberOfRows == 8 }
+        let history = workspace.browser.backHistory
+
+        // Native outline synchronization is highlight-only, including collapse/reveal callbacks.
+        outline.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        await layout(host)
+        #expect(workspace.browser.current?.reference.path == folder.path)
+        #expect(workspace.browser.backHistory == history)
+        outline.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        try #require(window.makeFirstResponder(outline))
+        await layout(host)
+        try key(125, in: window)
+        try await wait(host) {
+            workspace.browser.current?.reference.path == alpha.path && outline.selectedRow == 3
+        }
+        #expect(workspace.sidebarRoots.roots.map(\.id) == [root.id])
+        #expect(workspace.browser.preferredSelection == .folders(rootID: root.id, path: alpha.path))
+        try key(125, in: window)
+        try await wait(host) {
+            workspace.browser.current?.reference.path == beta.path && outline.selectedRow == 4
+        }
+        try key(126, in: window)
+        try await wait(host) { workspace.browser.current?.reference.path == alpha.path && outline.selectedRow == 3 }
+        try key(11, characters: "b", in: window)
+        try await wait(host) { workspace.browser.current?.reference.path == beta.path && outline.selectedRow == 4 }
+
+        // The last row is the Favorite root. Return and subsequent arrows use the same user-intent path.
+        outline.selectRowIndexes(IndexSet(integer: outline.numberOfRows - 1), byExtendingSelection: false)
+        try key(36, characters: "\r", in: window)
+        try await wait(host) {
+            workspace.browser.current?.reference.path == favorite.path
+                && workspace.sidebarRoots.roots.count == 2 && outline.selectedRow == outline.numberOfRows - 1
+        }
+        #expect(workspace.browser.preferredSelection == .favorite(rootPath: favorite.path, path: favorite.path))
+        let favoriteItem = try #require(outline.item(atRow: outline.numberOfRows - 1))
+        try await wait(host) { outline.isExpandable(favoriteItem) }
+        outline.expandItem(favoriteItem)
+        try await wait(host) { outline.numberOfRows >= 10 }
+        try key(125, in: window)
+        try await wait(host) {
+            workspace.browser.current?.reference.path == delivery.path && outline.selectedRow == outline.numberOfRows - 1
+        }
+        #expect(workspace.browser.preferredSelection == .favorite(rootPath: favorite.path, path: delivery.path))
+        #expect(workspace.sidebarRoots.roots.count == 2)
+        let disclosureHistory = workspace.browser.backHistory
+        try key(123, in: window)
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 2 }
+        #expect(workspace.browser.current?.reference.path == delivery.path)
+        try key(124, in: window)
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 1 }
+        #expect(workspace.browser.current?.reference.path == delivery.path)
+        #expect(workspace.browser.backHistory == disclosureHistory)
+        await settle(workspace)
+        let current = workspace.activeTab
+        let navigationHistory = workspace.browser.backHistory
+        let expandedFavoriteItem = try #require(outline.item(atRow: outline.numberOfRows - 2))
+        outline.collapseItem(expandedFavoriteItem)
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 1 }
+        #expect(workspace.activeTab === current)
+        #expect(workspace.browser.current?.reference.path == delivery.path)
+        #expect(workspace.browser.backHistory == navigationHistory)
+        outline.expandItem(expandedFavoriteItem)
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 1 && outline.numberOfRows >= 10 }
+        #expect(workspace.browser.current?.reference.path == delivery.path)
+        #expect(workspace.sidebarRoots.roots.count == 2)
+    }
+
+    @Test func removingASidebarRootKeepsItsCurrentReviewAndItsFavorite() async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let folder = try fixture.folder("Shoot")
+        let child = try fixture.folder("Shoot/Selects")
+        try Data([1]).write(to: child.appending(path: "Select.JPG"))
+        let workspace = fixture.workspace()
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        workspace.setFolderFavorite(true, at: folder)
+        workspace.addTab(FolderLease(folder))
+        await settle(workspace)
+        let root = try #require(workspace.sidebarRoots.root(containing: folder))
+        workspace.openSidebarRoot(root, selectionPath: child.path)
+        await settle(workspace)
+        let current = try #require(workspace.activeTab)
+        let photo = try #require(current.visible.first)
+        workspace.select(photo.id)
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults)
+        defer { window.close() }
+        let outline = try await outline(in: host)
+        try await wait(host) { outline.numberOfRows >= 6 }
+        let history = workspace.browser.backHistory
+        workspace.removeSidebarRoot(root.id)
+        try await wait(host) { workspace.sidebarRoots.roots.isEmpty && outline.numberOfRows == 6 }
+        #expect(workspace.activeTab === current)
+        #expect(current.focused?.id == photo.id)
+        #expect(workspace.browser.current?.reference.path == child.path)
+        #expect(workspace.browser.backHistory == history)
+        #expect(workspace.favorites.map(\.path) == [folder.path])
+    }
+
+    @Test func recreatedSidebarRestoresDeepDisclosureAndTheCurrentDescendant() async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let folder = try fixture.folder("Shoot")
+        let deep = try fixture.folder("Shoot/Selects/Delivery")
+        try Data([1]).write(to: deep.appending(path: "Deep.JPG"))
+        let workspace = fixture.workspace()
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        workspace.addTab(FolderLease(folder))
+        await settle(workspace)
+        let root = try #require(workspace.sidebarRoots.root(containing: folder))
+        workspace.openSidebarRoot(root, selectionPath: deep.path)
+        await settle(workspace)
+        let (firstHost, firstWindow) = sidebar(workspace, defaults: fixture.defaults)
+        let firstOutline = try await outline(in: firstHost)
+        try await wait(firstHost) { firstOutline.numberOfRows == 8 && firstOutline.selectedRow == 4 }
+        let history = workspace.browser.backHistory
+        firstWindow.contentView = nil
+        firstWindow.close()
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults)
+        defer { window.close() }
+        let outline = try await outline(in: host)
+        try await wait(host) { outline.numberOfRows == 8 && outline.selectedRow == 4 }
+        #expect(workspace.browser.current?.reference.path == deep.path)
+        #expect(workspace.browser.backHistory == history)
+        outline.collapseItem(try #require(outline.item(atRow: 2)))
+        try await wait(host) { outline.numberOfRows == 6 && outline.selectedRow == 2 }
+        #expect(workspace.browser.current?.reference.path == deep.path)
+        outline.expandItem(try #require(outline.item(atRow: 2)))
+        try await wait(host) { outline.numberOfRows == 8 && outline.selectedRow == 4 }
+        #expect(workspace.browser.backHistory == history)
+    }
+
+    private func key(_ code: UInt16, characters: String? = nil, in window: NSWindow) throws {
+        let arrow: Int = switch code {
+        case 123: NSLeftArrowFunctionKey
+        case 124: NSRightArrowFunctionKey
+        case 125: NSDownArrowFunctionKey
+        default: NSUpArrowFunctionKey
+        }
+        let text = characters ?? String(UnicodeScalar(arrow)!)
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil,
+                                                 characters: text, charactersIgnoringModifiers: text,
+                                                 isARepeat: false, keyCode: code))
+        window.sendEvent(event)
+    }
+
+    private func settle(_ workspace: Workspace) async {
+        await workspace.sidebarFolderTask?.value
+        while let tab = workspace.activeTab, let scan = tab.scanTask { await scan.value }
+    }
+
+    private func expandable(_ outline: NSOutlineView, at row: Int) -> Bool {
+        guard let item = outline.item(atRow: row) else { return false }
+        return outline.isExpandable(item)
+    }
+
+    private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+
+    private func layout(_ host: NSView) async {
+        for _ in 0..<4 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+    }
+
+    private func outline(in host: NSView) async throws -> NSOutlineView {
+        try await wait(host) { descendants(host).contains { $0 is NSOutlineView } }
+        return try #require(descendants(host).compactMap { $0 as? NSOutlineView }.first)
+    }
+
+    private func sidebar(_ workspace: Workspace, defaults: UserDefaults,
+                         role: ReviewWindow = .contactSheet) -> (NSHostingView<AnyView>, NSWindow) {
+        let host = NSHostingView(rootView: AnyView(FolderSidebarView(workspace: workspace, window: role)
+            .defaultAppStorage(defaults).frame(width: 340, height: 820)))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 340, height: 820),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        return (host, window)
+    }
+
+    private func wait(_ host: NSView, file: String = #fileID, line: Int = #line, until predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(6)
+        while true {
+            await layout(host)
+            if predicate() { return }
+            guard ContinuousClock.now < deadline else {
+                let outline = descendants(host).compactMap { $0 as? NSOutlineView }.first
+                throw NSError(domain: "FolderSidebarNavigationTests", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                    "Timed out at \(file):\(line), rows: \(outline?.numberOfRows ?? -1), selected: \(outline?.selectedRow ?? -1)"])
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private struct Fixture {
+        let root: URL
+        let domain: String
+        let defaults: UserDefaults
+
+        init() throws {
+            let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+                .appending(path: "FrameReview-FinderSidebar-\(UUID())", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            root = directory.standardizedFileURL
+            domain = "FrameReview.FinderSidebar.\(UUID())"
+            defaults = try #require(UserDefaults(suiteName: domain))
+            defaults.set("open,favorites", forKey: "reviewFolderSidebarSectionOrder")
+            defaults.set(true, forKey: "reviewFolderSidebarOpenExpanded")
+            defaults.set(true, forKey: "reviewFolderSidebarFavoritesExpanded")
+        }
+
+        func folder(_ path: String) throws -> URL {
+            let folder = root.appending(path: path, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return folder
+        }
+
+        @MainActor func workspace() -> Workspace {
+            testWorkspace(supportDirectory: root.appending(path: "Support"), defaults: defaults,
+                          folderAccess: FolderAccess(defaults: defaults))
+        }
+
+        func remove() {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: root)
+        }
+    }
+}

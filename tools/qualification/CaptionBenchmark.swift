@@ -86,7 +86,7 @@ func click(_ e: AXUIElement, vertical: Double = 0.4) {
    let value="Qualification caption "+String(index)+": café"
    type(pid,value)
    try await wait("Caption input"){focusValue()=="AXTextArea:"+value}
-   let start=DispatchTime.now().uptimeNanoseconds;key(pid,36,flags:.maskCommand)
+   let start=DispatchTime.now().uptimeNanoseconds;key(pid,30,flags:.maskCommand)
    let wanted=String(format:"Frame_%06d",index+1)
    try await wait("Save & Next with independent readback"){
     title()==wanted && focusValue()=="AXTextArea:" && caption(index)==value

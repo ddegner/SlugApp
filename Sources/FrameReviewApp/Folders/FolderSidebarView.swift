@@ -9,9 +9,12 @@ struct FolderSidebarView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @State private var selection: RowID?
+    @State private var disclosureSelection: RowID?
+    @State private var selectionRecovery: Task<Void, Never>?
+    @State private var typeahead = ""
+    @State private var lastTypeahead: ContinuousClock.Instant?
     @FocusState private var listFocused: Bool
-    @State private var openChildren: [UUID: OpenChildrenListing] = [:]
-    @State private var expandedOpenFolders: Set<UUID> = []
+    @State private var roots: [RowID: FolderSidebarNode] = [:]
     @State private var sectionDrag = PaneDragController<FolderSection>()
     @AppStorage("reviewFolderSidebarOpenExpanded") private var openExpanded = true
     @AppStorage("reviewFolderSidebarFavoritesExpanded") private var favoritesExpanded = true
@@ -20,24 +23,22 @@ struct FolderSidebarView: View {
     var body: some View {
         let rows = sidebarRows
         let visibleIDs = rows.visibleIDs
-        let observesListings = isPaneVisible && openExpanded && !workspace.isQuitting
-        let observedOpenTabs = observesListings
-            ? rows.open.map(\.tab).filter { workspace.listsSidebarChildren(in: $0) }
-            : []
-
         folderList(rows, visibleIDs: visibleIDs)
-            .background {
-                ZStack {
-                    ForEach(observedOpenTabs) { tab in
-                        let lease = tab.lease
-                        let identity = ObjectIdentifier(lease)
-                        Color.clear.task(id: identity) {
-                            await monitorOpenChildren(for: tab, lease: lease, identity: identity)
-                        }
-                    }
-                }
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
+            .onChange(of: rootLocations, initial: true) { _, _ in
+                synchronizeRoots()
+                scheduleSelectionSynchronization()
+            }
+            .onChange(of: disclosureSnapshot, initial: true) { _, _ in
+                applyStoredDisclosure()
+                scheduleSelectionSynchronization()
+            }
+            .onChange(of: browserSelection, initial: true) { _, _ in
+                disclosureSelection = nil
+                scheduleSelectionSynchronization()
+            }
+            .onChange(of: visibleIDs) { _, _ in scheduleSelectionSynchronization() }
+            .onChange(of: workspace.browser.error) { _, error in
+                if error != nil { scheduleSelectionSynchronization() }
             }
             .disabled(isInteractionBlocked)
             .onChange(of: listFocused) { _, focused in onFocusChange(focused) }
@@ -49,24 +50,10 @@ struct FolderSidebarView: View {
             }
             .onChange(of: isInteractionBlocked) { _, blocked in
                 if blocked { sectionDrag.cancel() }
-            }
-            .onChange(of: workspace.activeID, initial: true) { _, _ in
-                synchronizeSelection(visibleIDs: visibleIDs)
-            }
-            .onChange(of: visibleIDs) { previous, ids in
-                if let selection, !ids.contains(selection) {
-                    synchronizeSelection(visibleIDs: ids)
-                } else if selection == nil, let active = workspace.activeID.map(RowID.open),
-                          !previous.contains(active), ids.contains(active) {
-                    synchronizeSelection(visibleIDs: ids)
-                }
-            }
-            .onChange(of: workspace.tabs.map(\.id)) { _, ids in
-                let valid = Set(ids)
-                expandedOpenFolders.formIntersection(valid)
-                openChildren = openChildren.filter { valid.contains($0.key) }
+                else { scheduleSelectionSynchronization() }
             }
             .onDisappear {
+                selectionRecovery?.cancel()
                 sectionDrag.cancel()
                 if listFocused { onFocusChange(false) }
             }
@@ -79,7 +66,7 @@ struct FolderSidebarView: View {
 
         var title: String {
             switch self {
-            case .open: "Open Folders"
+            case .open: "Folders"
             case .favorites: "Favorites"
             }
         }
@@ -93,7 +80,7 @@ struct FolderSidebarView: View {
 
         var emptyTitle: String {
             switch self {
-            case .open: "No folders open"
+            case .open: "No folders added"
             case .favorites: "No favorites"
             }
         }
@@ -103,54 +90,95 @@ struct FolderSidebarView: View {
         case open(UUID)
         case openChild(parent: UUID, path: String)
         case favorite(String)
+        case favoriteChild(root: String, path: String)
 
         var savedPath: String? {
             switch self {
             case .open: nil
             case .openChild(_, let path): URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL.path
-            case .favorite(let path): path
+            case .favorite(let path), .favoriteChild(_, let path): path
             }
         }
 
         var belongsToOpenFolder: Bool {
             switch self {
             case .open, .openChild: true
-            case .favorite: false
+            case .favorite, .favoriteChild: false
+            }
+        }
+
+        var root: Self {
+            switch self {
+            case .openChild(let parent, _): .open(parent)
+            case .favoriteChild(let root, _): .favorite(root)
+            default: self
             }
         }
     }
 
-    private struct OpenChildrenListing {
-        let lease: ObjectIdentifier
-        let folders: [FolderReference]
-    }
-
-    private struct OpenFolderRows: Identifiable {
+    @MainActor private struct OpenFolderRows: Identifiable {
         let id: UUID
-        let tab: ReviewTab
-        let children: [FolderReference]
-        let isExpanded: Bool
+        let root: SidebarFolderRoot
+        let node: FolderSidebarNode?
 
-        var visibleChildren: [FolderReference] { isExpanded ? children : [] }
-
-        func rowID(for child: FolderReference) -> RowID { .openChild(parent: id, path: child.path) }
+        func rowID(for child: FolderReference) -> RowID {
+            child.path == root.path ? .open(id) : .openChild(parent: id, path: child.path)
+        }
     }
 
-    private struct SidebarRows {
+    @MainActor private struct SidebarRows {
         let open: [OpenFolderRows]
         let favorites: [FolderReference]
+        let favoriteNodes: [String: FolderSidebarNode]
         let openExpanded: Bool
         let favoritesExpanded: Bool
 
         var visibleIDs: Set<RowID> {
-            var ids = favoritesExpanded ? Set(favorites.map { RowID.favorite($0.path) }) : []
+            var ids: Set<RowID> = []
+            if favoritesExpanded {
+                for reference in favorites {
+                    ids.insert(.favorite(reference.path))
+                    for child in favoriteNodes[reference.path]?.visibleDescendants ?? [] {
+                        ids.insert(.favoriteChild(root: reference.path, path: child.id))
+                    }
+                }
+            }
             if openExpanded {
                 for folder in open {
                     ids.insert(.open(folder.id))
-                    ids.formUnion(folder.visibleChildren.map(folder.rowID(for:)))
+                    ids.formUnion((folder.node?.visibleDescendants ?? []).map { folder.rowID(for: $0.reference) })
                 }
             }
             return ids
+        }
+
+        func node(for row: RowID) -> FolderSidebarNode? {
+            switch row {
+            case .open(let id): open.first { $0.id == id }?.node
+            case .favorite(let path): favoriteNodes[path]
+            case .openChild(let id, let path):
+                open.first { $0.id == id }?.node?.visibleDescendants.first { $0.id == path }
+            case .favoriteChild(let root, let path):
+                favoriteNodes[root]?.visibleDescendants.first { $0.id == path }
+            }
+        }
+
+        func parent(of row: RowID) -> RowID? {
+            switch row {
+            case .openChild(let id, let path):
+                guard let folder = open.first(where: { $0.id == id }) else { return nil }
+                let components = URL(filePath: path).standardizedFileURL.pathComponents
+                let root = folder.root.url.pathComponents
+                guard components.count > root.count, components.starts(with: root) else { return .open(id) }
+                return folder.rowID(for: FolderReference(path: URL(filePath: path).deletingLastPathComponent().path, bookmark: nil))
+            case .favoriteChild(let root, let path):
+                let components = URL(filePath: path).standardizedFileURL.pathComponents
+                let rootComponents = URL(filePath: root).standardizedFileURL.pathComponents
+                guard components.count > rootComponents.count, components.starts(with: rootComponents) else { return .favorite(root) }
+                let parent = URL(filePath: path).deletingLastPathComponent().path
+                return parent == root ? .favorite(root) : .favoriteChild(root: root, path: parent)
+            default: return nil
+            }
         }
     }
 
@@ -190,17 +218,90 @@ struct FolderSidebarView: View {
         return (moving, target)
     }
 
-    private var sidebarRows: SidebarRows {
-        let open = workspace.tabs.map { tab in
-            OpenFolderRows(
-                id: tab.id,
-                tab: tab,
-                children: children(of: tab),
-                isExpanded: expandedOpenFolders.contains(tab.id)
-            )
+    private struct FavoriteListingSource: Hashable {
+        let bookmark: Data?
+        let revision: Int
+    }
+
+    private var rootLocations: [RowID: String] {
+        Dictionary(uniqueKeysWithValues: workspace.sidebarRoots.roots.map { (RowID.open($0.id), $0.path) }
+            + workspace.favorites.map { (RowID.favorite($0.path), $0.path) })
+    }
+
+    private var disclosureSnapshot: [String: Set<String>] {
+        Dictionary(uniqueKeysWithValues: rootLocations.keys.map { row in
+            let key = disclosureKey(for: row)
+            return (key, workspace.sidebarRoots.expandedPaths(in: key))
+        })
+    }
+
+    private struct BrowserSelection: Equatable {
+        let path: String?
+        let origin: FolderBrowserOrigin?
+    }
+
+    private var browserSelection: BrowserSelection {
+        BrowserSelection(path: workspace.browser.current?.reference.path,
+                         origin: workspace.browser.preferredSelection)
+    }
+
+    private func synchronizeRoots() {
+        roots = roots.filter { rootLocations[$0.key] != nil }
+        for root in workspace.sidebarRoots.roots where roots[.open(root.id)]?.id != root.path {
+            roots[.open(root.id)] = FolderSidebarNode(root.reference)
         }
-        return SidebarRows(open: open, favorites: workspace.favorites,
-                           openExpanded: openExpanded, favoritesExpanded: favoritesExpanded)
+        for reference in workspace.favorites where roots[.favorite(reference.path)]?.id != reference.path {
+            roots[.favorite(reference.path)] = FolderSidebarNode(reference)
+        }
+        applyStoredDisclosure()
+    }
+
+    private func applyStoredDisclosure() {
+        for (rootID, node) in roots { applyStoredDisclosure(to: node, root: rootID) }
+    }
+
+    private func applyStoredDisclosure(to node: FolderSidebarNode, root: RowID) {
+        let expanded = workspace.sidebarRoots.expandedPaths(in: disclosureKey(for: root))
+        var pending = [node]
+        while let current = pending.popLast() {
+            current.isExpanded = expanded.contains(current.id)
+            pending.append(contentsOf: current.children)
+        }
+    }
+
+    private func disclosureKey(for row: RowID) -> String {
+        switch row.root {
+        case .open(let id): "folder:" + id.uuidString
+        case .favorite(let path): "favorite:" + path
+        default: preconditionFailure("A child always has a sidebar root")
+        }
+    }
+
+    private var sidebarRows: SidebarRows {
+        SidebarRows(open: workspace.sidebarRoots.roots.map { OpenFolderRows(id: $0.id, root: $0, node: roots[.open($0.id)]) },
+                    favorites: workspace.favorites,
+                    favoriteNodes: Dictionary(uniqueKeysWithValues: workspace.favorites.compactMap { reference in
+                        roots[.favorite(reference.path)].map { (reference.path, $0) }
+                    }), openExpanded: openExpanded, favoritesExpanded: favoritesExpanded)
+    }
+
+    private func orderedRows(_ rows: SidebarRows) -> [RowID] {
+        sectionOrder.flatMap { section -> [RowID] in
+            switch section {
+            case .open:
+                guard rows.openExpanded else { return [] }
+                return rows.open.flatMap { folder in
+                    [.open(folder.id)] + (folder.node?.visibleDescendants ?? []).map { folder.rowID(for: $0.reference) }
+                }
+            case .favorites:
+                guard rows.favoritesExpanded else { return [] }
+                return rows.favorites.flatMap { reference in
+                    [.favorite(reference.path)] + (rows.favoriteNodes[reference.path]?.visibleDescendants ?? []).map {
+                        .favoriteChild(root: reference.path, path: $0.id)
+                    }
+                }
+            }
+        }
     }
 
     private func folderList(_ rows: SidebarRows, visibleIDs: Set<RowID>) -> some View {
@@ -208,7 +309,7 @@ struct FolderSidebarView: View {
         let sections = sectionOrder
         return List(selection: Binding(
             get: { selection.flatMap { visibleIDs.contains($0) ? $0 : nil } },
-            set: { select($0, visibleIDs: visibleIDs) }
+            set: { assignSelection($0, visibleIDs: visibleIDs) }
         )) {
             ForEach(sections) { section in
                 Section {
@@ -228,25 +329,48 @@ struct FolderSidebarView: View {
             guard let selection, visibleIDs.contains(selection) else { return .ignored }
             return activate(selection, rows: rows)
         }
+        .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in
+            guard press.modifiers.isEmpty else { return .ignored }
+            return moveSelection(-1, rows: rows)
+        }
+        .onKeyPress(.downArrow, phases: [.down, .repeat]) { press in
+            guard press.modifiers.isEmpty else { return .ignored }
+            return moveSelection(1, rows: rows)
+        }
         .onKeyPress(.rightArrow, phases: .down) { _ in
             guard let selection, visibleIDs.contains(selection),
-                  case .open(let id) = selection,
-                  let folder = rows.open.first(where: { $0.id == id }),
-                  !folder.isExpanded else { return .ignored }
-            setOpenFolderExpanded(true, tab: folder.tab)
+                  let node = rows.node(for: selection), let child = node.children.first else { return .ignored }
+            if node.isExpanded {
+                let childID: RowID
+                switch selection.root {
+                case .open(let id): childID = .openChild(parent: id, path: child.id)
+                case .favorite(let path): childID = .favoriteChild(root: path, path: child.id)
+                default: return .ignored
+                }
+                disclosureSelection = childID
+                assignSelection(childID, visibleIDs: visibleIDs)
+            } else {
+                setFolderExpanded(true, node: node, row: selection)
+            }
             return .handled
         }
         .onKeyPress(.leftArrow, phases: .down) { _ in
             guard let selection, visibleIDs.contains(selection) else { return .ignored }
-            if case .openChild(let id, _) = selection {
-                select(.open(id), visibleIDs: visibleIDs)
-                return .handled
-            }
-            guard case .open(let id) = selection,
-                  let folder = rows.open.first(where: { $0.id == id }),
-                  !folder.children.isEmpty, folder.isExpanded else { return .ignored }
-            setOpenFolderExpanded(false, tab: folder.tab)
+            if let node = rows.node(for: selection), node.isExpanded, !node.children.isEmpty {
+                setFolderExpanded(false, node: node, row: selection)
+            } else if let parent = rows.parent(of: selection), visibleIDs.contains(parent) {
+                disclosureSelection = parent
+                assignSelection(parent, visibleIDs: visibleIDs)
+            } else { return .ignored }
             return .handled
+        }
+        .onKeyPress(phases: .down) { press in
+            guard !press.characters.isEmpty,
+                  press.characters.unicodeScalars.allSatisfy({
+                      !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value)
+                  }) else { return .ignored }
+            guard press.modifiers.intersection([.command, .control, .option]).isEmpty else { return .ignored }
+            return selectMatching(press.characters, rows: rows)
         }
         .accessibilityLabel("Folders")
         .accessibilityIdentifier("folderSidebar")
@@ -262,23 +386,26 @@ struct FolderSidebarView: View {
                 sectionPlaceholder(section)
             } else {
                 ForEach(rows.open) { folder in
-                    selectableRow(.open(folder.id)) {
-                        if folder.children.isEmpty {
-                            openRow(folder, favoritePaths: favoritePaths)
-                                .paneSectionMember(.open, id: RowID.open(folder.id), drag: sectionDrag)
-                        } else {
-                            DisclosureGroup(isExpanded: openFolderExpansion(for: folder.tab)) {
-                                ForEach(folder.children) { child in
-                                    selectableRow(folder.rowID(for: child)) {
-                                        openChildRow(child, of: folder.tab)
-                                            .paneSectionMember(.open, id: folder.rowID(for: child), drag: sectionDrag)
-                                    }
-                                }
-                            } label: {
-                                openRow(folder, favoritePaths: favoritePaths)
-                                    .paneSectionMember(.open, id: RowID.open(folder.id), drag: sectionDrag)
+                    if let node = folder.node {
+                        let source = AnyHashable(FavoriteListingSource(bookmark: folder.root.reference.bookmark,
+                                                                      revision: workspace.browseFolderRevision))
+                        FolderSidebarBranch(node: node, source: source,
+                                            observesListings: isPaneVisible && openExpanded && !workspace.isQuitting,
+                                            selected: selection, listFocused: listFocused, rowID: folder.rowID(for:),
+                                            expand: { node, expanded in
+                            setFolderExpanded(expanded, node: node, row: folder.rowID(for: node.reference))
+                        }, observe: { child in
+                            await observeRootFolder(child, within: folder.root.reference, rootNode: node,
+                                                    rootID: .open(folder.root.id), source: source)
+                        }) { child in
+                            Group {
+                                if child.id == folder.root.path { openRow(folder, favoritePaths: favoritePaths) }
+                                else { openChildRow(child.reference, of: folder.root, problem: child.problem) }
                             }
+                            .paneSectionMember(.open, id: folder.rowID(for: child.reference), drag: sectionDrag)
                         }
+                    } else {
+                        selectableRow(.open(folder.id)) { openRow(folder, favoritePaths: favoritePaths) }
                     }
                 }
                 .onMove(perform: moveOpenFolders)
@@ -288,9 +415,24 @@ struct FolderSidebarView: View {
                 sectionPlaceholder(section)
             } else {
                 ForEach(rows.favorites) { reference in
-                    selectableRow(.favorite(reference.path)) {
-                        favoriteRow(reference)
-                            .paneSectionMember(.favorites, id: RowID.favorite(reference.path), drag: sectionDrag)
+                    if let rootNode = rows.favoriteNodes[reference.path] {
+                        let source = AnyHashable(FavoriteListingSource(bookmark: reference.bookmark, revision: workspace.browseFolderRevision))
+                        FolderSidebarBranch(node: rootNode, source: source,
+                                            observesListings: isPaneVisible && favoritesExpanded && !workspace.isQuitting,
+                                            selected: selection, listFocused: listFocused,
+                                            rowID: { favoriteRowID($0, within: reference) }, expand: { node, expanded in
+                            setFolderExpanded(expanded, node: node, row: favoriteRowID(node.reference, within: reference))
+                        }, observe: { node in
+                            await observeRootFolder(node, within: reference, rootNode: rootNode, rootID: .favorite(reference.path), source: source)
+                        }) { node in
+                            Group {
+                                if node.id == reference.path { favoriteRow(reference, listingProblem: node.problem) }
+                                else { favoriteChildRow(node.reference, within: reference, problem: node.problem) }
+                            }
+                            .paneSectionMember(.favorites, id: favoriteRowID(node.reference, within: reference), drag: sectionDrag)
+                        }
+                    } else {
+                        selectableRow(.favorite(reference.path)) { favoriteRow(reference) }
                     }
                 }
                 .onMove(perform: moveFavorites)
@@ -350,13 +492,6 @@ struct FolderSidebarView: View {
         }
     }
 
-    private func openFolderExpansion(for tab: ReviewTab) -> Binding<Bool> {
-        Binding(
-            get: { expandedOpenFolders.contains(tab.id) },
-            set: { setOpenFolderExpanded($0, tab: tab) }
-        )
-    }
-
     private func addFolder(to section: FolderSection) {
         guard !isInteractionBlocked else { return }
         switch section {
@@ -367,8 +502,8 @@ struct FolderSidebarView: View {
 
     private func moveOpenFolders(from offsets: IndexSet, to destination: Int) {
         guard !isInteractionBlocked,
-              let move = Self.moveTarget(from: offsets, to: destination, in: workspace.tabs.map(\.id)) else { return }
-        workspace.moveOpenFolders(move.moving, before: move.before)
+              let move = Self.moveTarget(from: offsets, to: destination, in: workspace.sidebarRoots.roots.map(\.id)) else { return }
+        workspace.moveSidebarRoots(move.moving, before: move.before)
     }
 
     private func moveFavorites(from offsets: IndexSet, to destination: Int) {
@@ -408,168 +543,254 @@ struct FolderSidebarView: View {
         if let down { Button("Move Down", systemImage: "chevron.down", action: down) }
     }
 
-    private func select(_ row: RowID?, visibleIDs: Set<RowID>) {
-        guard selection != row, !isInteractionBlocked else { return }
-        if let row {
-            guard visibleIDs.contains(row) else { return }
-        } else if let selection, !visibleIDs.contains(selection) {
-            return
-        }
+    /// Native List synchronization is highlight-only. Navigation comes from explicit user intents.
+    private func assignSelection(_ row: RowID?, visibleIDs: Set<RowID>) {
+        guard !isInteractionBlocked, row.map(visibleIDs.contains) ?? true else { return }
         selection = row
-        // Arrow selection in saved folders and open children must not trigger photo scans.
-        if case .open(let id)? = row, let tab = workspace.tabs.first(where: { $0.id == id }) {
-            workspace.activate(tab)
-        } else {
-            workspace.cancelSidebarFolderOpen()
-        }
     }
 
     private func clickRow(_ row: RowID, action: () -> Void) {
         guard !isInteractionBlocked else { return }
+        selectionRecovery?.cancel()
+        disclosureSelection = nil
         listFocused = true
         selection = row
         action()
+    }
+
+    private func moveSelection(_ direction: Int, rows: SidebarRows) -> KeyPress.Result {
+        guard !isInteractionBlocked else { return .ignored }
+        let ids = orderedRows(rows)
+        guard !ids.isEmpty else { return .ignored }
+        let index = selection.flatMap(ids.firstIndex) ?? (direction > 0 ? -1 : ids.count)
+        let next = min(max(index + direction, 0), ids.count - 1)
+        let row = ids[next]
+        selectionRecovery?.cancel()
+        disclosureSelection = nil
+        selection = row
+        typeahead = ""
+        return activate(row, rows: rows)
+    }
+
+    private func selectMatching(_ characters: String, rows: SidebarRows) -> KeyPress.Result {
+        guard !isInteractionBlocked else { return .ignored }
+        let now = ContinuousClock.now
+        if lastTypeahead.map({ now - $0 > .seconds(1) }) ?? true { typeahead = "" }
+        lastTypeahead = now
+        typeahead += characters
+        let ids = orderedRows(rows)
+        func match(_ query: String) -> RowID? {
+            ids.first { row in
+                guard let name = reference(for: row, rows: rows)?.name else { return false }
+                return name.localizedStandardContains(query) && name.range(of: query, options: [.anchored, .caseInsensitive]) != nil
+            }
+        }
+        var found = match(typeahead)
+        if found == nil {
+            typeahead = characters
+            found = match(typeahead)
+        }
+        guard let found else { return .handled }
+        selectionRecovery?.cancel()
+        disclosureSelection = nil
+        selection = found
+        return activate(found, rows: rows)
+    }
+
+    private func reference(for row: RowID, rows: SidebarRows) -> FolderReference? {
+        switch row {
+        case .open(let id): rows.open.first { $0.id == id }?.root.reference
+        case .openChild(_, _), .favoriteChild(_, _): rows.node(for: row)?.reference
+        case .favorite(let path): rows.favorites.first { $0.path == path }
+        }
     }
 
     private func activate(_ row: RowID, rows: SidebarRows) -> KeyPress.Result {
         guard !isInteractionBlocked else { return .ignored }
         switch row {
         case .open(let id):
-            guard let tab = workspace.tabs.first(where: { $0.id == id }) else { return .ignored }
-            if workspace.isSidebarFolderUnavailable(tab) {
-                workspace.reconnectSidebarFolder(at: tab.lease.url.path)
-            } else {
-                workspace.activate(tab)
-            }
+            guard let root = rows.open.first(where: { $0.id == id })?.root else { return .ignored }
+            workspace.openSidebarRoot(root)
         case .openChild(let id, let path):
-            guard let folder = rows.open.first(where: { $0.id == id }),
-                  let child = folder.visibleChildren.first(where: { $0.path == path }) else { return .ignored }
-            workspace.openSidebarChild(child, of: folder.tab)
+            guard let root = rows.open.first(where: { $0.id == id })?.root else { return .ignored }
+            workspace.openSidebarRoot(root, selectionPath: path)
+        case .favoriteChild(let root, let path):
+            guard let reference = rows.favorites.first(where: { $0.path == root }),
+                  let child = rows.favoriteNodes[root]?.visibleDescendants.first(where: { $0.id == path }) else { return .ignored }
+            workspace.openSidebarFavorite(child.reference, within: reference)
         case .favorite(let path):
             guard let reference = rows.favorites.first(where: { $0.path == path }) else { return .ignored }
-            openFavorite(reference)
+            workspace.openSidebarFavorite(reference)
         }
         return .handled
     }
 
-    private func synchronizeSelection(visibleIDs: Set<RowID>) {
-        guard let tab = workspace.activeTab else {
-            if let selection, selection.belongsToOpenFolder || !visibleIDs.contains(selection) { self.selection = nil }
-            return
+    private func preferredRow(in rows: SidebarRows) -> RowID? {
+        guard let current = workspace.browser.current?.reference else { return nil }
+        switch workspace.browser.preferredSelection {
+        case .folders(let id, let path):
+            if let root = rows.open.first(where: { $0.id == id }) {
+                return root.rowID(for: FolderReference(path: path, bookmark: nil))
+            }
+        case .favorite(let root, let path):
+            if rows.favorites.contains(where: { $0.path == root }) {
+                return favoriteRowID(FolderReference(path: path, bookmark: nil), within: FolderReference(path: root, bookmark: nil))
+            }
+        default: break
         }
-        if let selection, selection.savedPath == tab.lease.url.path, visibleIDs.contains(selection) { return }
-        let active = RowID.open(tab.id)
-        selection = visibleIDs.contains(active) ? active : nil
+        if let root = workspace.sidebarRoots.root(containing: current.url),
+           let folder = rows.open.first(where: { $0.id == root.id }) {
+            return folder.rowID(for: current)
+        }
+        let components = current.url.standardizedFileURL.pathComponents
+        if let root = rows.favorites.filter({ components.starts(with: $0.url.standardizedFileURL.pathComponents) })
+            .max(by: { $0.url.pathComponents.count < $1.url.pathComponents.count }) {
+            return favoriteRowID(current, within: root)
+        }
+        return nil
     }
 
-    private func children(of tab: ReviewTab) -> [FolderReference] {
-        guard workspace.listsSidebarChildren(in: tab),
-              let listing = openChildren[tab.id],
-              listing.lease == ObjectIdentifier(tab.lease) else { return [] }
-        return listing.folders
+    private func scheduleSelectionSynchronization() {
+        selectionRecovery?.cancel()
+        selectionRecovery = Task { @MainActor in
+            // AppKit's outline delegate must finish before a model-driven selection is assigned.
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            let rows = sidebarRows
+            let ids = rows.visibleIDs
+            var row = disclosureSelection ?? preferredRow(in: rows)
+            var visited: Set<RowID> = []
+            while let current = row, !ids.contains(current) {
+                guard visited.insert(current).inserted else { row = nil; break }
+                row = rows.parent(of: current)
+            }
+            selection = row
+        }
     }
 
-    private func monitorOpenChildren(for tab: ReviewTab, lease: FolderLease, identity: ObjectIdentifier) async {
-        let id = tab.id
+    private func setFolderExpanded(_ expanded: Bool, node: FolderSidebarNode, row: RowID) {
+        guard !isInteractionBlocked else { return }
+        node.isExpanded = expanded
+        workspace.sidebarRoots.setExpanded(expanded, path: node.id, in: disclosureKey(for: row))
+    }
+
+    private func favoriteRowID(_ reference: FolderReference, within root: FolderReference) -> RowID {
+        reference.path == root.path ? .favorite(root.path) : .favoriteChild(root: root.path, path: reference.path)
+    }
+
+    private func observeRootFolder(_ node: FolderSidebarNode, within root: FolderReference,
+                                   rootNode: FolderSidebarNode, rootID: RowID, source: AnyHashable) async {
+        await observeFolder(node, root: rootID, isCurrent: {
+            switch rootID {
+            case .open(let id): workspace.sidebarRoots.root(id: id)?.path == root.path
+            case .favorite: workspace.favorites.contains { $0.path == root.path }
+            default: false
+            }
+        }, resolve: {
+            let lease = try await rootNode.rootLease(for: source) { try await workspace.access.open(root) }
+            if node.id == root.path { return lease }
+            return try await FolderAccess.openDescendant(node.reference, within: lease)
+        })
+    }
+
+    private func observeFolder(_ node: FolderSidebarNode, root: RowID, isCurrent: () -> Bool,
+                               resolve: () async throws -> FolderLease) async {
         let job = UUID()
-        workspace.readingFolderListings[job] = lease.url.path
+        workspace.readingFolderListings[job] = node.id
         defer { workspace.readingFolderListings.removeValue(forKey: job) }
         do {
+            let lease = try await resolve()
+            guard !Task.isCancelled, !workspace.isQuitting, isCurrent() else { return }
             for try await folders in workspace.openFolderChildrenUpdates(lease) {
                 workspace.readingFolderListings.removeValue(forKey: job)
-                guard !Task.isCancelled, !workspace.isQuitting,
-                      workspace.tabs.contains(where: {
-                          $0.id == id && ObjectIdentifier($0.lease) == identity && workspace.listsSidebarChildren(in: $0)
-                      }) else { return }
-                openChildren[id] = OpenChildrenListing(lease: identity, folders: folders)
+                guard !Task.isCancelled, !workspace.isQuitting, isCurrent() else { return }
+                node.updateChildren(folders)
+                applyStoredDisclosure(to: node, root: root)
             }
         } catch {
-            if !Task.isCancelled { openChildren.removeValue(forKey: id) }
-        }
-    }
-
-    private func setOpenFolderExpanded(_ expanded: Bool, tab: ReviewTab) {
-        guard !isInteractionBlocked else { return }
-        if expanded {
-            expandedOpenFolders.insert(tab.id)
-        } else {
-            expandedOpenFolders.remove(tab.id)
-            if case .openChild(let parent, _) = selection, parent == tab.id {
-                selection = .open(tab.id)
-            }
+            guard !Task.isCancelled, isCurrent() else { return }
+            node.updateChildren([])
+            node.problem = error.localizedDescription
         }
     }
 
     private func openRow(_ folder: OpenFolderRows, favoritePaths: Set<String>) -> some View {
-        let tab = folder.tab
-        let url = tab.lease.url
-        let name = tab.title
-        let unavailable = workspace.isSidebarFolderUnavailable(tab)
-        let problem = unavailable
-            ? (workspace.folderReconnectProblems[url.path] ?? reviewProblem(for: tab) ?? "Folder unavailable")
-            : nil
-        let isFavorite = favoritePaths.contains(url.path)
-        let favorite = favoriteAction(url, isFavorite: isFavorite)
-        let close = FolderSidebarAction(id: .close, title: "Close \(name)", symbol: "xmark") { workspace.close(tab) }
-        let openIDs = workspace.tabs.map(\.id)
-        let moveUp = moveAction(for: tab.id, offset: -1, in: openIDs) { workspace.moveOpenFolders([tab.id], before: $0) }
-        let moveDown = moveAction(for: tab.id, offset: 1, in: openIDs) { workspace.moveOpenFolders([tab.id], before: $0) }
-
-        return FolderSidebarRow(
-            name: name,
-            path: url.path,
-            problem: problem,
-            active: workspace.activeID == tab.id,
-            includesSubfolders: tab.includesSubfolders,
-            hoverActions: [favorite, close],
-            revealsActionsForKeyboard: listFocused && selection == .open(tab.id),
-            moveUp: moveUp,
-            moveDown: moveDown,
-            activate: { clickRow(.open(tab.id)) { workspace.activate(tab) } }
-        ) {
-            if unavailable { reconnect(url.path, name: name).labelStyle(.iconOnly) }
+        let root = folder.root
+        let url = root.url
+        let problem = workspace.folderReconnectProblems[root.path] ?? folder.node?.problem
+        let favorite = favoriteAction(url, isFavorite: favoritePaths.contains(root.path))
+        let remove = FolderSidebarAction(id: .close, title: "Remove from Folders", symbol: "minus.circle") {
+            workspace.removeSidebarRoot(root.id)
+        }
+        let openIDs = workspace.sidebarRoots.roots.map(\.id)
+        let moveUp = moveAction(for: root.id, offset: -1, in: openIDs) { workspace.moveSidebarRoots([root.id], before: $0) }
+        let moveDown = moveAction(for: root.id, offset: 1, in: openIDs) { workspace.moveSidebarRoots([root.id], before: $0) }
+        return FolderSidebarRow(name: root.name, path: root.path, problem: problem,
+                                active: selection == .open(root.id),
+                                includesSubfolders: workspace.folderIncludesSubfolders(at: url),
+                                hoverActions: [favorite, remove],
+                                revealsActionsForKeyboard: listFocused && selection == .open(root.id),
+                                moveUp: moveUp, moveDown: moveDown,
+                                activate: { clickRow(.open(root.id)) { workspace.openSidebarRoot(root) } }) {
+            if problem != nil {
+                Button("Reconnect \(root.name)", systemImage: "link") { workspace.reconnectSidebarRoot(root) }
+                    .labelStyle(.iconOnly)
+            }
         }
         .reviewPhotoDrop(workspace: workspace, into: url)
         .contextMenu {
-            if unavailable { reconnect(url.path, name: name) }
+            if problem != nil {
+                Button("Reconnect \(root.name)", systemImage: "link") { workspace.reconnectSidebarRoot(root) }
+                Button("Retry Open Folder", systemImage: "arrow.clockwise") {
+                    workspace.browseFolderRevision += 1
+                    workspace.openSidebarRoot(root)
+                }
+            }
             favorite.menuItem
             includeSubfolders(url)
-            Button("Close Folder", systemImage: close.symbol, action: close.perform)
+            remove.menuItem
             moveMenuItems(up: moveUp, down: moveDown)
         }
     }
 
-    private func openChildRow(_ child: FolderReference, of tab: ReviewTab) -> some View {
-        let url = child.url
-        return FolderSidebarRow(
-            name: child.name,
-            path: child.path,
-            problem: workspace.folderReconnectProblems[child.path],
-            includesSubfolders: workspace.folderIncludesSubfolders(at: url),
-            activate: {
-                clickRow(.openChild(parent: tab.id, path: child.path)) {
-                    workspace.openSidebarChild(child, of: tab)
-                }
-            }
-        ) { EmptyView() }
-        .reviewPhotoDrop(workspace: workspace, into: url)
+    private func openChildRow(_ child: FolderReference, of root: SidebarFolderRoot, problem: String?) -> some View {
+        let row = RowID.openChild(parent: root.id, path: child.path)
+        return FolderSidebarRow(name: child.name, path: child.path,
+                                problem: workspace.folderReconnectProblems[child.path] ?? problem,
+                                active: selection == row,
+                                includesSubfolders: workspace.folderIncludesSubfolders(at: child.url), activate: {
+            clickRow(row) { workspace.openSidebarRoot(root, selectionPath: child.path) }
+        }) { EmptyView() }
+        .reviewPhotoDrop(workspace: workspace, into: child.url)
         .contextMenu {
-            Button("Open Folder", systemImage: "folder") { workspace.openSidebarChild(child, of: tab) }
-            includeSubfolders(url)
+            Button("Open Folder", systemImage: "folder") { workspace.openSidebarRoot(root, selectionPath: child.path) }
+            includeSubfolders(child.url)
+        }
+    }
+
+    private func favoriteChildRow(_ child: FolderReference, within root: FolderReference, problem: String?) -> some View {
+        FolderSidebarRow(name: child.name, path: child.path,
+                         problem: workspace.folderReconnectProblems[child.path] ?? problem,
+                         active: selection == .favoriteChild(root: root.path, path: child.path),
+                         includesSubfolders: workspace.folderIncludesSubfolders(at: child.url), activate: {
+            clickRow(.favoriteChild(root: root.path, path: child.path)) {
+                workspace.openSidebarFavorite(child, within: root)
+            }
+        }) { EmptyView() }
+        .reviewPhotoDrop(workspace: workspace, into: child.url)
+        .contextMenu {
+            Button("Open Folder", systemImage: "folder") { workspace.openSidebarFavorite(child, within: root) }
+            includeSubfolders(child.url)
         }
     }
 
     private func openFavorite(_ reference: FolderReference) {
-        if savedProblem(at: reference.path) != nil {
-            workspace.reconnectSidebarFolder(at: reference.path)
-        } else {
-            workspace.openSidebarFolder(reference)
-        }
+        workspace.openSidebarFavorite(reference)
     }
 
-    private func favoriteRow(_ reference: FolderReference) -> some View {
+    private func favoriteRow(_ reference: FolderReference, listingProblem: String? = nil) -> some View {
         let url = URL(filePath: reference.path, directoryHint: .isDirectory)
-        let problem = savedProblem(at: reference.path)
+        let problem = savedProblem(at: reference.path) ?? listingProblem
         let favoritePaths = workspace.favorites.map(\.path)
         let moveUp = moveAction(for: reference.path, offset: -1, in: favoritePaths) { workspace.moveFavorites([reference.path], before: $0) }
         let moveDown = moveAction(for: reference.path, offset: 1, in: favoritePaths) { workspace.moveFavorites([reference.path], before: $0) }
@@ -578,12 +799,13 @@ struct FolderSidebarView: View {
             name: reference.name,
             path: reference.path,
             problem: problem,
+            active: selection == .favorite(reference.path),
             includesSubfolders: workspace.folderIncludesSubfolders(at: url),
             moveUp: moveUp,
             moveDown: moveDown,
             activate: { clickRow(.favorite(reference.path)) { openFavorite(reference) } }
         ) {
-            if problem != nil { reconnect(reference.path, name: reference.name).labelStyle(.iconOnly) }
+            if problem != nil { reconnectFavorite(reference).labelStyle(.iconOnly) }
             folderMenu(reference.name) {
                 favoriteActions(reference, url: url, problem: problem, moveUp: moveUp, moveDown: moveDown)
             }
@@ -600,10 +822,10 @@ struct FolderSidebarView: View {
         moveUp: (() -> Void)?, moveDown: (() -> Void)?
     ) -> some View {
         if problem != nil {
-            reconnect(reference.path, name: reference.name)
+            reconnectFavorite(reference)
             Button("Retry Open Folder", systemImage: "arrow.clockwise") { retrySavedFolder(reference) }
         } else {
-            Button("Open Folder", systemImage: "folder") { workspace.openSidebarFolder(reference) }
+            Button("Open Folder", systemImage: "folder") { workspace.openSidebarFavorite(reference) }
         }
         favoriteAction(url, isFavorite: true).menuItem
         includeSubfolders(url)
@@ -641,17 +863,13 @@ struct FolderSidebarView: View {
     }
 
     private func retrySavedFolder(_ reference: FolderReference) {
-        if let tab = workspace.tabs.first(where: { $0.lease.url.path == reference.path }) {
-            workspace.activate(tab)
-            workspace.refresh()
-        } else {
-            workspace.openSidebarFolder(reference)
-        }
+        workspace.browseFolderRevision += 1
+        workspace.openSidebarFavorite(reference)
     }
 
-    private func reconnect(_ path: String, name: String) -> some View {
-        Button("Reconnect \(name)", systemImage: "link") { workspace.reconnectSidebarFolder(at: path) }
-            .help("Reconnect \(path)")
+    private func reconnectFavorite(_ reference: FolderReference) -> some View {
+        Button("Reconnect \(reference.name)", systemImage: "link") { workspace.reconnectSidebarFavorite(reference) }
+            .help("Reconnect \(reference.path)")
     }
 
     private func favoriteAction(_ url: URL, isFavorite: Bool) -> FolderSidebarAction {
@@ -700,27 +918,26 @@ private struct FolderSidebarRow<Actions: View>: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            HStack(spacing: 6) {
-                FolderSidebarIcon(includesSubfolders: includesSubfolders)
-                Text(verbatim: name)
-                    .font(SidebarTypography.item)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            Button(action: activate) {
+                HStack(spacing: 6) {
+                    FolderSidebarIcon(includesSubfolders: includesSubfolders)
+                    Text(verbatim: name)
+                        .font(SidebarTypography.item)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-            .contentShape(Rectangle())
-            .simultaneousGesture(TapGesture().onEnded { activate() })
-            .accessibilityElement(children: .combine)
+            .buttonStyle(.plain)
+            .focusable(false)
             .accessibilityLabel(Text(verbatim: name))
             .accessibilityValue(Text(verbatim: problem.map { "\(path), \($0)" } ?? path))
             .accessibilityAddTraits(active ? .isSelected : [])
-            .accessibilityAction { activate() }
             .accessibilityActions {
                 if let moveUp { Button("Move Up", action: moveUp) }
                 if let moveDown { Button("Move Down", action: moveDown) }
-                ForEach(hoverActions) { action in
-                    Button(action.title, action: action.perform)
-                }
+                ForEach(hoverActions) { action in Button(action.title, action: action.perform) }
             }
             .help(problem.map { "\(path)\n\($0)" } ?? path)
 

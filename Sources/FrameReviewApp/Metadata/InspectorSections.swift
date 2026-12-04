@@ -10,10 +10,11 @@ struct InspectorReadoutValue: Equatable, Identifiable {
 
 struct InspectorReadout: View, Equatable {
     let value: InspectorReadoutValue
+    var showsTitle = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(value.field.title).foregroundStyle(.secondary)
+            if showsTitle { Text(value.field.title).foregroundStyle(.secondary) }
             Text(value.display)
                 .lineLimit(value.field.needsFullWidth ? 2 : 1, reservesSpace: true)
                 .help(value.display).textSelection(.enabled)
@@ -22,20 +23,6 @@ struct InspectorReadout: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(value.field.title).accessibilityValue(value.display)
-    }
-}
-
-/// Caption input cannot invalidate photo information whose displayed values did not change.
-struct InspectorPhotoInfoSection: View, Equatable {
-    let values: [InspectorReadoutValue]
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10, alignment: .topLeading),
-                            GridItem(.flexible(), spacing: 10, alignment: .topLeading)],
-                  alignment: .leading, spacing: 6) {
-            ForEach(values) { InspectorReadout(value: $0).equatable() }
-        }
-        .padding(.horizontal, 8)
     }
 }
 

@@ -10,7 +10,7 @@ enum InspectorSection: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .photoInfo: "Photo Info"
         case .marks: "Marks"
-        case .metadata: "Edit Metadata"
+        case .metadata: "Metadata"
         case .histogram: "Histogram"
         }
     }
@@ -94,6 +94,10 @@ enum InspectorField: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+enum InspectorFieldCollection: String, Sendable {
+    case photoInfo, metadata, extendedMetadata
+}
+
 struct InspectorLayout: Codable, Equatable {
     static let maximumSummaryFields = 3
 
@@ -105,6 +109,60 @@ struct InspectorLayout: Codable, Equatable {
     ].map(InspectorField.capture)
     private(set) var metadataFields: [InspectorField] = [.metadata(.caption), .metadata(.headline), .metadata(.keywords)]
     private(set) var summaryFields: [InspectorField] = [.capture(.captureDate), .capture(.captureTime)]
+    private var extendedMetadataOrder: [InspectorField] = Self.editableMetadataFields
+    private(set) var isExtendedMetadataExpanded = false
+
+    private static let editableMetadataFields = InspectorMetadataField.allCases.map(InspectorField.metadata)
+        + IPTCField.allCases.filter { $0.group != .review }.map(InspectorField.iptc)
+
+    /// Main fields keep their existing configuration; the remaining editable fields live below them.
+    var extendedMetadataFields: [InspectorField] {
+        extendedMetadataOrder.filter { !metadataFields.contains($0) }
+    }
+
+    var visibleMetadataFields: [InspectorField] {
+        metadataFields + (isExtendedMetadataExpanded ? extendedMetadataFields : [])
+    }
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case order, expanded, photoInfoFields, metadataFields, summaryFields
+        case extendedMetadataOrder, isExtendedMetadataExpanded
+    }
+
+    init(from decoder: any Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let savedOrder = try values.decodeIfPresent([InspectorSection].self, forKey: .order) ?? order
+        order = Self.unique(savedOrder + order)
+        expanded = try values.decodeIfPresent(Set<InspectorSection>.self, forKey: .expanded) ?? expanded
+        photoInfoFields = Self.unique(try values.decodeIfPresent([InspectorField].self, forKey: .photoInfoFields) ?? photoInfoFields)
+        metadataFields = Self.unique(try values.decodeIfPresent([InspectorField].self, forKey: .metadataFields) ?? metadataFields)
+        let savedSummary = try values.decodeIfPresent([InspectorField].self, forKey: .summaryFields) ?? summaryFields
+        summaryFields = Array(Self.unique(savedSummary).filter(photoInfoFields.contains).prefix(Self.maximumSummaryFields))
+        let saved = try values.decodeIfPresent([InspectorField].self, forKey: .extendedMetadataOrder) ?? []
+        var seen: Set<InspectorField> = []
+        extendedMetadataOrder = (saved + Self.editableMetadataFields).filter {
+            Self.editableMetadataFields.contains($0) && seen.insert($0).inserted
+        }
+        isExtendedMetadataExpanded = try values.decodeIfPresent(Bool.self, forKey: .isExtendedMetadataExpanded) ?? false
+    }
+
+    mutating func setExtendedMetadataExpanded(_ expanded: Bool) {
+        isExtendedMetadataExpanded = expanded
+    }
+
+    mutating func moveFields(_ fields: [InspectorField], before target: InspectorField?, in collection: InspectorFieldCollection) {
+        switch collection {
+        case .photoInfo:
+            _ = photoInfoFields.moveSidebarItems(fields, before: target, by: \.self)
+        case .metadata:
+            _ = metadataFields.moveSidebarItems(fields, before: target, by: \.self)
+        case .extendedMetadata:
+            _ = extendedMetadataOrder.moveSidebarItems(fields, before: target, by: \.self)
+        }
+    }
 
     func fields(in section: InspectorSection) -> [InspectorField] {
         switch section {
@@ -191,5 +249,10 @@ struct InspectorLayout: Codable, Equatable {
     private static func setMembership(_ included: Bool, _ field: InspectorField, in fields: inout [InspectorField]) {
         if included, !fields.contains(field) { fields.append(field) }
         if !included { fields.removeAll { $0 == field } }
+    }
+
+    private static func unique<Item: Hashable>(_ items: [Item]) -> [Item] {
+        var seen: Set<Item> = []
+        return items.filter { seen.insert($0).inserted }
     }
 }

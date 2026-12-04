@@ -1,0 +1,212 @@
+import AppKit
+import FrameReviewCore
+import SwiftUI
+import Testing
+@testable import FrameReviewApp
+
+@MainActor @Suite(.serialized)
+struct ReviewFocusHardeningTests {
+    @Test func windowTabPolicyRejectsModelessModalsQuitAndOtherWindows() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = testWorkspace(supportDirectory: root)
+        let window = makeWindow()
+        defer { window.close() }
+        workspace.windowRouter.register(window, as: .contactSheet)
+        defer { workspace.windowRouter.register(nil, as: .contactSheet) }
+        let first = NSTextField(string: "First")
+        let second = NSTextField(string: "Second")
+        first.frame = CGRect(x: 10, y: 80, width: 200, height: 24)
+        second.frame = CGRect(x: 10, y: 30, width: 200, height: 24)
+        window.contentView?.addSubview(first)
+        window.contentView?.addSubview(second)
+        let coordinator = workspace.focusCoordinator(for: .contactSheet)
+        for (index, pair) in [(InspectorMetadataField.caption, first), (.headline, second)].enumerated() {
+            let owner = UUID()
+            coordinator.register(.metadata(pair.0), owner: owner, order: [index], focus: {})
+            coordinator.attach(pair.1, to: .metadata(pair.0), owner: owner)
+        }
+        try #require(window.makeFirstResponder(first))
+        let tab = try event("\t", key: 48, in: window)
+        workspace.lastPicker = NSOpenPanel()
+        #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
+        #expect(first.currentEditor() === window.firstResponder)
+        workspace.lastPicker = nil
+        workspace.showTemplateEditor = true
+        #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
+        workspace.showTemplateEditor = false
+        #expect(!workspace.handleReviewTab(tab, in: window, role: .preview))
+        #expect(workspace.handleReviewTab(tab, in: window, role: .contactSheet))
+        #expect(second.currentEditor() === window.firstResponder)
+        let quit = workspace.prepareToQuit(confirmStop: { true })
+        #expect(workspace.isQuitting)
+        #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
+        #expect(second.currentEditor() === window.firstResponder)
+        _ = await quit.value
+    }
+
+    @Test func disabledSwiftUIProxiesLeaveTheTabOrderAndRejoinWhenEnabled() async throws {
+        let state = ChoiceState()
+        let coordinator = ReviewFocusCoordinator(target: .grid)
+        let host = NSHostingView(rootView: ChoiceFixture(state: state)
+            .metadataTabNavigation()
+            .environment(\.reviewFocusCoordinator, coordinator)
+            .environment(\.reviewMetadataFieldOrder, [.metadata(.caption), .iptc(.digitalSourceType), .metadata(.headline)]))
+        let window = makeWindow()
+        window.contentView = host
+        defer { window.close() }
+        await settle(host)
+        let first = try #require(descendants(host).compactMap { $0 as? NSTextField }.first { $0.stringValue == "First" })
+        try #require(window.makeFirstResponder(first))
+        NSApp.sendEvent(try event("\t", key: 48, in: window))
+        #expect(coordinator.actualTarget(in: window) == .metadata(.iptc(IPTCEditTarget(field: .digitalSourceType))))
+        try #require(window.makeFirstResponder(first))
+        state.disabled = true
+        await settle(host)
+        NSApp.sendEvent(try event("\t", key: 48, in: window))
+        #expect(coordinator.actualTarget(in: window) == .metadata(.metadata(.headline)))
+        state.disabled = false
+        await settle(host)
+        try #require(window.makeFirstResponder(first))
+        NSApp.sendEvent(try event("\t", key: 48, in: window))
+        #expect(coordinator.actualTarget(in: window) == .metadata(.iptc(IPTCEditTarget(field: .digitalSourceType))))
+    }
+
+    @Test func photoAttachmentIgnoresInlineRenameTextControls() throws {
+        let window = makeWindow()
+        defer { window.close() }
+        let parent = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 120))
+        window.contentView = parent
+        let rename = NSTextField(string: "Renaming a photo")
+        let photo = PhotoFocusView(frame: parent.bounds)
+        rename.frame = parent.bounds
+        parent.addSubview(rename)
+        parent.addSubview(photo)
+        let attachment = ReviewNativeFocusAttachment.Attachment(frame: parent.bounds)
+        attachment.includesTextEditors = false
+        var connected: NSView?
+        attachment.connect = { connected = $0 }
+        parent.addSubview(attachment)
+        attachment.layout()
+        #expect(connected === photo)
+        attachment.includesTextEditors = true
+        attachment.layout()
+        #expect(connected === rename)
+    }
+
+    @Test func metadataCommandsAcceptFocusedChoiceControls() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = testWorkspace(supportDirectory: root)
+        let window = makeWindow()
+        defer { window.close() }
+        workspace.windowRouter.register(window, as: .contactSheet)
+        defer { workspace.windowRouter.register(nil, as: .contactSheet) }
+        let choice = NSPopUpButton(frame: CGRect(x: 10, y: 40, width: 180, height: 30))
+        choice.addItems(withTitles: ["Unset", "Digital capture"])
+        window.contentView?.addSubview(choice)
+        let owner = UUID()
+        let identity = ReviewFieldIdentity.iptc(IPTCEditTarget(field: .digitalSourceType))
+        let coordinator = workspace.focusCoordinator(for: .contactSheet)
+        coordinator.register(identity, owner: owner, order: [0], focus: {})
+        coordinator.attach(choice, to: identity, owner: owner)
+        try #require(window.makeFirstResponder(choice))
+        #expect(coordinator.actualTarget(in: window) == .metadata(identity))
+        var commands: [ShortcutCommand] = []
+        workspace.reviewShortcutSurfaces.update(window: .contactSheet, kind: .metadata, owner: owner, actions: [
+            .saveAndNext: ReviewCommandAction(isEnabled: true) { commands.append(.saveAndNext) },
+            .copyMetadata: ReviewCommandAction(isEnabled: true) { commands.append(.copyMetadata) }
+        ], acceptsTextEditingShortcuts: true)
+        #expect(workspace.handleMetadataEditorShortcut(try event("]", key: 30, modifiers: .command, in: window),
+                                                       in: window, role: .contactSheet, owner: owner))
+        #expect(workspace.handleMetadataEditorShortcut(try event("C", key: 8, modifiers: [.command, .shift], in: window),
+                                                       in: window, role: .contactSheet, owner: owner))
+        #expect(commands == [.saveAndNext, .copyMetadata])
+    }
+
+    @Test func batchCaptionRequestRevealsTheEditorWithoutChangingSavedFieldChoices() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let photos = root.appending(path: "Photos")
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = XMPStore()
+        for name in ["First", "Second"] {
+            try Data([1]).write(to: photos.appending(path: name + ".JPG"))
+            let sidecar = photos.appending(path: name + ".xmp")
+            let empty = try await store.read(sidecar)
+            _ = try await store.apply(XMPPatch(caption: .set("Shared caption")), to: sidecar, expected: empty.version)
+        }
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
+        workspace.preferences.metadataWriteMode = .sidecar
+        var layout = InspectorLayout()
+        layout.setShown(false, field: .metadata(.caption), section: .metadata)
+        workspace.preferences.inspectorLayout = layout
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+        await workspace.focusedMetadataTask?.value
+        tab.selection = Set(tab.captures.map(\.id))
+        workspace.refreshSelectionMetadata()
+        await workspace.selectionMetadataLoadTask?.value
+        let host = NSHostingView(rootView: MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid))
+        let window = makeWindow()
+        window.contentView = host
+        workspace.windowRouter.register(window, as: .contactSheet)
+        defer { window.close() }
+        await settle(host)
+        func caption() -> NSTextView? {
+            descendants(host).compactMap { $0 as? NSTextView }.first { $0.isEditable && !$0.isFieldEditor && $0.string == "Shared caption" }
+        }
+        #expect(caption() == nil)
+        workspace.captionFocusRequest = (.contactSheet, UUID())
+        await settle(host)
+        #expect(caption() != nil)
+        #expect(workspace.preferences.inspectorLayout == layout)
+        #expect(!workspace.preferences.inspectorLayout!.isExtendedMetadataExpanded)
+    }
+
+    @Observable fileprivate final class ChoiceState { var disabled = false }
+    private struct ChoiceFixture: View {
+        let state: ChoiceState
+        var body: some View {
+            VStack {
+                TextField("First", text: .constant("First"))
+                    .reviewMetadataFocus(.metadata(.caption), isFocused: false, focus: {})
+                // SwiftUI focus proxies have no NSControl.isEnabled flag. Exercise the
+                // registration's environment policy independently of a menu's native backend.
+                ProxyControl().frame(height: 24)
+                    .reviewMetadataFocus(.iptc(IPTCEditTarget(field: .digitalSourceType)), isFocused: false, focus: {})
+                    .disabled(state.disabled)
+                TextField("Last", text: .constant("Last"))
+                    .reviewMetadataFocus(.metadata(.headline), isFocused: false, focus: {})
+            }.padding()
+        }
+    }
+    private final class PhotoFocusView: NSView {
+        override var acceptsFirstResponder: Bool { true }
+    }
+    private struct ProxyControl: NSViewRepresentable {
+        func makeNSView(context: Context) -> PhotoFocusView { PhotoFocusView() }
+        func updateNSView(_ view: PhotoFocusView, context: Context) {}
+    }
+    private func makeWindow() -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 320, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderBack(nil)
+        return window
+    }
+    private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+    private func settle(_ host: NSView) async {
+        for _ in 0..<12 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+    }
+    private func event(_ text: String, key: UInt16, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                     context: nil, characters: text, charactersIgnoringModifiers: text,
+                                     isARepeat: false, keyCode: key))
+    }
+}

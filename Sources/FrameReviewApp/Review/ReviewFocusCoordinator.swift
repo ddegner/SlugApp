@@ -18,21 +18,25 @@ final class ReviewFocusCoordinator {
     private struct Field {
         let owner: UUID
         let order: [Int]
+        let isVisible: Bool
         let focus: () -> Void
         weak var control: NSView?
     }
     private(set) var target: ReviewFocusTarget
     private let photoTarget: ReviewFocusTarget
     @ObservationIgnored private var fields: [ReviewFieldIdentity: Field] = [:]
+    @ObservationIgnored private var photoNavigation: Field?
     @ObservationIgnored var focusPhoto: (() -> Void)?
+
+    private var navigationTarget: ReviewFocusTarget { photoTarget == .grid ? .grid : .filmstrip }
 
     init(target: ReviewFocusTarget) { self.target = target; photoTarget = target }
 
     func record(_ target: ReviewFocusTarget) { if self.target != target { self.target = target } }
 
-    func register(_ id: ReviewFieldIdentity, owner: UUID, order: [Int], focus: @escaping () -> Void) {
+    func register(_ id: ReviewFieldIdentity, owner: UUID, order: [Int], isVisible: Bool = true, focus: @escaping () -> Void) {
         let control = fields[id].flatMap { $0.owner == owner ? $0.control : nil }
-        fields[id] = Field(owner: owner, order: order, focus: focus, control: control)
+        fields[id] = Field(owner: owner, order: order, isVisible: isVisible, focus: focus, control: control)
     }
 
     func attach(_ control: NSView, to id: ReviewFieldIdentity, owner: UUID) {
@@ -44,11 +48,26 @@ final class ReviewFocusCoordinator {
         if fields[id]?.owner == owner { fields[id] = nil }
     }
 
+    func registerPhotoNavigation(owner: UUID, isVisible: Bool = true, focus: @escaping () -> Void) {
+        let control = photoNavigation.flatMap { $0.owner == owner ? $0.control : nil }
+        photoNavigation = Field(owner: owner, order: [], isVisible: isVisible, focus: focus, control: control)
+    }
+
+    func attachPhotoNavigation(_ control: NSView, owner: UUID) {
+        guard photoNavigation?.owner == owner else { return }
+        photoNavigation?.control = control
+    }
+
+    func unregisterPhotoNavigation(owner: UUID) {
+        if photoNavigation?.owner == owner { photoNavigation = nil }
+    }
+
     func actualTarget(in window: NSWindow) -> ReviewFocusTarget? {
         guard let responder = window.firstResponder as? NSView else { return nil }
         if let field = fields.first(where: { owns($0.value.control, responder: responder) }) {
             return .metadata(field.key)
         }
+        if owns(photoNavigation?.control, responder: responder) { return navigationTarget }
         var view: NSView? = (responder as? NSTextView).flatMap {
             $0.isFieldEditor ? $0.delegate as? NSView : nil
         } ?? responder
@@ -64,23 +83,47 @@ final class ReviewFocusCoordinator {
         return target
     }
 
+    func handleTab(_ event: NSEvent, in window: NSWindow) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
+        guard event.keyCode == 48, modifiers.isEmpty || modifiers == .shift,
+              (event.window ?? window) === window, window.attachedSheet == nil, NSApp.modalWindow == nil,
+              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        return advanceField(backwards: modifiers == .shift, in: window)
+    }
+
     func advanceField(backwards: Bool, in window: NSWindow) -> Bool {
-        guard case .metadata(let current) = actualTarget(in: window) else { return false }
-        let ordered = fields.filter { _, field in
-            guard let control = field.control, control.window === window, !control.isHiddenOrHasHiddenAncestor else {
-                return false
+        let current = actualTarget(in: window)
+        var ordered = fields.filter { isAvailable($0.value, in: window) }
+            .sorted { $0.value.order.lexicographicallyPrecedes($1.value.order) }
+            .map { (target: ReviewFocusTarget.metadata($0.key), field: $0.value) }
+        if let photoNavigation, isAvailable(photoNavigation, in: window) {
+            ordered.insert((target: navigationTarget, field: photoNavigation), at: 0)
+        }
+        guard !ordered.isEmpty else {
+            if window.makeFirstResponder(nil) {
+                record(photoTarget)
+                focusPhoto?()
             }
-            if let control = control as? NSControl { return control.isEnabled }
-            if let editor = control as? NSTextView { return editor.isEditable }
-            return control.acceptsFirstResponder
-        }.sorted { $0.value.order.lexicographicallyPrecedes($1.value.order) }
-        guard let index = ordered.firstIndex(where: { $0.key == current }), !ordered.isEmpty else { return false }
-        let next = ordered[(index + (backwards ? -1 : 1) + ordered.count) % ordered.count]
-        guard let control = next.value.control, window.makeFirstResponder(control) else { return false }
-        next.value.focus()
-        record(.metadata(next.key))
-        control.scrollToVisible(control.bounds)
+            return true
+        }
+        let index = ordered.firstIndex { $0.target == current }
+        let nextIndex = index.map { ($0 + (backwards ? -1 : 1) + ordered.count) % ordered.count }
+            ?? (backwards ? ordered.count - 1 : 0)
+        let next = ordered[nextIndex]
+        guard let control = next.field.control else { return false }
+        guard window.makeFirstResponder(control) else { return true }
+        next.field.focus()
+        record(next.target)
+        if case .metadata = next.target { control.scrollToVisible(control.bounds) }
         return true
+    }
+
+    private func isAvailable(_ field: Field, in window: NSWindow) -> Bool {
+        guard field.isVisible, let control = field.control, control.window === window,
+              !control.isHiddenOrHasHiddenAncestor else { return false }
+        if let control = control as? NSControl { return control.isEnabled }
+        if let editor = control as? NSTextView { return editor.isEditable }
+        return control.acceptsFirstResponder
     }
 
     private func owns(_ control: NSView?, responder: NSView) -> Bool {
@@ -129,6 +172,8 @@ private struct MetadataFieldRegistration: ViewModifier {
     let focus: () -> Void
     @Environment(\.reviewFocusCoordinator) private var coordinator
     @Environment(\.reviewMetadataFieldOrder) private var fieldOrder
+    @Environment(\.reviewPaneIsVisible) private var isVisible
+    @Environment(\.isEnabled) private var isEnabled
     @State private var owner = UUID()
 
     private var order: [Int] {
@@ -147,11 +192,13 @@ private struct MetadataFieldRegistration: ViewModifier {
                 coordinator?.handleMetadataEscape(in: window, repeating: NSApp.currentEvent?.isARepeat == true)
             }
             .background {
-                MetadataNativeFieldAttachment(coordinator: coordinator, id: id, owner: owner)
+                ReviewNativeFocusAttachment { [weak coordinator] control in
+                    coordinator?.attach(control, to: id, owner: owner)
+                }
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
-            .onChange(of: Key(id: id, scope: scope, order: order), initial: true) { _, key in
-                coordinator?.register(id, owner: owner, order: key.order, focus: focus)
+            .onChange(of: Key(id: id, scope: scope, order: order, isVisible: isVisible && isEnabled), initial: true) { _, key in
+                coordinator?.register(id, owner: owner, order: key.order, isVisible: key.isVisible, focus: focus)
             }
             .onChange(of: isFocused, initial: true) { _, focused in
                 if focused { coordinator?.record(.metadata(id)) }
@@ -163,46 +210,6 @@ private struct MetadataFieldRegistration: ViewModifier {
         let id: ReviewFieldIdentity
         let scope: String?
         let order: [Int]
-    }
-}
-
-/// SwiftUI retains the editor and its IME. This attachment associates the underlying native
-/// responder with a field identity; field order always comes from the displayed metadata model.
-private struct MetadataNativeFieldAttachment: NSViewRepresentable {
-    let coordinator: ReviewFocusCoordinator?
-    let id: ReviewFieldIdentity
-    let owner: UUID
-
-    func makeNSView(context: Context) -> Attachment { Attachment() }
-    func updateNSView(_ view: Attachment, context: Context) {
-        view.connect = { [weak coordinator] control in coordinator?.attach(control, to: id, owner: owner) }
-        view.needsLayout = true
-    }
-
-    final class Attachment: NSView {
-        var connect: ((NSView) -> Void)?
-        override func layout() {
-            super.layout()
-            guard window != nil, !bounds.isEmpty else { return }
-            let area = convert(bounds, to: nil)
-            func find(_ view: NSView) -> NSView? {
-                guard view !== self, !view.isHiddenOrHasHiddenAncestor else { return nil }
-                let isEditor = (view as? NSTextView).map { !$0.isFieldEditor && $0.isEditable } == true
-                // SwiftUI choice controls expose a focusable NSView proxy, rather than an NSControl.
-                let isControl = !(view is NSTextView) && view.acceptsFirstResponder
-                if isEditor || isControl {
-                    let frame = view.convert(view.bounds, to: nil)
-                    if !frame.isEmpty, area.insetBy(dx: -3, dy: -3).contains(CGPoint(x: frame.midX, y: frame.midY)) {
-                        return view
-                    }
-                }
-                return view.subviews.lazy.compactMap(find).first
-            }
-            var ancestor = superview
-            while let parent = ancestor {
-                if let control = find(parent) { connect?(control); return }
-                ancestor = parent.superview
-            }
-        }
+        let isVisible: Bool
     }
 }

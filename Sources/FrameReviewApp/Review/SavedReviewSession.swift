@@ -22,17 +22,19 @@ struct SavedReviewSession: Codable, Equatable {
     let position: ReviewPosition?
     let selectedIDs: Set<String>?
     let findSelectsMatches: Bool
+    let referenceID: String?
+    let viewportY: Double?
 
     private enum CodingKeys: String, CodingKey {
         case folderPath, scope, sort, reverse, enabledRatings, enabledColors, query, position, selectedIDs, customSortSlot
-        case minimumRating, label, findSelectsMatches
+        case minimumRating, label, findSelectsMatches, referenceID, viewportY
     }
 
     init(
         folderPath: String, scope: ReviewScope, sort: ReviewSort, reverse: Bool,
         enabledRatings: Set<Int>, enabledColors: Set<LocalLabel>, query: String,
         position: ReviewPosition?, selectedIDs: Set<String>?, customSortSlot: Int? = nil,
-        findSelectsMatches: Bool = false
+        findSelectsMatches: Bool = false, referenceID: String? = nil, viewportY: Double? = nil
     ) {
         self.folderPath = folderPath
         self.scope = scope
@@ -45,6 +47,8 @@ struct SavedReviewSession: Codable, Equatable {
         self.position = position
         self.selectedIDs = selectedIDs
         self.findSelectsMatches = findSelectsMatches
+        self.referenceID = referenceID
+        self.viewportY = viewportY.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
     }
 
     init(from decoder: Decoder) throws {
@@ -74,7 +78,9 @@ struct SavedReviewSession: Codable, Equatable {
             position: values.decodeIfPresent(ReviewPosition.self, forKey: .position),
             selectedIDs: values.decodeIfPresent(Set<String>.self, forKey: .selectedIDs),
             customSortSlot: values.decodeIfPresent(Int.self, forKey: .customSortSlot),
-            findSelectsMatches: values.decodeIfPresent(Bool.self, forKey: .findSelectsMatches) ?? false
+            findSelectsMatches: values.decodeIfPresent(Bool.self, forKey: .findSelectsMatches) ?? false,
+            referenceID: values.decodeIfPresent(String.self, forKey: .referenceID),
+            viewportY: values.decodeIfPresent(Double.self, forKey: .viewportY)
         )
     }
 
@@ -91,5 +97,7 @@ struct SavedReviewSession: Codable, Equatable {
         try values.encodeIfPresent(position, forKey: .position)
         try values.encodeIfPresent(selectedIDs, forKey: .selectedIDs)
         if findSelectsMatches { try values.encode(true, forKey: .findSelectsMatches) }
+        try values.encodeIfPresent(referenceID, forKey: .referenceID)
+        try values.encodeIfPresent(viewportY, forKey: .viewportY)
     }
 }

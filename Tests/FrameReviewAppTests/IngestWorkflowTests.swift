@@ -704,14 +704,17 @@ struct IngestWorkflowTests {
             // Verification must refresh that withheld capture and reuse the existing tab.
             workspace.addTab(FolderLease(firstFolder), activateTab: false)
             let openedTab = try #require(workspace.tabs.first { $0.lease.url.path == firstFolder.path })
+            workspace.activate(openedTab)
             openedTab.watcher = nil
             let heldID = CopyDestinations.captureID(for: firstPhoto)
-            workspace.scan(openedTab)
+            while let scan = openedTab.scanTask { await scan.value }
             try await waitForIngest("the scan to withhold the published JPEG") {
                 openedTab.withheldIngestCaptureIDs.contains(heldID)
             }
             #expect(openedTab.captures.isEmpty)
             #expect(openedTab.visible.isEmpty)
+            #expect(workspace.activeTab === openedTab)
+            let outputRootID = try #require(workspace.sidebarRoots.roots.first { $0.path == firstFolder.path }).id
             #expect(workspace.transferReservations?[jobID]?.captureIDs.contains(heldID) == true)
 
             gates["Alpha.xmp"]?.signal()
@@ -723,9 +726,11 @@ struct IngestWorkflowTests {
             #expect(Set(capture.files.map(\.url.lastPathComponent)) == ["Alpha.JPG", "Alpha.xmp"])
             #expect(workspace.activeID == openedTab.id)
             #expect(workspace.tabs.map(\.id) == [originalTab.id, openedTab.id])
+            #expect(workspace.sidebarRoots.roots.filter { $0.path == firstFolder.path }.map(\.id) == [outputRootID])
             #expect(originalTab.focus == previous)
             #expect(originalTab.selection == [previous])
-            #expect(presentations == [.contactSheet])
+            // Manual navigation retains ownership of the visible Contact Sheet.
+            #expect(presentations.isEmpty)
             #expect(!FileManager.default.fileExists(atPath: laterPhoto.path))
             #expect(workspace.liveTransferProgress?.primary.completed == 2)
             #expect(workspace.transferBlock(for: capture) == nil)
@@ -743,7 +748,7 @@ struct IngestWorkflowTests {
         #expect(workspace.activeID == originalTab.id)
         #expect(workspace.tabs.count == 2)
         #expect(workspace.tabs.contains { $0.lease.url.path == laterPhoto.deletingLastPathComponent().path })
-        #expect(presentations == [.contactSheet])
+        #expect(presentations.isEmpty)
         #expect(workspace.currentJob?.isComplete == true)
         #expect(try String(contentsOf: laterPhoto, encoding: .utf8) == "later capture")
     }
@@ -810,28 +815,40 @@ struct IngestWorkflowTests {
             try await waitForIngest("the first photo's unfinished companion") { reached.withLock { $0.contains("Alpha.xmp") } }
             #expect(!workspace.tabs.contains { $0.lease.url.path == folders[0].path })
             gates["Alpha.xmp"]?.signal()
-            try await waitForIngest("the first cullable tab while the next photo is paused") {
+            try await waitForIngest("the first verified output while the next photo is paused") {
                 reached.withLock { $0.contains("Bravo.JPG") }
-                    && workspace.tabs.first(where: { $0.lease.url.path == folders[0].path })?.visible.count == 1
+                    && workspace.tabs.contains(where: { $0.lease.url.path == folders[0].path })
             }
             let firstTab = try #require(workspace.tabs.first { $0.lease.url.path == folders[0].path })
             #expect(workspace.runningTransfer)
             #expect(workspace.activeID == (changesTabsBeforeFirst ? originalTab.id : firstTab.id))
             #expect(presentations == (changesTabsBeforeFirst ? [] : [.contactSheet]))
-            #expect(workspace.transferBlock(for: try #require(firstTab.visible.first)) == nil)
+            #expect(workspace.sidebarRoots.roots.filter { $0.path == folders[0].path }.count == 1)
+            if changesTabsBeforeFirst {
+                #expect(workspace.folderBrowserSuspended.contains(firstTab.id))
+                #expect(firstTab.captures.isEmpty)
+            }
             workspace.activate(firstTab)
+            while let scan = firstTab.scanTask { await scan.value }
+            #expect(firstTab.visible.count == 1)
+            #expect(workspace.transferBlock(for: try #require(firstTab.visible.first)) == nil)
             let first = try #require(firstTab.visible.first)
             firstTab.choose(first.id, extending: false, toggling: false)
             firstTab.mode = .preview
             gates["Bravo.JPG"]?.signal()
             try await waitForIngest("the next output's unpublished photo") { reached.withLock { $0.contains("Charlie.JPG") } }
             gates["Charlie.JPG"]?.signal()
-            try await waitForIngest("the second output in a background tab before the third publishes") {
+            try await waitForIngest("the second verified output before the third publishes") {
                 reached.withLock { $0.contains("Delta.JPG") } && firstTab.visible.count == 2
-                    && workspace.tabs.first(where: { $0.lease.url.path == folders[1].path })?.visible.count == 1
+                    && workspace.tabs.contains(where: { $0.lease.url.path == folders[1].path })
             }
+            let secondTab = try #require(workspace.tabs.first { $0.lease.url.path == folders[1].path })
             #expect(workspace.runningTransfer)
             #expect(!FileManager.default.fileExists(atPath: folders[2].appending(path: "Delta.JPG").path))
+            #expect(try Data(contentsOf: folders[1].appending(path: "Charlie.JPG")) == Data(contentsOf: card.appending(path: "Charlie.JPG")))
+            #expect(workspace.folderBrowserSuspended.contains(secondTab.id))
+            #expect(secondTab.captures.isEmpty)
+            #expect(workspace.sidebarRoots.roots.filter { $0.path == folders[1].path }.count == 1)
             #expect(workspace.activeID == firstTab.id)
             #expect(firstTab.focus == first.id)
             #expect(firstTab.selection == [first.id])
@@ -841,13 +858,18 @@ struct IngestWorkflowTests {
             firstTab.choose(selected.id, extending: false, toggling: false)
             if changesTabsBeforeFirst { workspace.activate(originalTab) }
             gates["Delta.JPG"]?.signal()
-            try await waitForIngest("the third output in a background tab while the last photo is paused", diagnostics:
+            try await waitForIngest("the third verified output while the last photo is paused", diagnostics:
                 "Paused at \(reached.withLock { $0.sorted() }); expected \(folders.map(\.path)); tabs \(workspace.tabs.map { "\($0.lease.url.path): \($0.captures.map(\.filename)) / visible \($0.visible.count) / \($0.scanError ?? "no error")" })"
             ) {
                 reached.withLock { $0.contains("Echo.JPG") }
-                    && workspace.tabs.first(where: { $0.lease.url.path == folders[2].path })?.visible.count == 1
+                    && workspace.tabs.contains(where: { $0.lease.url.path == folders[2].path })
             }
+            let thirdTab = try #require(workspace.tabs.first { $0.lease.url.path == folders[2].path })
             #expect(workspace.runningTransfer)
+            #expect(try Data(contentsOf: folders[2].appending(path: "Delta.JPG")) == Data(contentsOf: card.appending(path: "Delta.JPG")))
+            #expect(workspace.folderBrowserSuspended.contains(thirdTab.id))
+            #expect(thirdTab.captures.isEmpty)
+            #expect(workspace.sidebarRoots.roots.filter { $0.path == folders[2].path }.count == 1)
             #expect(workspace.activeID == (changesTabsBeforeFirst ? originalTab.id : firstTab.id))
             #expect(originalTab.focus == previous)
             #expect(originalTab.selection == [previous])
@@ -869,11 +891,32 @@ struct IngestWorkflowTests {
         #expect(originalTab.selection == [previous])
         #expect(presentations == (changesTabsBeforeFirst ? [] : [.contactSheet]))
         #expect(workspace.tabs.filter { folders.map(\.path).contains($0.lease.url.path) }.count == 3)
+        #expect(workspace.sidebarRoots.roots.filter { folders.map(\.path).contains($0.path) }.map(\.path) == folders.map(\.path))
         #expect(workspace.dialog == nil)
         #expect(workspace.notice == nil)
         #expect(workspace.currentJob?.items.allSatisfy {
             (try? Data(contentsOf: $0.destination)) == (try? Data(contentsOf: $0.source))
         } == true)
+        // Inactive review contexts stay suspended until the user browses to them.
+        // Opening every output must scan the verified files without adding roots.
+        let rootIDs = workspace.sidebarRoots.roots.map(\.id)
+        for (folder, expectedCount) in zip(folders, [2, 1, 2]) {
+            let tab = try #require(workspace.tabs.first { $0.lease.url.path == folder.path })
+            workspace.activate(tab)
+            while let scan = tab.scanTask { await scan.value }
+            #expect(tab.visible.count == expectedCount)
+            #expect(!workspace.folderBrowserSuspended.contains(tab.id))
+            if folder == folders[0] {
+                let selected = try #require(tab.focused)
+                #expect(selected.filename == "Bravo.JPG")
+                #expect(tab.selection == [selected.id])
+                #expect(tab.mode == .preview)
+            }
+        }
+        workspace.activate(originalTab)
+        #expect(workspace.sidebarRoots.roots.map(\.id) == rootIDs)
+        #expect(originalTab.focus == previous)
+        #expect(originalTab.selection == [previous])
     }
 
     @Test(arguments: [0, 1])

@@ -57,6 +57,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     }
 
     static func dismantleNSViewController(_ controller: GridController, coordinator: ()) {
+        controller.removePhotoNavigationFocus()
         controller.cancelPrefetch()
     }
 }
@@ -130,6 +131,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     var lease: FolderLease
 
     private let sheet = GridSurface()
+    private let photoFocusOwner = UUID()
     private let scroll = GridScrollView()
     private let layout: OriginalAspectLayout
     private var data: NSCollectionViewDiffableDataSource<Int, String>!
@@ -231,6 +233,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        updatePhotoNavigationFocus()
         refreshContactSheetVisibility()
         if firstDisplay {
             firstDisplay = false
@@ -253,6 +256,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        removePhotoNavigationFocus()
         contactSheetViewportIsReady = false
         scroll.closeFolderShelf()
         sheet.cancelArrangementPointer()
@@ -262,6 +266,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     func contactSheetWindowDidChange(to window: NSWindow?) {
+        updatePhotoNavigationFocus()
         guard observedContactSheetWindow !== window else { return }
         let notifications = NotificationCenter.default
         if let previousWindow = observedContactSheetWindow {
@@ -280,6 +285,24 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                                       name: NSWindow.didResignKeyNotification, object: window)
         }
         refreshContactSheetVisibility()
+    }
+
+    private func updatePhotoNavigationFocus() {
+        let coordinator = workspace.focusCoordinator(for: .contactSheet)
+        guard surfaceMode == .grid, workspace.activeTab === tab, sheet.window != nil else {
+            coordinator.unregisterPhotoNavigation(owner: photoFocusOwner)
+            return
+        }
+        coordinator.registerPhotoNavigation(owner: photoFocusOwner) { [weak self] in
+            guard let self, workspace.activeTab === tab else { return }
+            pendingFocusReveal = tab.focus
+            revealPendingFocus()
+        }
+        coordinator.attachPhotoNavigation(sheet, owner: photoFocusOwner)
+    }
+
+    func removePhotoNavigationFocus() {
+        workspace.windowRouter.contactSheetFocus.unregisterPhotoNavigation(owner: photoFocusOwner)
     }
 
     @objc private func contactSheetVisibilityChanged(_ notification: Notification) {
@@ -355,6 +378,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     func update(generation: Int, size: Double, revealRequest: ContactSheetRevealRequest? = nil) {
         loadViewIfNeeded()
+        updatePhotoNavigationFocus()
         // Hidden surfaces resume from the current tab without applying intermediate snapshots.
         guard allowsThumbnailWork else {
                 return

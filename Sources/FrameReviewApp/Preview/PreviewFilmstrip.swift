@@ -105,8 +105,15 @@ struct PreviewFilmstrip: View {
             }
             .focusable()
             .focused(focus, equals: .filmstrip)
+            .modifier(PreviewFilmstripFocus { focus.wrappedValue = .filmstrip })
             .focusEffectDisabled()
             .accessibilityLabel("Preview filmstrip")
+            .onChange(of: focus.wrappedValue) { _, focused in
+                if focused == .filmstrip {
+                    centersFocus = true
+                    center(geometry, viewport: proxy.size)
+                }
+            }
             .onChange(of: tab.focus, initial: true) { _, _ in
                 centersFocus = true
                 center(geometry, viewport: proxy.size)

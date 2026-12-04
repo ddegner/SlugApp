@@ -189,17 +189,19 @@ struct MarkNavigationTests {
             #expect(parent.visible.isEmpty)
 
             workspace.activate(subfolder)
+            while let scan = subfolder.scanTask { await scan.value }
             workspace.select(target.id, surfaceMode: .grid)
             switch filter {
             case .scope: workspace.toggleReviewTag(surfaceMode: .grid)
             case .rating(let value):
-                workspace.rate(value, surfaceMode: .grid)
-                await workspace.focusedMetadataWrites[target.id]?.value
+                await workspace.rate(value, surfaceMode: .grid)?.value
             case .label(let label):
                 await workspace.setLabel(label, surfaceMode: .grid)?.value
             default: Issue.record("Unexpected test filter")
             }
             workspace.activate(parent)
+            while let scan = parent.scanTask { await scan.value }
+            while let marks = parent.allRatingsTask { await marks.value }
             #expect(parent.visible.map(\.id) == [target.id])
         }
     }

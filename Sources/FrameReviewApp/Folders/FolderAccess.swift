@@ -209,6 +209,12 @@ final class FolderAccess {
 
     func open(_ reference: FolderReference) async throws -> FolderLease {
         let url = reference.url
+        // Descendants and relocated history entries may carry only a path. Reuse an exact
+        // saved grant before asking an ancestor for access; removing a sidebar root keeps grants.
+        let known = reference.bookmark == nil
+            ? (load("authorizedFolders") + recent + favorites + browseFolders).first { $0.path == url.standardizedFileURL.path && $0.bookmark != nil }
+            : nil
+        let reference = known ?? reference
         let resolved = try await Task.detached(priority: .userInitiated) { () throws -> (FolderLease?, Data?) in
             if let bookmark = reference.bookmark {
                 let (lease, stale) = try Self.resolveBookmark(bookmark)
@@ -237,6 +243,51 @@ final class FolderAccess {
         return try await Self.openDescendant(folder, within: lease)
     }
 
+    /// Browser navigation may follow the original bookmarked directory after a Finder move.
+    /// Ordinary authorization remains path-strict: a bookmark from another folder is never a grant.
+    func openBrowserFolder(_ reference: FolderReference) async throws -> FolderLease {
+        do { return try await open(reference) }
+        catch {
+            guard let bookmark = reference.bookmark else { throw error }
+            let known = load("authorizedFolders").first { $0.path == reference.path }
+            let lease = try await Task.detached(priority: .userInitiated) {
+                let (lease, _) = try Self.resolveBookmark(bookmark)
+                let originalMatches = Self.originalBookmarkMatches(bookmark, reference: reference)
+                // History can retain the pre-move bookmark. A renewed grant must prove the same
+                // resolved directory and have been created at the history entry's current path.
+                let renewedMatches: Bool
+                if let renewed = known?.bookmark,
+                   Self.originalBookmarkMatches(renewed, reference: reference) {
+                    renewedMatches = (try? Self.resolveBookmark(renewed).lease.url) == lease.url
+                } else { renewedMatches = false }
+                guard originalMatches || renewedMatches else { throw FolderAccessError.reconnect(reference.name) }
+                try Self.requireReadableDirectory(lease.url)
+                return lease
+            }.value
+            try Task.checkCancellation()
+            return lease
+        }
+    }
+
+    nonisolated static func reconnectSelection(_ selected: URL, matches reference: FolderReference) -> Bool {
+        let selected = selected.standardizedFileURL
+        if selected.path == reference.url.standardizedFileURL.path { return true }
+        guard let bookmark = reference.bookmark,
+              originalBookmarkMatches(bookmark, reference: reference),
+              let resolved = try? resolveBookmark(bookmark).lease else { return false }
+        return selected.resolvingSymlinksInPath() == resolved.url.resolvingSymlinksInPath()
+    }
+
+    private nonisolated static func originalBookmarkMatches(_ bookmark: Data, reference: FolderReference) -> Bool {
+        guard let path = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: bookmark)?.path else { return false }
+        // Bookmark paths use the on-disk spelling (/private/tmp); UI references may use /tmp.
+        // Resolve the still-existing parents while retaining the original directory's leaf.
+        func originalPath(_ url: URL) -> String {
+            url.deletingLastPathComponent().resolvingSymlinksInPath().appending(path: url.lastPathComponent).path
+        }
+        return originalPath(URL(filePath: path)) == originalPath(reference.url)
+    }
+
     nonisolated static func openDescendant(_ folder: FolderReference, within lease: FolderLease) async throws -> FolderLease {
         let worker = Task.detached(priority: .userInitiated) {
             let url = folder.url
@@ -261,7 +312,7 @@ final class FolderAccess {
             includingPropertiesForKeys: Array(browseResourceKeys), options: [.skipsHiddenFiles])
         return urls.compactMap { url in
             guard (try? isBrowsableDirectory(url)) == true else { return nil }
-            return FolderReference(path: url.path, bookmark: nil)
+            return FolderReference(path: url.standardizedFileURL.path, bookmark: nil)
         }.sorted {
             let comparison = $0.name.localizedStandardCompare($1.name)
             return comparison == .orderedSame ? $0.path < $1.path : comparison == .orderedAscending
@@ -345,7 +396,7 @@ final class FolderAccess {
         return (lease, stale ? try? lease.bookmarkData() : nil)
     }
 
-    private nonisolated static func requireReadableDirectory(_ folder: URL) throws {
+    nonisolated static func requireReadableDirectory(_ folder: URL) throws {
         var isDirectory: ObjCBool = false
         let files = FileManager.default
         guard files.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue,
@@ -452,7 +503,21 @@ final class FolderAccess {
 
     private func load(_ key: String) -> [FolderReference] {
         guard let data = defaults.data(forKey: key) else { return [] }
-        return (try? JSONDecoder().decode([FolderReference].self, from: data)) ?? []
+        guard let decoded = try? JSONDecoder().decode([FolderReference].self, from: data) else { return [] }
+        var normalized: [FolderReference] = []
+        var indices: [String: Int] = [:]
+        for reference in decoded {
+            let path = reference.url.standardizedFileURL.path
+            if let index = indices[path] {
+                if normalized[index].bookmark == nil, reference.bookmark != nil {
+                    normalized[index] = FolderReference(path: path, bookmark: reference.bookmark)
+                }
+            } else {
+                indices[path] = normalized.count
+                normalized.append(FolderReference(path: path, bookmark: reference.bookmark))
+            }
+        }
+        return normalized
     }
 
     private func save(_ items: [FolderReference], key: String) {

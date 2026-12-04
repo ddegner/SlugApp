@@ -82,6 +82,10 @@ struct ReviewSplitHostTests {
         #expect(keys.map { preferences.double(forKey: $0) } == [275, 295, 162, 179])
         sizes[.folders] = 1
         #expect(preferences.double(forKey: keys[0]) == 160)
+        sizes[.details] = 840
+        #expect(preferences.double(forKey: keys[1]) == 840)
+        #expect(ReviewSplitConfiguration(folders: 220, details: 840)
+            .resolve(in: CGSize(width: 1600, height: 900), divider: 1)[.details] == 840)
     }
 
     @Test func constrainedDividerDragPersistsResolvedExtentWithoutOverwritingSiblings() {

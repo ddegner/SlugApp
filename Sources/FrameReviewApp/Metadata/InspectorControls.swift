@@ -66,10 +66,12 @@ struct PaneSectionHeader<Item: Hashable, Summary: View, Actions: View>: View {
                 }
             }
             .disclosureGroupStyle(.automatic)
+            .focusable(false)
             .contextMenu { reorder.moveActions }
             .accessibilityActions { reorder.moveActions }
             .disabled(!allowsDisclosure)
             actions()
+                .focusable(false)
         }
         .padding(.horizontal, horizontalInset)
         .frame(minHeight: 29)
@@ -288,10 +290,14 @@ struct InspectorFieldChooser: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(section == .photoInfo ? "Edit Photo Info" : "Edit Metadata").font(.headline)
+                Text(section == .photoInfo ? "Edit Photo Info" : "Choose Metadata Fields").font(.headline)
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
+            }
+            if section == .metadata {
+                Text("Choose the main fields. Other editable fields are available in Extended Metadata.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             if !shown.isEmpty {
                 Text("Shown Fields").font(.subheadline.weight(.semibold))
