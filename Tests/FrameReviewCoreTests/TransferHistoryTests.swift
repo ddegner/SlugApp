@@ -129,6 +129,10 @@ struct TransferHistoryTests {
         let done = try await service.planCopy(groups: [[fixture.photo("Done.JPG")]], primary: fixture.output)
         let pending = try await service.planCopy(groups: [[fixture.photo("Pending.JPG")]], primary: fixture.output)
         let completed = try await service.run(jobID: done.id)
+        let source = try fixture.photo("Ingest.JPG")
+        let ingest = try await service.previewIngest(groups: [IngestGroup(files: [source])], primary: fixture.output)
+        let ingestJob = try await service.confirmIngest(ingest)
+        let verified = try await service.run(jobID: ingestJob.id)
         // The scalar status and destination are intact. Full job decoding would fail on the removed field.
         try fixture.execute("""
             UPDATE file_job_items SET payload = CAST(json_remove(CAST(payload AS TEXT), '$.sourceVersion') AS BLOB)
@@ -137,6 +141,8 @@ struct TransferHistoryTests {
 
         #expect(try await service.jobSummaries().last == completed.summary)
         #expect(try await service.unfinishedJobs().map(\.id) == [pending.id])
+        #expect(try await service.verifiedIngestOutputs(for: [source, completed.items[0].source])
+                == [source.path: verified.items[0].destination])
         await #expect(throws: DecodingError.self) { try await service.historyReader.job(id: done.id) }
     }
 

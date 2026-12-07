@@ -19,7 +19,7 @@ struct IngestOptions: Codable, Equatable {
     var sequenceDigits = 4
     /// Number each capture date separately, starting at `sequenceStart`.
     var resetsSequenceDaily = false
-    /// The next filename number for capture dates an earlier ingest numbered while Reset Daily was on.
+    /// The next filename number for capture dates an earlier ingest numbered with daily sequence reset on.
     var dailySequences: [String: Int] = [:]
     var incremental = false
     var template: IngestTemplateChoice?

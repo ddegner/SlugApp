@@ -123,6 +123,7 @@ struct MetadataInspector: View {
             if let scope {
                 if let session, session.scope == scope {
                     SelectionMetadataInspector(workspace: workspace, session: session, layout: layoutBinding,
+                                               extendedMetadataExpanded: extendedMetadataExpanded,
                                                revealsCaption: revealsCaption,
                                                fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
                                                marks: selectionMarks(scope)) {
@@ -373,7 +374,7 @@ struct MetadataInspector: View {
     private var captureInfoRequest: CaptureRead? {
         guard isPaneVisible, let source = displayedCapture?.primary else { return nil }
         var fields = layout.expanded.contains(.photoInfo) ? layout.photoInfoFields : layout.summaryFields
-        if layout.expanded.contains(.metadata) { fields += layout.visibleMetadataFields }
+        if layout.expanded.contains(.metadata) { fields += visibleMetadataFields }
         let requested = fields.compactMap { field -> CaptureInfoField? in
             if case .capture(let fact) = field { return fact }
             return nil
@@ -693,7 +694,14 @@ struct MetadataInspector: View {
     }
 
     private var extendedMetadataExpanded: Binding<Bool> {
-        Binding(get: { layout.isExtendedMetadataExpanded }, set: { layoutBinding.wrappedValue.setExtendedMetadataExpanded($0) })
+        Binding(
+            get: { workspace.extendedMetadataWindows.contains(reviewWindow) },
+            set: { workspace.setExtendedMetadataExpanded($0, in: reviewWindow) }
+        )
+    }
+
+    private var visibleMetadataFields: [InspectorField] {
+        layout.visibleMetadataFields(includingExtended: extendedMetadataExpanded.wrappedValue)
     }
 
     private func metadataFields(
@@ -709,7 +717,7 @@ struct MetadataInspector: View {
         }
         .padding(.horizontal, Self.chromeInset)
         .font(SidebarTypography.item)
-        .environment(\.reviewMetadataFieldOrder, layout.visibleMetadataFields)
+        .environment(\.reviewMetadataFieldOrder, visibleMetadataFields)
     }
 
     private func metadataGrid(
@@ -977,7 +985,7 @@ struct MetadataInspector: View {
     private var readyFocusRestoration: FocusRestoration? {
         guard deferredSnapshot == nil, let request = focusRestoration, workspace.activeID == request.target.tabID,
               !sectionDrag.isDragging, configuredSection == nil, layout.expanded.contains(.metadata),
-              layout.visibleMetadataFields.contains(request.target.field.inspectorField),
+              visibleMetadataFields.contains(request.target.field.inspectorField),
               let capture = tab.focused, capture.id == request.target.captureID,
               !workspace.marksStore.entry(for: capture.id).isPending, workspace.inspectorDraft(for: capture) != nil,
               workspace.canWriteMetadata(for: capture, in: tab) else { return nil }
@@ -1022,7 +1030,7 @@ struct InspectorDisclosureStyle: DisclosureGroupStyle {
                 configuration.label
             }
             .disclosureGroupStyle(.automatic)
-            .padding(.horizontal, labelInset)
+            .padding(.leading, labelInset)
 
             if skipsHeaderFocus {
                 header.focusable(false)

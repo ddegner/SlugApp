@@ -136,6 +136,7 @@ final class Workspace {
     private(set) var editorialDiscardRequest: EditorialDiscardRequest?
     var externalEditorPicker: ExternalEditorPickerRequest?
     var captionFocusRequest: (window: ReviewWindow, token: UUID)?
+    private(set) var extendedMetadataWindows: Set<ReviewWindow> = []
     var editorialCopyRequest: UUID?
     @ObservationIgnored var editorialCopyTask: Task<Void, Never>?
     var metadataErrors: [String: String] { marksStore.errorSnapshot }
@@ -1952,7 +1953,13 @@ final class Workspace {
         else if window === previewWindow { claimPendingNotice(in: .preview) }
     }
 
+    func setExtendedMetadataExpanded(_ expanded: Bool, in window: ReviewWindow) {
+        if expanded { extendedMetadataWindows.insert(window) }
+        else { extendedMetadataWindows.remove(window) }
+    }
+
     func reviewWindowDidClose(_ role: ReviewWindow) {
+        extendedMetadataWindows.remove(role)
         switch role {
         case .contactSheet: windowRouter.register(nil, as: .contactSheet)
         case .preview:

@@ -1,0 +1,136 @@
+import Foundation
+import Testing
+@testable import FrameReviewCore
+
+struct IngestSourceHistoryTests {
+    @Test func nonincrementalIngestRecordsGlobalHistoryAfterVerification() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let raw = try fixture.write("Frame.ARW", bytes: Data("camera image".utf8))
+        let input = IngestSourceCapture(id: "frame", sourceRoot: fixture.source, members: [raw])
+        let writer = try FileOperations(journalURL: fixture.journal)
+        let history = try await writer.ingestSourceHistory(for: [input], primary: fixture.primary, backup: nil,
+                                                          incremental: false)
+        let receipt = try #require(history[input.id]?.receipt)
+        #expect(history[input.id]?.match == .new)
+        let preview = try await writer.previewIngest(groups: [IngestGroup(files: [raw], sourceReceipt: receipt)],
+                                                    primary: fixture.primary)
+        let job = try await writer.confirmIngest(preview)
+
+        let pending = try await writer.ingestSourceHistory(for: [input], primary: fixture.primary, backup: nil,
+                                                          incremental: true)
+        #expect(pending[input.id]?.match == .incomplete(jobID: job.id))
+        let unrelated = try await writer.ingestSourceHistory(for: [input], primary: fixture.second, backup: nil,
+                                                            incremental: true)
+        #expect(unrelated[input.id]?.match == .new)
+
+        let complete = try await writer.run(jobID: job.id)
+        #expect(complete.isComplete)
+        let output = try #require(complete.items.first?.destination)
+        try FileManager.default.removeItem(at: output)
+
+        let reader = try FileOperations(journalURL: fixture.journal)
+        let repeated = try await reader.ingestSourceHistory(for: [input], primary: fixture.second, backup: fixture.primary,
+                                                           incremental: true)
+        #expect(repeated[input.id]?.match == .completed)
+        try repeated[input.id]?.receipt?.revalidate()
+    }
+
+    @Test func successfulCaptureRemainsCompleteWhenAnotherCaptureFails() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let complete = try fixture.write("Complete.ARW", bytes: Data("first".utf8))
+        let failed = try fixture.write("Failed.ARW", bytes: Data("second".utf8))
+        let companion = try fixture.write("Failed.HIF", bytes: Data("companion".utf8))
+        let first = IngestSourceCapture(id: "complete", sourceRoot: fixture.source, members: [complete])
+        let second = IngestSourceCapture(id: "failed", sourceRoot: fixture.source, members: [failed, companion])
+        let writer = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.source.lastPathComponent == "Failed.HIF", case .beforePublish = checkpoint {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        let history = try await writer.ingestSourceHistory(for: [first, second], primary: fixture.primary, backup: nil,
+                                                          incremental: false)
+        let receipt1 = try #require(history[first.id]?.receipt)
+        let receipt2 = try #require(history[second.id]?.receipt)
+        let preview = try await writer.previewIngest(groups: [IngestGroup(files: [complete], sourceReceipt: receipt1),
+                                                              IngestGroup(files: [failed, companion], sourceReceipt: receipt2)],
+                                                    primary: fixture.primary)
+        let job = try await writer.confirmIngest(preview)
+        let partial = try await writer.run(jobID: job.id)
+        #expect(!partial.isComplete)
+        let repeated = try await writer.ingestSourceHistory(for: [first, second], primary: fixture.primary, backup: fixture.second,
+                                                           incremental: true)
+        #expect(repeated[first.id]?.match == .completed)
+        #expect(repeated[second.id]?.match == .incomplete(jobID: job.id))
+    }
+
+    @Test func legacyJobPromotesOnlyAnExactlyMatchedCapture() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let source = try fixture.write("Frame.ARW", bytes: Data("original".utf8))
+        let descriptor = IngestSourceCapture(id: "legacy", sourceRoot: fixture.source, members: [source])
+        let writer = try FileOperations(journalURL: fixture.journal)
+        let previous = try await writer.previewIngest(groups: [IngestGroup(files: [source])], primary: fixture.primary)
+        let job = try await writer.confirmIngest(previous)
+        #expect(try await writer.run(jobID: job.id).isComplete)
+
+        let first = try await writer.ingestSourceHistory(for: [descriptor], primary: nil, backup: nil, incremental: true)
+        #expect(first[descriptor.id]?.match == .completed)
+        let reader = try FileOperations(journalURL: fixture.journal)
+        let again = try await reader.ingestSourceHistory(for: [descriptor], primary: fixture.second, backup: nil, incremental: true)
+        #expect(again[descriptor.id]?.match == .completed)
+
+        let originalDate = try #require(try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        try Data("modified".utf8).write(to: source)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: source.path)
+        let changed = try await reader.ingestSourceHistory(for: [descriptor], primary: fixture.primary, backup: nil, incremental: true)
+        #expect(changed[descriptor.id]?.match == .new)
+    }
+
+    @Test func boundedSourceFingerprintDetectsChangesWithoutAPathSizeOrMtimeChange() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        var content = Data(repeating: 0x2b, count: 512 * 1024)
+        let source = try fixture.write("Sample.ARW", bytes: content)
+        let descriptor = IngestSourceCapture(id: "sample", sourceRoot: fixture.source, members: [source])
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: source.path)
+        let earlier = try #require(try IngestSourceCaptureReceipt.capture(descriptor, sampleOnLocalVolume: true))
+        try earlier.revalidate()
+
+        content[content.count / 2] = 0x2c
+        try content.write(to: source)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: source.path)
+        let later = try #require(try IngestSourceCaptureReceipt.capture(descriptor, sampleOnLocalVolume: true))
+        #expect(earlier.sourceKey == later.sourceKey)
+        #expect(earlier.members[0].version.hasSameModification(as: later.members[0].version))
+        #expect(earlier.members[0].fingerprint != later.members[0].fingerprint)
+        #expect(!later.matches(earlier))
+        #expect(throws: FileOperationError.self) { try earlier.revalidate() }
+    }
+
+    private struct Fixture {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("FrameReviewSourceHistory-" + UUID().uuidString, isDirectory: true)
+
+        var source: URL { root.appendingPathComponent("Source", isDirectory: true) }
+        var primary: URL { root.appendingPathComponent("Primary", isDirectory: true) }
+        var second: URL { root.appendingPathComponent("Second", isDirectory: true) }
+        var journal: URL { root.appendingPathComponent("Journal/operations.sqlite3") }
+
+        init() throws {
+            for directory in [source, primary, second] {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+        }
+
+        func write(_ name: String, bytes: Data) throws -> URL {
+            let url = source.appendingPathComponent(name, isDirectory: false)
+            try bytes.write(to: url)
+            return url
+        }
+
+        func remove() { try? FileManager.default.removeItem(at: root) }
+    }
+}

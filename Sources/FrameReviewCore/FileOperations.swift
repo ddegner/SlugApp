@@ -141,7 +141,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
         } else {
             let file = try ReadFile(url: source)
             guard file.version == sourceVersion else { throw FileOperationError.changed(source) }
-            digest = try file.consume()
+            digest = try file.consume(overlapHashing: true)
         }
         try checkPhotoCopySourceVersion()
         return IngestSourceProof(digest: digest, revalidate: { try checkPhotoCopySourceVersion() }, metadataIssue: rendered.issue)
@@ -158,7 +158,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
         let output = try ReadFile(folder: folder, name: name)
         let version = output.version
         guard version.identity == stageIdentity, version.byteCount == (verifiedOutputByteCount ?? sourceVersion.byteCount),
-              try output.consume() == digest, try folder.version(name) == version else { return nil }
+              try output.consume(overlapHashing: true) == digest, try folder.version(name) == version else { return nil }
         try folder.checkPathIdentity()
         return IngestFileProof(digest: digest, revalidate: {
             let folder = try JobDirectory(url: parent, writable: false)
@@ -429,6 +429,8 @@ public struct FileJob: Identifiable, Sendable {
     public let createdAt: Date
     public fileprivate(set) var items: [FileJobItem]
     fileprivate var recordedManualIngest = false
+    var ingestSourceReceipts: [Int: IngestSourceCaptureReceipt] = [:]
+    var ingestSourceRoute: IngestSourceRoute?
 
     public var isComplete: Bool { items.allSatisfy { $0.status == .complete } }
     public var completedCount: Int { items.count { $0.status == .complete } }
@@ -669,16 +671,18 @@ public struct IngestGroup: Sendable {
     public let copy: PhotoCopyGroup
     public let relativeDirectory: [String]
     public let sourceRoot: URL?
+    let sourceReceipt: IngestSourceCaptureReceipt?
 
     public init(
         files: [URL], relativeDirectory: [String] = [], outputStem: String? = nil,
         metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil, sourceRoot: URL? = nil,
-        reviewedCapture: PhotoCapture? = nil
+        reviewedCapture: PhotoCapture? = nil, sourceReceipt: IngestSourceCaptureReceipt? = nil
     ) {
         copy = PhotoCopyGroup(files: files, outputStem: outputStem, metadata: metadata, expectedNoSidecar: expectedNoSidecar,
                               reviewedCapture: reviewedCapture)
         self.relativeDirectory = relativeDirectory
         self.sourceRoot = sourceRoot
+        self.sourceReceipt = sourceReceipt
     }
 }
 
@@ -710,6 +714,7 @@ public struct IngestPreview: Sendable {
     fileprivate let targets: [IngestTargetTree]
     fileprivate let absentSidecars: [URL]
     fileprivate let proofs: [IngestCaptureProof]
+    fileprivate let skippedSourceReceipts: [IngestSourceCaptureReceipt]
 }
 
 public enum FileOperationCheckpoint: Sendable {
@@ -942,29 +947,58 @@ public actor FileOperations {
 
     /// Plans one resumable job across all selected sources and both destination volumes.
     public func previewIngest(
-        groups: [IngestGroup], primary: URL, backup: URL? = nil, incremental: Bool = false
+        groups: [IngestGroup], primary: URL, backup: URL? = nil, incremental: Bool = false,
+        sourceRoots: [URL] = [], sourceHistorySkippedReceipts: [IngestSourceCaptureReceipt] = [], renamesNewConflicts: Bool = false,
+        onCheckingCaptures: (@Sendable (_ checked: Int, _ total: Int) -> Void)? = nil
     ) throws -> IngestPreview {
         let templateDate = copyTemplateDate()
         var targets = try Self.ingestTargets(primary: primary, backup: backup)
-        let rootURLs = Set(groups.compactMap { $0.sourceRoot ?? $0.copy.files.first?.deletingLastPathComponent() })
+        let rootURLs = Set(groups.compactMap { $0.sourceRoot ?? $0.copy.files.first?.deletingLastPathComponent() } + sourceRoots)
         let sourceRoots = try Self.ingestSourceRoots(rootURLs)
+        for target in targets { try Self.checkIngestSourceOverlap(target.root, sources: sourceRoots) }
+        // Reserve planned subfolders before assigning any file names, even if a later capture needs them.
+        let reservedFolders: [String: Set<String>]
+        if renamesNewConflicts {
+            for group in groups {
+                try Task.checkCancellation()
+                guard group.relativeDirectory.allSatisfy(Self.validCopyLeaf) else { throw FileOperationError.invalidRecipe }
+                for index in targets.indices { _ = try targets[index].resolve(group.relativeDirectory) }
+            }
+            reservedFolders = Self.reservedIngestFolders(in: targets)
+        } else {
+            reservedFolders = [:]
+        }
         var receipts: IngestVerificationIndex?
         let needsUnifiedStems = targets.contains(where: \.caseSensitive)
         var seen = Set<URL>()
         var absentSidecars: [URL] = []
         var items: [FileJobItem] = []
         var proofs: [IngestCaptureProof] = []
+        var sourceReceipts: [Int: IngestSourceCaptureReceipt] = [:]
+        var nameIndexes: [String: PhotoCopyNameIndex] = [:]
         var checkedFolders = Set<URL>()
         var plannedCaptures = 0
+        var nextCheckingUpdate = ContinuousClock.now
         for (index, group) in groups.enumerated() {
             try Task.checkCancellation()
+            if let onCheckingCaptures, ContinuousClock.now >= nextCheckingUpdate {
+                onCheckingCaptures(index, groups.count)
+                nextCheckingUpdate = .now + .milliseconds(250)
+            }
             guard let input = try prepareCopyCapture(group.copy, seen: &seen, templateDate: templateDate) else { continue }
             guard group.relativeDirectory.allSatisfy(Self.validCopyLeaf) else { throw FileOperationError.invalidRecipe }
-            let names = try Self.copyNames(for: input.members, stem: input.stem(for: group.copy.outputStem, caseSensitive: needsUnifiedStems))
+            let stem = input.stem(for: group.copy.outputStem, caseSensitive: needsUnifiedStems)
+            let outputs = try targets.indices.map { try targets[$0].resolve(group.relativeDirectory) }
+            let names = if renamesNewConflicts {
+                try allocateIngestNames(for: input, stem: stem, outputs: outputs, targets: targets,
+                                        reservedFolders: reservedFolders, indexes: &nameIndexes)
+            } else {
+                try Self.copyNames(for: input.members, stem: stem)
+            }
             let metadata = try input.metadata?.plannedOutput()
             var capture: [FileJobItem] = []
             for roleIndex in targets.indices {
-                let output = try targets[roleIndex].resolve(group.relativeDirectory)
+                let output = outputs[roleIndex]
                 if checkedFolders.insert(output.url).inserted {
                     try Self.checkIngestSourceOverlap(output.url, sources: sourceRoots)
                 }
@@ -987,13 +1021,24 @@ public actor FileOperations {
             if let proof = try receipts?.prove(capture) {
                 proofs.append(proof)
             } else {
+                // A capture with an occupied path and incomplete proof cannot be copied.
+                // Stop here before reading the rest of the card to prove later captures.
+                if receipts != nil, let occupied = capture.first(where: {
+                    FileManager.default.fileExists(atPath: $0.destination.path)
+                }) {
+                    throw FileOperationError.duplicateDestination(occupied.destination)
+                }
                 items.append(contentsOf: capture)
+                sourceReceipts[index] = group.sourceReceipt
                 plannedCaptures += 1
             }
         }
-        guard !items.isEmpty || !proofs.isEmpty else { throw FileOperationError.noFiles }
+        guard !items.isEmpty || !proofs.isEmpty || !sourceHistorySkippedReceipts.isEmpty else { throw FileOperationError.noFiles }
         try Self.checkIngestDestinations(items.map { ($0.destination, $0.group) }, targets: targets)
-        let job = FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items)
+        for receipt in sourceHistorySkippedReceipts { try receipt.revalidate() }
+        onCheckingCaptures?(groups.count, groups.count)
+        var job = FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items)
+        job.ingestSourceReceipts = sourceReceipts
         return IngestPreview(
             items: items.map {
                 IngestPreviewItem(id: $0.id, group: $0.group, role: $0.role, source: $0.source,
@@ -1002,8 +1047,35 @@ public actor FileOperations {
             },
             captureRanges: captureRanges(in: items),
             primary: targets[0].root, backup: targets.dropFirst().first?.root, captureCount: plannedCaptures,
-            skippedCaptureCount: proofs.count, job: job, targets: targets, absentSidecars: absentSidecars, proofs: proofs
+            skippedCaptureCount: sourceHistorySkippedReceipts.count + proofs.count,
+            job: job, targets: targets, absentSidecars: absentSidecars, proofs: proofs,
+            skippedSourceReceipts: sourceHistorySkippedReceipts
         )
+    }
+
+    private func allocateIngestNames(
+        for input: CopyCaptureInput, stem: String?, outputs: [IngestTargetTree.Node], targets: [IngestTargetTree],
+        reservedFolders: [String: Set<String>], indexes: inout [String: PhotoCopyNameIndex]
+    ) throws -> [String] {
+        let paths = outputs.map(\.url.path)
+        for index in paths.indices where indexes[paths[index]] == nil {
+            let output = outputs[index]
+            let folder = try targets[index].openIfPlanned(output)
+            indexes[paths[index]] = try PhotoCopyNameIndex(output: folder, destination: output.url,
+                caseSensitive: targets[index].caseSensitive, reservedLeaves: reservedFolders[paths[index], default: []])
+        }
+        var names = try Self.copyNames(for: input.members, stem: stem)
+        let extensionBytes = input.members.map { $0.pathExtension.utf8.count }.max() ?? 0
+        var suffix = 2
+        while try paths.contains(where: { try indexes[$0]?.conflict(names) != nil }) {
+            try Task.checkCancellation()
+            names = try numberedCopyNames(for: input.members, stem: stem ?? input.imageStem,
+                                          extensionBytes: extensionBytes, number: suffix)
+            guard suffix < Int.max else { throw FileOperationError.invalidRecipe }
+            suffix += 1
+        }
+        for path in paths { indexes[path]?.reserve(names) }
+        return names
     }
 
     private func captureRanges(in items: [FileJobItem]) -> [Range<Int>] {
@@ -1023,8 +1095,10 @@ public actor FileOperations {
     ) throws -> FileJob {
         var job = preview.job
         for proof in preview.proofs { try proof.revalidate() }
+        for receipt in preview.skippedSourceReceipts { try receipt.revalidate() }
         try checkAbsentSidecars(preview.absentSidecars)
         guard !job.items.isEmpty else { throw FileOperationError.noFiles }
+        for receipt in job.ingestSourceReceipts.values { try receipt.revalidate() }
         try checkReviewedSourceVersions(job.items)
         // Validate both trees first so a stale source or destination cannot create any folders.
         for target in preview.targets { try target.revalidate() }
@@ -1043,6 +1117,7 @@ public actor FileOperations {
             job.items[0].manualIngest = autoIngestRuleID == nil ? true : nil
             job.items[0].ingestFinishAction = finish
             job.items[0].autoIngestRuleID = autoIngestRuleID
+            job.ingestSourceRoute = IngestSourceRoute(primary: preview.primary, backup: preview.backup)
             try persist(job)
             return job
         } catch {
@@ -1096,7 +1171,8 @@ public actor FileOperations {
     /// Checks names and capacity without opening source image contents or preparing bytes to write.
     /// Incremental conflicts with files on disk are decided during verified planning.
     public static func inspectIngestDestinations(
-        groups: [IngestGroup], sources: [URL], primary: URL, backup: URL?, incremental: Bool, incomingBytes: Int64?
+        groups: [IngestGroup], sources: [URL], primary: URL, backup: URL?, incremental: Bool, incomingBytes: Int64?,
+        renamesNewConflicts: Bool = false
     ) throws -> URL? {
         var targets = try ingestTargets(primary: primary, backup: backup)
         let sourceRoots = try ingestSourceRoots(Set(sources))
@@ -1118,7 +1194,7 @@ public actor FileOperations {
                 names += leaves.map { (output.url.appendingPathComponent($0), index) }
             }
         }
-        try checkIngestDestinations(names, targets: targets, checkExisting: !incremental)
+        if !renamesNewConflicts { try checkIngestDestinations(names, targets: targets, checkExisting: !incremental) }
         guard !incremental, let incomingBytes, incomingBytes > 0 else { return nil }
         return targets.lazy.map(\.root).first { url in
             guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
@@ -1133,6 +1209,30 @@ public actor FileOperations {
         _ items: [(destination: URL, group: Int)], targets: [IngestTargetTree], checkExisting: Bool = true
     ) throws {
         let byFolder = Dictionary(grouping: items.indices) { items[$0].destination.deletingLastPathComponent().path }
+        let reservedFolders = reservedIngestFolders(in: targets)
+        for tree in targets {
+            for node in tree.nodes {
+                try Task.checkCancellation()
+                guard let indexes = byFolder[node.url.path] else { continue }
+                let folder = try checkExisting ? tree.openIfPlanned(node) : nil
+                var names = try PhotoCopyNameIndex(output: folder, destination: node.url, caseSensitive: tree.caseSensitive,
+                                                   reservedLeaves: reservedFolders[node.url.path, default: []])
+                // The per-folder indexes preserve capture order because preview appends one group at a time.
+                var start = 0
+                while start < indexes.count {
+                    let capture = items[indexes[start]].group
+                    var end = start + 1
+                    while end < indexes.count, items[indexes[end]].group == capture { end += 1 }
+                    let leaves = indexes[start..<end].map { items[$0].destination.lastPathComponent }
+                    if let conflict = try names.conflict(leaves) { throw conflict }
+                    names.reserve(leaves)
+                    start = end
+                }
+            }
+        }
+    }
+
+    private static func reservedIngestFolders(in targets: [IngestTargetTree]) -> [String: Set<String>] {
         var reservedFolders: [String: Set<String>] = [:]
         for tree in targets {
             for node in tree.nodes.dropFirst() {
@@ -1142,34 +1242,7 @@ public actor FileOperations {
                 reservedFolders[parent, default: []].insert(name)
             }
         }
-        for tree in targets {
-            for node in tree.nodes {
-                try Task.checkCancellation()
-                guard let indexes = byFolder[node.url.path] else { continue }
-                let folder = try checkExisting ? tree.openIfPlanned(node) : nil
-                var names = try PhotoCopyNameIndex(output: folder, destination: node.url, caseSensitive: tree.caseSensitive)
-                let folders = reservedFolders[node.url.path] ?? []
-                // The per-folder indexes preserve capture order because preview appends one group at a time.
-                var start = 0
-                while start < indexes.count {
-                    let capture = items[indexes[start]].group
-                    var end = start + 1
-                    while end < indexes.count, items[indexes[end]].group == capture { end += 1 }
-                    let leaves = indexes[start..<end].map { items[$0].destination.lastPathComponent }
-                    if !folders.isEmpty {
-                        for leaf in leaves {
-                            let folded = PhotoLibrary.identifierComponent(leaf, caseSensitive: false).precomposedStringWithCanonicalMapping
-                            guard !folders.contains(folded) else {
-                                throw FileOperationError.duplicateDestination(node.url.appendingPathComponent(leaf))
-                            }
-                        }
-                    }
-                    if let conflict = try names.conflict(leaves) { throw conflict }
-                    names.reserve(leaves)
-                    start = end
-                }
-            }
-        }
+        return reservedFolders
     }
 
     public func previewRename(groups: [[URL]], recipe: RenameRecipe) throws -> FileJob {
@@ -1595,6 +1668,158 @@ public actor FileOperations {
 
     public func jobs() throws -> [FileJob] { try journal.list() }
 
+    /// Classifies sources independently of output naming and metadata conversion.
+    public func ingestSourceHistory(
+        for captures: [IngestSourceCapture], primary: URL?, backup: URL?, incremental: Bool
+    ) throws -> [String: IngestSourceHistoryEntry] {
+        var history: [String: IngestSourceHistoryEntry] = [:]
+        var observed: [(capture: IngestSourceCapture, receipt: IngestSourceCaptureReceipt)] = []
+        var sourceContexts: [URL: IngestSourceCaptureReceipt.SourceContext?] = [:]
+        for capture in captures {
+            try Task.checkCancellation()
+            if sourceContexts[capture.sourceRoot] == nil {
+                sourceContexts.updateValue(try IngestSourceCaptureReceipt.SourceContext(capture.sourceRoot),
+                                           forKey: capture.sourceRoot)
+            }
+            let context = sourceContexts[capture.sourceRoot] ?? nil
+            let receipt = try context.flatMap { try IngestSourceCaptureReceipt.capture(capture, context: $0) }
+            history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: .new)
+            if let receipt { observed.append((capture, receipt)) }
+        }
+        guard incremental, !observed.isEmpty else { return history }
+
+        let records = try journal.ingestSourceRecords(for: observed.map(\.receipt.sourceKey))
+        let outputIDs = Set(records.values.joined().flatMap(\.itemIDs))
+        let outputs = try journal.ingestSourceOutputs(for: outputIDs)
+        var withoutReceipt: [(capture: IngestSourceCapture, receipt: IngestSourceCaptureReceipt)] = []
+        for (capture, receipt) in observed {
+            try Task.checkCancellation()
+            var match = IngestSourceHistoryMatch.new
+            for record in records[receipt.sourceKey] ?? [] where receipt.matches(record.receipt) {
+                try Task.checkCancellation()
+                let items = record.itemIDs.compactMap { outputs[$0] }
+                guard items.count == record.itemIDs.count, !items.isEmpty else { continue }
+                if Self.isCompletedIngestCapture(items) {
+                    match = .completed
+                    break
+                }
+                if match == .new, Self.overlapsIngestRoute(record.route, items: items, primary: primary, backup: backup) {
+                    match = .incomplete(jobID: record.jobID)
+                }
+            }
+            if match != .new {
+                history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match)
+            } else {
+                withoutReceipt.append((capture, receipt))
+            }
+        }
+
+        guard !withoutReceipt.isEmpty else { return history }
+        let legacyPaths = Set(withoutReceipt.flatMap { capture, receipt in
+            capture.members.map(\.absoluteString) + receipt.members.map(\.url.absoluteString)
+        })
+        let legacy = try journal.legacyIngestSourceGroups(matching: legacyPaths)
+        var promotions: [IngestJournalSourceRecord] = []
+        for (capture, receipt) in withoutReceipt {
+            try Task.checkCancellation()
+            let candidates = receipt.members.lazy.compactMap { legacy[$0.url.path] }.first ?? []
+            var match = IngestSourceHistoryMatch.new
+            for candidate in candidates {
+                try Task.checkCancellation()
+                let completed = Self.isCompletedIngestCapture(candidate.items)
+                let overlapsRoute = match == .new
+                    && Self.overlapsIngestRoute(nil, items: candidate.items, primary: primary, backup: backup)
+                guard completed || overlapsRoute,
+                      try Self.matchesLegacyIngestCapture(receipt, candidate.items, forRecovery: !completed) else { continue }
+                if completed {
+                    try receipt.revalidate()
+                    match = .completed
+                    promotions.append(IngestJournalSourceRecord(jobID: candidate.jobID, group: candidate.group,
+                                                               receipt: receipt, route: nil,
+                                                               itemIDs: candidate.items.map(\.id)))
+                    break
+                }
+                match = .incomplete(jobID: candidate.jobID)
+            }
+            history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match)
+        }
+        try journal.promoteIngestSourceRecords(promotions)
+        return history
+    }
+
+    private static func isCompletedIngestCapture(_ items: [FileJobItem]) -> Bool {
+        items.contains { $0.role == .primary } && items.allSatisfy { item in
+            item.status == .complete && item.stageVerified != false
+                && item.verifiedSHA256 != nil && item.stageIdentity != nil
+        }
+    }
+
+    private static func overlapsIngestRoute(
+        _ route: IngestSourceRoute?, items: [FileJobItem], primary: URL?, backup: URL?
+    ) -> Bool {
+        if let route { return route.overlaps(primary: primary, backup: backup) }
+        let selected = [primary, backup].compactMap { $0 }
+        return items.contains { item in
+            selected.contains { IngestSourceRoute.pathsOverlap(item.destination.deletingLastPathComponent(), $0) }
+        }
+    }
+
+    private static func legacyIngestSourceVersions(
+        _ items: [FileJobItem]
+    ) -> [String: (version: FileVersion, originalDigest: String?)]? {
+        var inputs: [String: (version: FileVersion, originalDigest: String?)] = [:]
+        func record(_ url: URL, version: FileVersion, digest: String? = nil) -> Bool {
+            let path = url.resolvingSymlinksInPath().path
+            if let previous = inputs[path] {
+                guard previous.version == version,
+                      previous.originalDigest == nil || digest == nil || previous.originalDigest == digest else { return false }
+                inputs[path] = (version, previous.originalDigest ?? digest)
+            } else {
+                inputs[path] = (version, digest)
+            }
+            return true
+        }
+        func recordMetadata(_ sources: CopyMetadataSources) -> Bool {
+            guard record(sources.image, version: sources.imageVersion) else { return false }
+            if let version = sources.sidecarVersion {
+                return record(sources.sidecar, version: version)
+            }
+            return true
+        }
+        for item in items {
+            if let generated = item.copyMetadata {
+                guard recordMetadata(generated.sources) else { return nil }
+            } else {
+                let bytePreserving = item.copyImageMetadata == nil || item.metadataIssue?.isSkipped == true
+                let digest = bytePreserving && item.status == .complete && item.stageVerified != false
+                    ? item.verifiedSHA256 : nil
+                guard record(item.source, version: item.sourceVersion, digest: digest) else { return nil }
+                if let sources = item.copyImageMetadata?.metadataSources,
+                   !recordMetadata(sources) { return nil }
+            }
+        }
+        return inputs
+    }
+
+    private static func matchesLegacyIngestCapture(
+        _ receipt: IngestSourceCaptureReceipt, _ items: [FileJobItem], forRecovery: Bool
+    ) throws -> Bool {
+        guard let inputs = legacyIngestSourceVersions(items), inputs.count == receipt.members.count else { return false }
+        for member in receipt.members {
+            try Task.checkCancellation()
+            guard let prior = inputs[member.url.path], prior.version.byteCount == member.version.byteCount else { return false }
+            let fileVersion = try FileVersion.read(member.url)
+            if receipt.trustedLocalVersion || forRecovery, fileVersion == prior.version { continue }
+            guard let expected = prior.originalDigest else { return false }
+            let file = try ReadFile(url: member.url)
+            guard file.version == fileVersion, try file.consume(overlapHashing: true) == expected else { return false }
+            guard try IngestSourceFileVersion.read(member.url) == member.version else {
+                throw FileOperationError.changed(member.url)
+            }
+        }
+        return true
+    }
+
     /// The primary output of the latest verified ingest of each source file, keyed by source path.
     /// A file counts only while its size and modification time still match the ingested copy, so
     /// a photo on a reformatted card that reuses an old path is treated as new.
@@ -1605,7 +1830,7 @@ public actor FileOperations {
         guard !wanted.isEmpty else { return [:] }
         var outputs: [String: (date: Date, url: URL)] = [:]
         var current: [String: FileVersion?] = [:]
-        for job in try jobs() where job.isIngest {
+        for job in try journal.ingestJobs() {
             for item in job.items where item.role == .primary && item.status == .complete && item.verifiedSHA256 != nil {
                 guard let path = wanted[item.source.path] else { continue }
                 try Task.checkCancellation()
@@ -2918,13 +3143,14 @@ private struct PhotoCopyNameIndex {
     private let caseSensitive: Bool
     private var existingCompanions: [String: [String]] = [:]
     private var existingNumbersByPrefix: [String: [Int]] = [:]
-    private var reservedLeaves: Set<String> = []
+    private var reservedLeaves: Set<String>
     private var reservedCompanions: [String: URL] = [:]
 
-    init(output: JobDirectory?, destination: URL, caseSensitive: Bool) throws {
+    init(output: JobDirectory?, destination: URL, caseSensitive: Bool, reservedLeaves: Set<String> = []) throws {
         self.output = output
         self.destination = destination
         self.caseSensitive = output?.caseSensitive ?? caseSensitive
+        self.reservedLeaves = reservedLeaves
         if let output {
             try output.forEachLeaf { name in
                 try Task.checkCancellation()
@@ -3978,11 +4204,32 @@ private func ioError(_ url: URL, _ code: Int32 = errno) -> FileOperationError {
     .unavailable(url, String(cString: strerror(code)))
 }
 
+private struct IngestJournalSourceRecord {
+    let jobID: UUID
+    let group: Int
+    let receipt: IngestSourceCaptureReceipt
+    let route: IngestSourceRoute?
+    let itemIDs: [UUID]
+}
+
+private struct IngestJournalSourcePayload: Codable {
+    let receipt: IngestSourceCaptureReceipt
+    let route: IngestSourceRoute?
+    let itemIDs: [UUID]
+}
+
+private struct LegacyIngestSourceGroup {
+    let jobID: UUID
+    let group: Int
+    var items: [FileJobItem]
+}
+
 private final class OperationJournal {
     let connection: OpaquePointer
     let leaseURL: URL
     private let isReadOnly: Bool
     private var hasSummaryProjection = false
+    private var hasIngestSourceProjection = false
 
     init(url: URL, readOnly: Bool = false) throws {
         if !readOnly {
@@ -4051,6 +4298,123 @@ private final class OperationJournal {
     func list() throws -> [FileJob] {
         let marker = try manualIngestColumn()
         return try list("SELECT id, kind, created, \(marker) FROM file_jobs ORDER BY created DESC, rowid")
+    }
+
+    func ingestJobs() throws -> [FileJob] {
+        // Old journals can lack the summary projection. Keep their original classification.
+        guard try summaryProjectionExists() else { return try list().filter(\.isIngest) }
+        return try list("""
+            SELECT j.id, j.kind, j.created, s.manual_ingest FROM file_job_summaries AS s JOIN file_jobs AS j ON j.id = s.job_id
+            WHERE j.kind = 'copy' AND s.manual_photo_copy = 0 AND s.copy_finish_action IS NULL
+              AND (s.manual_ingest = 1 OR s.ingest_finish_action IS NOT NULL OR s.auto_ingest_rule_id IS NOT NULL)
+            ORDER BY j.created DESC, j.rowid
+            """)
+    }
+
+    func ingestSourceRecords(for keys: [String]) throws -> [String: [IngestJournalSourceRecord]] {
+        guard !keys.isEmpty, try ingestSourceProjectionExists() else { return [:] }
+        let encodedKeys = try JSONEncoder().encode(Array(Set(keys)))
+        let decoder = JSONDecoder()
+        return try statement("""
+            SELECT r.source_key, r.job_id, r.capture_group, r.payload
+            FROM json_each(?) AS wanted JOIN file_ingest_source_receipts AS r ON r.source_key = wanted.value
+            JOIN file_jobs AS j ON j.id = r.job_id
+            ORDER BY j.created DESC, j.rowid
+            """) { stmt in
+            try bind(String(decoding: encodedKeys, as: UTF8.self), to: stmt, at: 1)
+            var records: [String: [IngestJournalSourceRecord]] = [:]
+            while try next(stmt) {
+                try Task.checkCancellation()
+                guard let rawKey = sqlite3_column_text(stmt, 0),
+                      let rawID = sqlite3_column_text(stmt, 1), let id = UUID(uuidString: String(cString: rawID)),
+                      let bytes = sqlite3_column_blob(stmt, 3) else {
+                    throw FileOperationError.journal("Invalid Ingest source receipt.")
+                }
+                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 3)))
+                let payload = try decoder.decode(IngestJournalSourcePayload.self, from: data)
+                records[String(cString: rawKey), default: []].append(IngestJournalSourceRecord(
+                    jobID: id, group: Int(sqlite3_column_int64(stmt, 2)), receipt: payload.receipt, route: payload.route,
+                    itemIDs: payload.itemIDs
+                ))
+            }
+            return records
+        }
+    }
+
+    func ingestSourceOutputs(for ids: Set<UUID>) throws -> [UUID: FileJobItem] {
+        guard !ids.isEmpty else { return [:] }
+        let encodedIDs = try JSONEncoder().encode(ids.map(\.uuidString))
+        let decoder = JSONDecoder()
+        return try statement("""
+            SELECT i.payload FROM json_each(?) AS wanted JOIN file_job_items AS i ON i.id = wanted.value
+            """) { stmt in
+            try bind(String(decoding: encodedIDs, as: UTF8.self), to: stmt, at: 1)
+            var outputs: [UUID: FileJobItem] = [:]
+            while try next(stmt) {
+                try Task.checkCancellation()
+                guard let bytes = sqlite3_column_blob(stmt, 0) else {
+                    throw FileOperationError.journal("Invalid Ingest job item.")
+                }
+                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 0)))
+                let item = try decoder.decode(FileJobItem.self, from: data)
+                outputs[item.id] = item
+            }
+            return outputs
+        }
+    }
+
+    func legacyIngestSourceGroups(matching paths: Set<String>) throws -> [String: [LegacyIngestSourceGroup]] {
+        guard !paths.isEmpty else { return [:] }
+        let projection = try summaryProjectionExists() ? "file_job_summaries" : "(\(Self.summaryBackfillSQL))"
+        let excludesTracked = try ingestSourceProjectionExists() ? """
+            AND NOT EXISTS (
+                SELECT 1 FROM file_ingest_source_receipts AS r
+                WHERE r.job_id = i.job_id AND r.capture_group = json_extract(CAST(i.payload AS TEXT), '$.group')
+            )
+            """ : ""
+        let encodedPaths = try JSONEncoder().encode(Array(paths))
+        let decoder = JSONDecoder()
+        let groups: [LegacyIngestSourceGroup] = try statement("""
+            WITH wanted_groups AS MATERIALIZED (
+                SELECT DISTINCT i.job_id, json_extract(CAST(i.payload AS TEXT), '$.group') AS capture_group
+                FROM \(projection) AS s JOIN file_jobs AS j ON j.id = s.job_id
+                JOIN file_job_items AS i ON i.job_id = j.id
+                WHERE j.kind = 'copy' AND s.manual_photo_copy = 0 AND s.copy_finish_action IS NULL
+                  AND (s.manual_ingest = 1 OR s.ingest_finish_action IS NOT NULL OR s.auto_ingest_rule_id IS NOT NULL)
+                  AND json_extract(CAST(i.payload AS TEXT), '$.source') IN (SELECT value FROM json_each(?))
+                  \(excludesTracked)
+            )
+            SELECT w.job_id, w.capture_group, i.payload FROM wanted_groups AS w
+            JOIN file_jobs AS j ON j.id = w.job_id
+            JOIN file_job_items AS i ON i.job_id = w.job_id
+                AND json_extract(CAST(i.payload AS TEXT), '$.group') = w.capture_group
+            ORDER BY j.created DESC, j.rowid, w.capture_group, i.ordinal
+            """) { stmt in
+            try bind(String(decoding: encodedPaths, as: UTF8.self), to: stmt, at: 1)
+            var groups: [LegacyIngestSourceGroup] = []
+            while try next(stmt) {
+                try Task.checkCancellation()
+                guard let rawID = sqlite3_column_text(stmt, 0), let id = UUID(uuidString: String(cString: rawID)),
+                      let bytes = sqlite3_column_blob(stmt, 2) else {
+                    throw FileOperationError.journal("Invalid Ingest job item.")
+                }
+                let group = Int(sqlite3_column_int64(stmt, 1))
+                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 2)))
+                let item = try decoder.decode(FileJobItem.self, from: data)
+                if groups.last?.jobID == id, groups.last?.group == group {
+                    groups[groups.count - 1].items.append(item)
+                } else {
+                    groups.append(LegacyIngestSourceGroup(jobID: id, group: group, items: [item]))
+                }
+            }
+            return groups
+        }
+        var index: [String: [LegacyIngestSourceGroup]] = [:]
+        for group in groups {
+            let paths = Set(group.items.map { $0.source.resolvingSymlinksInPath().path })
+            for path in paths { index[path, default: []].append(group) }
+        }
+        return index
     }
 
     func unfinished(kind: FileJobKind?) throws -> [FileJob] {
@@ -4133,6 +4497,7 @@ private final class OperationJournal {
 
     func insert(_ job: FileJob) throws {
         try ensureSummaryProjection()
+        if !job.ingestSourceReceipts.isEmpty { try ensureIngestSourceProjection() }
         try transaction {
             try statement("INSERT INTO file_jobs(id, kind, created) VALUES (?, ?, ?)") { stmt in
                 try bind(job.id.uuidString, to: stmt, at: 1)
@@ -4150,6 +4515,41 @@ private final class OperationJournal {
                     try check(sqlite3_reset(stmt))
                     try check(sqlite3_clear_bindings(stmt))
                 }
+            }
+            if !job.ingestSourceReceipts.isEmpty {
+                let itemsByGroup = Dictionary(grouping: job.items, by: \.group)
+                try insertIngestSourceRecords(job.ingestSourceReceipts.map { group, receipt in
+                    IngestJournalSourceRecord(jobID: job.id, group: group, receipt: receipt, route: job.ingestSourceRoute,
+                                              itemIDs: itemsByGroup[group, default: []].map(\.id))
+                })
+            }
+        }
+    }
+
+    func promoteIngestSourceRecords(_ records: [IngestJournalSourceRecord]) throws {
+        guard !records.isEmpty else { return }
+        try ensureIngestSourceProjection()
+        try transaction { try insertIngestSourceRecords(records) }
+    }
+
+    private func insertIngestSourceRecords(_ records: [IngestJournalSourceRecord]) throws {
+        guard !records.isEmpty else { return }
+        let encoder = JSONEncoder()
+        try statement("""
+            INSERT INTO file_ingest_source_receipts (job_id, capture_group, source_key, payload)
+            VALUES (?, ?, ?, ?) ON CONFLICT(job_id, capture_group) DO NOTHING
+            """) { stmt in
+            for record in records {
+                try Task.checkCancellation()
+                try bind(record.jobID.uuidString, to: stmt, at: 1)
+                try check(sqlite3_bind_int64(stmt, 2, Int64(record.group)))
+                try bind(record.receipt.sourceKey, to: stmt, at: 3)
+                let data = try encoder.encode(IngestJournalSourcePayload(receipt: record.receipt, route: record.route,
+                                                                       itemIDs: record.itemIDs))
+                try bind(data, to: stmt, at: 4)
+                try done(stmt)
+                try check(sqlite3_reset(stmt))
+                try check(sqlite3_clear_bindings(stmt))
             }
         }
     }
@@ -4207,6 +4607,32 @@ private final class OperationJournal {
             try execute(Self.summaryTriggers)
         }
         hasSummaryProjection = true
+    }
+
+    private func ingestSourceProjectionExists() throws -> Bool {
+        if !hasIngestSourceProjection {
+            hasIngestSourceProjection = try statement("""
+                SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'file_ingest_source_receipts'
+                """) { try next($0) }
+        }
+        return hasIngestSourceProjection
+    }
+
+    private func ensureIngestSourceProjection() throws {
+        guard try !ingestSourceProjectionExists() else { return }
+        try transaction {
+            try execute("""
+                CREATE TABLE IF NOT EXISTS file_ingest_source_receipts (
+                    job_id TEXT NOT NULL REFERENCES file_jobs(id),
+                    capture_group INTEGER NOT NULL,
+                    source_key TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    PRIMARY KEY(job_id, capture_group)
+                );
+                CREATE INDEX IF NOT EXISTS file_ingest_source_lookup ON file_ingest_source_receipts(source_key);
+                """)
+        }
+        hasIngestSourceProjection = true
     }
 
     private static let summarySchema = """
@@ -4389,8 +4815,11 @@ private final class OperationJournal {
     }
 
     private func bind(_ item: FileJobItem, to stmt: OpaquePointer, at index: Int32) throws {
+        try bind(JSONEncoder().encode(item), to: stmt, at: index)
+    }
+
+    private func bind(_ payload: Data, to stmt: OpaquePointer, at index: Int32) throws {
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        let payload = try JSONEncoder().encode(item)
         try payload.withUnsafeBytes { bytes in
             try check(sqlite3_bind_blob(stmt, index, bytes.baseAddress, Int32(bytes.count), transient))
         }

@@ -68,7 +68,7 @@ struct FrameReviewApp: App {
                 .frame(minWidth: 700, minHeight: 600)
                 .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
         }
-        .defaultSize(width: 920, height: 790)
+        .defaultSize(width: 920, height: 600)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentMinSize)

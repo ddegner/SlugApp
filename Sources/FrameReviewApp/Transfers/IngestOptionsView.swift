@@ -17,18 +17,19 @@ struct IngestMountedVolume: Identifiable {
     var id: URL { url }
 }
 
-/// The controls Tab moves between, in window order.
+/// Fields the form can focus directly, including validation targets.
 enum IngestFocus: Hashable {
     case sources, slug, sequence, folderName, fileNames, city, state, country
 }
 
-/// The Ingest window: Sources, Destination, Naming, then Metadata.
+/// The route and naming share a row above the full-width metadata editor.
 struct IngestOptionsView: View {
     let workspace: Workspace
     let draft: TransferDraft
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: IngestFocus?
+    @State private var tabNavigation = IngestTabNavigation()
     @State private var namingExpanded = false
     @State private var viewportHeight: CGFloat = 0
     @State private var highlightedField: IngestStartField?
@@ -37,11 +38,14 @@ struct IngestOptionsView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    IngestSourcesSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField)
-                    IngestDestinationSection(workspace: workspace, draft: draft, highlightedField: highlightedField)
-                    IngestNamingSection(workspace: workspace, draft: draft, focus: $focus, isExpanded: $namingExpanded,
-                                        highlightedField: highlightedField)
+                VStack(alignment: .leading, spacing: 15) {
+                    IngestRouteLayout {
+                        IngestSourcesSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField)
+                        IngestDestinationSection(workspace: workspace, draft: draft, highlightedField: highlightedField)
+                        IngestNamingSection(workspace: workspace, draft: draft, focus: $focus, isExpanded: $namingExpanded,
+                                            highlightedField: highlightedField)
+                    }
+                    Divider()
                     IngestMetadataSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,20 +65,21 @@ struct IngestOptionsView: View {
                 await showStartFeedback(feedback, scrollingWith: proxy)
             }
         }
-        .defaultFocus($focus, initialFocus)
+        .environment(\.ingestTabNavigation, tabNavigation)
+        .background {
+            IngestTabKeyMonitor(navigation: tabNavigation, fromNamingOption: isEditingNamingOption)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .defaultFocus($focus, .sources)
         .task {
-            // The Ingest window can open with Cancel focused; start where the photographer begins.
             await Task.yield()
-            if focus == nil { focus = initialFocus }
+            if focus == nil { focus = .sources }
         }
     }
 
-    /// Start on the source list until a source is checked, then on the first name field.
-    private var initialFocus: IngestFocus? {
-        let options = draft.ingestOptions
-        if draft.ingestSources.isEmpty { return .sources }
-        if options.usesSlug { return .slug }
-        return options.usesFilenameSequence ? .sequence : nil
+    private var isEditingNamingOption: Bool {
+        focus == .sequence || focus == .folderName || focus == .fileNames
     }
 
     private func showStartFeedback(_ feedback: IngestStartFeedback, scrollingWith proxy: ScrollViewProxy) async {
@@ -121,6 +126,38 @@ struct IngestOptionsView: View {
     }
 }
 
+private struct IngestRouteLayout: Layout {
+    private let gap: CGFloat = 20
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? ((subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0)
+            * CGFloat(subviews.count) + spacing(for: subviews.count))
+        let columnProposal = ProposedViewSize(width: columnWidth(in: width, count: subviews.count), height: nil)
+        let height = subviews.map { view in
+            view.sizeThatFits(columnProposal).height
+        }.max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = columnWidth(in: bounds.width, count: subviews.count)
+        let columnProposal = ProposedViewSize(width: width, height: nil)
+        var x = bounds.minX
+        for view in subviews {
+            view.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: columnProposal)
+            x += width + gap
+        }
+    }
+
+    private func columnWidth(in width: CGFloat, count: Int) -> CGFloat {
+        max(0, width - spacing(for: count)) / CGFloat(max(1, count))
+    }
+
+    private func spacing(for count: Int) -> CGFloat {
+        gap * CGFloat(max(0, count - 1))
+    }
+}
+
 struct IngestDestinationSection: View {
     let workspace: Workspace
     let draft: TransferDraft
@@ -139,18 +176,16 @@ struct IngestDestinationSection: View {
                     }
                 }
             }
-            VStack(spacing: 0) {
+            VStack(spacing: 6) {
                 destinationRow(path: draft.primary?.url.path, savedPath: draft.ingestOptions.primaryPath,
                                backup: false, hasBackup: hasBackup)
                     .ingestStartTarget(.primaryDestination, highlighted: highlightedField)
                 if hasBackup {
-                    Divider()
                     destinationRow(path: draft.backup?.url.path, savedPath: draft.ingestOptions.backupPath,
                                    backup: true, hasBackup: hasBackup)
                         .ingestStartTarget(.backupDestination, highlighted: highlightedField)
                 }
             }
-            .ingestBox(colorScheme)
         }
     }
 
@@ -160,58 +195,75 @@ struct IngestDestinationSection: View {
             if let warning = draft.ingestDestinationWarning,
                warning.field == (backup ? .backupDestination : .primaryDestination) {
                 IngestWarningLabel(message: warning.message)
-                    .padding(.horizontal, 9)
-                    .padding(.bottom, 5)
             }
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ReviewTheme.background(ReviewTheme.selectedTile, in: colorScheme, light: Color.primary.opacity(0.045)),
+                    in: .rect(cornerRadius: 6))
     }
 
     private func destination(path: String?, savedPath: String?, backup: Bool, hasBackup: Bool) -> some View {
         let role = backup ? "Backup" : "Primary"
         let displayedPath = path ?? savedPath
         let needsReconnect = path == nil && savedPath != nil
-        let action = needsReconnect ? "Reconnect…" : path != nil ? "Change…" : "Choose Folder…"
         let destination = backup ? "Backup Destination" : "Ingest Destination"
-        return HStack(spacing: 8) {
-            Image(systemName: "folder")
-                .frame(width: 17)
-                .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                .accessibilityHidden(true)
-            if let displayedPath {
-                Text(verbatim: (displayedPath as NSString).lastPathComponent)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                Text(verbatim: (displayedPath as NSString).deletingLastPathComponent)
-                    .font(.caption)
-                    .foregroundStyle(needsReconnect ? AnyShapeStyle(.orange) : AnyShapeStyle(ReviewTheme.secondaryText(in: colorScheme)))
-                    .lineLimit(1)
-                    .truncationMode(.head)
-            } else {
-                Text("No folder selected")
-                    .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-            }
-            Spacer(minLength: 4)
-            if hasBackup {
-                Text(role)
-                    .font(.caption)
-                    .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                    .fixedSize()
-            }
-            Button(action) { workspace.chooseDestination(draft, backup: backup) }
-                .fixedSize()
-                .accessibilityLabel("\(action) \(destination)")
-            if hasBackup, displayedPath != nil {
-                PaneIconButton(title: "Remove \(role) Destination", symbol: "minus.circle") {
-                    workspace.removeIngestDestination(backup: backup, from: draft)
+        let chooseDestination = { workspace.chooseDestination(draft, backup: backup) }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 6) {
+                if hasBackup {
+                    Text(role)
+                        .font(.caption)
+                        .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                        .fixedSize()
+                        .frame(minHeight: PaneIconButton.size)
+                    Spacer(minLength: 0)
+                } else if let displayedPath {
+                    folderSummary(displayedPath, needsReconnect: needsReconnect)
+                }
+                if hasBackup, displayedPath != nil {
+                    PaneIconButton(title: "Remove \(role) Destination", symbol: "minus.circle") {
+                        workspace.removeIngestDestination(backup: backup, from: draft)
+                    }
+                }
+                if path != nil {
+                    InspectorEditButton(title: "Change \(destination)", action: chooseDestination)
+                } else {
+                    let action = needsReconnect ? "Reconnect…" : "Choose Folder…"
+                    Button(action, action: chooseDestination)
+                        .fixedSize()
+                        .frame(minHeight: PaneIconButton.size)
+                        .accessibilityLabel("\(action) \(destination)")
                 }
             }
+            if hasBackup, let displayedPath {
+                folderSummary(displayedPath, needsReconnect: needsReconnect)
+            }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
         .help(displayedPath ?? "")
         .accessibilityElement(children: .contain)
         .accessibilityLabel(displayedPath.map { "\(destination), \($0)" } ?? destination)
+    }
+
+    private func folderSummary(_ path: String, needsReconnect: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder")
+                .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: (path as NSString).lastPathComponent)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(verbatim: (path as NSString).deletingLastPathComponent)
+                    .font(.caption)
+                    .foregroundStyle(needsReconnect ? .orange : ReviewTheme.secondaryText(in: colorScheme))
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -237,6 +289,7 @@ struct IngestHeading: View {
     var body: some View {
         Text(title)
             .font(.headline)
+            .frame(minHeight: PaneIconButton.size, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -254,15 +307,5 @@ extension View {
             }
         }
         .id(field)
-    }
-
-    func ingestBox(_ colorScheme: ColorScheme) -> some View {
-        clipShape(.rect(cornerRadius: 7))
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(ReviewTheme.background(ReviewTheme.divider, in: colorScheme, light: Color.primary.opacity(0.12)))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
     }
 }

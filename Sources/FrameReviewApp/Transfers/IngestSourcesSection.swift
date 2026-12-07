@@ -1,3 +1,4 @@
+import AppKit
 import FrameReviewCore
 import SwiftUI
 
@@ -38,24 +39,30 @@ struct IngestSourcesSection: View {
         let listFocused = focus.wrappedValue == .sources
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                IngestHeading("Sources")
+                IngestHeading("Source")
                 Spacer()
-                PaneIconButton(title: "Add Folder…", symbol: "plus") { workspace.chooseIngestFolders(draft) }
+                if choices.isEmpty {
+                    IngestAddFolderButton { workspace.chooseIngestFolders(draft) }
+                        .frame(width: PaneIconButton.size, height: PaneIconButton.size)
+                        .focused(focus, equals: .sources)
+                } else {
+                    PaneIconButton(title: "Add Folder…", symbol: "plus") {
+                        workspace.chooseIngestFolders(draft)
+                    }
+                }
             }
             .ingestStartTarget(.sources, highlighted: highlightedField)
             if choices.isEmpty {
                 Text("Connect a card or add a folder.")
                     .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
             } else {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
-                        if index > 0 { Divider() }
                         sourceRow(choice, source: selected[choice.url.path], index: index,
                                   isCursor: listFocused && index == cursor)
                             .ingestStartTarget(.source(choice.url.path), highlighted: highlightedField)
                     }
                 }
-                .ingestBox(colorScheme)
                 .focusable()
                 .focusEffectDisabled()
                 .focused(focus, equals: .sources)
@@ -69,13 +76,16 @@ struct IngestSourcesSection: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Ingest sources")
                 .accessibilityHint("Use the arrow keys to move and Space to check a source.")
+                .ingestTabStop(.source, includesTextEditors: false)
             }
             if draft.ingestCardsNeedAccess {
                 HStack(spacing: 8) {
                     Text("Allow access once to read every card you connect.")
                         .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
                     Button("Allow…") { workspace.allowAccessToAllCards(draft) }
+                        .fixedSize()
                         .accessibilityLabel("Allow Access to All Cards")
                         .help("Choose the Volumes folder once. Cards you connect later open without asking.")
                 }
@@ -125,6 +135,7 @@ struct IngestSourcesSection: View {
                     }
                 }
                 .toggleStyle(.checkbox)
+                .tint(Color(nsColor: .systemGray))
                 .focusable(false)
                 .accessibilityLabel("\(choice.name), \(choice.kind)")
                 .help(choice.url.path)
@@ -148,8 +159,8 @@ struct IngestSourcesSection: View {
         .padding(.vertical, 4)
         .background {
             if source != nil {
-                Rectangle().fill(
-                    ReviewTheme.background(ReviewTheme.selectedTile, in: colorScheme, light: Color.accentColor.opacity(0.08))
+                RoundedRectangle(cornerRadius: 6).fill(
+                    ReviewTheme.background(ReviewTheme.selectedTile, in: colorScheme, light: Color.primary.opacity(0.045))
                 )
             }
         }
@@ -168,5 +179,44 @@ struct IngestSourcesSection: View {
                     .disabled(source.scanning)
             }
         }
+    }
+}
+
+/// With an empty list, the Add Folder button itself is the Source tab stop.
+private struct IngestAddFolderButton: NSViewRepresentable {
+    let addFolder: () -> Void
+    @Environment(\.ingestTabNavigation) private var navigation
+
+    func makeNSView(context: Context) -> FolderButton {
+        let button = FolderButton(frame: .zero)
+        button.isBordered = false
+        button.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+        button.imagePosition = .imageOnly
+        button.contentTintColor = .secondaryLabelColor
+        button.setAccessibilityLabel("Add Folder…")
+        button.toolTip = "Add Folder…"
+        button.target = button
+        button.action = #selector(FolderButton.choose)
+        return button
+    }
+
+    func updateNSView(_ button: FolderButton, context: Context) {
+        button.addFolder = addFolder
+        button.navigation = navigation
+        navigation?.attach(button, owner: button.id, order: [IngestTabSection.source.rawValue])
+    }
+
+    static func dismantleNSView(_ button: FolderButton, coordinator: ()) {
+        button.navigation?.remove(button.id)
+    }
+
+    final class FolderButton: NSButton {
+        let id = UUID()
+        weak var navigation: IngestTabNavigation?
+        var addFolder: (() -> Void)?
+
+        override var acceptsFirstResponder: Bool { isEnabled }
+
+        @objc func choose() { addFolder?() }
     }
 }

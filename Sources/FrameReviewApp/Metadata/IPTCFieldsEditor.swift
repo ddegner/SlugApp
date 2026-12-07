@@ -78,10 +78,9 @@ extension IPTCEditableRows where Entry == IPTCRecord {
     }
 }
 
-private struct PhotoMechanicMarkChoice: Identifiable {
+private struct PhotoMechanicMarkChoice {
     let value: String
     let label: String
-    var id: String { value }
 
     static let colorClasses = [Self(value: "0", label: "Unclassified")]
         + (1...8).map { Self(value: String($0), label: "Class \($0)") }
@@ -109,18 +108,11 @@ private struct IPTCControlledValueEditor: View {
     @FocusState private var customFieldFocused: Bool
 
     var body: some View {
-        Picker(title, selection: selection) {
-            Text("Unset").tag(Selection.value(""))
-            ForEach(values) { value in
-                Text(value.label).tag(Selection.value(value.uri))
-            }
-            if !uri.isEmpty, !values.contains(where: { $0.uri == uri }) {
-                Text(verbatim: uri).tag(Selection.value(uri))
-            }
-            Divider()
-            Text("Custom URI…").tag(Selection.custom)
-        }
-        .pickerStyle(.menu)
+        let extra: [(Selection, String)] = !uri.isEmpty && !values.contains(where: { $0.uri == uri })
+            ? [(.value(uri), uri)] : []
+        let choices: [(Selection, String)] = [(.value(""), "Unset")]
+            + values.map { (.value($0.uri), $0.label) } + extra + [(.custom, "Custom URI…")]
+        IngestMetadataPicker(title: title, selection: selection, choices: choices, separatesLastChoice: true)
         .labelsHidden()
         .help(uri.isEmpty ? title : uri)
         .focusable()
@@ -260,6 +252,7 @@ struct IPTCFieldsEditor: View {
             TextField("Fixed Date", text: day, prompt: Text("YYYY-MM-DD"))
                 .textFieldStyle(.roundedBorder)
                 .reviewInputOutline()
+                .ingestMetadataTabStop()
             if XMPDateCreatedSource.isValidFixedDay(day.wrappedValue) {
                 Text("Keeps each frame’s time of day.")
                     .foregroundStyle(.secondary)
@@ -321,6 +314,7 @@ struct IPTCFieldsEditor: View {
         _ title: String, kind: IPTCFieldKind, target: IPTCEditTarget,
         get: @escaping () -> IPTCValue?, set: @escaping (IPTCValue) -> Void
     ) -> some View {
+        let position = [1, target.row ?? 0, target.member.flatMap { target.field.recordFields.firstIndex(of: $0) } ?? 0]
         let isList = kind == .orderedList || kind == .unorderedList
         let lines = isList || kind == .multilineText
             || (kind == .localizedText && (showsFieldTitle || ![.objectTitle, .event].contains(target.field)))
@@ -334,25 +328,15 @@ struct IPTCFieldsEditor: View {
             set(isList ? .list($0.isEmpty ? [] : $0.components(separatedBy: "\n")) : .text($0))
         })
         if target.field == .photoMechanicTag {
-            Picker(title, selection: text) {
-                Text("Empty").tag("")
-                ForEach(PhotoMechanicMarkChoice.tags) { choice in
-                    Text(choice.label).tag(choice.value)
-                }
-                if !["", "False", "True"].contains(text.wrappedValue) { Text(text.wrappedValue).tag(text.wrappedValue) }
-            }
+            IngestMetadataPicker(title: title, selection: text,
+                                 choices: markChoices(PhotoMechanicMarkChoice.tags, selected: text.wrappedValue),
+                                 position: position)
             .labelsHidden()
             .modifier(IPTCChoiceFocus(target: target, captureID: captureID, focus: focus))
         } else if target.field == .photoMechanicColorClass {
-            Picker(title, selection: text) {
-                Text("Empty").tag("")
-                ForEach(PhotoMechanicMarkChoice.colorClasses) { choice in
-                    Text(choice.label).tag(choice.value)
-                }
-                if !text.wrappedValue.isEmpty, Int(text.wrappedValue).map({ (0...8).contains($0) }) != true {
-                    Text(text.wrappedValue).tag(text.wrappedValue)
-                }
-            }
+            IngestMetadataPicker(title: title, selection: text,
+                                 choices: markChoices(PhotoMechanicMarkChoice.colorClasses, selected: text.wrappedValue),
+                                 position: position)
             .labelsHidden()
             .modifier(IPTCChoiceFocus(target: target, captureID: captureID, focus: focus))
         } else if target.member == nil, !target.field.controlledValues.isEmpty {
@@ -379,6 +363,7 @@ struct IPTCFieldsEditor: View {
                 .reviewInputOutline()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(title)
+                .ingestMetadataTabStop(position)
             if let focus {
                 editor
                     .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: focus.wrappedValue == target))
@@ -392,6 +377,10 @@ struct IPTCFieldsEditor: View {
         }
     }
 
+    private func markChoices(_ choices: [PhotoMechanicMarkChoice], selected: String) -> [(String, String)] {
+        let entries = [("", "Empty")] + choices.map { ($0.value, $0.label) }
+        return entries.contains(where: { $0.0 == selected }) ? entries : entries + [(selected, selected)]
+    }
 }
 
 struct IPTCListRows: View {
@@ -416,6 +405,7 @@ struct IPTCListRows: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .focused($focusedRow, equals: index)
                         .help(prompt ?? entryName)
+                        .ingestMetadataTabStop([1, index])
                     if !showsEmptyEntry || !values.isEmpty {
                         Button {
                             remove(at: index)

@@ -1,0 +1,249 @@
+import AppKit
+import SwiftUI
+
+enum IngestTabSection: Int {
+    case source, name, template, metadata
+}
+
+/// Ingest has a short Tab path. Other controls retain their native click and shortcut behavior.
+@MainActor
+final class IngestTabNavigation {
+    private struct Stop {
+        let order: [Int]
+        weak var control: NSView?
+    }
+
+    private var stops: [UUID: Stop] = [:]
+
+    func attach(_ control: NSView, owner: UUID, order: [Int]) {
+        stops[owner] = Stop(order: order, control: control)
+    }
+
+    func remove(_ owner: UUID) { stops[owner] = nil }
+
+    func advance(in window: NSWindow, backwards: Bool, fromNamingOption: Bool) -> Bool {
+        var seen = Set<ObjectIdentifier>()
+        let ordered: [(stop: Stop, control: NSView)] = stops.values.sorted {
+            $0.order.lexicographicallyPrecedes($1.order)
+        }.compactMap { stop in
+            guard let control = stop.control, control.window === window, !control.isHiddenOrHasHiddenAncestor,
+                  control.acceptsFirstResponder, (control as? NSControl)?.isEnabled != false,
+                  seen.insert(ObjectIdentifier(control)).inserted else { return nil }
+            return (stop, control)
+        }
+        guard !ordered.isEmpty else { return false }
+
+        let index = (window.firstResponder as? NSView).flatMap { current in
+            ordered.firstIndex { _, control in
+                current === control || (control as? NSTextField)?.currentEditor() === current
+                    || current.isDescendant(of: control)
+            }
+        }
+        let next: Int
+        if let index {
+            next = (index + (backwards ? -1 : 1) + ordered.count) % ordered.count
+        } else if fromNamingOption {
+            let template = IngestTabSection.template.rawValue
+            next = backwards
+                ? ordered.lastIndex { $0.stop.order[0] < template } ?? 0
+                : ordered.firstIndex { $0.stop.order[0] >= template } ?? 0
+        } else {
+            next = backwards ? ordered.count - 1 : 0
+        }
+        let control = ordered[next].control
+        if window.makeFirstResponder(control) { control.scrollToVisible(control.bounds) }
+        return true
+    }
+}
+
+struct IngestTabKeyMonitor: NSViewRepresentable {
+    let navigation: IngestTabNavigation
+    let fromNamingOption: Bool
+
+    func makeNSView(context: Context) -> Monitor { Monitor() }
+
+    func updateNSView(_ view: Monitor, context: Context) {
+        view.navigation = navigation
+        view.fromNamingOption = fromNamingOption
+    }
+
+    static func dismantleNSView(_ view: Monitor, coordinator: ()) { view.disconnect() }
+
+    final class Monitor: NSView {
+        weak var navigation: IngestTabNavigation?
+        var fromNamingOption = false
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            disconnect()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window, window === NSApp.keyWindow else { return event }
+                return handleTab(event, in: window) ? nil : event
+            }
+        }
+
+        func handleTab(_ event: NSEvent, in window: NSWindow) -> Bool {
+            let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
+            guard event.keyCode == 48, modifiers.isEmpty || modifiers == .shift,
+                  (event.window ?? window) === window, window.attachedSheet == nil, NSApp.modalWindow == nil,
+                  (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+            return navigation?.advance(in: window, backwards: modifiers == .shift,
+                                       fromNamingOption: fromNamingOption) == true
+        }
+
+        func disconnect() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var ingestTabNavigation: IngestTabNavigation?
+    @Entry var ingestMetadataTabIndex: Int?
+}
+
+extension View {
+    func ingestTabStop(_ section: IngestTabSection, includesTextEditors: Bool = true) -> some View {
+        modifier(IngestTabStop(section: section, includesTextEditors: includesTextEditors))
+    }
+
+    func ingestMetadataTabStop(_ position: [Int] = [1]) -> some View {
+        modifier(IngestTabStop(section: .metadata, position: position))
+    }
+}
+
+struct IngestMetadataPicker<Selection: Hashable>: View {
+    let title: String
+    @Binding var selection: Selection
+    let choices: [(value: Selection, label: String)]
+    var position = [1]
+    var separatesLastChoice = false
+    @Environment(\.ingestMetadataTabIndex) private var fieldIndex
+
+    var body: some View {
+        if let fieldIndex {
+            IngestMetadataPopUp(title: title, selection: $selection, choices: choices,
+                                order: [IngestTabSection.metadata.rawValue, fieldIndex] + position,
+                                separatesLastChoice: separatesLastChoice)
+        } else {
+            Picker(title, selection: $selection) {
+                ForEach(choices.indices, id: \.self) { index in
+                    if separatesLastChoice, index == choices.count - 1 { Divider() }
+                    Text(verbatim: choices[index].label).tag(choices[index].value)
+                }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+}
+
+/// Register the actual popup so it participates even with system keyboard navigation off.
+private struct IngestMetadataPopUp<Selection: Hashable>: NSViewRepresentable {
+    let title: String
+    @Binding var selection: Selection
+    let choices: [(value: Selection, label: String)]
+    let order: [Int]
+    let separatesLastChoice: Bool
+    @Environment(\.ingestTabNavigation) private var navigation
+    @Environment(\.isEnabled) private var enabled
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+    func makeNSView(context: Context) -> PopUpButton {
+        let button = PopUpButton(frame: .zero, pullsDown: false)
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.choose(_:))
+        button.setAccessibilityLabel(title)
+        button.cell?.lineBreakMode = .byTruncatingTail
+        return button
+    }
+
+    func updateNSView(_ button: PopUpButton, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.selection = $selection
+        coordinator.values = choices.map(\.value)
+        coordinator.navigation = navigation
+        let labels = choices.map(\.label)
+        if labels != coordinator.labels, let menu = button.menu {
+            coordinator.labels = labels
+            menu.removeAllItems()
+            for (index, label) in labels.enumerated() {
+                if separatesLastChoice, index == labels.count - 1 { menu.addItem(.separator()) }
+                let item = NSMenuItem(title: label, action: nil, keyEquivalent: "")
+                item.tag = index + 1
+                menu.addItem(item)
+            }
+            button.invalidateIntrinsicContentSize()
+        }
+        if let index = coordinator.values.firstIndex(of: selection) {
+            button.selectItem(withTag: index + 1)
+        } else {
+            button.select(nil)
+        }
+        button.isEnabled = enabled
+        navigation?.attach(button, owner: coordinator.id, order: order)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PopUpButton, context: Context) -> CGSize? {
+        var size = nsView.intrinsicContentSize
+        if let width = proposal.width { size.width = min(size.width, width) }
+        return size
+    }
+
+    static func dismantleNSView(_ button: PopUpButton, coordinator: Coordinator) {
+        coordinator.navigation?.remove(coordinator.id)
+    }
+
+    final class PopUpButton: NSPopUpButton {
+        override var acceptsFirstResponder: Bool { isEnabled }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        let id = UUID()
+        weak var navigation: IngestTabNavigation?
+        var selection: Binding<Selection>
+        var values: [Selection] = []
+        var labels: [String] = []
+
+        init(selection: Binding<Selection>) { self.selection = selection }
+
+        @objc func choose(_ sender: NSPopUpButton) {
+            let index = (sender.selectedItem?.tag ?? 0) - 1
+            if values.indices.contains(index) { selection.wrappedValue = values[index] }
+        }
+    }
+}
+
+private struct IngestTabStop: ViewModifier {
+    let section: IngestTabSection
+    var position: [Int] = []
+    var includesTextEditors = true
+    @Environment(\.ingestTabNavigation) private var navigation
+    @Environment(\.ingestMetadataTabIndex) private var fieldIndex
+    @Environment(\.isEnabled) private var enabled
+    @State private var owner = UUID()
+
+    private var order: [Int]? {
+        if section == .metadata {
+            return fieldIndex.map { [section.rawValue, $0] + position }
+        }
+        return [section.rawValue]
+    }
+
+    func body(content: Content) -> some View {
+        content.background {
+            if let navigation, let order, enabled {
+                ReviewNativeFocusAttachment(includesTextEditors: includesTextEditors) { [weak navigation] control in
+                    navigation?.attach(control, owner: owner, order: order)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .onDisappear { navigation.remove(owner) }
+            }
+        }
+    }
+}

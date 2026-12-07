@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 @testable import FrameReviewCore
 import Testing
 
@@ -53,6 +54,8 @@ struct IncrementalIngestTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let raw = try fixture.write("Frame.ARW", contents: "one")
+        var contents = Data(repeating: 0x01, count: 8 * 1024 * 1024 + 17)
+        try contents.write(to: raw)
         let service = try FileOperations(journalURL: fixture.journal)
         let candidate = try await service.planCopy(groups: [[raw]], primary: fixture.primary)
         let committed = try await service.run(jobID: candidate.id)
@@ -64,7 +67,8 @@ struct IncrementalIngestTests {
 
         let attributes = try FileManager.default.attributesOfItem(atPath: item.destination.path)
         let modifiedAt = try #require(attributes[.modificationDate] as? Date)
-        try Data("two".utf8).write(to: item.destination)
+        contents[contents.count - 1] = 0x02
+        try contents.write(to: item.destination)
         try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: item.destination.path)
 
         #expect(throws: FileOperationError.self) { try proof.revalidate() }
@@ -111,7 +115,14 @@ struct IncrementalIngestTests {
         #expect(allSkipped.items.isEmpty)
         #expect(try await service.jobs().count == 1)
 
-        let mixed = try await service.previewIngest(groups: [additional, existing], primary: fixture.primary, incremental: true)
+        let checkingUpdates = Mutex([(checked: Int, total: Int)]())
+        let mixed = try await service.previewIngest(groups: [additional, existing], primary: fixture.primary, incremental: true) { checked, total in
+            checkingUpdates.withLock { $0.append((checked, total)) }
+        }
+        let counts = checkingUpdates.withLock { $0 }
+        #expect(counts.first?.checked == 0)
+        #expect(counts.last?.checked == 2)
+        #expect(counts.allSatisfy { $0.total == 2 })
         #expect(mixed.skippedCaptureCount == 1)
         #expect(mixed.items.map(\.destination.lastPathComponent) == ["Second.ARW"])
         let newFolder = fixture.primary.appendingPathComponent("New", isDirectory: true)
@@ -122,6 +133,27 @@ struct IncrementalIngestTests {
         }
         #expect(!FileManager.default.fileExists(atPath: newFolder.path))
         #expect(try await service.jobs().count == 1)
+    }
+
+    @Test func incrementalPreviewReportsAnOccupiedPathBeforeCheckingLaterCaptures() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let source = try fixture.write("Frame.ARW", contents: "input")
+        let existing = fixture.primary.appendingPathComponent(source.lastPathComponent)
+        try Data("unverified output".utf8).write(to: existing)
+        let missing = fixture.source.appendingPathComponent("Missing.ARW")
+        let service = try FileOperations(journalURL: fixture.journal)
+
+        let error = await #expect(throws: FileOperationError.self) {
+            _ = try await service.previewIngest(groups: [IngestGroup(files: [source]), IngestGroup(files: [missing])],
+                                                primary: fixture.primary, incremental: true)
+        }
+        guard case let .duplicateDestination(url)? = error else {
+            Issue.record("Expected the existing destination to be reported first")
+            return
+        }
+        #expect(url == existing)
+        #expect(try await service.jobs().isEmpty)
     }
 
     private struct Fixture {

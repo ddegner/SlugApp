@@ -113,18 +113,27 @@ struct TransferSheet: View {
             }
         }
         .padding(22)
+        .background {
+            if draft.purpose == .ingest, colorScheme == .light {
+                Color.primary.opacity(0.04)
+            }
+        }
         .frame(width: draft.purpose == .ingest ? nil : 610)
         .interactiveDismissDisabled(draft.committing)
     }
 
     private var ingestActions: some View {
         Group {
+            if draft.preparing {
+                ProgressView().controlSize(.small).accessibilityLabel("Preparing ingest")
+            }
             Toggle("Incremental Ingest", isOn: Binding(get: { draft.ingestOptions.incremental }, set: {
                 workspace.rememberIngestSetting(\.incremental, $0, in: draft)
             }))
                 .toggleStyle(.checkbox)
+                .tint(Color(nsColor: .systemGray))
                 .fixedSize()
-                .help("Skip captures already verified at the chosen destinations.")
+                .help("Copy only captures that Frame Review hasn’t already ingested.")
                 .disabled(draft.preparing || draft.committing)
             Button("Start") { workspace.startIngest(draft) }
                 .buttonStyle(.borderedProminent)

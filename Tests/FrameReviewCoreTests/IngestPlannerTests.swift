@@ -250,6 +250,55 @@ struct IngestPlannerTests {
         #expect(try await operations.jobs().count == 1)
     }
 
+    @Test func sourceHistoryIngestReservesOneSuffixForTheCaptureAndPlannedFolders() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let raw = try fixture.write("Frame.ARW", in: fixture.first, contents: "camera image")
+        let heif = try fixture.write("Frame.HIF", in: fixture.first, contents: "raster companion")
+        let audio = try fixture.write("Frame.WAV", in: fixture.first, contents: "voice note")
+        let sidecar = raw.deletingPathExtension().appendingPathExtension("xmp")
+        let occupied = try fixture.write("Frame.ARW", in: fixture.destination, contents: "existing image")
+        let occupiedCompanion = try fixture.write("Frame_2.WAV", in: fixture.destination, contents: "existing note")
+        let nested = try fixture.write("Nested.ARW", in: fixture.second, contents: "another image")
+        let operations = try FileOperations(journalURL: fixture.journal)
+
+        let preview = try await operations.previewIngest(groups: [
+            IngestGroup(files: [raw, heif, audio], metadata: PhotoCopyMetadata(
+                image: raw, sidecar: sidecar, patch: XMPPatch(caption: .set("New capture")))),
+            IngestGroup(files: [nested], relativeDirectory: ["Frame_3.ARW"])
+        ], primary: fixture.destination, renamesNewConflicts: true)
+        #expect(Set(preview.items.filter { $0.group == 0 }.map(\.destination.lastPathComponent))
+                == ["Frame_4.ARW", "Frame_4.HIF", "Frame_4.WAV", "Frame_4.xmp"])
+        #expect(preview.items.last?.destination.deletingLastPathComponent().lastPathComponent == "Frame_3.ARW")
+
+        let late = try fixture.write("Frame_4.JPG", in: fixture.destination, contents: "late companion")
+        await #expect(throws: FileOperationError.self) { _ = try await operations.confirmIngest(preview) }
+        #expect(try await operations.jobs().isEmpty)
+        #expect(try String(contentsOf: occupied, encoding: .utf8) == "existing image")
+        #expect(try String(contentsOf: occupiedCompanion, encoding: .utf8) == "existing note")
+        #expect(try String(contentsOf: late, encoding: .utf8) == "late companion")
+        #expect(!FileManager.default.fileExists(atPath: fixture.destination.appendingPathComponent("Frame_3.ARW").path))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil))
+    func sourceHistoryIngestUsesTheSameSuffixWhenOnlyTheBackupConflicts() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let backup = try fixture.makeBackupFolder()
+        defer { try? FileManager.default.removeItem(at: backup) }
+        let raw = try fixture.write("Frame.ARW", in: fixture.first, contents: "image")
+        let heif = try fixture.write("Frame.HIF", in: fixture.first, contents: "companion")
+        let occupied = try fixture.write("Frame.HIF", in: backup, contents: "older image")
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewIngest(groups: [IngestGroup(files: [raw, heif])],
+            primary: fixture.destination, backup: backup, renamesNewConflicts: true)
+        #expect(preview.items.count == 4)
+        #expect(Set(preview.items.map(\.destination.lastPathComponent)) == ["Frame_2.ARW", "Frame_2.HIF"])
+        let job = try await operations.confirmIngest(preview)
+        #expect(try await operations.run(jobID: job.id).isComplete)
+        #expect(try String(contentsOf: occupied, encoding: .utf8) == "older image")
+    }
+
     private struct Fixture {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("FrameReviewIngestPlanner-\(UUID().uuidString)", isDirectory: true)
