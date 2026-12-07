@@ -3,6 +3,7 @@ import Darwin
 import Dispatch
 import Foundation
 import SQLite3
+import os
 
 public struct RenameRecipe: Sendable {
     public let prefix: String
@@ -99,6 +100,10 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
             ?? copyImageMetadata?.strictProjection?.byteCount ?? sourceVersion.byteCount
     }
     fileprivate var transformsCopy: Bool { copyMetadata != nil || copyImageMetadata != nil }
+    fileprivate var streamsSonyProjection: Bool {
+        copyMetadata == nil && copyImageMetadata?.savedJPEG == nil && copyImageMetadata?.projection != nil
+            && source.pathExtension.caseInsensitiveCompare("arw") == .orderedSame
+    }
 
     fileprivate func matchesPublishedRename(_ version: FileVersion) -> Bool {
         reviewHistoryReplay == true ? version == publishedRenameVersion : version.matchesAfterRename(sourceVersion)
@@ -113,10 +118,10 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
         try checkExpectedSidecarAbsence()
     }
 
-    fileprivate func renderTransformedCopy() throws -> RenderedCopyMetadata {
+    fileprivate func renderTransformedCopy(streamingFrom file: ReadFile? = nil) throws -> RenderedCopyMetadata {
         if let copyMetadata { return RenderedCopyMetadata(bytes: try copyMetadata.render()) }
         if let copyImageMetadata {
-            return try copyImageMetadata.render(source: source, expectedVersion: sourceVersion)
+            return try copyImageMetadata.render(source: source, expectedVersion: sourceVersion, streamingFrom: file)
         }
         return RenderedCopyMetadata(issue: metadataIssue)
     }
@@ -294,7 +299,7 @@ fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
     var savedJPEG: PreparedSavedJPEGCopy?
     var strictProjection: PreparedStrictCopyProjection?
 
-    func render(source: URL, expectedVersion: FileVersion) throws -> RenderedCopyMetadata {
+    func render(source: URL, expectedVersion: FileVersion, streamingFrom file: ReadFile?) throws -> RenderedCopyMetadata {
         try metadataSources.check()
         guard try FileVersion.read(source) == expectedVersion else { throw FileOperationError.changed(source) }
         let output: RenderedCopyMetadata
@@ -311,14 +316,22 @@ fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
             output = RenderedCopyMetadata(bytes: bytes)
         } else if let projection {
             do {
-                let bytes = try XMPStore.renderMetadataProjection(projection, in: source)
-                if let strictProjection {
-                    guard let bytes, bytes.count == strictProjection.byteCount,
-                          PreparedCopyMetadata.digest(bytes) == strictProjection.digest else {
+                if let file {
+                    let edit = try XMPStore.planSonyARWProjection(projection, at: source, reading: file.metadataFile)
+                    if let strictProjection, edit?.outputByteCount != strictProjection.byteCount {
                         throw FileOperationError.changed(source)
                     }
+                    output = RenderedCopyMetadata(sonyEdit: edit)
+                } else {
+                    let bytes = try XMPStore.renderMetadataProjection(projection, in: source)
+                    if let strictProjection {
+                        guard let bytes, bytes.count == strictProjection.byteCount,
+                              PreparedCopyMetadata.digest(bytes) == strictProjection.digest else {
+                            throw FileOperationError.changed(source)
+                        }
+                    }
+                    output = RenderedCopyMetadata(bytes: bytes)
                 }
-                output = RenderedCopyMetadata(bytes: bytes)
             } catch let error as XMPStoreError where strictProjection == nil && error.isUnsupportedMetadataEmbedding {
                 output = RenderedCopyMetadata(issue: CopyMetadataIssue(reason: error.localizedDescription, isSkipped: true))
             }
@@ -359,6 +372,7 @@ fileprivate struct PreparedSavedJPEGCopy: Codable, Sendable {
 
 fileprivate struct RenderedCopyMetadata {
     var bytes: Data?
+    var sonyEdit: SonyARWXMPLayout.Edit?
     var issue: CopyMetadataIssue?
 }
 
@@ -386,6 +400,27 @@ public struct ReviewFileHistoryReceipt: Sendable {
             if members[index].moved == expected { members[index].moved = actual }
         }
     }
+}
+
+public struct FileHistoryReplayFailure: LocalizedError, Sendable {
+    public enum Outcome: String, Sendable {
+        case unchanged = "Unchanged"
+        case moved = "Move verified"
+        case copied = "Copy verified, source still present"
+        case copiedWithSourceAbsent = "Copy verified, source absent"
+        case uncertain = "File state could not be verified"
+    }
+
+    public struct File: Sendable {
+        public let source: URL
+        public let destination: URL
+        public let outcome: Outcome
+    }
+
+    public let reason: String
+    public let files: [File]
+
+    public var errorDescription: String? { reason }
 }
 
 public struct FileJob: Identifiable, Sendable {
@@ -811,7 +846,7 @@ public actor FileOperations {
         let output: JobDirectory?
         let target: URL
         if let subfolder {
-            guard validCopyLeaf(subfolder) else { throw FileOperationError.invalidRecipe }
+            guard Self.validCopyLeaf(subfolder) else { throw FileOperationError.invalidRecipe }
             output = try root.openSubfolderIfPresent(subfolder)
             target = output?.url ?? root.url.appendingPathComponent(subfolder, isDirectory: true)
         } else {
@@ -910,21 +945,9 @@ public actor FileOperations {
         groups: [IngestGroup], primary: URL, backup: URL? = nil, incremental: Bool = false
     ) throws -> IngestPreview {
         let templateDate = copyTemplateDate()
-        let first = try JobDirectory(url: primary, writable: true)
-        var targets = [IngestTargetTree(role: .primary, root: first)]
-        if let backup {
-            let second = try JobDirectory(url: backup, writable: true)
-            guard first.device != second.device, first.volumeUUID != second.volumeUUID else {
-                throw FileOperationError.overlappingDestinations
-            }
-            targets.append(IngestTargetTree(role: .backup, root: second))
-        }
+        var targets = try Self.ingestTargets(primary: primary, backup: backup)
         let rootURLs = Set(groups.compactMap { $0.sourceRoot ?? $0.copy.files.first?.deletingLastPathComponent() })
-        let sourceRoots = try rootURLs.map { source in
-            guard source.isFileURL else { throw FileOperationError.unavailable(source, "Choose a local folder.") }
-            let resolved = source.resolvingSymlinksInPath()
-            return (resolved, PhotoLibrary.identifierComponent(resolved.path, caseSensitive: false))
-        }
+        let sourceRoots = try Self.ingestSourceRoots(rootURLs)
         var receipts: IngestVerificationIndex?
         let needsUnifiedStems = targets.contains(where: \.caseSensitive)
         var seen = Set<URL>()
@@ -936,17 +959,14 @@ public actor FileOperations {
         for (index, group) in groups.enumerated() {
             try Task.checkCancellation()
             guard let input = try prepareCopyCapture(group.copy, seen: &seen, templateDate: templateDate) else { continue }
-            guard group.relativeDirectory.allSatisfy(validCopyLeaf) else { throw FileOperationError.invalidRecipe }
-            let names = try copyNames(for: input.members, stem: input.stem(for: group.copy.outputStem, caseSensitive: needsUnifiedStems))
+            guard group.relativeDirectory.allSatisfy(Self.validCopyLeaf) else { throw FileOperationError.invalidRecipe }
+            let names = try Self.copyNames(for: input.members, stem: input.stem(for: group.copy.outputStem, caseSensitive: needsUnifiedStems))
             let metadata = try input.metadata?.plannedOutput()
             var capture: [FileJobItem] = []
             for roleIndex in targets.indices {
                 let output = try targets[roleIndex].resolve(group.relativeDirectory)
                 if checkedFolders.insert(output.url).inserted {
-                    let targetPath = PhotoLibrary.identifierComponent(output.url.path, caseSensitive: false)
-                    if let source = sourceRoots.first(where: { ingestPath(targetPath, liesWithin: $0.1) }) {
-                        throw FileOperationError.ingestDestinationWithinSource(destination: output.url, source: source.0)
-                    }
+                    try Self.checkIngestSourceOverlap(output.url, sources: sourceRoots)
                 }
                 appendCopyFiles(
                     input, names: names, group: index, role: targets[roleIndex].role, at: output.url,
@@ -972,7 +992,7 @@ public actor FileOperations {
             }
         }
         guard !items.isEmpty || !proofs.isEmpty else { throw FileOperationError.noFiles }
-        try checkIngestDestinations(items: items, targets: targets)
+        try Self.checkIngestDestinations(items.map { ($0.destination, $0.group) }, targets: targets)
         let job = FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items)
         return IngestPreview(
             items: items.map {
@@ -981,7 +1001,7 @@ public actor FileOperations {
                                   embedsMetadata: $0.copyImageMetadata != nil, metadataIssue: $0.metadataIssue)
             },
             captureRanges: captureRanges(in: items),
-            primary: first.url, backup: targets.dropFirst().first?.root, captureCount: plannedCaptures,
+            primary: targets[0].root, backup: targets.dropFirst().first?.root, captureCount: plannedCaptures,
             skippedCaptureCount: proofs.count, job: job, targets: targets, absentSidecars: absentSidecars, proofs: proofs
         )
     }
@@ -1008,7 +1028,7 @@ public actor FileOperations {
         try checkReviewedSourceVersions(job.items)
         // Validate both trees first so a stale source or destination cannot create any folders.
         for target in preview.targets { try target.revalidate() }
-        try checkIngestDestinations(items: job.items, targets: preview.targets)
+        try Self.checkIngestDestinations(job.items.map { ($0.destination, $0.group) }, targets: preview.targets)
         var created: [CreatedIngestFolder] = []
         do {
             var folders: [String: FileIdentity] = [:]
@@ -1045,11 +1065,73 @@ public actor FileOperations {
         }
     }
 
-    private func ingestPath(_ destination: String, liesWithin source: String) -> Bool {
-        destination == source || destination.hasPrefix(source.hasSuffix("/") ? source : source + "/")
+    private static func ingestTargets(primary: URL, backup: URL?) throws -> [IngestTargetTree] {
+        let first = try JobDirectory(url: primary, writable: true)
+        var targets = [IngestTargetTree(role: .primary, root: first)]
+        if let backup {
+            let second = try JobDirectory(url: backup, writable: true)
+            guard first.device != second.device, first.volumeUUID != second.volumeUUID else {
+                throw FileOperationError.overlappingDestinations
+            }
+            targets.append(IngestTargetTree(role: .backup, root: second))
+        }
+        return targets
     }
 
-    private func checkIngestDestinations(items: [FileJobItem], targets: [IngestTargetTree]) throws {
+    private static func ingestSourceRoots(_ roots: Set<URL>) throws -> [(url: URL, path: String)] {
+        try roots.map { source in
+            guard source.isFileURL else { throw FileOperationError.unavailable(source, "Choose a local folder.") }
+            let resolved = source.resolvingSymlinksInPath()
+            return (resolved, PhotoLibrary.identifierComponent(resolved.path, caseSensitive: false))
+        }
+    }
+
+    private static func checkIngestSourceOverlap(_ output: URL, sources: [(url: URL, path: String)]) throws {
+        let path = PhotoLibrary.identifierComponent(output.path, caseSensitive: false)
+        if let source = sources.first(where: { path == $0.path || path.hasPrefix($0.path.hasSuffix("/") ? $0.path : $0.path + "/") }) {
+            throw FileOperationError.ingestDestinationWithinSource(destination: output, source: source.url)
+        }
+    }
+
+    /// Checks names and capacity without opening source image contents or preparing bytes to write.
+    /// Incremental conflicts with files on disk are decided during verified planning.
+    public static func inspectIngestDestinations(
+        groups: [IngestGroup], sources: [URL], primary: URL, backup: URL?, incremental: Bool, incomingBytes: Int64?
+    ) throws -> URL? {
+        var targets = try ingestTargets(primary: primary, backup: backup)
+        let sourceRoots = try ingestSourceRoots(Set(sources))
+        for target in targets { try checkIngestSourceOverlap(target.root, sources: sourceRoots) }
+        let unified = targets.contains(where: \.caseSensitive)
+        var names: [(destination: URL, group: Int)] = []
+        var checkedFolders = Set<URL>()
+        for (index, group) in groups.enumerated() {
+            try Task.checkCancellation()
+            guard group.relativeDirectory.allSatisfy(validCopyLeaf) else { throw FileOperationError.invalidRecipe }
+            let members = group.copy.files
+            guard let image = members.first(where: { PhotoFile.Kind.from(extension: $0.pathExtension)?.isImage == true }) else { continue }
+            let stem = CopyCaptureInput.stem(for: group.copy.outputStem, members: members,
+                                             imageStem: image.deletingPathExtension().lastPathComponent, caseSensitive: unified)
+            let leaves = try copyNames(for: members, stem: stem)
+            for target in targets.indices {
+                let output = try targets[target].resolve(group.relativeDirectory)
+                if checkedFolders.insert(output.url).inserted { try checkIngestSourceOverlap(output.url, sources: sourceRoots) }
+                names += leaves.map { (output.url.appendingPathComponent($0), index) }
+            }
+        }
+        try checkIngestDestinations(names, targets: targets, checkExisting: !incremental)
+        guard !incremental, let incomingBytes, incomingBytes > 0 else { return nil }
+        return targets.lazy.map(\.root).first { url in
+            guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
+                                                                 .volumeAvailableCapacityKey]),
+                  let capacity = values.volumeAvailableCapacityForImportantUsage ?? values.volumeAvailableCapacity.map(Int64.init),
+                  capacity >= 0 else { return false }
+            return capacity < incomingBytes
+        }
+    }
+
+    private static func checkIngestDestinations(
+        _ items: [(destination: URL, group: Int)], targets: [IngestTargetTree], checkExisting: Bool = true
+    ) throws {
         let byFolder = Dictionary(grouping: items.indices) { items[$0].destination.deletingLastPathComponent().path }
         var reservedFolders: [String: Set<String>] = [:]
         for tree in targets {
@@ -1064,7 +1146,7 @@ public actor FileOperations {
             for node in tree.nodes {
                 try Task.checkCancellation()
                 guard let indexes = byFolder[node.url.path] else { continue }
-                let folder = try tree.openIfPlanned(node)
+                let folder = try checkExisting ? tree.openIfPlanned(node) : nil
                 var names = try PhotoCopyNameIndex(output: folder, destination: node.url, caseSensitive: tree.caseSensitive)
                 let folders = reservedFolders[node.url.path] ?? []
                 // The per-folder indexes preserve capture order because preview appends one group at a time.
@@ -1301,8 +1383,43 @@ public actor FileOperations {
         return ReviewFileHistoryReceipt(members: members, isRename: isRename)
     }
 
-    /// Freeze the exact paths and all source versions before persisting a reversal job.
-    public func planFileHistoryReplay(_ receipt: ReviewFileHistoryReceipt, direction: ReviewHistoryDirection) throws -> FileJob {
+    /// Run one reversal using a fresh, journaled plan. Failed reversals are terminal.
+    public func replayFileHistory(
+        _ receipt: ReviewFileHistoryReceipt, direction: ReviewHistoryDirection, jobID: UUID,
+        progress: @escaping @Sendable (TransferProgressUpdate) -> Void,
+        didRetire: (@Sendable (FileJobItem) -> Void)? = nil
+    ) throws -> (job: FileJob, receipt: ReviewFileHistoryReceipt) {
+        let plan: FileJob
+        do {
+            plan = try planFileHistoryReplay(receipt, direction: direction, jobID: jobID)
+        } catch {
+            throw FileHistoryReplayFailure(reason: "0 files changed. \(error.localizedDescription)", files: [])
+        }
+        var latest = plan
+        do {
+            latest = try run(jobID: plan.id, callback: .updates(progress),
+                             stopOnCopyFailure: true, historyReplay: true).job
+            guard latest.isComplete else {
+                let item = latest.items.first { $0.status == .failed }
+                throw FileOperationError.unavailable(item?.source ?? plan.items[0].source,
+                    item?.error ?? "The file reversal did not finish.")
+            }
+            return (latest, try finishFileHistoryReplay(latest, receipt: receipt, direction: direction, didRetire: didRetire))
+        } catch {
+            let recorded = (try? journal.load(jobID)) ?? latest
+            let files = zip(recorded.items, receipt.members).map { item, member in
+                FileHistoryReplayFailure.File(source: item.source, destination: item.destination,
+                    outcome: observedReversalOutcome(item, member: member, direction: direction, kind: recorded.kind))
+            }
+            let reason = error is CancellationError ? "The file reversal was interrupted." : error.localizedDescription
+            throw FileHistoryReplayFailure(reason: reason, files: files)
+        }
+    }
+
+    private func planFileHistoryReplay(
+        _ receipt: ReviewFileHistoryReceipt, direction: ReviewHistoryDirection, jobID: UUID
+    ) throws -> FileJob {
+        guard !receipt.members.isEmpty else { throw FileOperationError.noFiles }
         let kind: FileJobKind = receipt.isRename ? .rename : .copy
         try checkCaptureOneProtectionAvailable()
         var destinations: [URL: JobDirectory] = [:]
@@ -1334,7 +1451,7 @@ public actor FileOperations {
                                      folderIdentity: output.identity, volumeUUID: output.volumeUUID,
                                      manualPhotoCopy: !receipt.isRename, reviewHistoryReplay: true))
         }
-        let plan = FileJob(id: UUID(), kind: kind, createdAt: Date(), items: items)
+        let plan = FileJob(id: jobID, kind: kind, createdAt: Date(), items: items)
         if receipt.isRename {
             try confirmRename(plan)
         } else {
@@ -1348,56 +1465,63 @@ public actor FileOperations {
         return plan
     }
 
-    public func validateFileHistoryReplay(_ job: FileJob, receipt: ReviewFileHistoryReceipt,
-                                          direction: ReviewHistoryDirection, retiredSources: Set<UUID> = []) throws {
-        _ = try checkedFileHistoryReplay(job, receipt: receipt, direction: direction, retiredSources: retiredSources)
+    private func reversalFoldersMatch(
+        _ item: FileJobItem, member: ReviewFileHistoryReceipt.Member, direction: ReviewHistoryDirection
+    ) -> Bool {
+        FolderScanRootIdentity.identity(at: item.source.deletingLastPathComponent()) ==
+            (direction == .undo ? member.movedFolder : member.originalFolder)
+        && FolderScanRootIdentity.identity(at: item.destination.deletingLastPathComponent()) ==
+            (direction == .undo ? member.originalFolder : member.movedFolder)
     }
 
-    private func checkedFileHistoryReplay(_ job: FileJob, receipt: ReviewFileHistoryReceipt,
-                                          direction: ReviewHistoryDirection, retiredSources: Set<UUID>) throws -> [UUID: IngestFileProof] {
-        guard job.isHistoryReplay, job.items.count == receipt.members.count else { throw FileOperationError.invalidRecipe }
+    private func observedReversalOutcome(
+        _ item: FileJobItem, member: ReviewFileHistoryReceipt.Member, direction: ReviewHistoryDirection, kind: FileJobKind
+    ) -> FileHistoryReplayFailure.Outcome {
+        guard reversalFoldersMatch(item, member: member, direction: direction) else { return .uncertain }
+        do {
+            let source = try FileVersion.readIfPresent(item.source)
+            let destination = try FileVersion.readIfPresent(item.destination)
+            if source == item.sourceVersion, destination == nil { return .unchanged }
+            if kind == .rename, source == nil, let destination, item.matchesPublishedRename(destination) { return .moved }
+            if kind == .copy, try item.ingestReceiptProof() != nil {
+                if source == item.sourceVersion { return .copied }
+                if source == nil { return .copiedWithSourceAbsent }
+            }
+            return .uncertain
+        } catch {
+            return .uncertain
+        }
+    }
+
+    private func finishFileHistoryReplay(
+        _ job: FileJob, receipt: ReviewFileHistoryReceipt, direction: ReviewHistoryDirection,
+        didRetire: (@Sendable (FileJobItem) -> Void)?
+    ) throws -> ReviewFileHistoryReceipt {
+        guard job.isComplete, job.isHistoryReplay, job.items.count == receipt.members.count else {
+            throw FileOperationError.invalidRecipe
+        }
         var copies: [UUID: IngestFileProof] = [:]
         for (item, member) in zip(job.items, receipt.members) {
             try Task.checkCancellation()
             let source = direction == .undo ? member.moved : member.original
             let destination = direction == .undo ? member.original : member.moved
             guard source.url == item.source, destination.url == item.destination,
-                  FolderScanRootIdentity.identity(at: source.url.deletingLastPathComponent()) ==
-                      (direction == .undo ? member.movedFolder : member.originalFolder),
-                  FolderScanRootIdentity.identity(at: destination.url.deletingLastPathComponent()) ==
-                      (direction == .undo ? member.originalFolder : member.movedFolder) else {
+                  reversalFoldersMatch(item, member: member, direction: direction) else {
                 throw FileOperationError.changed(item.source)
             }
             let version = try FileVersion.readIfPresent(item.source)
-            if item.status == .complete {
-                if job.kind == .copy {
-                    guard let copy = try item.ingestReceiptProof() else { throw FileOperationError.changed(item.destination) }
-                    guard version == (retiredSources.contains(item.id) ? nil : item.sourceVersion) else {
-                        throw FileOperationError.changed(item.source)
-                    }
-                    copies[item.id] = copy
-                } else {
-                    guard version == nil, try item.matchesPublishedRename(FileVersion.read(item.destination)) else {
-                        throw FileOperationError.changed(item.destination)
-                    }
-                }
-            } else if job.kind == .rename, version == nil, let moved = try FileVersion.readIfPresent(item.destination) {
-                guard item.matchesPublishedRename(moved) else { throw FileOperationError.changed(item.destination) }
-            } else {
+            if job.kind == .copy {
+                guard let copy = try item.ingestReceiptProof() else { throw FileOperationError.changed(item.destination) }
                 guard version == item.sourceVersion else { throw FileOperationError.changed(item.source) }
+                copies[item.id] = copy
+            } else {
+                guard version == nil, try item.matchesPublishedRename(FileVersion.read(item.destination)) else {
+                    throw FileOperationError.changed(item.destination)
+                }
             }
         }
-        return copies
-    }
-
-    public func finishFileHistoryReplay(
-        _ job: FileJob, receipt: ReviewFileHistoryReceipt, direction: ReviewHistoryDirection,
-        retiredSources: Set<UUID> = [], didRetire: (@Sendable (FileJobItem) -> Void)? = nil
-    ) throws -> ReviewFileHistoryReceipt {
-        guard job.isComplete else { throw FileOperationError.invalidRecipe }
-        let copies = try checkedFileHistoryReplay(job, receipt: receipt, direction: direction, retiredSources: retiredSources)
         if job.kind == .copy {
-            try retirePhotoCopySources(job, groups: nil, skipping: retiredSources, copies: copies, didRetire: didRetire)
+            try retirePhotoCopySources(job, groups: nil, skipping: [], copies: copies, didRetire: didRetire)
         }
         var result = receipt
         for (index, item) in job.items.enumerated() {
@@ -1529,12 +1653,6 @@ public actor FileOperations {
         try run(jobID: jobID, callback: .updates(progress), stopOnCopyFailure: stopOnCopyFailure)
     }
 
-    public func runFileHistoryReplay(
-        jobID: UUID, progress: @escaping @Sendable (TransferProgressUpdate) -> Void
-    ) throws -> FileJob {
-        try run(jobID: jobID, callback: .updates(progress), stopOnCopyFailure: true, historyReplay: true).job
-    }
-
     private typealias VerifiedCopyCompletion = (index: Int, digest: String)
 
     private func run(
@@ -1555,16 +1673,18 @@ public actor FileOperations {
                 item.copyMetadata == nil ? .original(item.source) : .templatedSidecar(item.group)
             }
             let bySource = Dictionary(grouping: job.items.indices) { copyInput(job.items[$0]) }
-            var seenSources = Set<CopyInputKey>()
+            let inputs = job.items.indices.compactMap { index -> [Int]? in
+                guard let indexes = bySource[copyInput(job.items[index])], indexes.first == index else { return nil }
+                return indexes
+            }
             var copyDirectories: [URL: JobDirectory] = [:]
             var reviewedCompletions: [VerifiedCopyCompletion] = []
             var publishedCompletions: [VerifiedCopyCompletion] = []
             var nextCompletionFlush = ContinuousClock.now.advanced(by: .milliseconds(150))
             do {
-                for index in job.items.indices {
+                for (position, indexes) in inputs.enumerated() {
                     try Task.checkCancellation()
-                    let input = copyInput(job.items[index])
-                    guard seenSources.insert(input).inserted, let indexes = bySource[input] else { continue }
+                    let index = indexes[0]
                     let item = job.items[index]
                     if indexes.count == 1, let reviewed = item.reviewedCopyOutput {
                         guard item.status != .complete else { continue }
@@ -1586,8 +1706,12 @@ public actor FileOperations {
                     }
                     try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
                     copyDirectories.removeAll(keepingCapacity: true)
+                    // A generated sidecar can sit between successive reads from the card.
+                    let nextInput = job.isIngest ? inputs.dropFirst(position + 1).prefix(2).lazy
+                        .map { job.items[$0[0]] }.first { !$0.isIngestTemplateSidecar } : nil
                     try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter,
-                                  stopOnFailure: stopOnCopyFailure, publishedCompletions: &publishedCompletions)
+                                  stopOnFailure: stopOnCopyFailure, publishedCompletions: &publishedCompletions,
+                                  nextInput: nextInput)
                     if stopOnCopyFailure, indexes.contains(where: { job.items[$0].status == .failed }) { break }
                     // Commit a newly cullable ingest folder before starting the next input.
                     if publishedCompletions.count >= 32 || ContinuousClock.now >= nextCompletionFlush
@@ -1712,7 +1836,7 @@ public actor FileOperations {
                 throw FileOperationError.changedCopySelection(url)
             }
             guard let input = reviewedInput else { continue }
-            var destinations = try copyNames(
+            var destinations = try Self.copyNames(
                 for: input.members, stem: input.stem(for: group.outputStem, caseSensitive: output?.caseSensitive ?? root.caseSensitive)
             )
             let alternateStem = group.outputStem ?? input.imageStem
@@ -2064,7 +2188,7 @@ public actor FileOperations {
         }
     }
 
-    private func copyNames(for members: [URL], stem: String?) throws -> [String] {
+    private static func copyNames(for members: [URL], stem: String?) throws -> [String] {
         guard let stem else { return members.map(\.lastPathComponent) }
         guard validCopyLeaf(stem) else { throw FileOperationError.invalidRecipe }
         return try members.map { file in
@@ -2089,10 +2213,10 @@ public actor FileOperations {
     private func numberedCopyNames(for members: [URL], stem: String, extensionBytes: Int, number: Int) throws -> [String] {
         let digits = String(number)
         let prefix = numberedCopyPrefix(stem, extensionBytes: extensionBytes, digitCount: digits.utf8.count)
-        return try copyNames(for: members, stem: prefix + "_" + digits)
+        return try Self.copyNames(for: members, stem: prefix + "_" + digits)
     }
 
-    private func validCopyLeaf(_ name: String) -> Bool {
+    private static func validCopyLeaf(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":")
             && !name.utf8.contains(0) && name.utf8.count <= Int(NAME_MAX)
     }
@@ -2104,7 +2228,8 @@ public actor FileOperations {
 
     private func runCopies(
         _ indexes: [Int], in job: inout FileJob, captures: inout DestinationCaptureIndex,
-        reporter: inout ProgressReporter, stopOnFailure: Bool, publishedCompletions: inout [VerifiedCopyCompletion]
+        reporter: inout ProgressReporter, stopOnFailure: Bool, publishedCompletions: inout [VerifiedCopyCompletion],
+        nextInput: FileJobItem?
     ) throws {
         var writers: [Int: CopyWriter] = [:]
         defer {
@@ -2167,14 +2292,24 @@ public actor FileOperations {
         let digest: String
         let revalidatesProjectedImage: Bool
         let metadataIssue: CopyMetadataIssue?
+        let streamedSonyEdit: SonyARWXMPLayout.Edit?
         do {
             let sibling: FileJobItem? = stopOnFailure ? nil : indexes.first(where: {
                 job.items[$0].status == .complete && job.items[$0].verifiedSHA256 != nil
             }).map { job.items[$0] }
             var rendered: RenderedCopyMetadata
             var canReadOriginal: Bool
+            let sonySource: ReadFile?
+            if job.isIngest, sourceItem.streamsSonyProjection,
+               !indexes.contains(where: { job.items[$0].verifiedSHA256 != nil }) {
+                let input = try ReadFile(url: sourceItem.source)
+                guard input.version == sourceItem.sourceVersion else { throw FileOperationError.changed(sourceItem.source) }
+                sonySource = input
+            } else {
+                sonySource = nil
+            }
             do {
-                rendered = try sourceItem.renderTransformedCopy()
+                rendered = try sourceItem.renderTransformedCopy(streamingFrom: sonySource)
                 canReadOriginal = sourceItem.copyMetadata == nil
             } catch {
                 if error is CancellationError || sibling == nil { throw error }
@@ -2190,6 +2325,7 @@ public actor FileOperations {
                 generatedDigest = nil
                 canReadOriginal = sibling.metadataIssue?.isSkipped == true
             }
+            streamedSonyEdit = rendered.sonyEdit
             if let bytes = rendered.bytes, let generatedDigest {
                 revalidatesProjectedImage = sourceItem.copyImageMetadata != nil
                 metadataIssue = rendered.issue
@@ -2208,10 +2344,11 @@ public actor FileOperations {
             } else {
                 let source: ReadFile
                 let requiredDigest: String?
-                if stopOnFailure, canReadOriginal {
-                    source = try ReadFile(url: sourceItem.source)
+                if stopOnFailure || sonySource != nil, canReadOriginal {
+                    source = try sonySource ?? ReadFile(url: sourceItem.source)
                     guard source.version == sourceItem.sourceVersion else { throw FileOperationError.changed(sourceItem.source) }
-                    requiredDigest = indexes.compactMap { job.items[$0].verifiedSHA256 }.first
+                    requiredDigest = sonySource == nil ? indexes.compactMap { job.items[$0].verifiedSHA256 }.first
+                        : sourceItem.copyImageMetadata?.strictProjection?.digest
                     revalidatesProjectedImage = sourceItem.copyImageMetadata != nil
                     metadataIssue = rendered.issue
                 } else if canReadOriginal, let original = try? ReadFile(url: sourceItem.source),
@@ -2230,7 +2367,8 @@ public actor FileOperations {
                 }
                 var failures: [Int: FileOperationError] = [:]
                 let orderedWriters = indexes.compactMap { index in writers[index].map { (index, $0) } }
-                digest = try source.consume(writers: orderedWriters, failures: &failures, stopOnFailure: stopOnFailure)
+                digest = try source.consume(writers: orderedWriters, failures: &failures, stopOnFailure: stopOnFailure,
+                                            overlapHashing: job.isIngest, sonyEdit: streamedSonyEdit)
                 if let plannedDigest = sourceItem.copyMetadata?.plannedDigest, digest != plannedDigest {
                     throw FileOperationError.originalSourceRequired(sourceItem.source)
                 }
@@ -2244,6 +2382,14 @@ public actor FileOperations {
                 for (index, failure) in failures {
                     writers[index] = nil
                     try recordFailure(failure, at: index, in: &job, reporter: &reporter)
+                }
+                // Keep the source volume reading while the destination stages are synchronized and checked.
+                if let nextInput, nextInput.status == .pending, nextInput.stageIdentity == nil, nextInput.reviewedCopyOutput == nil,
+                   !nextInput.transformsCopy || nextInput.streamsSonyProjection, !Task.isCancelled, !writers.isEmpty,
+                   writers.values.allSatisfy({ $0.folder.device != source.device }),
+                   let next = try? ReadFile(url: nextInput.source), next.version == nextInput.sourceVersion,
+                   next.device == source.device {
+                    next.adviseReadAhead()
                 }
             }
         } catch let failure as CopyWriteFailure {
@@ -2268,8 +2414,12 @@ public actor FileOperations {
                 let staged = try ReadFile(folder: writer.folder, name: job.items[index].stageName)
                 guard staged.version == synchronized,
                       sourceItem.copyMetadata?.plannedByteCount == nil || synchronized.byteCount == sourceItem.plannedCopyBytes,
-                      try staged.consume() == digest else {
+                      try staged.consume(overlapHashing: job.isIngest) == digest else {
                     throw FileOperationError.unverified(job.items[index].destination)
+                }
+                if let streamedSonyEdit {
+                    try streamedSonyEdit.verify(in: staged.metadataFile)
+                    try XMPStore.checkSonyARWProjectionAllowed(at: sourceItem.source)
                 }
                 job.items[index].stageIdentity = synchronized.identity
                 job.items[index].verifiedSHA256 = digest
@@ -2488,7 +2638,7 @@ public actor FileOperations {
                     guard let published = try folder.version(to), published.matchesAfterRename(item.sourceVersion) else {
                         throw FileOperationError.unverified(item.destination)
                     }
-                    // Pin the exact revision before another member can move or a replay can resume.
+                    // Pin the exact revision before another member can move or the failure is reported.
                     job.items[index].publishedRenameVersion = published
                     try journal.update(job.items[index], jobID: job.id)
                 }
@@ -2501,7 +2651,7 @@ public actor FileOperations {
                 try markComplete(index, in: &job, reporter: &reporter)
             } catch {
                 try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
-                // A partial group remains visible in the journal. Retry resumes the remainder.
+                // The journal retains the split. Forward renames can still be resumed.
                 break
             }
         }
@@ -2601,6 +2751,10 @@ private struct CopyCaptureInput {
     let expectedNoSidecar: URL?
 
     func stem(for requested: String?, caseSensitive: Bool) -> String? {
+        Self.stem(for: requested, members: members, imageStem: imageStem, caseSensitive: caseSensitive)
+    }
+
+    static func stem(for requested: String?, members: [URL], imageStem: String, caseSensitive: Bool) -> String? {
         if let requested { return requested }
         // Keep a pair together when output distinguishes source stem case aliases.
         if caseSensitive, members.contains(where: { $0.deletingPathExtension().lastPathComponent != imageStem }) {
@@ -3591,10 +3745,35 @@ private func transferDigestHex(_ digest: SHA256.Digest) -> String {
     return String(decoding: bytes, as: UTF8.self)
 }
 
+private final class CopyHashWorker: Sendable {
+    private let hash = OSAllocatedUnfairLock(initialState: SHA256())
+    private let pending = DispatchGroup()
+
+    func submit(_ bytes: UnsafeMutableRawPointer, count: Int) {
+        wait()
+        let chunk = Data(bytesNoCopy: bytes, count: count, deallocator: .none)
+        DispatchQueue.global(qos: .utility).async(group: pending) { [hash] in
+            hash.withLock { $0.update(data: chunk) }
+        }
+    }
+
+    func wait() { pending.wait() }
+
+    func finish() -> SHA256.Digest {
+        wait()
+        return hash.withLock { $0.finalize() }
+    }
+}
+
 private final class ReadFile {
     let url: URL
     let descriptor: Int32
+    let device: dev_t
     let version: FileVersion
+
+    var metadataFile: CaptureMetadataFile {
+        CaptureMetadataFile(length: UInt64(version.byteCount), borrowing: descriptor)
+    }
 
     convenience init(url: URL) throws {
         try self.init(url: url, descriptor: open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK))
@@ -3612,6 +3791,7 @@ private final class ReadFile {
             guard fstat(descriptor, &state) == 0 else { throw ioError(url) }
             self.version = try FileVersion(state: state, url: url)
             self.descriptor = descriptor
+            self.device = state.st_dev
             self.url = url
         } catch {
             _ = close(descriptor)
@@ -3621,20 +3801,56 @@ private final class ReadFile {
 
     deinit { _ = close(descriptor) }
 
-    func consume() throws -> String {
+    func adviseReadAhead() {
+        guard version.byteCount > 0 else { return }
+        var advisory = radvisory(ra_offset: 0, ra_count: Int32(min(version.byteCount, 16 * 1024 * 1024)))
+        _ = fcntl(descriptor, F_RDADVISE, &advisory)
+    }
+
+    func consume(overlapHashing: Bool = false) throws -> String {
         var failures: [Int: FileOperationError] = [:]
-        return try consume(writers: [], failures: &failures)
+        return try consume(writers: [], failures: &failures, overlapHashing: overlapHashing)
     }
 
     func consume(
         writers: [(index: Int, writer: CopyWriter)], failures: inout [Int: FileOperationError],
-        stopOnFailure: Bool = false
+        stopOnFailure: Bool = false, overlapHashing: Bool = false, sonyEdit: SonyARWXMPLayout.Edit? = nil
     ) throws -> String {
         let bufferSize = Int(min(1_048_576, max(4_096, version.byteCount)))
-        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: bufferSize, alignment: MemoryLayout<UInt64>.alignment)
-        defer { buffer.deallocate() }
+        let hashWorker = overlapHashing && version.byteCount >= 8 * 1024 * 1024 ? CopyHashWorker() : nil
+        var buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: bufferSize, alignment: MemoryLayout<UInt64>.alignment)
+        var spare = hashWorker.map { _ in
+            UnsafeMutableRawBufferPointer.allocate(byteCount: bufferSize, alignment: MemoryLayout<UInt64>.alignment)
+        }
+        defer {
+            hashWorker?.wait()
+            buffer.deallocate()
+            spare?.deallocate()
+        }
 
         var hash = SHA256()
+        func emit(_ count: Int) throws {
+            let chunk = UnsafeRawBufferPointer(start: buffer.baseAddress, count: count)
+            if let hashWorker, let bytes = buffer.baseAddress {
+                // The worker borrows one buffer at a time while reads continue into the spare.
+                hashWorker.submit(bytes, count: count)
+            } else {
+                hash.update(bufferPointer: chunk)
+            }
+            for (index, writer) in writers where failures[index] == nil {
+                do throws(FileOperationError) {
+                    try writer.write(chunk)
+                } catch {
+                    if stopOnFailure { throw CopyWriteFailure(index: index, error: error) }
+                    failures[index] = error
+                }
+            }
+            if let nextBuffer = spare {
+                spare = buffer
+                buffer = nextBuffer
+            }
+        }
+
         var total: Int64 = 0
         while true {
             try Task.checkCancellation()
@@ -3644,25 +3860,33 @@ private final class ReadFile {
                 throw ioError(url)
             }
             if count == 0 { break }
-            let chunk = UnsafeRawBufferPointer(start: buffer.baseAddress, count: count)
-            hash.update(bufferPointer: chunk)
-            for (index, writer) in writers where failures[index] == nil {
-                do throws(FileOperationError) {
-                    try writer.write(chunk)
-                } catch {
-                    if stopOnFailure { throw CopyWriteFailure(index: index, error: error) }
-                    failures[index] = error
-                }
+            guard Int64(count) <= version.byteCount - total else { throw FileOperationError.changed(url) }
+            if let sonyEdit {
+                sonyEdit.apply(to: UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(count)), at: Int(total))
             }
+            try emit(count)
             total += Int64(count)
         }
+        guard total == version.byteCount else { throw FileOperationError.changed(url) }
+        if let sonyEdit {
+            try sonyEdit.appendedBytes.withUnsafeBytes { packet in
+                for offset in stride(from: 0, to: packet.count, by: bufferSize) {
+                    try Task.checkCancellation()
+                    let count = min(bufferSize, packet.count - offset)
+                    buffer.copyBytes(from: packet[offset..<(offset + count)])
+                    try emit(count)
+                }
+            }
+        }
 
+        let digest = hashWorker?.finish() ?? hash.finalize()
+        try Task.checkCancellation()
         var state = stat()
         guard fstat(descriptor, &state) == 0 else { throw ioError(url) }
-        guard total == version.byteCount, try FileVersion(state: state, url: url) == version else {
+        guard try FileVersion(state: state, url: url) == version else {
             throw FileOperationError.changed(url)
         }
-        return transferDigestHex(hash.finalize())
+        return transferDigestHex(digest)
     }
 }
 

@@ -111,19 +111,21 @@ struct JobLogTests {
         }
     }
 
-    @MainActor @Test func activityClockHonorsEachJobStartAndReusesTheMetadataDelay() {
+    @MainActor @Test func activityClockDelaysCopyAndExportButShowsIngestAndMetadataImmediately() {
         let clock = ReviewJobActivityClock()
-        let ordinary = JobStatus(id: UUID(), workflow: .ingest, phase: .running)
-        let later = JobStatus(id: UUID(), workflow: .export, phase: .preparing)
+        let copy = JobStatus(id: UUID(), workflow: .copyPhotos, phase: .running)
+        let export = JobStatus(id: UUID(), workflow: .export, phase: .preparing)
+        let ingest = JobStatus(id: UUID(), workflow: .ingest, phase: .preparing)
         let metadata = JobStatus(id: UUID(), workflow: .saveMetadata, phase: .running)
         let start = ContinuousClock.now
-        clock.update(active: [ordinary], now: start)
-        clock.update(active: [ordinary, later, metadata], now: start.advanced(by: .milliseconds(499)))
-        #expect(clock.visibleIDs == [metadata.id])
-        clock.update(active: [ordinary, later, metadata], now: start.advanced(by: .milliseconds(500)))
-        #expect(clock.visibleIDs == [ordinary.id, metadata.id])
-        clock.update(active: [later], now: start.advanced(by: .milliseconds(999)))
-        #expect(clock.visibleIDs == [later.id])
+        clock.update(active: [copy], now: start)
+        #expect(clock.visibleIDs.isEmpty)
+        clock.update(active: [copy, export, ingest, metadata], now: start.advanced(by: .milliseconds(499)))
+        #expect(clock.visibleIDs == [ingest.id, metadata.id])
+        clock.update(active: [copy, export, ingest, metadata], now: start.advanced(by: .milliseconds(500)))
+        #expect(clock.visibleIDs == [copy.id, ingest.id, metadata.id])
+        clock.update(active: [export], now: start.advanced(by: .milliseconds(999)))
+        #expect(clock.visibleIDs == [export.id])
         clock.update(active: [])
     }
 

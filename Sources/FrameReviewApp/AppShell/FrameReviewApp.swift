@@ -322,7 +322,7 @@ private struct TransferWindowScene: View {
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
-        if let draft = workspace.dialog, draft.purpose.window == role {
+        if let draft = workspace.dialog, draft.purpose.window == role, let presentationID = draft.windowPresentationID {
             TransferSheet(workspace: workspace, draft: draft)
                 .windowDismissBehavior(draft.committing || workspace.hasTransferPicker(for: draft) ? .disabled : .automatic)
                 .background {
@@ -330,12 +330,15 @@ private struct TransferWindowScene: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
-                .onDisappear { workspace.cancelTransferDraft(draft, closeNativeWindow: false) }
-                .id(draft.id)
+                .onDisappear {
+                    guard draft.windowPresentationID == presentationID else { return }
+                    workspace.cancelTransferDraft(draft, closeNativeWindow: false)
+                }
+                .id(presentationID)
         } else {
             Color.clear
                 .task {
-                    guard workspace.dialog?.purpose.window != role else { return }
+                    if let draft = workspace.dialog, draft.purpose.window == role, draft.windowPresentationID != nil { return }
                     dismissWindow(id: role.rawValue)
                 }
         }

@@ -28,7 +28,7 @@ struct FolderBrowserNavigationBar: View {
     @State private var showsProblem = false
 
     private var currentFolder: URL? {
-        workspace.browser.current?.reference.url ?? workspace.activeTab?.lease.url
+        workspace.activeIngestGridURL ?? workspace.browser.current?.reference.url ?? workspace.activeTab?.lease.url
             ?? (workspace.browser.error == nil ? nil : workspace.browser.lastLocation?.reference.url)
     }
 
@@ -49,78 +49,65 @@ struct FolderBrowserNavigationBar: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 2) {
-                    historyButton(.folderBack, symbol: "chevron.left", enabled: workspace.browser.backDestination != nil) {
-                        workspace.navigateFolderBack()
-                    }
-                    historyButton(.folderForward, symbol: "chevron.right", enabled: workspace.browser.forwardDestination != nil) {
-                        workspace.navigateFolderForward()
-                    }
-                }
-                if let folder = currentFolder {
-                    path(for: folder)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text("Choose a folder")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if workspace.browser.requestID != nil {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .frame(width: 14, height: 14)
-                        .accessibilityLabel("Opening folder")
-                }
-                if let problem {
-                    Button("Folder navigation issue", systemImage: "exclamationmark.triangle") {
-                        showsProblem.toggle()
-                    }
-                    .labelStyle(.iconOnly)
+        if window == .contactSheet {
+            navigation
+        } else {
+            VStack(spacing: 0) {
+                navigation
+                    .font(.callout)
+                    .padding(.horizontal, 8)
+                    .frame(height: 34)
+                    .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))
+                Divider()
+            }
+        }
+    }
+
+    private var navigation: some View {
+        HStack(spacing: 8) {
+            if let folder = currentFolder {
+                path(for: folder)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text("Choose a folder")
                     .foregroundStyle(.secondary)
-                    .focusable(false)
-                    .help(problem)
-                    .accessibilityIdentifier("folder-navigation-problem")
-                    .popover(isPresented: $showsProblem) {
-                        Text(verbatim: problem)
-                            .textSelection(.enabled)
-                            .frame(idealWidth: 320, maxWidth: 420, alignment: .leading)
-                            .padding(12)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if workspace.browser.requestID != nil {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 14, height: 14)
+                    .accessibilityLabel("Opening folder")
+            }
+            if let problem {
+                Button("Folder navigation issue", systemImage: "exclamationmark.triangle") {
+                    showsProblem.toggle()
                 }
-                if currentFolderUnavailable {
-                    Button("Reconnect…", action: workspace.reconnectCurrentBrowserFolder)
-                        .focusable(false)
-                        .disabled(interactionBlocked)
-                        .accessibilityLabel("Reconnect Current Folder")
-                        .accessibilityIdentifier("folder-navigation-reconnect")
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.secondary)
+                .focusable(false)
+                .help(problem)
+                .accessibilityIdentifier("folder-navigation-problem")
+                .popover(isPresented: $showsProblem) {
+                    Text(verbatim: problem)
+                        .textSelection(.enabled)
+                        .frame(idealWidth: 320, maxWidth: 420, alignment: .leading)
+                        .padding(12)
                 }
             }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-            .font(.callout)
-            .padding(.horizontal, 8)
-            .frame(height: 34)
-            .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))
-            Divider()
+            if currentFolderUnavailable {
+                Button("Reconnect…", action: workspace.reconnectCurrentBrowserFolder)
+                    .focusable(false)
+                    .disabled(interactionBlocked)
+                    .accessibilityLabel("Reconnect Current Folder")
+                    .accessibilityIdentifier("folder-navigation-reconnect")
+            }
         }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Folder Navigation")
         .accessibilityIdentifier("folder-browser-navigation")
-    }
-
-    private func historyButton(
-        _ command: ShortcutCommand, symbol: String, enabled: Bool, action: @escaping () -> Void
-    ) -> some View {
-        Button(command.title, systemImage: symbol, action: action)
-            .labelStyle(.iconOnly)
-            .frame(width: 26, height: 26)
-            .contentShape(Rectangle())
-            .focusable(false)
-            .disabled(interactionBlocked || !enabled)
-            .help(workspace.shortcutHelp(command.title, for: command))
-            .accessibilityIdentifier(command == .folderBack ? "folder-navigation-back" : "folder-navigation-forward")
     }
 
     private func path(for folder: URL) -> some View {

@@ -6,17 +6,23 @@ import os
 
 struct FileOperationsTests {
     @Test(arguments: [false, true])
-    func historyRenameStopsAndVerifiesTheJournalBeforeRetrying(_ externalEdit: Bool) async throws {
+    func interruptedHistoryRenameRecordsTheSplitAndCannotRunAgain(_ externalEdit: Bool) async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let one = try fixture.makeFile("First.NEF", bytes: Data([1]))
-        let originalModification = Date(timeIntervalSince1970: 1_700_000_000)
-        try FileManager.default.setAttributes([.modificationDate: originalModification], ofItemAtPath: one.path)
+        let modification = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modification], ofItemAtPath: one.path)
         let companion = try fixture.makeFile("First.xmp", bytes: Data([2]))
         let two = try fixture.makeFile("Second.JPG", bytes: Data([3]))
-        let stop = OSAllocatedUnfairLock(initialState: true)
         let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
-            if item.destination == one, case .afterPublish = checkpoint, stop.withLock({ $0 }) {
+            if item.destination == one, case .afterPublish = checkpoint {
+                if externalEdit {
+                    // Keep the inode, size and mtime. The exact publication receipt still detects the edit.
+                    let writer = try FileHandle(forWritingTo: one)
+                    try writer.write(contentsOf: Data([9]))
+                    try writer.close()
+                    try FileManager.default.setAttributes([.modificationDate: modification], ofItemAtPath: one.path)
+                }
                 throw InjectedInterruption.stop
             }
         }
@@ -24,42 +30,43 @@ struct FileOperationsTests {
         let sources = try await operations.fileHistorySources(for: forward)
         let changed = try await operations.run(jobID: forward.id)
         let receipt = try await operations.fileHistoryReceipt(for: changed, renameSources: sources)
-        let undo = try await operations.planFileHistoryReplay(receipt, direction: .undo)
-        let interrupted = try await operations.runFileHistoryReplay(jobID: undo.id) { _ in }
-        #expect(interrupted.items.map(\.status) == [.failed, .pending, .pending])
-        #expect(try Data(contentsOf: one) == Data([1]))
+        let jobID = UUID()
+        do {
+            _ = try await operations.replayFileHistory(receipt, direction: .undo, jobID: jobID, progress: { _ in })
+            Issue.record("Expected the verification failure to stop the reversal.")
+        } catch let failure as FileHistoryReplayFailure {
+            #expect(failure.files.map(\.outcome) == [externalEdit ? .uncertain : .moved, .unchanged, .unchanged])
+            #expect(failure.files.first?.destination == one)
+            #expect(failure.files.first?.source == changed.items.first?.destination)
+        }
+        #expect(try Data(contentsOf: one) == Data([externalEdit ? 9 : 1]))
         #expect(!FileManager.default.fileExists(atPath: companion.path))
         #expect(!FileManager.default.fileExists(atPath: two.path))
-        let unfinished = try await operations.unfinishedJobs()
-        #expect(unfinished.isEmpty)
-
-        if externalEdit {
-            // Preserve inode, size, and mtime just as some external metadata editors do.
-            let writer = try FileHandle(forWritingTo: one)
-            try writer.write(contentsOf: Data([9]))
-            try writer.close()
-            try FileManager.default.setAttributes([.modificationDate: originalModification], ofItemAtPath: one.path)
-            await #expect(throws: FileOperationError.self) {
-                try await operations.validateFileHistoryReplay(interrupted, receipt: receipt, direction: .undo)
-            }
-            stop.withLock { $0 = false }
-            let retry = try await operations.runFileHistoryReplay(jobID: undo.id) { _ in }
-            #expect(!retry.isComplete)
-            #expect(try Data(contentsOf: one) == Data([9]))
-            #expect(!FileManager.default.fileExists(atPath: companion.path))
-            #expect(!FileManager.default.fileExists(atPath: two.path))
-            return
+        let reopened = try FileOperations(journalURL: fixture.journal)
+        #expect(try await reopened.job(id: jobID)?.items.map(\.status) == [.failed, .pending, .pending])
+        #expect(try await reopened.unfinishedJobs().isEmpty)
+        await #expect(throws: FileOperationError.self) {
+            _ = try await reopened.run(jobID: jobID)
         }
-        try await operations.validateFileHistoryReplay(interrupted, receipt: receipt, direction: .undo)
-        stop.withLock { $0 = false }
-        let completed = try await operations.runFileHistoryReplay(jobID: undo.id) { _ in }
-        let rebound = try await operations.finishFileHistoryReplay(completed, receipt: receipt, direction: .undo)
-        #expect(try Data(contentsOf: companion) == Data([2]))
-        #expect(try Data(contentsOf: two) == Data([3]))
+        #expect(!FileManager.default.fileExists(atPath: companion.path))
+        #expect(!FileManager.default.fileExists(atPath: two.path))
+    }
 
-        let redo = try await operations.planFileHistoryReplay(rebound, direction: .redo)
-        let redone = try await operations.runFileHistoryReplay(jobID: redo.id) { _ in }
-        _ = try await operations.finishFileHistoryReplay(redone, receipt: rebound, direction: .redo)
+    @Test func historyRenameRestoresEveryCompanionAndReplaysWithNewProof() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let image = try fixture.makeFile("Frame.NEF", bytes: Data([1]))
+        let sidecar = try fixture.makeFile("Frame.xmp", bytes: Data([2]))
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let forward = try await operations.planRename(groups: [[image, sidecar]], recipe: .init(prefix: "Rename"))
+        let sources = try await operations.fileHistorySources(for: forward)
+        let changed = try await operations.run(jobID: forward.id)
+        let receipt = try await operations.fileHistoryReceipt(for: changed, renameSources: sources)
+        let (undone, rebound) = try await operations.replayFileHistory(receipt, direction: .undo, jobID: UUID(), progress: { _ in })
+        #expect(undone.isComplete)
+        #expect(try Data(contentsOf: image) == Data([1]))
+        #expect(try Data(contentsOf: sidecar) == Data([2]))
+        let (redone, _) = try await operations.replayFileHistory(rebound, direction: .redo, jobID: UUID(), progress: { _ in })
         #expect(redone.isComplete)
         for (index, member) in rebound.members.enumerated() {
             #expect(try Data(contentsOf: member.moved.url) == Data([UInt8(index + 1)]))
@@ -88,24 +95,20 @@ struct FileOperationsTests {
         let copy = try await operations.run(jobID: move.id)
         let receipt = try await operations.fileHistoryReceipt(for: copy)
         try await operations.trashVerifiedCopySources(copy)
-        let undo = try await operations.planFileHistoryReplay(receipt, direction: .undo)
-        let replay = try await operations.runFileHistoryReplay(jobID: undo.id) { _ in }
-
         let retirement = OSAllocatedUnfairLock(initialState: Set<UUID>())
-        await #expect(throws: FileOperationError.self) {
-            _ = try await operations.finishFileHistoryReplay(replay, receipt: receipt, direction: .undo) { item in
+        do {
+            _ = try await operations.replayFileHistory(receipt, direction: .undo, jobID: UUID(), progress: { _ in }) { item in
                 retirement.withLock { _ = $0.insert(item.id) }
                 if item.destination == first { try? Data([9]).write(to: second, options: .atomic) }
             }
+            Issue.record("Expected the changed copy to stop source retirement.")
+        } catch let failure as FileHistoryReplayFailure {
+            #expect(failure.files.map(\.outcome) == [.copiedWithSourceAbsent, .uncertain])
         }
         #expect(retirement.withLock { $0.count } == 1)
         #expect(try Data(contentsOf: first) == Data([1]))
         #expect(try Data(contentsOf: second) == Data([9]))
         #expect((try? Data(contentsOf: movedSecond)) == Data([2]))
-        let retired = retirement.withLock { $0 }
-        await #expect(throws: FileOperationError.self) {
-            try await operations.validateFileHistoryReplay(replay, receipt: receipt, direction: .undo, retiredSources: retired)
-        }
     }
 
     @Test(arguments: [false, true])
@@ -362,6 +365,85 @@ struct FileOperationsTests {
         #expect(alreadyComplete.updates.first?.initialWaitingCaptureIDs == [])
         #expect(alreadyComplete.updates.flatMap(\.updatedItems).isEmpty)
         #expect(alreadyComplete.updates.flatMap(\.newlyVerifiedPrimaryDirectories) == [fixture.output])
+    }
+
+    @Test(arguments: [MetadataWritePolicy.sidecarAndRAW, .raw])
+    func ingestSonyRAWMatchesTheExistingRenderer(_ policy: MetadataWritePolicy) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        var original = SonyARWFixture().file(packet: SonyARWFixture.reservedPacket)
+        if original.count.isMultiple(of: 2) { original.append(0x35) }
+        let raw = try fixture.makeFile("Frame.ARW", bytes: original)
+        let sidecar = fixture.source.appending(path: "Frame.xmp")
+        let patch = XMPPatch(headline: .set("Streaming RAW"), creator: .set("Frame Review"))
+        let rendered = try XMPStore.renderCopyMetadata(patch, sourceSidecar: sidecar, sourceImage: raw)
+        let expected = try #require(try XMPStore.renderMetadataProjection(rendered.projection, in: raw))
+        let metadata = PhotoCopyMetadata(image: raw, sidecar: sidecar, patch: patch, writePolicy: policy)
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let backup = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"].map {
+            URL(filePath: $0).appending(path: fixture.root.lastPathComponent, directoryHint: .isDirectory)
+        }
+        if let backup { try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false) }
+        defer { if let backup { try? FileManager.default.removeItem(at: backup) } }
+        let preview = try await operations.previewIngest(
+            groups: [IngestGroup(files: [raw], metadata: metadata)], primary: fixture.output, backup: backup
+        )
+        let plan = try await operations.confirmIngest(preview)
+        let (job, _) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }
+        let images = job.items.filter { $0.destination.pathExtension == "ARW" }
+        let digest = SHA256.hash(data: expected).map { String(format: "%02x", $0) }.joined()
+
+        #expect(job.isComplete)
+        #expect(images.count == (backup == nil ? 1 : 2))
+        for item in images {
+            #expect(item.verifiedSHA256 == digest)
+            #expect(item.metadataIssue == nil)
+            #expect(try Data(contentsOf: item.destination) == expected)
+        }
+        #expect(try Data(contentsOf: raw) == original)
+        #expect(FileManager.default.fileExists(atPath: fixture.output.appending(path: "Frame.xmp").path) == policy.writesSidecar)
+    }
+
+    @Test func ingestSonyRAWUsesTheSidecarForAnUnsupportedLayout() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let original = SonyARWFixture().file(packet: SonyARWFixture.reservedPacket, invalid: .unknownFirmware)
+        let raw = try fixture.makeFile("Frame.ARW", bytes: original)
+        let sidecar = fixture.source.appending(path: "Frame.xmp")
+        let metadata = PhotoCopyMetadata(image: raw, sidecar: sidecar, patch: XMPPatch(headline: .set("Sidecar fallback")),
+                                         writePolicy: .sidecarAndRAW)
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewIngest(groups: [IngestGroup(files: [raw], metadata: metadata)], primary: fixture.output)
+        let plan = try await operations.confirmIngest(preview)
+        let (job, _) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }
+        let item = try #require(job.items.first { $0.destination.pathExtension == "ARW" })
+        let written = try await XMPStore().read(fixture.output.appending(path: "Frame.xmp"))
+
+        #expect(job.isComplete)
+        #expect(item.metadataIssue?.isSkipped == true)
+        #expect(try Data(contentsOf: item.destination) == original)
+        #expect(written.metadata.headline == "Sidecar fallback")
+    }
+
+    @Test func ingestChecksumsFullAndPartialBuffersInOrder() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        var bytes = Data()
+        for byte in UInt8(0)..<UInt8(9) {
+            bytes.append(Data(repeating: byte, count: 1_048_576))
+        }
+        bytes.append(contentsOf: [0x12, 0x34, 0x56])
+        let raw = try fixture.makeFile("Large.ARW", bytes: bytes)
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewIngest(groups: [IngestGroup(files: [raw])], primary: fixture.output)
+        let plan = try await operations.confirmIngest(preview)
+        let (job, _) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }
+        let item = try #require(job.items.first)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+
+        #expect(job.isComplete)
+        #expect(item.verifiedSHA256 == digest)
+        #expect(try Data(contentsOf: item.destination) == bytes)
     }
 
     @Test func progressResumesCanceledIngestFromTheLastVerifiedState() async throws {

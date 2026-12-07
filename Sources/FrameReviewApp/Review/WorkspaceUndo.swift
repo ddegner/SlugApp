@@ -72,15 +72,21 @@ extension Workspace {
     }
 
     func beginReviewAction(
-        _ name: String, leases: [FolderLease], targets: Set<String>, recorder: MetadataChangeRecorder = .init()
+        _ name: String, leases: [FolderLease], targets: Set<String>, recorder: MetadataChangeRecorder? = nil
     ) -> ReviewHistoryAction {
-        let action = ReviewHistoryAction(name: name, leases: leases, targets: targets, recorder: recorder)
+        let action = ReviewHistoryAction(name: name, leases: leases, targets: targets,
+                                         recorder: recorder ?? MetadataChangeRecorder(budget: reviewUndoHistory.budget))
         reviewUndoHistory.begin(action)
         return action
     }
 
     func finishMetadataReviewAction(_ action: ReviewHistoryAction, succeeded: Bool) {
-        let changes = action.recorder.changes
+        guard !action.settled else { return }
+        if action.recorder.capacityExceeded {
+            reviewUndoHistory.finish(action, with: nil, historyBoundary: true)
+            return
+        }
+        let changes = succeeded ? action.recorder.takeChanges() : []
         let labels = action.previousLabels.compactMap { id, prior -> ReviewLocalLabelChange? in
             let current = marksStore.entry(for: id).localMark?.label ?? .none
             return prior == current ? nil : ReviewLocalLabelChange(id: id, before: prior, after: current)
@@ -161,20 +167,17 @@ extension Workspace {
                 NSSound.beep()
                 return
             }
+            if let problem = reviewHistoryAdmissionProblem(effect, targets: action.targets) {
+                NSSound.beep()
+                reviewHistoryStatusID = postReviewStatus(problem)
+                return
+            }
             let job = UUID()
             defer {
                 reviewUndoProgress = nil
                 stopMetadataJobProgress(job)
             }
             do {
-                guard !action.targets.contains(where: { id in
-                    marksStore.entry(for: id).isPending || draftStore.session(for: id).draft?.isDirty == true
-                        || editorialPastes[id] != nil
-                }) else { throw HandoffAdmissionError(reason: "A photo has a newer edit or an ongoing write.") }
-                if let capture = tabs.lazy.flatMap(\.captures).first(where: { action.targets.contains($0.id) && transferBlock(for: $0) != nil }),
-                   let reason = transferBlock(for: capture) {
-                    throw HandoffAdmissionError(reason: reason)
-                }
                 reviewUndoProgress = JobStatus(id: job, workflow: .application, phase: .running, titleOverride: direction.name)
                 startMetadataJobProgress(job)
                 recordJobLog(jobID: job, workflow: .application, step: direction.name, message: action.name)
@@ -188,6 +191,8 @@ extension Workspace {
                 reviewHistoryStatusID = postReviewStatus(message)
                 recordJobLog(jobID: job, workflow: .application, step: direction.completed, message: action.name)
             } catch {
+                reviewUndoHistory.discardFailedReplay(action)
+                invalidateNativeMetadataRedo(for: action.targets)
                 reviewStatusMessage.dismiss(reviewHistoryStatusID)
                 NSSound.beep()
                 let message = "Couldn’t \(direction.rawValue) \(action.name). \(error.localizedDescription)"
@@ -196,7 +201,24 @@ extension Workspace {
                                          message: message, titleOverride: "\(direction.name) Failed"))
                 if case .metadata = effect { try? await reloadHistoryMetadata(action.targets) }
                 refreshReviewHistoryViews(action.targets)
+                await jobLog.flush()
             }
+        }
+    }
+
+    private func reviewHistoryAdmissionProblem(_ effect: ReviewHistoryEffect, targets: Set<String>) -> String? {
+        for id in targets where marksStore.entry(for: id).isPending
+            || draftStore.session(for: id).draft?.isDirty == true || editorialPastes[id] != nil {
+            return "A photo has a newer edit or an ongoing write."
+        }
+        for capture in tabs.lazy.flatMap(\.captures) where targets.contains(capture.id) {
+            if let reason = transferBlock(for: capture) { return reason }
+        }
+        switch effect {
+        case .files, .folders:
+            return canAcceptFolderMove && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
+        default:
+            return nil
         }
     }
 
@@ -204,46 +226,38 @@ extension Workspace {
                                     direction: ReviewHistoryDirection, jobID: UUID) async throws {
         switch effect {
         case let .metadata(files, labels):
+            try validateHistoryLabels(labels, direction: direction)
             try await replayMetadataHistory(files, action: action, direction: direction, jobID: jobID)
-            if !labels.isEmpty { try await replayHistoryLabels(labels, action: action, direction: direction) }
+            if !labels.isEmpty { try await replayHistoryLabels(labels, direction: direction, jobID: jobID) }
         case .tags(let changes):
-            try await replayHistoryTags(changes, action: action, direction: direction)
+            try await replayHistoryTags(changes, direction: direction, jobID: jobID)
         case .arrangement(let change):
             try await replayHistoryArrangement(change, direction: direction)
         case .files(let change):
-            try await replayHistoryFiles(change, action: action, direction: direction, jobID: jobID)
+            try await replayHistoryFiles(change, direction: direction, jobID: jobID)
         case .folders(let changes):
-            try await replayHistoryFolders(changes, action: action, direction: direction, jobID: jobID)
+            try await replayHistoryFolders(changes, direction: direction, jobID: jobID)
         }
     }
 
     private func replayMetadataHistory(_ original: [MetadataFileChange], action: ReviewHistoryAction,
                                        direction: ReviewHistoryDirection, jobID: UUID) async throws {
-        if case .metadata(_, let labels) = action.effect {
-            try validateHistoryLabels(labels, direction: direction)
-        }
         let sequence = direction == .undo ? Array(original.indices.reversed()) : Array(original.indices)
-        let completed = action.completedReplay.count
         var files = original
-        var latest: [URL: MetadataFileChange.State] = [:]
-        for index in sequence.prefix(completed) {
-            latest[files[index].url] = files[index].destination(for: direction)
-        }
-        var expectedFiles = latest
-        // Check every currently exposed member before publishing any more changes. For a file
-        // written twice by one action, later physical versions are checked in execution order.
-        var checked = Set<URL>()
-        for index in sequence.dropFirst(completed) where checked.insert(files[index].url).inserted {
+        // Check the visible version of every member before writing. For a file written twice
+        // by one action, the intervening versions are checked in execution order.
+        var expectedFiles: [URL: MetadataFileChange.State] = [:]
+        for index in sequence where expectedFiles[files[index].url] == nil {
             let change = files[index]
-            try await metadata.validateHistoryChange(change, direction: direction)
-            expectedFiles[change.url] = change.source(for: direction)
-        }
-        for (url, expected) in latest where !checked.contains(url) {
-            if let file = expected.file {
-                guard try await metadata.historyState(at: url, matching: file) == expected else { throw XMPStoreError.conflict }
-            } else {
-                guard try await metadata.read(url).version == expected.version else { throw XMPStoreError.conflict }
+            do {
+                try await metadata.validateHistoryChange(change, direction: direction)
+            } catch {
+                recordJobLog(jobID: jobID, workflow: .application, severity: .warning,
+                             step: "Metadata preflight stopped", message: "0 metadata writes. \(error.localizedDescription)",
+                             affectedPath: change.url.path)
+                throw error
             }
+            expectedFiles[change.url] = change.source(for: direction)
         }
         var captures = action.metadataCaptures
         var captureByFile: [URL: Int] = [:]
@@ -261,20 +275,28 @@ extension Workspace {
         try await Task.detached(priority: .userInitiated) {
             if try PhotoLibrary.firstChangedReviewedCapture(verifiedCaptures) != nil { throw XMPStoreError.sourceChanged }
         }.value
-        for index in sequence.dropFirst(completed) {
-            try Task.checkCancellation()
+        for (completed, index) in sequence.enumerated() {
             let change = files[index]
             let source = change.source(for: direction)
             let desired = change.destination(for: direction)
             let path = change.url.path
             let log = jobLog
             let captureIndex = captureByFile[change.url]
-            let result = try await metadata.restoreHistoryChange(
-                change, direction: direction, matching: captureIndex.map { captures[$0] }, beforeExchange: { _ in
-                log.record(.init(jobID: jobID, workflow: .application, severity: .info,
-                                 step: "Publishing \(direction.rawValue)", message: "Restoring verified metadata bytes.", affectedPath: path))
-            })
-            action.completedReplay.append(result)
+            let result: MetadataFileChange.State
+            do {
+                try Task.checkCancellation()
+                result = try await metadata.restoreHistoryChange(
+                    change, direction: direction, matching: captureIndex.map { captures[$0] }, beforeExchange: { _ in
+                    log.record(.init(jobID: jobID, workflow: .application, severity: .info,
+                                     step: "Publishing \(direction.rawValue)", message: "Restoring verified metadata bytes.", affectedPath: path))
+                })
+            } catch {
+                let uncertain = (error as? XMPSidecarWriteFailure)?.publication == .uncertain
+                let step = uncertain ? "Metadata state could not be verified" : "Metadata was not written"
+                recordJobLog(jobID: jobID, workflow: .application, severity: .warning,
+                             step: step, message: error.localizedDescription, affectedPath: path)
+                throw HandoffAdmissionError(reason: "\(completed) of \(sequence.count) metadata writes verified. \(error.localizedDescription)")
+            }
             if let captureIndex {
                 captures[captureIndex] = captures[captureIndex].restoringMetadataFile(result.file, replacing: source.file)
             }
@@ -284,7 +306,7 @@ extension Workspace {
             reviewUndoHistory.rebind(desired, to: result, at: change.url)
             publishUndoMetadata(result.file, replacing: source.file, at: change.url, targets: action.targets)
             recordJobLog(jobID: jobID, workflow: .application, step: "Verified metadata", message: direction.name, affectedPath: path)
-            reviewUndoProgress?.progress = .init(completed: action.completedReplay.count, total: sequence.count)
+            reviewUndoProgress?.progress = .init(completed: completed + 1, total: sequence.count)
         }
         try await reloadHistoryMetadata(action.targets)
     }
@@ -356,19 +378,19 @@ extension Workspace {
         }
     }
 
-    private func replayHistoryLabels(_ labels: [ReviewLocalLabelChange], action: ReviewHistoryAction,
-                                     direction: ReviewHistoryDirection) async throws {
-        let previous = marksStore.localSnapshot
+    private func replayHistoryLabels(_ labels: [ReviewLocalLabelChange], direction: ReviewHistoryDirection,
+                                     jobID: UUID) async throws {
+        var updates: [String: LocalMark] = [:]
         for item in labels {
             var mark = marksStore.entry(for: item.id).localMark ?? LocalMark()
             mark.label = direction == .undo ? item.before : item.after
-            marksStore.setLocalMark(mark, for: item.id)
+            updates[item.id] = mark
         }
-        try await saveHistoryMarks(previous, ids: labels.map(\.id), action: action)
+        try await saveReversedMarks(updates, jobID: jobID)
     }
 
-    private func replayHistoryTags(_ changes: [ReviewTagChange], action: ReviewHistoryAction,
-                                   direction: ReviewHistoryDirection) async throws {
+    private func replayHistoryTags(_ changes: [ReviewTagChange], direction: ReviewHistoryDirection,
+                                   jobID: UUID) async throws {
         for change in changes {
             let expected = direction == .undo ? change.after : change.before
             guard change.capture.primary.isCurrent(),
@@ -376,70 +398,58 @@ extension Workspace {
                 throw XMPStoreError.sourceChanged
             }
         }
-        let previous = marksStore.localSnapshot
+        var updates: [String: LocalMark] = [:]
         for change in changes {
-            var mark = previous[change.capture.id] ?? LocalMark()
+            var mark = marksStore.entry(for: change.capture.id).localMark ?? LocalMark()
             mark.picked = direction == .undo ? change.before : change.after
             mark.usesStemID = !change.capture.hasAmbiguousCompanions
-            marksStore.setLocalMark(mark, for: change.capture.id)
+            updates[change.capture.id] = mark
         }
-        try await saveHistoryMarks(previous, ids: changes.map(\.capture.id), action: action)
+        try await saveReversedMarks(updates, jobID: jobID)
     }
 
-    private func saveHistoryMarks(_ previous: [String: LocalMark], ids: [String], action: ReviewHistoryAction) async throws {
-        saveTagChanges()
-        if action.failedSavingMarks { retryTagSave() }
-        await writeTask?.value
-        if let issue = tagSaveIssue {
-            for id in ids { marksStore.setLocalMark(previous[id], for: id) }
-            saveWorkspace()
-            action.failedSavingMarks = true
-            throw HandoffAdmissionError(reason: issue)
+    private func saveReversedMarks(_ updates: [String: LocalMark], jobID: UUID) async throws {
+        do {
+            try await saveHistoryMarks(updates)
+        } catch {
+            recordJobLog(jobID: jobID, workflow: .application, severity: .warning, step: "Local marks were not saved",
+                         message: error.localizedDescription)
+            throw error
         }
-        action.failedSavingMarks = false
     }
 
-    private func replayHistoryFiles(_ change: ReviewFileHistory, action: ReviewHistoryAction,
-                                    direction: ReviewHistoryDirection, jobID: UUID) async throws {
-        guard let operations, canAcceptFolderMove, transferCommitTask == nil else {
-            throw HandoffAdmissionError(reason: "Wait for the current transfer to finish.")
-        }
+    private func replayHistoryFiles(_ change: ReviewFileHistory, direction: ReviewHistoryDirection, jobID: UUID) async throws {
+        guard let operations else { throw FileOperationError.invalidRecipe }
         reviewFileReplayID = jobID
         defer { reviewFileReplayID = nil }
-        let job: FileJob
-        if let id = change.jobID, let earlier = try await operations.job(id: id) {
-            try await operations.validateFileHistoryReplay(earlier, receipt: change.receipt, direction: direction,
-                                                            retiredSources: change.retired.withLock { $0 })
-            job = earlier
-        } else {
-            job = try await operations.planFileHistoryReplay(change.receipt, direction: direction)
-            change.jobID = job.id
-        }
-        let folders = Set(job.items.flatMap { [$0.source, $0.destination] }.map { $0.deletingLastPathComponent().resolvingSymlinksInPath() })
+        let folders = Set(change.receipt.members.flatMap { [$0.original.url, $0.moved.url] }
+            .map { $0.deletingLastPathComponent().resolvingSymlinksInPath() })
         defer {
             for tab in tabs where folders.contains(where: {
                 Self.includesDirectory($0.pathComponents, under: reviewDirectory(for: tab.lease.url).pathComponents,
                                        includingSubfolders: tab.includesSubfolders)
             }) { scan(tab) }
         }
-        reviewUndoProgress?.progress = .init(completed: job.completedCount, total: job.items.count)
-        let completed = try await operations.runFileHistoryReplay(jobID: job.id) { [weak self] update in
-            Task { @MainActor in
-                guard self?.reviewUndoProgress?.id == jobID else { return }
-                self?.reviewUndoProgress?.progress = .init(completed: update.completedCount, total: update.totalCount)
+        reviewUndoProgress?.progress = .init(completed: 0, total: change.receipt.members.count)
+        let completed: FileJob
+        let receipt: ReviewFileHistoryReceipt
+        do {
+            (completed, receipt) = try await operations.replayFileHistory(
+                change.receipt, direction: direction, jobID: jobID, progress: { [weak self] update in
+                    Task { @MainActor in
+                        guard self?.reviewUndoProgress?.id == jobID else { return }
+                        self?.reviewUndoProgress?.progress = .init(completed: update.completedCount, total: update.totalCount)
+                    }
+                })
+        } catch let failure as FileHistoryReplayFailure {
+            for file in failure.files {
+                let path = file.outcome == .unchanged ? file.source : file.destination
+                recordJobLog(jobID: jobID, workflow: .application, severity: file.outcome == .unchanged ? .info : .warning,
+                             step: file.outcome.rawValue,
+                             message: "Source: \(file.source.path)\nDestination: \(file.destination.path)",
+                             affectedPath: path.path)
             }
-        }
-        guard completed.isComplete else {
-            throw HandoffAdmissionError(reason: completed.items.first(where: { $0.status == .failed })?.error ?? "The file operation did not finish.")
-        }
-        let retired = change.retired
-        let log = jobLog
-        let receipt = try await operations.finishFileHistoryReplay(
-            completed, receipt: change.receipt, direction: direction, retiredSources: retired.withLock { $0 }
-        ) { item in
-            retired.withLock { _ = $0.insert(item.id) }
-            log.record(.init(jobID: jobID, workflow: .application, severity: .info,
-                             step: "Verified move source retired", message: item.source.lastPathComponent, affectedPath: item.source.path))
+            throw failure
         }
         for (old, new) in zip(change.receipt.members, receipt.members) {
             let expected = direction == .undo ? old.original : old.moved
@@ -449,14 +459,11 @@ extension Workspace {
             reviewUndoHistory.rebindMovedFile(expected, to: actual, state: state)
         }
         change.receipt = receipt
-        change.jobID = nil
-        retired.withLock { $0.removeAll() }
         updateMarksAfterRename(completed, tabs: tabs, selectionTab: nil)
     }
 
-    private func replayHistoryFolders(_ changes: [ReviewFolderHistory], action: ReviewHistoryAction,
-                                      direction: ReviewHistoryDirection, jobID: UUID) async throws {
-        guard let operations, canAcceptFolderMove else { throw HandoffAdmissionError(reason: "Wait for the current file operation to finish.") }
+    private func replayHistoryFolders(_ changes: [ReviewFolderHistory], direction: ReviewHistoryDirection, jobID: UUID) async throws {
+        guard let operations else { throw FileOperationError.invalidRecipe }
         reviewFileReplayID = jobID
         defer { reviewFileReplayID = nil }
         let indices = direction == .undo ? Array(changes.indices.reversed()) : Array(changes.indices)
@@ -465,15 +472,10 @@ extension Workspace {
             let change = changes[index]
             let source = direction == .undo ? change.moved : change.original
             let destination = direction == .undo ? change.original : change.moved
-            let location = action.replayedFolders.contains(index) ? destination : source
-            guard FolderScanRootIdentity.identity(at: location) == change.identity,
+            guard FolderScanRootIdentity.identity(at: source) == change.identity,
                   FolderScanRootIdentity.identity(at: change.original.deletingLastPathComponent()) == change.originalParent,
                   FolderScanRootIdentity.identity(at: change.moved.deletingLastPathComponent()) == change.movedParent else {
-                throw FileOperationError.changed(location)
-            }
-            if action.replayedFolders.contains(index) {
-                guard !FileManager.default.fileExists(atPath: source.path) else { throw FileOperationError.changed(source) }
-                continue
+                throw FileOperationError.changed(source)
             }
             let prefix = source.path + "/"
             guard !drafts.contains(where: { $0.key.hasPrefix(prefix) && $0.value.isDirty }),
@@ -491,8 +493,8 @@ extension Workspace {
         if let problem = folderMoveBlock(Array(plannedMoves.values)) {
             throw HandoffAdmissionError(reason: problem)
         }
-        reviewUndoProgress?.progress = .init(completed: action.replayedFolders.count, total: indices.count)
-        for index in indices where !action.replayedFolders.contains(index) {
+        reviewUndoProgress?.progress = .init(completed: 0, total: indices.count)
+        for (completed, index) in indices.enumerated() {
             try Task.checkCancellation()
             let change = changes[index]
             let source = direction == .undo ? change.moved : change.original
@@ -500,17 +502,24 @@ extension Workspace {
             let destinationLease = direction == .undo ? change.originalLease : change.movedLease
             let canonical = reviewDirectory(for: source)
             let caseSensitive = PhotoLibrary.caseSensitiveNames(at: canonical)
-            if let plan = plannedMoves[index] {
-                try await operations.moveReviewFolder(plan)
-            } else {
-                try await operations.renameReviewFolder(source, to: destination, identity: change.identity)
+            do {
+                if let plan = plannedMoves[index] {
+                    try await operations.moveReviewFolder(plan)
+                } else {
+                    try await operations.renameReviewFolder(source, to: destination, identity: change.identity)
+                }
+            } catch {
+                let step = FolderScanRootIdentity.identity(at: source) == change.identity
+                    && !FileManager.default.fileExists(atPath: destination.path)
+                    ? "Folder unchanged" : "Folder move could not be verified"
+                recordJobLog(jobID: jobID, workflow: .application, severity: .warning, step: step,
+                             message: "Source: \(source.path)\nDestination: \(destination.path)", affectedPath: source.path)
+                throw error
             }
-            action.replayedFolders.insert(index)
-            reviewUndoProgress?.progress = .init(completed: action.replayedFolders.count, total: indices.count)
+            reviewUndoProgress?.progress = .init(completed: completed + 1, total: indices.count)
             relocateReviewFolder(from: source, into: FolderLease(destination, parent: destinationLease),
                                  canonicalSource: canonical, caseSensitive: caseSensitive)
             recordJobLog(jobID: jobID, workflow: .application, step: "Verified folder move", message: source.path, affectedPath: destination.path)
         }
-        action.replayedFolders.removeAll()
     }
 }

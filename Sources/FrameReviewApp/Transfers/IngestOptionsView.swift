@@ -140,17 +140,29 @@ struct IngestDestinationSection: View {
                 }
             }
             VStack(spacing: 0) {
-                destination(path: draft.primary?.url.path, savedPath: draft.ingestOptions.primaryPath,
-                            backup: false, hasBackup: hasBackup)
+                destinationRow(path: draft.primary?.url.path, savedPath: draft.ingestOptions.primaryPath,
+                               backup: false, hasBackup: hasBackup)
                     .ingestStartTarget(.primaryDestination, highlighted: highlightedField)
                 if hasBackup {
                     Divider()
-                    destination(path: draft.backup?.url.path, savedPath: draft.ingestOptions.backupPath,
-                                backup: true, hasBackup: hasBackup)
+                    destinationRow(path: draft.backup?.url.path, savedPath: draft.ingestOptions.backupPath,
+                                   backup: true, hasBackup: hasBackup)
                         .ingestStartTarget(.backupDestination, highlighted: highlightedField)
                 }
             }
             .ingestBox(colorScheme)
+        }
+    }
+
+    private func destinationRow(path: String?, savedPath: String?, backup: Bool, hasBackup: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            destination(path: path, savedPath: savedPath, backup: backup, hasBackup: hasBackup)
+            if let warning = draft.ingestDestinationWarning,
+               warning.field == (backup ? .backupDestination : .primaryDestination) {
+                IngestWarningLabel(message: warning.message)
+                    .padding(.horizontal, 9)
+                    .padding(.bottom, 5)
+            }
         }
     }
 
@@ -200,6 +212,20 @@ struct IngestDestinationSection: View {
         .help(displayedPath ?? "")
         .accessibilityElement(children: .contain)
         .accessibilityLabel(displayedPath.map { "\(destination), \($0)" } ?? destination)
+    }
+}
+
+struct IngestWarningLabel: View {
+    let message: String
+
+    var body: some View {
+        Label {
+            Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle")
+        }
+        .font(.caption)
+        .foregroundStyle(.orange)
     }
 }
 

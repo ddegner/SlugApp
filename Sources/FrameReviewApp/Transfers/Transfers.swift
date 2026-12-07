@@ -116,6 +116,9 @@ struct RenameFilenameExample: Identifiable, Equatable {
 final class TransferDraft: Identifiable {
     let id = UUID()
     let purpose: TransferPurpose
+    // An accepted Ingest retains its draft after the setup window closes.
+    var windowPresentationID: UUID? = UUID()
+    var isStartingIngest: Bool { purpose == .ingest && windowPresentationID == nil }
     var source: FolderLease?
     var primary: FolderLease?
     var backup: FolderLease?
@@ -149,6 +152,8 @@ final class TransferDraft: Identifiable {
     var ingestPreview: IngestPreview?
     var ingestNotice: String?
     var ingestStartFeedback: IngestStartFeedback?
+    var ingestDestinationWarning: IngestStartFeedback?
+    @ObservationIgnored var ingestDestinationCheck: Task<Void, Never>?
     var ingestGPSOverride: Bool?
     var ingestLocationOverrides = IngestLocationOverrides()
     var ingestLocationExamples = IngestLocationExamples()
@@ -168,6 +173,7 @@ final class TransferDraft: Identifiable {
     var ingestLocationSummary = IngestLocationSummary()
     @ObservationIgnored var ingestGPSLookup: Task<Void, Never>?
     @ObservationIgnored var ingestScans: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var ingestSourceWork: [UUID: (reads: IngestSourceReads, task: Task<Void, Never>)] = [:]
     private var previewRequest: UUID?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
 
@@ -212,7 +218,7 @@ final class TransferDraft: Identifiable {
             return primary != nil
                 && (ingestOptions.backupPath == nil || backup != nil)
                 && ingestOptions.metadata.validationError == nil && ingestCreatorOverrides.validationError == nil
-                && ingestSources.allSatisfy { (!$0.scanning || $0.gpsSample != nil) && $0.problem == nil }
+                && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
                 && ingestSources.contains { !$0.captures.isEmpty }
         }
         return !groups.isEmpty && primary != nil
@@ -236,7 +242,10 @@ final class TransferDraft: Identifiable {
         if updated != capture { copyCaptures[index] = updated }
     }
 
-    func preparePreview(_ operation: @escaping @MainActor (UUID) async throws -> Void) -> Task<Void, Never> {
+    func preparePreview(
+        onFinish: @escaping @MainActor () -> Void = {},
+        _ operation: @escaping @MainActor (UUID) async throws -> Void
+    ) -> Task<Void, Never> {
         invalidatePlan()
         let request = UUID()
         previewRequest = request
@@ -246,6 +255,7 @@ final class TransferDraft: Identifiable {
                     previewTask = nil
                     previewRequest = nil
                 }
+                onFinish()
             }
             do {
                 try Task.checkCancellation()
@@ -271,6 +281,7 @@ final class TransferDraft: Identifiable {
 
     func invalidatePlan() {
         cancelPreview()
+        cancelIngestDestinationCheck()
         plan = nil
         reviewedRenameRecipe = nil
         copyPreview = nil
@@ -289,7 +300,21 @@ final class TransferDraft: Identifiable {
     func cancelIngestScans() {
         for task in ingestScans.values { task.cancel() }
         ingestScans.removeAll()
+        for work in ingestSourceWork.values { work.task.cancel() }
+        ingestSourceWork.removeAll()
+        cancelIngestDestinationCheck()
         cancelIngestGPSLookup()
+    }
+
+    func cancelIngestDestinationCheck() {
+        ingestDestinationCheck?.cancel()
+        ingestDestinationCheck = nil
+        ingestDestinationWarning = nil
+    }
+
+    func cancelIngestSourceWork(_ id: UUID) {
+        ingestScans.removeValue(forKey: id)?.cancel()
+        ingestSourceWork.removeValue(forKey: id)?.task.cancel()
     }
 
     func cancelIngestGPSLookup() {
@@ -300,7 +325,7 @@ final class TransferDraft: Identifiable {
 
 extension Workspace {
     var canBeginIngest: Bool {
-        !isQuitting && !transferReconnectIsKey && (dialog?.purpose == .ingest
+        !isQuitting && !transferReconnectIsKey && dialog?.isStartingIngest != true && (dialog?.purpose == .ingest
             || dialog == nil && !runningTransfer && !hasReviewModal && !exports.isWorking && captureOneCatalogStatus == nil)
     }
 
@@ -317,6 +342,7 @@ extension Workspace {
         draft.ingestTriggerCard = card
         restoreIngestDestinations(in: draft)
         transferWorkflow.draft = draft
+        checkIngestDestinations(draft)
         refreshIngestMountedVolumes(draft)
     }
 
@@ -383,6 +409,7 @@ extension Workspace {
                 draft.primary = lease
                 draft.ingestOptions.primaryPath = lease.url.path
             }
+            checkIngestDestinations(draft)
         }
     }
 
@@ -550,22 +577,15 @@ extension Workspace {
         } else {
             Set<IngestEjectVolume>()
         }
-        var openedFirstOutput = false
         transferWorkflow.task = start(job: job, leases: sources + roots, firstRun: false, onFirstPrimary: { _ in },
                              onPrimaryDirectories: { [weak self] folders in
-            guard let self else { return }
-            for folder in folders {
-                openIngestFolder(folder, inBackground: true, root: primary)
-                if !openedFirstOutput {
-                    openedFirstOutput = true
-                    activateFirstIngestFolder(folder, ifUnchanged: activationRevision)
-                }
-            }
+            self?.openVerifiedIngestGridDirectories(folders, jobID: job.id)
         }) { [weak self] latest, _ in
             guard let self, latest.isComplete else { return }
             ejectCompletedIngestVolumes(ejectVolumes)
         }
         guard transferTask != nil else { throw FileOperationError.noFiles }
+        beginIngestGrid(for: job, primary: primary, activationRevision: activationRevision)
     }
 
     func updateMarksAfterRename(_ job: FileJob, tabs: [ReviewTab], selectionTab: ReviewTab?, movedGroups: Set<Int>? = nil) {
@@ -808,9 +828,11 @@ extension Workspace {
                                 targets: reviewFileTargets(job.items))
             : nil
         let task = Task {
+            var ingestSucceeded = false
             defer { withExtendedLifetime(leases) {} }
             defer { if let history { reviewUndoHistory.finish(history, with: nil) } }
             defer {
+                if isIngest { finishIngestGrid(jobID: job.id, succeeded: ingestSucceeded) }
                 transferWorkflow.liveProgress = nil
                 transferWorkflow.stopRequested = false
                 transferWorkflow.runningItems.removeAll()
@@ -841,7 +863,10 @@ extension Workspace {
                         if self.transferWorkflow.reservations?[job.id]?.captureIDs.isEmpty == true {
                             self.transferWorkflow.reservations?[job.id] = nil
                         }
-                        if isIngest { refreshReleasedIngestCaptures(batch.releasedCaptureIDs) }
+                        if isIngest {
+                            let refreshedTabs = refreshReleasedIngestGridSlots(batch.releasedCaptureIDs, jobID: job.id)
+                            refreshReleasedIngestCaptures(batch.releasedCaptureIDs, excluding: refreshedTabs)
+                        }
                     }
                     if !batch.itemsByID.isEmpty {
                         self.transferWorkflow.runningItems.merge(batch.itemsByID) { _, latest in latest }
@@ -877,7 +902,15 @@ extension Workspace {
                 recordJobLog(jobID: job.id, workflow: logWorkflow, step: "Start",
                              message: "Working on \(jobSummary.totalCount) file actions.",
                              affectedPath: jobSummary.primaryDirectory?.path)
-                let originalFiles: [URL: PhotoFile] = if history != nil { try await operations.fileHistorySources(for: job) } else { [:] }
+                var originalFiles: [URL: PhotoFile]?
+                if history != nil {
+                    do {
+                        originalFiles = try await operations.fileHistorySources(for: job)
+                    } catch {
+                        recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .warning,
+                                     step: "Undo history unavailable", message: error.localizedDescription)
+                    }
+                }
                 let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true) { update in
                     mailbox.append(update)
                     continuation.yield(())
@@ -885,11 +918,20 @@ extension Workspace {
                 continuation.finish()
                 await listener.value
                 transferWorkflow.currentJob = latest
+                ingestSucceeded = isIngest && latest.isComplete
                 reconcileTransferReservation(for: latest)
                 if job.kind == .rename {
                     updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                     if let history, latest.isComplete {
-                        try await registerFileHistory(latest, action: history, renameSources: originalFiles)
+                        if let originalFiles {
+                            do {
+                                try await registerFileHistory(latest, action: history, renameSources: originalFiles)
+                            } catch {
+                                recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .warning,
+                                             step: "Undo history unavailable", message: error.localizedDescription)
+                            }
+                        }
+                        if !history.settled { reviewUndoHistory.finish(history, with: nil, historyBoundary: true) }
                     }
                 }
                 onCompletion(latest, destinations)
@@ -988,12 +1030,12 @@ extension Workspace {
         return reviewable
     }
 
-    private func refreshReleasedIngestCaptures(_ released: Set<String>) {
+    private func refreshReleasedIngestCaptures(_ released: Set<String>, excluding refreshedTabs: Set<UUID> = []) {
         guard !released.isEmpty else { return }
         for tab in tabs where !tab.withheldIngestCaptureIDs.isDisjoint(with: released) {
             tab.withheldIngestCaptureIDs.subtract(released)
             // A scan may already have seen the file's final name before the whole group verified.
-            scan(tab)
+            if !refreshedTabs.contains(tab.id) { scan(tab) }
         }
     }
 

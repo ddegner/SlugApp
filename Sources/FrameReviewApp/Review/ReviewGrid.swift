@@ -19,6 +19,17 @@ private func reviewSource(_ capture: PhotoCapture, pairedJPEG: Bool) -> PhotoFil
     pairedJPEG ? capture.raster ?? capture.primary : capture.primary
 }
 
+struct IngestGridPresentation: Equatable {
+    let generation: Int
+    let reverse: Bool
+}
+
+extension ReviewTab {
+    var ingestGridPresentation: IngestGridPresentation? {
+        showsPlannedIngestSlots ? IngestGridPresentation(generation: ingestGridGeneration, reverse: reverse) : nil
+    }
+}
+
 struct ReviewGrid: NSViewControllerRepresentable {
     let workspace: Workspace
     let tab: ReviewTab
@@ -34,6 +45,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     let labels: [String: String]
     let thumbnailSize: Double
     let preferPairedJPEG: Bool
+    var ingestPresentation: IngestGridPresentation? = nil
     @Environment(\.reviewSplitIsResizing) private var isSplitResizing
 
     func makeNSViewController(context: Context) -> GridController {
@@ -53,7 +65,8 @@ struct ReviewGrid: NSViewControllerRepresentable {
         controller.surfaceMode = surfaceMode
         controller.lease = lease
         controller.setNativeSplitResizing(isSplitResizing)
-        controller.update(generation: layout, size: thumbnailSize, revealRequest: revealRequest)
+        controller.update(generation: layout, size: thumbnailSize, revealRequest: revealRequest,
+                          ingestPresentation: ingestPresentation)
     }
 
     static func dismantleNSViewController(_ controller: GridController, coordinator: ()) {
@@ -144,7 +157,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var visibleThumbnailRendition: ThumbnailRendition?
     private var viewportRatingBatch: Task<Void, Never>?
     private var layoutGeneration = -1
-    private var pendingLayoutSnapshot: Int?
+    private var ingestPresentation: IngestGridPresentation?
+    private var ingestSlotsByID: [String: IngestGridSlot] = [:]
+    private var pendingLayoutSnapshot: UUID?
     private var previousFocus: String?
     private var previousRevealRequest: UUID?
     private var pendingFocusReveal: String?
@@ -217,10 +232,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         ])
 
         data = NSCollectionViewDiffableDataSource<Int, String>(collectionView: sheet) { [weak self] view, index, id in
-            guard let self, let capture = tab.byID[id],
+            guard let self, tab.byID[id] != nil || ingestSlotsByID[id] != nil,
                   let item = view.makeItem(withIdentifier: self.itemName, for: index) as? PhotoTile else { return nil }
             item.showsThumbnailPlaceholder = true
-            self.configure(item, with: capture)
+            self.configure(item, for: id)
             return item
         }
         view = scroll
@@ -332,7 +347,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             lease = tab.lease
             layout.invalidateGeometry()
             update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize,
-                   revealRequest: tab.contactSheetReveal)
+                   revealRequest: tab.contactSheetReveal, ingestPresentation: tab.ingestGridPresentation)
             scheduleViewportRatings()
         } else {
             scroll.closeFolderShelf()
@@ -376,7 +391,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         if allowsThumbnailWork, visibleThumbnailRendition != thumbnailRendition() { configureVisibleTiles() }
     }
 
-    func update(generation: Int, size: Double, revealRequest: ContactSheetRevealRequest? = nil) {
+    func update(
+        generation: Int, size: Double, revealRequest: ContactSheetRevealRequest? = nil,
+        ingestPresentation: IngestGridPresentation? = nil
+    ) {
         loadViewIfNeeded()
         updatePhotoNavigationFocus()
         // Hidden surfaces resume from the current tab without applying intermediate snapshots.
@@ -402,11 +420,18 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         if focus != previousFocus || shouldReveal {
             previousFocus = focus
-            if shouldReveal || initialContactSheetViewportY == nil { pendingFocusReveal = focus }
+            // A first verified capture can gain focus while the user is scrolling the planned grid.
+            let displaysPlannedIngest = ingestPresentation != nil || self.ingestPresentation != nil
+            if shouldReveal || (!displaysPlannedIngest && initialContactSheetViewportY == nil) {
+                pendingFocusReveal = focus
+            } else if displaysPlannedIngest {
+                pendingFocusReveal = nil
+            }
             scheduledFocusReveal = false
         }
         let changedSize = currentSize != size
-        let changedItems = generation != layoutGeneration
+        let changedIngestPresentation = ingestPresentation != self.ingestPresentation
+        let changedItems = generation != layoutGeneration || changedIngestPresentation
         if changedSize, !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
         currentSize = size
 
@@ -414,7 +439,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         if pendingPinchResize != nil, size == workspace.preferences.thumbnailSize { pendingPinchResize = nil }
         if changedSize {
             layout.preferredWidth = size
-            if let resizeAnchor, !changedItems, pendingFocusReveal == nil { restoreThumbnailAnchor(resizeAnchor) }
         }
         if changedItems {
             #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -430,11 +454,17 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             cancelImagePrefetch()
             sheet.cancelArrangementPointer()
             layoutGeneration = generation
-            let ids = tab.visible.map(\.id)
+            if changedIngestPresentation {
+                self.ingestPresentation = ingestPresentation
+                ingestSlotsByID = ingestPresentation == nil ? [:] :
+                    Dictionary(uniqueKeysWithValues: tab.plannedIngestSlots.map { ($0.id, $0) })
+            }
+            let ids = gridItemIDs()
             var snapshot = data.snapshot()
             let previous = snapshot.itemIdentifiers
             if previous != ids {
-                pendingLayoutSnapshot = generation
+                let snapshotID = UUID()
+                pendingLayoutSnapshot = snapshotID
                 if let removed = Self.singleDeletion(from: previous, to: ids) {
                     snapshot.deleteItems([removed])
                 } else {
@@ -443,10 +473,13 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                     snapshot.appendItems(ids)
                 }
                 data.apply(snapshot, animatingDifferences: false) { [weak self] in
-                    guard let self else { return }
-                    if pendingLayoutSnapshot == generation { pendingLayoutSnapshot = nil }
+                    guard let self, pendingLayoutSnapshot == snapshotID else { return }
+                    pendingLayoutSnapshot = nil
                     layout.invalidateGeometry()
                     restoreContactSheetViewport()
+                    if let resizeAnchor, currentSize == size, pendingFocusReveal == nil {
+                        restoreThumbnailAnchor(resizeAnchor)
+                    }
                     revealPendingFocus()
                     scheduleViewportPrefetch()
                 }
@@ -454,6 +487,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                 appliedSnapshot = true
                 #endif
             }
+        }
+        if changedSize, let resizeAnchor, pendingLayoutSnapshot == nil, pendingFocusReveal == nil {
+            restoreThumbnailAnchor(resizeAnchor)
         }
         // Rescans can change revisions while leaving the diffable IDs unchanged.
         #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -471,6 +507,40 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             scheduleViewportRatings()
             scheduleViewportPrefetch()
         }
+    }
+
+    private func gridItemIDs() -> [String] {
+        guard let ingestPresentation, !ingestSlotsByID.isEmpty else { return tab.visible.map(\.id) }
+        var waiting = tab.plannedIngestSlots.filter { tab.byID[$0.id] == nil }
+        if ingestPresentation.reverse { waiting.reverse() }
+        var nextSlot = waiting.startIndex
+        var ids: [String] = []
+        var caseSensitiveNames: Bool?
+        ids.reserveCapacity(waiting.count + tab.visible.count)
+        for capture in tab.visible {
+            let stem: String
+            if capture.hasAmbiguousCompanions {
+                // Split captures use a full filename as their identity, while the scanner orders them by stem.
+                let sensitivity = caseSensitiveNames ?? PhotoLibrary.caseSensitiveNames(at: tab.lease.url)
+                caseSensitiveNames = sensitivity
+                let stemID = PhotoLibrary.captureID(for: capture.primary.url, caseSensitive: sensitivity)
+                stem = IngestGridSlot.sortStem(forCaptureID: stemID)
+            } else {
+                stem = IngestGridSlot.sortStem(forCaptureID: capture.id)
+            }
+            while nextSlot < waiting.endIndex {
+                let planned = waiting[nextSlot]
+                let precedes = ingestPresentation.reverse
+                    ? PhotoLibrary.filenameStemPrecedes(stem, planned.sortStem)
+                    : PhotoLibrary.filenameStemPrecedes(planned.sortStem, stem)
+                guard precedes else { break }
+                ids.append(planned.id)
+                nextSlot += 1
+            }
+            ids.append(capture.id)
+        }
+        ids.append(contentsOf: waiting[nextSlot...].map(\.id))
+        return ids
     }
 
     private static func singleDeletion(from previous: [String], to next: [String]) -> String? {
@@ -545,8 +615,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func restoreContactSheetViewport() {
-        guard allowsThumbnailWork, pendingLayoutSnapshot == nil, !tab.visible.isEmpty,
-              !contactSheetViewportIsReady else { return }
+        guard allowsThumbnailWork, pendingLayoutSnapshot == nil, !contactSheetViewportIsReady,
+              data.snapshot().numberOfItems > 0 else { return }
         scroll.layoutSubtreeIfNeeded()
         if let y = initialContactSheetViewportY {
             initialContactSheetViewportY = nil
@@ -638,7 +708,17 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         guard event.keyCode == 125 || event.keyCode == 126,
               let focus = tab.focus, let index = data.indexPath(for: focus)?.item else { return nil }
         let direction = event.keyCode == 125 ? 1 : -1
-        return layout.verticalDestination(from: index, step: direction).map { $0 - index } ?? 0
+        guard !ingestSlotsByID.isEmpty, let position = tab.position[focus] else {
+            return layout.verticalDestination(from: index, step: direction).map { $0 - index } ?? 0
+        }
+        var current = index
+        while let next = layout.verticalDestination(from: current, step: direction) {
+            if let id = data.itemIdentifier(for: IndexPath(item: next, section: 0)), let nextPosition = tab.position[id] {
+                return nextPosition - position
+            }
+            current = next
+        }
+        return 0
     }
 
     private func moveViewport(to origin: CGPoint) {
@@ -664,6 +744,14 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     func setFolderShelfVisible(_ visible: Bool) {
         if visible { tab.folderDrawer.show(in: tab, workspace: workspace) }
         else { tab.folderDrawer.hide() }
+    }
+
+    private func configure(_ item: PhotoTile, for id: String) {
+        if let capture = tab.byID[id], tab.position[id] != nil {
+            configure(item, with: capture)
+        } else if let slot = ingestSlotsByID[id] {
+            item.showPendingIngest(filename: slot.filename)
+        }
     }
 
     private func configure(_ item: PhotoTile, with capture: PhotoCapture) {
@@ -719,6 +807,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         for case let item as PhotoTile in visibleItems {
             if let id = item.captureID, tab.position[id] != nil, let capture = tab.byID[id] {
                 configure(item, with: capture)
+            } else if let index = sheet.indexPath(for: item), let id = data.itemIdentifier(for: index) {
+                configure(item, for: id)
             }
         }
         return visibleItems.count
@@ -747,17 +837,17 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     func dragImage(for capture: PhotoCapture) -> NSImage? {
-        guard let index = tab.position[capture.id], let item = sheet.item(at: IndexPath(item: index, section: 0)) as? PhotoTile
+        guard let index = data.indexPath(for: capture.id), let item = sheet.item(at: index) as? PhotoTile
         else { return nil }
         return item.dragImage
     }
 
     func choose(at index: IndexPath, modifiers: NSEvent.ModifierFlags, opensPreview: Bool = false) {
-        guard let id = data.itemIdentifier(for: index) else { return }
+        guard let capture = capture(at: index), tab.position[capture.id] != nil else { return }
         if opensPreview {
-            selectFrame(id, modifiers: modifiers) { [weak self] in self?.workspace.openPreview() }
+            selectFrame(capture.id, modifiers: modifiers) { [weak self] in self?.workspace.openPreview() }
         } else {
-            selectFrame(id, modifiers: modifiers)
+            selectFrame(capture.id, modifiers: modifiers)
         }
     }
 
@@ -800,9 +890,14 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath) {
-        if let item = item as? PhotoTile, let id = data.itemIdentifier(for: indexPath), let capture = tab.byID[id] {
-            configure(item, with: capture)
+        if let item = item as? PhotoTile, let id = data.itemIdentifier(for: indexPath) {
+            configure(item, for: id)
         }
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, shouldSelectItemsAt indexPaths: Set<IndexPath>) -> Set<IndexPath> {
+        guard !ingestSlotsByID.isEmpty else { return indexPaths }
+        return indexPaths.filter { capture(at: $0) != nil }
     }
 
     func collectionView(_ collectionView: NSCollectionView, didEndDisplaying item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath) {

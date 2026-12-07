@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import FrameReviewCore
+import os
 import SwiftUI
 import Testing
 @testable import FrameReviewApp
@@ -352,16 +353,71 @@ struct RenameWorkflowTests {
         await workspace.historyTask?.value
     }
 
+    @Test(arguments: [false, true])
+    func interruptedRenameReversalLogsTheSplitAndEndsTheAttempt(_ redo: Bool) async throws {
+        let interrupt = OSAllocatedUnfairLock(initialState: false)
+        let fixture = try RenameFixture(transferFault: { item, checkpoint in
+            if interrupt.withLock({ $0 }), case .afterPublish = checkpoint {
+                throw FileOperationError.journal("Stopped after moving a companion.")
+            }
+        })
+        defer { fixture.remove() }
+        _ = try fixture.photo("Original.NEF")
+        _ = try fixture.photo("Original.JPG")
+        let workspace = fixture.workspace
+        let tab = await fixture.open()
+        let capture = try #require(tab.captures.first)
+        tab.choose(capture.id, extending: false, toggling: false)
+        workspace.beginRename()
+        let draft = try #require(workspace.dialog)
+        draft.prefix = "Renamed_"
+        await workspace.previewTransfer(draft)?.value
+        await workspace.commitTransfer(draft)?.value
+        await workspace.transferTask?.value
+        await tab.scanTask?.value
+        await workspace.historyTask?.value
+        let initialRename = try #require(workspace.transferWorkflow.currentJob)
+        try #require(workspace.reviewUndoHistory.next(.undo) != nil)
+        if redo {
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            try #require(workspace.reviewUndoHistory.next(.redo) != nil)
+        }
+
+        let direction: ReviewHistoryDirection = redo ? .redo : .undo
+        let destinations = initialRename.items.map { redo ? $0.destination : $0.source }
+        interrupt.withLock { $0 = true }
+        workspace.runReviewHistory(direction)
+        await workspace.reviewUndoTask?.value
+        let restored = try #require(destinations.first { FileManager.default.fileExists(atPath: $0.path) })
+        let untouched = try #require(destinations.first { $0 != restored })
+        #expect(!FileManager.default.fileExists(atPath: untouched.path))
+        #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+        #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+        let log = await workspace.jobLog.snapshot()
+        let failure = try #require(log.entries.first { $0.step == "\(direction.name) failed" })
+        let jobID = try #require(failure.jobID)
+        let entries = log.entries.filter { $0.jobID == jobID }
+        #expect(entries.contains { $0.step == "Move verified" && $0.affectedPath == restored.path })
+        #expect(entries.contains { $0.step == "Unchanged" && $0.message.contains(untouched.path) })
+        let recorded = try await workspace.operations?.job(id: jobID)
+        #expect(recorded?.isComplete == false)
+
+        workspace.runReviewHistory(direction)
+        await workspace.reviewUndoTask?.value
+        #expect(!FileManager.default.fileExists(atPath: untouched.path))
+    }
+
     @MainActor private struct RenameFixture {
         let workspace: Workspace
         let source: URL
         let root: URL
 
-        init() throws {
+        init(transferFault: @escaping FileOperations.FaultInjection = { _, _ in }) throws {
             root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
             source = root.appending(path: "Source", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
+            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), transferFault: transferFault)
         }
 
         func photo(_ name: String) throws -> URL {

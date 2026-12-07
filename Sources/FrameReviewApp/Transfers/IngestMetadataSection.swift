@@ -304,6 +304,7 @@ struct IngestMetadataSection: View {
             case .checking: "Checking for GPS coordinates."
             case .available: "GPS coordinates found."
             case .unavailable: "No GPS coordinates found."
+            case .unchecked: "Check the selected sources for GPS coordinates."
             case .noSources: "Choose a source to check for GPS coordinates."
             }
         }

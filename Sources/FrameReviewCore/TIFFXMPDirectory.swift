@@ -30,6 +30,10 @@ struct TIFFXMPDirectory {
 
     func packet(in data: Data) -> Data? {
         guard let packetRange else { return nil }
+        return Self.packetData(in: data, range: packetRange)
+    }
+
+    static func packetData(in data: Data, range packetRange: Range<Int>) -> Data {
         var end = packetRange.upperBound
         // A terminal zero can be part of a wide XML code unit.
         let prefix = data[packetRange].prefix(4)

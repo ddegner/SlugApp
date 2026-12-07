@@ -17,6 +17,47 @@ final class ReviewTab: Identifiable {
     private(set) var includesSubfolders: Bool
     private(set) var captures: [PhotoCapture] = []
     var visible: [PhotoCapture] = []
+    private(set) var plannedIngestSlots: [IngestGridSlot] = []
+    private(set) var ingestGridGeneration = 0
+    @ObservationIgnored var isProvisionalIngestTab = false
+    @ObservationIgnored private var retiredIngestSlotIDs: Set<String> = []
+    @ObservationIgnored private(set) var ingestGridFinalRefresh: UUID?
+
+    var showsPlannedIngestSlots: Bool {
+        !plannedIngestSlots.isEmpty && allowsIngestGridSlots
+    }
+
+    var allowsIngestGridSlots: Bool {
+        canReviewPhotos && !includesSubfolders && sort == .filename &&
+            scope == .all && enabledRatings == Self.allRatings && enabledColors == Self.allColors &&
+            !showsFilenameFind && filenameQuery.isEmpty
+    }
+
+    func setIngestGridSlots(_ slots: [IngestGridSlot]) {
+        let pending = slots.filter { slot in
+            if byID[slot.id] != nil { retiredIngestSlotIDs.insert(slot.id) }
+            return !retiredIngestSlotIDs.contains(slot.id)
+        }
+        guard plannedIngestSlots != pending else { return }
+        plannedIngestSlots = pending
+        ingestGridGeneration &+= 1
+    }
+
+    func clearIngestGridSlots() {
+        setIngestGridSlots([])
+        retiredIngestSlotIDs.removeAll()
+        ingestGridFinalRefresh = nil
+    }
+
+    func finishIngestGridAfterRefresh() {
+        ingestGridFinalRefresh = UUID()
+    }
+
+    func completeIngestGridRefresh(_ refresh: UUID?) {
+        guard let refresh, ingestGridFinalRefresh == refresh else { return }
+        clearIngestGridSlots()
+    }
+
     var selection: Set<String> = [] {
         didSet {
             selectionBeforeRange = nil
@@ -315,6 +356,7 @@ final class ReviewTab: Identifiable {
             positions[capture.id] = index
         }
         byID = capturesByID
+        if !plannedIngestSlots.isEmpty { setIngestGridSlots(plannedIngestSlots) }
         capturePosition = positions
         if complete {
             selection = selection.filter { byID[$0] != nil }

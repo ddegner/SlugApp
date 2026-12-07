@@ -424,7 +424,7 @@ public enum PhotoLibrary {
         var copied = 0
         var changed = false
 
-        for stem in stems.sorted(by: naturalOrder) {
+        for stem in stems.sorted(by: filenameStemPrecedes) {
             try Task.checkCancellation()
             let start = firstCaptureIndex(atOrAfter: stem, in: previous, from: copied, caseSensitive: caseSensitive)
             var end = start
@@ -459,7 +459,7 @@ public enum PhotoLibrary {
         while low < high {
             let middle = low + (high - low) / 2
             let candidate = identifierComponent(captures[middle].storageStem, caseSensitive: caseSensitive)
-            if naturalOrder(candidate, stem) { low = middle + 1 }
+            if filenameStemPrecedes(candidate, stem) { low = middle + 1 }
             else { high = middle }
         }
         return low
@@ -776,8 +776,8 @@ public enum PhotoLibrary {
         }
 
         func ordered(_ lhs: RecursiveCaptureKey, _ rhs: RecursiveCaptureKey) -> Bool {
-            if reviewOrder, lhs.stem != rhs.stem { return naturalOrder(lhs.stem, rhs.stem) }
-            return naturalOrder(lhs.path, rhs.path)
+            if reviewOrder, lhs.stem != rhs.stem { return filenameStemPrecedes(lhs.stem, rhs.stem) }
+            return filenameStemPrecedes(lhs.path, rhs.path)
         }
 
         try publishCaptureGroups(
@@ -839,7 +839,7 @@ public enum PhotoLibrary {
         if pairs.count > 256 && haveUniformNumberedStems(pairs.keys) {
             ordered = { lhs, rhs in lhs < rhs }
         } else {
-            ordered = naturalOrder
+            ordered = filenameStemPrecedes
         }
         try publishCaptureGroups(
             &pairs, progressive: progressive, ordered: ordered, isImage: { $0.kind.isImage }, publish: publish
@@ -944,7 +944,7 @@ public enum PhotoLibrary {
         return heap.sorted(by: ordered)
     }
 
-    private static func naturalOrder(_ lhs: String, _ rhs: String) -> Bool {
+    public static func filenameStemPrecedes(_ lhs: String, _ rhs: String) -> Bool {
         let order = lhs.localizedStandardCompare(rhs)
         return order == .orderedSame ? lhs < rhs : order == .orderedAscending
     }

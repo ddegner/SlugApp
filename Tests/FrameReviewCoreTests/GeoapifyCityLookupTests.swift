@@ -77,6 +77,25 @@ struct GeoapifyCityLookupTests {
         #expect((100...120).contains(try #require(result.suggestions[third.coordinate]?.anchorDistanceMeters)))
     }
 
+    @Test func acceptsAnUnscoredCityAtTheQueryPointWithoutReusingItNearby() async throws {
+        let paris = Data("""
+            {"results":[{"city":"Paris","country_code":"fr","result_type":"suburb","distance":0,
+            "rank":{"importance":0.897,"popularity":8.945}}]}
+            """.utf8)
+        let server = Server([(paris, 200), reply(city: "Paris", country: "fr", confidence: 0.8, distance: 0)])
+        let lookup = GeoapifyCityLookup(apiKey: "test-key") { try await server.load($0) }
+        let first = try location(latitude: 48.8534951, longitude: 2.3483915, country: "FR", region: "Île-de-France")
+        let nearby = try location(latitude: 48.854, longitude: 2.3483915, country: "FR", region: "Île-de-France")
+
+        let direct = try await lookup.suggestions(for: [first])
+        #expect(direct.suggestions[first.coordinate]?.city == "Paris")
+        #expect(direct.suggestions[first.coordinate]?.isHighConfidence == true)
+
+        let checkedNearby = try await lookup.suggestions(for: [nearby])
+        #expect(await server.calls.count == 2)
+        #expect(checkedNearby.suggestions[nearby.coordinate]?.isHighConfidence == false)
+    }
+
     @Test func keepsProviderAndDataSourceAttribution() async throws {
         let otherSource = """
             {"results":[{"city":"Cambridge","country_code":"us","distance":20,"rank":{"confidence_city_level":0.99},

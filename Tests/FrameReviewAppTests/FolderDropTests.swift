@@ -280,7 +280,8 @@ struct FolderDropTests {
         }
     }
 
-    @Test func moveUndoAndRedoKeepACompleteCaptureAndAvoidAConflictingFile() async throws {
+    @Test(arguments: [false, true])
+    func moveReplayKeepsCompanionsAndStopsAtAConflictingFile(_ hasConflict: Bool) async throws {
         try await withWorkspace { workspace, root in
             let source = try makeFolder("Source", in: root)
             let destination = try makeFolder("Destination", in: root)
@@ -309,14 +310,17 @@ struct FolderDropTests {
             #expect(action.name == "photo move")
             #expect(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
 
-            let foreign = files[0]
-            try Data([9]).write(to: foreign)
-            workspace.runReviewHistory(.undo)
-            await workspace.reviewUndoTask?.value
-            #expect(try Data(contentsOf: foreign) == Data([9]))
-            #expect(workspace.reviewUndoHistory.next(.undo) === action)
-            #expect(workspace.reviewUndoHistory.next(.redo) == nil)
-            try FileManager.default.removeItem(at: foreign)
+            if hasConflict {
+                let foreign = files[0]
+                try Data([9]).write(to: foreign)
+                workspace.runReviewHistory(.undo)
+                await workspace.reviewUndoTask?.value
+                #expect(try Data(contentsOf: foreign) == Data([9]))
+                #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+                #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+                #expect(files.allSatisfy { FileManager.default.fileExists(atPath: destination.appending(path: $0.lastPathComponent).path) })
+                return
+            }
 
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value

@@ -22,9 +22,11 @@ struct IngestSourceEntry: Identifiable, Sendable {
     let lease: FolderLease
     fileprivate var identity: IngestSourceIdentity?
     var captures: [PhotoCapture] = []
+    fileprivate var captureDates: [String: IngestCaptureDate] = [:]
     var gpsReports: [String: CaptureGPSReport] = [:]
     var gpsSample: IngestGPSSample?
     var scanning = false
+    var readingLocation = false
     var problem: String?
 
     init(lease: FolderLease, id: UUID = UUID()) {
@@ -35,6 +37,33 @@ struct IngestSourceEntry: Identifiable, Sendable {
     var row: IngestSourceRow {
         let status = problem ?? (!scanning && captures.isEmpty ? "No photos found." : nil)
         return .init(id: id, url: lease.url, scanning: scanning, problem: status)
+    }
+}
+
+struct IngestSourceReads: OptionSet, Sendable {
+    let rawValue: UInt8
+
+    static let dates = Self(rawValue: 1)
+    static let location = Self(rawValue: 2)
+}
+
+private struct IngestCaptureDate: Sendable {
+    let cameraDay: String?
+    let fileDate: Date?
+
+    init(_ capture: PhotoCapture) {
+        let primary = capture.primary
+        let clock = PhotoLibrary.originalCaptureText(for: primary.url) ?? capture.raster.flatMap {
+            $0.url == primary.url ? nil : PhotoLibrary.originalCaptureText(for: $0.url)
+        }
+        cameraDay = clock.map { String($0.prefix(10)) }
+        fileDate = clock == nil
+            ? (try? primary.url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? primary.modified
+            : nil
+    }
+
+    func day(on ingestDate: Date, timeZone: TimeZone) -> String {
+        cameraDay ?? IngestOptions.day(fileDate ?? ingestDate, in: timeZone)
     }
 }
 
@@ -115,6 +144,7 @@ extension Workspace {
         guard draft.purpose == .ingest, canEditTransferDraft(draft), draft.ingestOptions[keyPath: setting] != value else { return }
         draft.ingestOptions[keyPath: setting] = value
         draft.invalidatePlan()
+        prepareIngestSources(draft)
         var remembered = saved.ingestOptions ?? .initialDefaults
         remembered[keyPath: setting] = value
         saved.ingestOptions = remembered
@@ -254,43 +284,82 @@ extension Workspace {
               let slot = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
         let lease = draft.ingestSources[slot].lease
         draft.invalidatePlan()
-        draft.ingestSources[slot].captures = []
-        draft.ingestSources[slot].gpsReports = [:]
-        draft.ingestSources[slot].gpsSample = nil
-        draft.ingestSources[slot].scanning = true
-        draft.ingestSources[slot].problem = nil
+        draft.cancelIngestSourceWork(id)
+        var source = IngestSourceEntry(lease: lease, id: id)
+        source.scanning = true
+        draft.ingestSources[slot] = source
         refreshIngestGPSLocations(draft)
-        draft.ingestScans[id]?.cancel()
+        checkIngestDestinations(draft)
         draft.ingestScans[id] = Task { [weak self, weak draft] in
             let scanned: Result<IngestSourceEntry, any Error>
             do {
-                let source = try await Self.scanIngestSource(
-                    lease, id: id, includesGPS: true,
-                    didSample: { [weak self, weak draft] sample in
-                        guard !Task.isCancelled, let self, let draft, self.dialog === draft,
-                              let index = draft.ingestSources.firstIndex(where: { $0.id == id }),
-                              draft.ingestSources[index].scanning else { return }
-                        draft.ingestSources[index] = sample
-                    }
-                )
-                scanned = .success(source)
+                scanned = .success(try await Self.scanIngestSource(lease, id: id))
             } catch {
                 scanned = .failure(error)
             }
             guard !Task.isCancelled, let self, let draft, self.dialog === draft,
                   let index = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
             switch scanned {
-            case let .success(source):
-                draft.ingestSources[index] = source
+            case let .success(inventory):
+                draft.ingestSources[index] = inventory
+                prepareIngestSources(draft)
+                await draft.ingestSourceWork[id]?.task.value
             case let .failure(error):
-                draft.ingestSources[index].captures = []
-                draft.ingestSources[index].gpsReports = [:]
-                draft.ingestSources[index].gpsSample = nil
+                draft.ingestSources[index].scanning = false
                 draft.ingestSources[index].problem = error.localizedDescription
+                refreshIngestGPSLocations(draft)
             }
-            draft.ingestSources[index].scanning = false
-            draft.ingestScans.removeValue(forKey: id)
-            self.refreshIngestGPSLocations(draft)
+            if !Task.isCancelled { draft.ingestScans.removeValue(forKey: id) }
+        }
+    }
+
+    /// The inventory is ready before the optional reads, which can follow edits to the draft.
+    func prepareIngestSources(_ draft: TransferDraft, locationNeeded: Bool? = nil) {
+        guard dialog === draft, draft.purpose == .ingest, !draft.preparing, !draft.committing else { return }
+        if locationNeeded == nil { checkIngestDestinations(draft) }
+        let needsLocation = (locationNeeded ?? true) && wantsIngestLocationLookup(draft)
+        for index in draft.ingestSources.indices {
+            let source = draft.ingestSources[index]
+            guard !source.scanning, source.problem == nil, !source.captures.isEmpty else { continue }
+            var needed: IngestSourceReads = []
+            if draft.ingestOptions.usesCaptureDate, source.captureDates.count < source.captures.count {
+                needed.insert(.dates)
+            }
+            if needsLocation, source.gpsReports.count < source.captures.count {
+                needed.insert(.location)
+            }
+            if draft.ingestSourceWork[source.id]?.reads == needed { continue }
+            draft.ingestSourceWork.removeValue(forKey: source.id)?.task.cancel()
+            draft.ingestSources[index].readingLocation = needed.contains(.location)
+            guard !needed.isEmpty else { continue }
+
+            let reads = needed
+            let task = Task { [weak self, weak draft] in
+                let result: Result<IngestSourceEntry, any Error>
+                do {
+                    result = .success(try await Self.readIngestSource(source, reads: reads, didSample: { [weak self, weak draft] sample in
+                        guard !Task.isCancelled, let self, let draft, self.dialog === draft,
+                              let index = draft.ingestSources.firstIndex(where: { $0.id == source.id }) else { return }
+                        draft.ingestSources[index].gpsReports = sample.gpsReports
+                        draft.ingestSources[index].gpsSample = sample.gpsSample
+                    }))
+                } catch {
+                    result = .failure(error)
+                }
+                guard !Task.isCancelled, let self, let draft, self.dialog === draft,
+                      let index = draft.ingestSources.firstIndex(where: { $0.id == source.id }) else { return }
+                switch result {
+                case let .success(prepared):
+                    draft.ingestSources[index] = prepared
+                case let .failure(error):
+                    draft.ingestSources[index].readingLocation = false
+                    draft.ingestSources[index].problem = error.localizedDescription
+                }
+                draft.ingestSourceWork.removeValue(forKey: source.id)
+                if reads.contains(.location) { refreshIngestGPSLocations(draft) }
+                if reads.contains(.dates) { checkIngestDestinations(draft) }
+            }
+            draft.ingestSourceWork[source.id] = (reads, task)
         }
     }
 
@@ -310,44 +379,62 @@ extension Workspace {
             source.captures = result.captures
         }
         if includesGPS, !source.captures.isEmpty {
-            let listed = source
-            let reader = Task.detached(priority: .utility) {
-                var scanned = listed
-                let captures = listed.captures
-                let count = min(IngestGPSSample.maximumPhotos, captures.count)
-                var sampleIndices: Set<Int> = []
-                while sampleIndices.count < count {
-                    sampleIndices.insert(Int.random(in: captures.indices))
-                }
-                for index in sampleIndices {
-                    try Task.checkCancellation()
-                    let capture = captures[index]
-                    scanned.gpsReports[capture.id] = try readGPS(capture)
-                }
-                let found = scanned.gpsReports.values.count { $0.coordinate != nil }
-                scanned.gpsSample = .init(photoCount: captures.count, sampledCount: count, coordinatesFound: found)
-                if let didSample, count < captures.count {
-                    guard IngestSourceIdentity(root) == identity else { throw IngestInputError.changedSource(id) }
-                    try Task.checkCancellation()
-                    var sample = scanned
-                    sample.scanning = true
-                    await didSample(sample)
-                }
-                for capture in captures where scanned.gpsReports[capture.id] == nil {
-                    try Task.checkCancellation()
-                    scanned.gpsReports[capture.id] = try readGPS(capture)
-                }
-                return scanned
-            }
-            source = try await withTaskCancellationHandler {
-                try await reader.value
-            } onCancel: { reader.cancel() }
+            return try await readIngestSource(source, reads: .location, readGPS: readGPS, didSample: didSample)
         }
         guard await Task.detached(priority: .utility, operation: {
             IngestSourceIdentity(root) == identity
         }).value else { throw IngestInputError.changedSource(id) }
         try Task.checkCancellation()
         return source
+    }
+
+    nonisolated private static func readIngestSource(
+        _ source: IngestSourceEntry, reads: IngestSourceReads,
+        readGPS: @escaping @Sendable (PhotoCapture) throws -> CaptureGPSReport = CaptureGPSReport.read(for:),
+        didSample: (@MainActor @Sendable (IngestSourceEntry) -> Void)?
+    ) async throws -> IngestSourceEntry {
+        let reader = Task.detached(priority: .utility) {
+            var result = source
+            let captures = source.captures
+            if reads.contains(.location), result.gpsSample == nil {
+                let count = min(IngestGPSSample.maximumPhotos, captures.count)
+                var indices: Set<Int> = []
+                while indices.count < count { indices.insert(Int.random(in: captures.indices)) }
+                for index in indices {
+                    try Task.checkCancellation()
+                    let capture = captures[index]
+                    result.gpsReports[capture.id] = try readGPS(capture)
+                }
+                let found = result.gpsReports.values.count { $0.coordinate != nil }
+                result.gpsSample = .init(photoCount: captures.count, sampledCount: count, coordinatesFound: found)
+                if let didSample, count < captures.count {
+                    try checkIngestSources([source])
+                    var sample = result
+                    sample.scanning = true
+                    await didSample(sample)
+                }
+            }
+            if reads.contains(.dates) {
+                for capture in captures where result.captureDates[capture.id] == nil {
+                    try Task.checkCancellation()
+                    result.captureDates[capture.id] = IngestCaptureDate(capture)
+                }
+            }
+            if reads.contains(.location) {
+                for capture in captures where result.gpsReports[capture.id] == nil {
+                    try Task.checkCancellation()
+                    result.gpsReports[capture.id] = try readGPS(capture)
+                }
+            }
+            try checkIngestSources([source])
+            result.readingLocation = false
+            return result
+        }
+        return try await withTaskCancellationHandler {
+            try await reader.value
+        } onCancel: {
+            reader.cancel()
+        }
     }
 
     func ingestVolumeDidUnmount(at volume: URL, in draft: TransferDraft) {
@@ -360,20 +447,26 @@ extension Workspace {
                 || (source.identity?.directory.url.pathComponents.starts(with: resolved) ?? false)
         }
         invalidateIngestSources(affected, in: draft, problem: "Source disconnected. Read it again.")
+        if affected.isEmpty, [draft.primary, draft.backup].compactMap({ $0 }).contains(where: {
+            $0.url.standardizedFileURL.pathComponents.starts(with: path)
+                || $0.url.resolvingSymlinksInPath().pathComponents.starts(with: resolved)
+        }) {
+            checkIngestDestinations(draft)
+        }
     }
 
     private func invalidateIngestSources(_ indices: [Int], in draft: TransferDraft, problem: String) {
         guard !indices.isEmpty else { return }
         draft.invalidatePlan()
         for index in indices {
-            draft.ingestScans.removeValue(forKey: draft.ingestSources[index].id)?.cancel()
-            draft.ingestSources[index].captures = []
-            draft.ingestSources[index].gpsReports = [:]
-            draft.ingestSources[index].gpsSample = nil
-            draft.ingestSources[index].scanning = false
-            draft.ingestSources[index].problem = problem
+            let source = draft.ingestSources[index]
+            draft.cancelIngestSourceWork(source.id)
+            var disconnected = IngestSourceEntry(lease: source.lease, id: source.id)
+            disconnected.problem = problem
+            draft.ingestSources[index] = disconnected
         }
         refreshIngestGPSLocations(draft)
+        checkIngestDestinations(draft)
     }
 
     private func invalidateChangedIngestSource(_ id: UUID, in draft: TransferDraft) {
@@ -383,10 +476,11 @@ extension Workspace {
 
     func removeIngestSource(_ id: UUID, in draft: TransferDraft) {
         guard canEditTransferDraft(draft) else { return }
-        draft.ingestScans.removeValue(forKey: id)?.cancel()
+        draft.cancelIngestSourceWork(id)
         draft.ingestSources.removeAll { $0.id == id }
         draft.ingestGPSOverride = nil
         draft.invalidatePlan()
+        prepareIngestSources(draft)
         refreshIngestGPSLocations(draft)
     }
 
@@ -399,6 +493,7 @@ extension Workspace {
     func setIngestOptions(_ options: IngestOptions, in draft: TransferDraft) {
         draft.ingestOptions = options
         draft.invalidatePlan()
+        prepareIngestSources(draft)
     }
 
     func restoreIngestDestinations(in draft: TransferDraft) {
@@ -425,6 +520,65 @@ extension Workspace {
         draft.backup = nil
         draft.ingestOptions.backupPath = nil
         draft.invalidatePlan()
+        checkIngestDestinations(draft)
+    }
+
+    /// While the form is editable, project names and capacity without rendering metadata or hashing files.
+    func checkIngestDestinations(_ draft: TransferDraft) {
+        draft.cancelIngestDestinationCheck()
+        guard dialog === draft, draft.purpose == .ingest, !draft.preparing, !draft.committing,
+              !draft.isStartingIngest, let primary = draft.primary else { return }
+        let backup = draft.backup
+        let sources = draft.ingestSources
+        let options = draft.ingestOptions
+        let operations = self.operations
+        draft.ingestDestinationCheck = Task { [weak self, weak draft] in
+            let warning: IngestStartFeedback?
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+                let hasInventory = !sources.isEmpty && sources.allSatisfy { !$0.scanning && $0.problem == nil }
+                let hasNames = hasInventory && sources.contains(where: { !$0.captures.isEmpty })
+                    && (!options.usesSlug || !options.slug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    && (!options.usesCaptureDate || sources.allSatisfy { $0.captureDates.count == $0.captures.count })
+                    && (!options.incremental || !options.usesFilenameSequence || operations != nil)
+                let previous = hasNames && options.incremental && options.usesFilenameSequence
+                    ? try await operations?.verifiedIngestOutputs(for: sources.flatMap { $0.captures.map(\.primary.url) }) ?? [:]
+                    : [:]
+                let worker = Task.detached(priority: .utility) {
+                    try Task.checkCancellation()
+                    let groups = hasNames ? try Self.makeIngestGroups(
+                        sources, options: options, patch: nil, date: Date(), writePolicy: .default,
+                        locations: nil, geocodesPhotoMechanicLocations: false, locationOverrides: .init(),
+                        primary: primary.url, previousOutputs: previous
+                    ).0 : []
+                    let bytes = hasInventory && !options.incremental
+                        ? sources.reduce(Int64(0)) { sum, source in sum + source.captures.reduce(0) { $0 + $1.totalBytes } }
+                        : nil
+                    return try FileOperations.inspectIngestDestinations(
+                        groups: groups, sources: sources.map(\.lease.url), primary: primary.url, backup: backup?.url,
+                        incremental: options.incremental, incomingBytes: bytes
+                    )
+                }
+                let tight = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: { worker.cancel() }
+                warning = tight.map {
+                    IngestStartFeedback(field: $0 == backup?.url.resolvingSymlinksInPath() ? .backupDestination : .primaryDestination,
+                                        message: "This destination may need more free space for the selected photos.")
+                }
+            } catch is CancellationError {
+                return
+            } catch let error as FileOperationError {
+                let field = self?.ingestFieldForPlanningError(error, primary: primary, backup: backup) ?? .fileNames
+                warning = IngestStartFeedback(field: field, message: error.localizedDescription)
+            } catch {
+                warning = nil
+            }
+            guard !Task.isCancelled, let self, let draft, self.dialog === draft, !draft.isStartingIngest,
+                  draft.primary === primary, draft.backup === backup, draft.ingestOptions == options else { return }
+            draft.ingestDestinationWarning = warning
+            draft.ingestDestinationCheck = nil
+        }
     }
 
     @discardableResult
@@ -446,7 +600,15 @@ extension Workspace {
             draft.error = "Wait for the current metadata saves to finish, then start the transfer."
             return nil
         }
-        return previewIngest(draft, operations: operations, startWhenReady: true)
+        guard let task = previewIngest(draft, operations: operations, startWhenReady: true) else { return nil }
+        let window = transferWindow(for: draft)
+        draft.windowPresentationID = nil
+        transferWorkflow.window = nil
+        if let window {
+            window.close()
+            if contactSheetWindow?.isVisible != true, previewWindow?.isVisible != true { showGrid() }
+        }
+        return task
     }
 
     private func ingestStartFeedback(for draft: TransferDraft, options: IngestOptions) -> IngestStartFeedback? {
@@ -456,7 +618,7 @@ extension Workspace {
         if let failed = draft.ingestSources.first(where: { $0.problem != nil }) {
             return .init(field: .source(failed.lease.url.path), message: failed.problem ?? "Read the ingest source again.")
         }
-        if let scanning = draft.ingestSources.first(where: { $0.scanning && $0.gpsSample == nil }) {
+        if let scanning = draft.ingestSources.first(where: \.scanning) {
             return .init(field: .source(scanning.lease.url.path), message: "Wait for the ingest source to finish reading.")
         }
         guard let firstCapture = draft.ingestSources.lazy.compactMap({ $0.captures.first }).first else {
@@ -499,9 +661,9 @@ extension Workspace {
         let options = draft.ingestOptions
         let writePolicy = preferences.metadataWriteMode
         let locationOverrides = draft.ingestLocationOverrides.trimmed
-        let mayGeocode = preferences.automaticLocationLookupEnabled && startWhenReady && draft.ingestGPSOverride != false
-        let needsGPSReports = mayGeocode || locationOverrides.hasValues
-        let pendingScans = needsGPSReports ? initialSources.compactMap { draft.ingestScans[$0.id] } : []
+        let mayGeocode = startWhenReady && wantsIngestLocationLookup(draft)
+        prepareIngestSources(draft, locationNeeded: mayGeocode)
+        let pendingScans = initialSources.compactMap { draft.ingestSourceWork[$0.id]?.task }
         let pendingLookup = mayGeocode ? draft.ingestGPSLookup : nil
         let metadata: (name: String?, patch: XMPPatch?, geocodesPhotoMechanicLocations: Bool)
         do {
@@ -516,7 +678,17 @@ extension Workspace {
         }
         let date = Date()
         if !mayGeocode { draft.cancelIngestGPSLookup() }
-        return draft.preparePreview { request in
+        return draft.preparePreview(onFinish: { [weak self, weak draft] in
+            guard startWhenReady, let self, let draft, self.dialog === draft, draft.isStartingIngest else { return }
+            if self.isStoppingTransferForQuit {
+                self.cancelTransferDraft(draft)
+            } else {
+                // A delayed close callback from the original window belongs to its old presentation.
+                draft.windowPresentationID = UUID()
+                self.checkIngestDestinations(draft)
+                self.presentTransferWindow?(.ingest)
+            }
+        }) { request in
             defer { withExtendedLifetime([primary, backup].compactMap { $0 } + initialSources.map(\.lease)) {} }
             do {
                 for scan in pendingScans {
@@ -524,8 +696,10 @@ extension Workspace {
                     try Task.checkCancellation()
                 }
                 guard draft.isCurrentPreview(request), self.dialog === draft else { return }
-                let sources = pendingScans.isEmpty ? initialSources : draft.ingestSources
-                if needsGPSReports, let source = sources.first(where: { $0.scanning || $0.problem != nil }) {
+                let sources = draft.ingestSources
+                if let source = sources.first(where: {
+                    $0.scanning || $0.problem != nil || (mayGeocode && $0.gpsReports.count < $0.captures.count)
+                }) {
                     throw IngestInputError.changedSource(source.id)
                 }
                 let locations: IngestPlaceResults?
@@ -592,9 +766,9 @@ extension Workspace {
         _ error: FileOperationError, primary: FolderLease, backup: FolderLease?
     ) -> IngestStartField? {
         func destinationField(for url: URL) -> IngestStartField? {
-            let path = url.standardizedFileURL.path
-            if path == backup?.url.standardizedFileURL.path { return .backupDestination }
-            if path == primary.url.standardizedFileURL.path { return .primaryDestination }
+            let path = url.resolvingSymlinksInPath().pathComponents
+            if let backup, path.starts(with: backup.url.resolvingSymlinksInPath().pathComponents) { return .backupDestination }
+            if path.starts(with: primary.url.resolvingSymlinksInPath().pathComponents) { return .primaryDestination }
             return nil
         }
         switch error {
@@ -667,6 +841,7 @@ extension Workspace {
         draft.ingestLocationOverrides = state.locations
         draft.ingestTemplateRevision += 1
         draft.invalidatePlan()
+        prepareIngestSources(draft)
         return true
     }
 
@@ -869,17 +1044,6 @@ extension Workspace {
         if !background { showGrid() }
     }
 
-    func activateFirstIngestFolder(_ folder: URL, ifUnchanged revision: UUID) {
-        guard ingestTabActivationRevision == revision,
-              let tab = tabs.first(where: { $0.lease.url.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path })
-        else { return }
-        if deferSelectionMetadataDeparture(resume: { [weak self] in
-            self?.activateFirstIngestFolder(folder, ifUnchanged: revision)
-        }) { return }
-        activate(tab)
-        if activeID == tab.id { showGrid() }
-    }
-
     func ejectCompletedIngestVolumes(_ volumes: Set<IngestEjectVolume>) {
         guard !volumes.isEmpty else { return }
         Task {
@@ -925,7 +1089,17 @@ extension Workspace {
                 try Task.checkCancellation()
                 guard capture.files.contains(where: { $0.kind.isImage }) else { continue }
                 guard !capture.hasAmbiguousCompanions else { throw IngestInputError.ambiguous(capture.filename) }
-                let captureDay = needsCaptureDate ? ingestCaptureDay(capture, ingestDate: date, timeZone: timeZone) : nil
+                var captureDay: String?
+                if needsCaptureDate {
+                    if let cached = source.captureDates[capture.id] {
+                        guard capture.primary.isCurrent(), capture.raster?.isCurrent() != false else {
+                            throw IngestInputError.changedSource(source.id)
+                        }
+                        captureDay = cached.day(on: date, timeZone: timeZone)
+                    } else {
+                        captureDay = IngestCaptureDate(capture).day(on: date, timeZone: timeZone)
+                    }
+                }
                 let folder = try fixedFolder ?? options.folderComponents(on: date, timeZone: timeZone, captureDay: captureDay)
                 let outputStem: String?
                 if let previous = previousOutputs[capture.primary.url.path],
@@ -955,7 +1129,9 @@ extension Workspace {
                 } else {
                     basePatch = patch
                 }
-                let capturePatch = IngestLocationMetadata.applying(locationOverrides, to: basePatch, report: report)
+                let capturePatch = try IngestLocationMetadata.applying(
+                    locationOverrides, to: basePatch, capture: capture, report: report
+                )
                 var files = capture.files.filter { capturePatch == nil || $0.kind != .xmp }.map(\.url)
                 if capturePatch == nil, !files.contains(capture.sidecar), FileManager.default.fileExists(atPath: capture.sidecar.path) {
                     files.append(capture.sidecar)
@@ -976,15 +1152,6 @@ extension Workspace {
             locationSummary.firstUnresolvedPath = nil
         }
         return (groups, locationSummary, numbers)
-    }
-
-    nonisolated private static func ingestCaptureDay(_ capture: PhotoCapture, ingestDate: Date, timeZone: TimeZone) -> String {
-        let primary = capture.primary
-        if let clock = PhotoLibrary.originalCaptureText(for: primary.url) { return String(clock.prefix(10)) }
-        if let paired = capture.raster, paired.url != primary.url,
-           let clock = PhotoLibrary.originalCaptureText(for: paired.url) { return String(clock.prefix(10)) }
-        let created = try? primary.url.resourceValues(forKeys: [.creationDateKey]).creationDate
-        return IngestOptions.day(created ?? primary.modified ?? ingestDate, in: timeZone)
     }
 }
 

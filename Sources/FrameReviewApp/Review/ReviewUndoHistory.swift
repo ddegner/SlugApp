@@ -32,14 +32,19 @@ enum ReviewHistoryEffect {
     case files(ReviewFileHistory)
     case folders([ReviewFolderHistory])
 
-    @MainActor var byteCount: Int {
+    @MainActor var overhead: Int {
         switch self {
-        case .metadata(let files, let labels): files.reduce(labels.count * 256) { $0 + $1.byteCount }
+        case .metadata(_, let labels): labels.count * 256
         case .tags(let changes): changes.reduce(0) { $0 + 256 + $1.capture.primary.url.path.utf8.count }
         case .arrangement(let change): (change.before?.historyByteCount ?? 0) + change.after.historyByteCount
         case .files(let change): change.byteCount
         case .folders(let changes): changes.count * 1_024
         }
+    }
+
+    var metadataBytes: Int {
+        guard case .metadata(let files, _) = self else { return 0 }
+        return files.reduce(0) { $0 + $1.byteCount }
     }
 }
 
@@ -55,22 +60,15 @@ final class ReviewHistoryAction {
     private(set) var settled = false
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
     @ObservationIgnored var writeFailed = false
-    @ObservationIgnored var failedSavingMarks = false
     @ObservationIgnored var previousLabels: [String: LocalLabel] = [:]
     @ObservationIgnored var metadataCaptures: [PhotoCapture] = []
-    @ObservationIgnored var replayedFolders = Set<Int>()
-    @ObservationIgnored var completedReplay: [MetadataFileChange.State] = []
+    @ObservationIgnored var overhead: MetadataHistoryBudget.Reservation?
 
     init(name: String, leases: [FolderLease], targets: Set<String>, recorder: MetadataChangeRecorder) {
         self.name = name
         self.leases = leases
         self.targets = targets
         self.recorder = recorder
-    }
-
-    var byteCount: Int {
-        guard let effect else { return 0 }
-        return effect.byteCount + captureByteCount
     }
 
     var captureByteCount: Int {
@@ -89,6 +87,12 @@ final class ReviewHistoryAction {
         if settled { return effect != nil }
         return await withCheckedContinuation { waiters.append($0) }
     }
+
+    func discard() {
+        finish(nil)
+        effect = nil
+        overhead = nil
+    }
 }
 
 /// A single issue-ordered history shared by the two review windows and all folders in the workspace.
@@ -104,6 +108,11 @@ final class ReviewUndoHistory {
     var replaying: ReviewHistoryAction?
     private(set) var generation: UInt64 = 0
     private var latestCommittedSequence: UInt64 = 0
+    let budget: MetadataHistoryBudget
+
+    init(byteLimit: Int = MetadataChangeRecorder.byteLimit) {
+        budget = MetadataHistoryBudget(limit: byteLimit)
+    }
 
     private var retainedActions: [ReviewHistoryAction] {
         var actions = applied + reversed.map(\.action)
@@ -124,17 +133,42 @@ final class ReviewUndoHistory {
         applied.append(action)
     }
 
-    func finish(_ action: ReviewHistoryAction, with effect: ReviewHistoryEffect?) {
+    /// Preserve the request order for unrelated edits. An autosave must follow a newer action
+    /// on the same capture when that action acquired the writer first.
+    func orderAutosaveAfterOverlappingWrites(_ action: ReviewHistoryAction) {
+        guard let index = applied.firstIndex(where: { $0 === action }),
+              applied.dropFirst(index + 1).contains(where: { !$0.targets.isDisjoint(with: action.targets) }) else { return }
+        applied.remove(at: index)
+        begin(action)
+    }
+
+    func finish(_ action: ReviewHistoryAction, with effect: ReviewHistoryEffect?, historyBoundary: Bool = false) {
         guard !action.settled else { return }
-        if let effect, effect.byteCount + action.captureByteCount <= MetadataChangeRecorder.byteLimit {
-            // An older disk job may finish after Undo has already run on a later edit.
-            latestCommittedSequence = max(latestCommittedSequence, action.sequence)
-            reversed.removeAll { $0.issuedThrough < action.sequence }
-            action.finish(effect)
-            trim()
-        } else {
+        guard effect != nil || historyBoundary else {
             applied.removeAll { $0 === action }
             action.finish(nil)
+            return
+        }
+        // An older disk job may finish after Undo has already run on a later edit.
+        latestCommittedSequence = max(latestCommittedSequence, action.sequence)
+        let obsoleteRedo = reversed.filter { $0.issuedThrough < action.sequence }
+        reversed.removeAll { $0.issuedThrough < action.sequence }
+        for item in obsoleteRedo where item.action !== replaying { item.action.discard() }
+
+        if let effect {
+            let overhead = effect.overhead + action.captureByteCount
+            if overhead + effect.metadataBytes <= budget.limit,
+               let reservation = reserve(overhead) {
+                action.overhead = reservation
+                action.finish(effect)
+                return
+            }
+        }
+        let bytesBeforeInvalidation = budget.retainedBytes
+        invalidate(action, olderOnly: true, effect: effect)
+        if action.recorder.capacityExceeded, budget.retainedBytes == bytesBeforeInvalidation {
+            // A full budget must make room for later saves even if this save touched unrelated photos.
+            _ = evictOldestSettled()
         }
     }
 
@@ -144,6 +178,8 @@ final class ReviewUndoHistory {
             applied.removeAll { $0 === action }
             if latestCommittedSequence <= started {
                 reversed.append(Reversal(action: action, issuedThrough: started))
+            } else {
+                action.discard()
             }
         case .redo:
             reversed.removeAll { $0.action === action }
@@ -154,7 +190,47 @@ final class ReviewUndoHistory {
                 applied.append(action)
             }
         }
-        action.completedReplay.removeAll()
+    }
+
+    func discardFailedReplay(_ action: ReviewHistoryAction) {
+        invalidate(action, olderOnly: false, effect: action.effect)
+    }
+
+    private func invalidate(_ action: ReviewHistoryAction, olderOnly: Bool, effect: ReviewHistoryEffect?) {
+        func folders(_ entry: ReviewHistoryAction, effect: ReviewHistoryEffect?) -> [String] {
+            let urls: [URL]
+            if case .folders(let changes) = effect {
+                urls = changes.flatMap { [$0.original, $0.moved] }
+            } else if entry.targets.isEmpty {
+                urls = entry.leases.map(\.url)
+            } else {
+                return []
+            }
+            return urls.map { url in
+                let path = url.resolvingSymlinksInPath().path.precomposedStringWithCanonicalMapping
+                if PhotoLibrary.caseSensitiveNames(at: url.deletingLastPathComponent()) { return path }
+                return path.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+            }
+        }
+        func contains(_ folder: String, _ path: String) -> Bool {
+            folder == path || path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/")
+        }
+        let roots = folders(action, effect: effect)
+        func shouldDiscard(_ other: ReviewHistoryAction) -> Bool {
+            if other === action { return true }
+            if olderOnly, other.sequence > action.sequence { return false }
+            if !other.targets.isDisjoint(with: action.targets) { return true }
+            let otherRoots = folders(other, effect: other.effect)
+            return roots.contains { root in
+                other.targets.contains { contains(root, $0) }
+                    || otherRoots.contains { contains(root, $0) || contains($0, root) }
+            } || otherRoots.contains { root in action.targets.contains { contains(root, $0) } }
+        }
+        let discarded = retainedActions.filter(shouldDiscard)
+        let discardedIDs = Set(discarded.map(\.id))
+        applied.removeAll { discardedIDs.contains($0.id) }
+        reversed.removeAll { discardedIDs.contains($0.action.id) }
+        for entry in discarded where entry !== replaying || entry === action { entry.discard() }
     }
 
     func rebind(_ expected: MetadataFileChange.State, to actual: MetadataFileChange.State, at url: URL) {
@@ -211,12 +287,23 @@ final class ReviewUndoHistory {
         }
     }
 
-    private func trim() {
-        var totalBytes = retainedActions.reduce(0) { $0 + $1.byteCount }
-        while totalBytes > MetadataChangeRecorder.byteLimit,
-              let index = applied.firstIndex(where: { $0.settled && $0 !== replaying }) {
-            totalBytes -= applied.remove(at: index).byteCount
+    private func reserve(_ overhead: Int) -> MetadataHistoryBudget.Reservation? {
+        while true {
+            if let reservation = budget.reserve(overhead) { return reservation }
+            guard evictOldestSettled() else { return nil }
         }
+    }
+
+    private func evictOldestSettled() -> Bool {
+        if let index = applied.firstIndex(where: { $0.settled && $0 !== replaying }) {
+            applied.remove(at: index).discard()
+        } else if let redo = reversed.first, redo.action !== replaying {
+            // Remove the furthest Redo so the remaining sequence stays executable.
+            reversed.removeFirst().action.discard()
+        } else {
+            return false
+        }
+        return true
     }
 }
 

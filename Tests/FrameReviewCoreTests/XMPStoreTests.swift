@@ -897,6 +897,52 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
+    func testExhaustedSharedHistoryBudgetStillSavesSidecarAndJPEG() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEG(jpeg, properties: [:] as CFDictionary)
+            var photos: [PhotoCapture] = []
+            for try await batch in PhotoLibrary.scan(jpeg.deletingLastPathComponent()) where batch.isComplete {
+                photos = batch.captures
+            }
+            let capture = try XCTUnwrap(photos.first)
+            let writer = XMPStore()
+            let budget = MetadataHistoryBudget(limit: 8_192)
+            let earlier = MetadataChangeRecorder(budget: budget)
+            let first = try await writer.planCaptureWrite(.init(caption: .set("Earlier caption")), to: capture, policy: .sidecar)
+            let initial = try await writer.applyCaptureSidecar(first, recordingChanges: earlier)
+            let firstFile = try XCTUnwrap(initial.sidecarFile)
+            let firstCost = try XCTUnwrap(earlier.changes.first).byteCount
+            XCTAssertEqual(budget.retainedBytes, firstCost)
+
+            do {
+                let held = try XCTUnwrap(budget.reserve(budget.limit - firstCost))
+                defer { withExtendedLifetime(held) {} }
+                let sidecarRecorder = MetadataChangeRecorder(budget: budget)
+                let embeddingRecorder = MetadataChangeRecorder(budget: budget)
+                let second = try await writer.planCaptureWrite(
+                    .init(caption: .set("Saved at capacity")), to: capture.publishingSidecar(firstFile, replacing: nil),
+                    policy: .sidecarAndJPEG
+                )
+                let saved = try await writer.applyCaptureSidecar(second, recordingChanges: sidecarRecorder)
+                let finalSidecar = try XCTUnwrap(saved.sidecarFile)
+                let projection = try XCTUnwrap(saved.projections.first)
+                let updated = try await writer.applyCaptureProjection(projection,
+                    capture: capture.publishingSidecar(finalSidecar, replacing: nil), recordingChanges: embeddingRecorder)
+                let native = try await writer.readJPEG(updated)
+                let packet = try await writer.read(sidecar)
+                XCTAssertEqual(native.metadata.caption, "Saved at capacity")
+                XCTAssertEqual(packet.metadata.caption, "Saved at capacity")
+                XCTAssertTrue(sidecarRecorder.capacityExceeded && sidecarRecorder.changes.isEmpty)
+                XCTAssertTrue(embeddingRecorder.capacityExceeded && embeddingRecorder.changes.isEmpty)
+                XCTAssertEqual(budget.retainedBytes, budget.limit)
+            }
+            XCTAssertEqual(budget.retainedBytes, firstCost)
+            _ = earlier.takeChanges()
+            XCTAssertEqual(budget.retainedBytes, 0)
+        }
+    }
+
     func testMetadataHistoryRecoversDifferentExistingJPEGCaptionBlocksExactly() async throws {
         try await withFixture { sidecar in
             let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")

@@ -5,6 +5,12 @@ struct CaptureMetadataFile {
     let length: UInt64
     private let descriptor: Int32
 
+    // The caller keeps the open file descriptor alive while reading.
+    init(length: UInt64, borrowing descriptor: Int32) {
+        self.length = length
+        self.descriptor = descriptor
+    }
+
     static func readFile<Value>(_ image: URL, extracting: (Self) throws -> Value?) -> Value? {
         try? withFile(image, extracting: extracting)
     }
@@ -18,7 +24,7 @@ struct CaptureMetadataFile {
         defer { _ = Darwin.close(descriptor) }
         var before = stat()
         guard fstat(descriptor, &before) == 0, before.st_mode & S_IFMT == S_IFREG, before.st_size >= 0 else { return nil }
-        guard let value = try extracting(Self(length: UInt64(before.st_size), descriptor: descriptor)) else { return nil }
+        guard let value = try extracting(Self(length: UInt64(before.st_size), borrowing: descriptor)) else { return nil }
         var after = stat()
         guard fstat(descriptor, &after) == 0, before.st_size == after.st_size,
               before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,

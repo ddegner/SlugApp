@@ -302,12 +302,12 @@ final class Workspace {
     }
 
     func registerTransferWindow(_ window: NSWindow, for draft: TransferDraft) {
-        guard dialog === draft, draft.purpose.window != nil else { return }
+        guard dialog === draft, draft.windowPresentationID != nil, draft.purpose.window != nil else { return }
         transferWorkflow.window = window
     }
 
     func transferWindow(for draft: TransferDraft) -> NSWindow? {
-        dialog === draft ? transferWindow : nil
+        dialog === draft && draft.windowPresentationID != nil ? transferWindow : nil
     }
 
     func fitIngestWindow(for draft: TransferDraft, overflow: CGFloat) {
@@ -327,7 +327,8 @@ final class Workspace {
     }
 
     func canEditTransferDraft(_ draft: TransferDraft) -> Bool {
-        dialog === draft && !isQuitting && !draft.preparing && !draft.committing && !hasTransferPicker(for: draft)
+        dialog === draft && draft.windowPresentationID != nil && !isQuitting
+            && !draft.preparing && !draft.committing && !hasTransferPicker(for: draft)
             && draft.plan == nil && draft.copyPreview == nil && draft.ingestPreview == nil
     }
 
@@ -627,35 +628,66 @@ final class Workspace {
         queueWorkspaceSave(retryingTags: true)
     }
 
-    private func queueWorkspaceSave(retryingTags: Bool) {
+    func saveHistoryMarks(_ updates: [String: LocalMark]) async throws {
+        while let writeTask { await writeTask.value }
+        if let issue = tagSaveIssue { throw HandoffAdmissionError(reason: issue) }
+        // Keep reversal values out of queued workspace saves until this write succeeds.
+        var snapshot = workspaceSaveSnapshot()
+        snapshot.marks.merge(updates) { _, updated in updated }
+        try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
+            writeTask = Task {
+                defer { writeTask = nil }
+                do {
+                    try await store.save(snapshot)
+                    workspaceSaveError = nil
+                    for (id, mark) in updates { marksStore.setLocalMark(mark, for: id) }
+                    if pendingWorkspaceSave != nil { pendingWorkspaceSave = workspaceSaveSnapshot() }
+                    result.resume()
+                } catch {
+                    result.resume(throwing: error)
+                }
+                await writePendingWorkspaceSaves()
+            }
+        }
+    }
+
+    private func workspaceSaveSnapshot() -> SavedWorkspace {
         var snapshot = saved
         snapshot.marks = marksStore.localSnapshot
         snapshot.template = templateLibrary.current
         snapshot.captionTemplates = templateLibrary.storedPresets
-        pendingWorkspaceSave = snapshot
+        return snapshot
+    }
+
+    private func queueWorkspaceSave(retryingTags: Bool) {
+        pendingWorkspaceSave = workspaceSaveSnapshot()
         guard writeTask == nil, tagSaveIssue == nil || retryingTags else { return }
         writeTask = Task {
             defer { writeTask = nil }
-            while let state = pendingWorkspaceSave {
-                pendingWorkspaceSave = nil
-                let tagRevision = tagWriteRevision
-                do {
-                    try await store.save(state)
-                    workspaceSaveError = nil
-                    savedTagWriteRevision = tagRevision
-                    tagSaveIssue = nil
-                } catch {
-                    if savedTagWriteRevision != tagWriteRevision {
-                        let message = "Tags were not saved. \(error.localizedDescription)"
-                        tagSaveIssue = message
-                        workspaceSaveError = message
-                        return
-                    }
-                    if pendingWorkspaceSave != nil { continue }
-                    let message = "Couldn’t save local review state. \(error.localizedDescription)"
+            await writePendingWorkspaceSaves()
+        }
+    }
+
+    private func writePendingWorkspaceSaves() async {
+        while let state = pendingWorkspaceSave {
+            pendingWorkspaceSave = nil
+            let tagRevision = tagWriteRevision
+            do {
+                try await store.save(state)
+                workspaceSaveError = nil
+                savedTagWriteRevision = tagRevision
+                tagSaveIssue = nil
+            } catch {
+                if savedTagWriteRevision != tagWriteRevision {
+                    let message = "Tags were not saved. \(error.localizedDescription)"
+                    tagSaveIssue = message
                     workspaceSaveError = message
-                    if store.workspaceWriteBlock == nil { notice = message }
+                    return
                 }
+                if pendingWorkspaceSave != nil { continue }
+                let message = "Couldn’t save local review state. \(error.localizedDescription)"
+                workspaceSaveError = message
+                if store.workspaceWriteBlock == nil { notice = message }
             }
         }
     }
@@ -674,7 +706,7 @@ final class Workspace {
                 resumeAfterCancelledQuit()
                 return false
             }
-            let hasTransfer = transferTask != nil || transferCommitTask != nil
+            let hasTransfer = transferTask != nil || transferCommitTask != nil || dialog?.isStartingIngest == true
             let confirmed = if exports.isWorking {
                 confirmExport(hasTransfer)
             } else {
@@ -686,6 +718,7 @@ final class Workspace {
             }
             quitPhase = .stopping
             await endCaptureOneWaitForQuit()
+            if let draft = dialog, draft.isStartingIngest { cancelTransferDraft(draft) }
             stopTransfer()
             await exports.stopForQuit()
             // An accepted job may still be committing. Its worker starts cancelled while quitting.
@@ -784,6 +817,7 @@ final class Workspace {
     }
 
     private func rememberReviewSession(_ tab: ReviewTab) {
+        guard !tab.isProvisionalIngestTab else { return }
         let snapshot = tab.reviewSession
         if let index = reviewSessions.firstIndex(where: { $0.folderPath == snapshot.folderPath }) {
             guard reviewSessions[index] != snapshot else { return }
@@ -1122,19 +1156,22 @@ final class Workspace {
     }
 
     func addTab(_ lease: FolderLease, profile: FolderOpenProfile? = nil, reauthorizing: Bool = false,
-                activateTab: Bool = true, restoringPosition: Bool = true, recordsBrowserVisit: Bool = true) {
+                activateTab: Bool = true, restoringPosition: Bool = true, recordsBrowserVisit: Bool = true,
+                provisionalIngest: Bool = false) {
         let current = activeTab
         let replacesActiveLease = reauthorizing && current?.lease.url.path == lease.url.path
         let switchesFolder = activateTab && current?.lease.url.path != lease.url.path
         if switchesFolder || replacesActiveLease {
             if deferSelectionMetadataDeparture(resume: { [weak self] in
                 self?.addTab(lease, profile: profile, reauthorizing: reauthorizing, activateTab: activateTab,
-                             restoringPosition: restoringPosition, recordsBrowserVisit: recordsBrowserVisit)
+                             restoringPosition: restoringPosition, recordsBrowserVisit: recordsBrowserVisit,
+                             provisionalIngest: provisionalIngest)
             }) { return }
         }
         if activateTab, recordsBrowserVisit { cancelSidebarFolderOpen() }
         if recordsBrowserVisit { _ = sidebarRoots.add(folderReference(for: lease)) }
         if let existing = tabs.first(where: { $0.lease.url.path == lease.url.path }) {
+            attachPlannedIngestSlots(to: existing)
             if reauthorizing {
                 cancelMetadataEmbedding(for: existing)
                 resetArrangement(in: existing)
@@ -1164,6 +1201,8 @@ final class Workspace {
         }
         let session = folderBrowserSnapshots[lease.url.path]?.session ?? reviewSessions.first { $0.folderPath == lease.url.path }
         let tab = ReviewTab(lease: lease, session: session, includesSubfolders: folderIncludesSubfolders(at: lease.url))
+        tab.isProvisionalIngestTab = provisionalIngest
+        attachPlannedIngestSlots(to: tab)
         if let snapshot = folderBrowserSnapshots[lease.url.path] { snapshot.restore(in: tab) }
         else if !restoringPosition { tab.cancelPendingReviewPosition() }
         tab.previewTargetChanged = { [weak self, weak tab] in
@@ -1239,7 +1278,7 @@ final class Workspace {
         if recordsBrowserVisit { cancelSidebarFolderOpen() }
         folderTabs.activate(tab.id)
         resumeFolderBrowserContext(tab)
-        if recordsBrowserVisit { recordExternalFolderVisit(tab.lease, addsRoot: false) }
+        if recordsBrowserVisit, !tab.isProvisionalIngestTab { recordExternalFolderVisit(tab.lease, addsRoot: false) }
         loadFocusedMetadata()
     }
 
@@ -1258,12 +1297,15 @@ final class Workspace {
             editorialDiscardRequest = EditorialDiscardRequest(tabID: tab.id, window: keyReviewWindow)
             return
         }
+        ingestGridTabWillClose(tab)
         releaseFolderBrowserContext(tab)
     }
 
     func releaseFolderBrowserContext(_ tab: ReviewTab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-        folderBrowserSnapshots[tab.lease.url.path] = FolderReviewSnapshot(tab)
+        if !tab.isProvisionalIngestTab {
+            folderBrowserSnapshots[tab.lease.url.path] = FolderReviewSnapshot(tab)
+        }
         discardSelectionMetadata(in: tab.id)
         editorialPastes = editorialPastes.filter { $0.value.tabID != tab.id || marksStore.entry(for: $0.key).isPending }
         cancelMetadataEmbedding(for: tab)
@@ -1511,9 +1553,13 @@ final class Workspace {
         scheduleRefresh(tab, change: change)
     }
 
-    func scheduleRefresh(_ tab: ReviewTab, change: FolderEvents.Change = .fullScan) {
+    func scheduleRefresh(_ tab: ReviewTab, change: FolderEvents.Change = .fullScan, immediately: Bool = false) {
         guard !folderBrowserSuspended.contains(tab.id), !tab.isRenaming, !tab.isDriveDisconnected, tabs.contains(where: { $0.id == tab.id }) else { return }
         tab.pendingFolderRefresh = tab.pendingFolderRefresh?.including(change) ?? change
+        if immediately {
+            startFolderRefresh(tab)
+            return
+        }
         guard tab.scanTask == nil, tab.debounce == nil else { return }
         if case .files = tab.pendingFolderRefresh, canRefreshChangedNames(in: tab) {
             // The native file-event stream has already batched these paths.
@@ -1557,6 +1603,7 @@ final class Workspace {
         let scopeGeneration = tab.folderScopeGeneration
         let includesSubfolders = tab.includesSubfolders
         let profile = tab.folderOpenProfile
+        let ingestGridFinalRefresh = tab.ingestGridFinalRefresh
         let observer = profile?.observeScan()
         let previousCaptures = tab.completedOnce && !recovering ? tab.captures : nil
         tab.scanTask = Task { [weak self, weak tab, folderScanner] in
@@ -1615,6 +1662,7 @@ final class Workspace {
                         tab.focus = tab.visible.first?.id
                     }
                     if result.isComplete {
+                        tab.completeIngestGridRefresh(ingestGridFinalRefresh)
                         tab.publishedFolderScopeGeneration = scopeGeneration
                         tab.scanError = nil
                         tab.markDriveConnected()
@@ -1647,6 +1695,7 @@ final class Workspace {
                 }
                 tab.isLoading = false
                 tab.scanError = error.localizedDescription
+                tab.completeIngestGridRefresh(ingestGridFinalRefresh)
             }
         }
     }

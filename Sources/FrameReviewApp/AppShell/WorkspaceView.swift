@@ -276,21 +276,18 @@ private struct ContactSheetPaneContents: View {
 
     @ViewBuilder
     private func centerPane(_ tab: ReviewTab?) -> some View {
-        VStack(spacing: 0) {
-            FolderBrowserNavigationBar(workspace: workspace, window: .contactSheet)
-            if let tab {
-                if tab.canReviewPhotos {
-                    ContactSheetReviewArea(
-                        workspace: workspace, tab: tab, filenameFocus: input.$filenameFocus,
-                        restoreFocus: input.restoreFocus
-                    )
-                    .id(tab.id)
-                } else {
-                    ReviewFolderUnavailableView(workspace: workspace, tab: tab)
-                }
+        if let tab {
+            if tab.canReviewPhotos {
+                ContactSheetReviewArea(
+                    workspace: workspace, tab: tab, filenameFocus: input.$filenameFocus,
+                    restoreFocus: input.restoreFocus
+                )
+                .id(tab.id)
             } else {
-                landing
+                ReviewFolderUnavailableView(workspace: workspace, tab: tab)
             }
+        } else {
+            landing
         }
     }
 
@@ -382,10 +379,11 @@ private struct ContactSheetGridHost: View {
                 selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
                 marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings,
                 labels: workspace.portableLabels,
-                thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG
+                thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG,
+                ingestPresentation: tab.ingestGridPresentation
             )
             .id(tab.id)
-            if tab.visible.isEmpty {
+            if tab.visible.isEmpty && !tab.showsPlannedIngestSlots {
                 Group {
                     if tab.isLoading || tab.metadataLoading {
                         Text(tab.isLoading ? "Reading folder…" : "Reading ratings and labels…")
@@ -436,15 +434,15 @@ struct WorkspaceStatusBar: View {
         let findStatus = tab.flatMap { $0.showsFilenameFind ? $0.filenameFindStatus : nil }
         ReviewFooter(workspace: workspace, window: .contactSheet, height: 32) {
             HStack(spacing: 10) {
-                if let tab {
-                    if tab.canReviewPhotos {
+                FolderBrowserNavigationBar(workspace: workspace, window: .contactSheet)
+                if let tab, tab.canReviewPhotos {
+                    HStack(spacing: 10) {
                         findCount(findStatus)
                         browseOnly(tab)
                         thumbnailSizeControl
                         photoCounts(tab)
                     }
-                } else {
-                    Spacer(minLength: 0)
+                    .layoutPriority(1)
                 }
             }
             .font(.caption)
@@ -507,6 +505,10 @@ struct ReviewZoomSlider: View {
     var step: Double?
     let label: LocalizedStringKey
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var pointerX: CGFloat?
+    @State private var isEditing = false
 
     private var sliderValue: Binding<Double> {
         guard let step else { return $value }
@@ -517,10 +519,47 @@ struct ReviewZoomSlider: View {
     }
 
     var body: some View {
-        Slider(value: sliderValue, in: range) { Text(label) }
-            .labelsHidden()
-            .controlSize(.small)
-            .tint(ReviewTheme.zoomTint(in: colorScheme))
+        Slider(value: sliderValue, in: range) {
+            Text(label)
+        } onEditingChanged: { isEditing = $0 }
+        // Keep the native thumb's drag behavior and draw the track separately.
+        .mask(Color.clear)
+        .background {
+            Slider(value: .constant(value), in: range) { EmptyView() }
+                .sliderThumbVisibility(.hidden)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .labelsHidden()
+        .controlSize(.small)
+        .tint(ReviewTheme.zoomTint(in: colorScheme))
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let location): pointerX = location.x
+            case .ended: pointerX = nil
+            }
+        }
+        .overlay {
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                // Match the center travel of the small native thumb.
+                let inset = min(9, width / 2)
+                let fraction = (value - range.lowerBound) / (range.upperBound - range.lowerBound)
+                let x = inset + (width - 2 * inset) * CGFloat(min(max(fraction, 0), 1))
+                let pointerTargetX = layoutDirection == .rightToLeft ? width - x : x
+                let isHovered = pointerX.map { abs($0 - pointerTargetX) <= 8 } ?? false
+                let thumbColor = isEnabled && (isHovered || isEditing)
+                    ? ReviewTheme.text(in: colorScheme, selected: true)
+                    : Color(white: colorScheme == .dark ? 0.60 : 0.46)
+                Capsule()
+                    .fill(thumbColor)
+                    .frame(width: 10, height: 18)
+                    .opacity(isEnabled ? 1 : 0.45)
+                    .position(x: x, y: geometry.size.height / 2)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 }
 
@@ -786,7 +825,9 @@ private struct ReviewActivityControls: View {
             set: { if $0 { workspace.presentActivityDetails(in: window) } else { dismissDetails() } }
         )
         HStack(spacing: 8) {
-            ReviewIssueControl(workspace: workspace) { workspace.presentActivityDetails(in: window) }
+            if ReviewFooterIssues(workspace: workspace).hasIssue {
+                ReviewIssueControl(workspace: workspace) { workspace.presentActivityDetails(in: window) }
+            }
             ReviewProgressControl(workspace: workspace) { workspace.presentActivityDetails(in: window) }
         }
         .popover(isPresented: presented, arrowEdge: .bottom) {
@@ -830,17 +871,16 @@ private struct ReviewIssueControl: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let hasIssue = ReviewFooterIssues(workspace: workspace).hasIssue
         let warningColor: Color = colorScheme == .dark ? .yellow : Color(red: 0.52, green: 0.34, blue: 0.02)
         Button(action: showDetails) {
-            Image(systemName: hasIssue ? "exclamationmark.triangle.fill" : "text.book.closed")
-                .foregroundStyle(hasIssue ? warningColor : Color.secondary)
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(warningColor)
                 .frame(width: 28, height: 26)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("Issues and Log")
-        .accessibilityValue(hasIssue ? "Needs attention" : "No issues")
+        .accessibilityValue("Needs attention")
         .accessibilityIdentifier("reviewFooterLog")
         .help(workspace.shortcutHelp("Issues and Log", for: .showLog))
     }
@@ -852,12 +892,22 @@ private struct ReviewProgressControl: View {
 
     var body: some View {
         let statuses = workspace.displayedJobStatuses
-        let visible = statuses.filter { $0.phase.active && workspace.jobActivityClock.visibleIDs.contains($0.id) }
-        let first = visible.first
+        let visible = statuses.filter {
+            $0.phase.active && ($0.showsProgressImmediately || workspace.jobActivityClock.visibleIDs.contains($0.id))
+        }
+        let first = visible.first { $0.workflow == .ingest } ?? visible.first
         Button(action: showDetails) {
-            ReviewActivityBar(status: first)
-                .frame(width: 48, height: 26)
-                .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                ReviewActivityBar(status: first)
+                    .frame(width: 48, height: 26)
+                if let first, first.workflow == .ingest {
+                    Text(first.progressLabel.map { "\(first.headline) · \($0)" } ?? first.headline)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .accessibilityRepresentation {
@@ -1020,7 +1070,7 @@ private struct JobStatusDetails: View {
                     Button("Dismiss") { workspace.dismissJobOutcome(status.id) }
                 }
                 Spacer()
-                if status.workflow != .export || status.phase != .preparing {
+                if status.phase != .preparing || ![.export, .ingest].contains(status.workflow) {
                     Button("View Log") { openLog(status.id) }
                         .accessibilityLabel("View \(status.workflow.rawValue) Log")
                 }

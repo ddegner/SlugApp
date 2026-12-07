@@ -58,6 +58,9 @@ struct IngestNamingSection: View {
                 }
             }
             example
+            if let warning = draft.ingestDestinationWarning, warning.field == .fileNames {
+                IngestWarningLabel(message: warning.message)
+            }
             DisclosureGroup("Edit Naming", isExpanded: $isExpanded) {
                 patterns.padding(.top, 4)
             }

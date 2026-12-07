@@ -13,7 +13,7 @@ actor LocationPackLibrary {
         try packFiles().map { try OfflinePlacePack.inspect(at: $0) }
     }
 
-    func install(from url: URL) throws -> [OfflinePlacePack] {
+    func install(from url: URL, expectingCountry: String? = nil) throws -> [OfflinePlacePack] {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let manager = FileManager.default
@@ -24,14 +24,20 @@ actor LocationPackLibrary {
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw CocoaError(.fileReadCorruptFile) }
         try manager.copyItem(at: url, to: staging)
         let pack = try OfflinePlacePack.inspect(at: staging)
+        if let expectingCountry, pack.countryCode != expectingCountry {
+            throw OfflinePlaceError.invalidPack
+        }
         let destination = try packURL(country: pack.countryCode)
+        let otherPacks = try packFiles().filter { $0.lastPathComponent != destination.lastPathComponent }
+            .map { try OfflinePlacePack.inspect(at: $0) }
+        try Task.checkCancellation()
         if manager.fileExists(atPath: destination.path) {
             _ = try manager.replaceItemAt(destination, withItemAt: staging)
         } else {
             try manager.moveItem(at: staging, to: destination)
         }
         lookup = nil
-        return try installed()
+        return (otherPacks + [pack]).sorted { $0.countryCode < $1.countryCode }
     }
 
     func remove(country: String) throws -> [OfflinePlacePack] {
@@ -83,8 +89,23 @@ struct LocationDataSettings: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var packs: [OfflinePlacePack] = []
     @State private var showsImporter = false
-    @State private var working = false
+    @State private var showsDownloadPrompt = false
+    @State private var downloadLink = ""
+    @State private var isLoadingPacks = true
+    @State private var operation: Task<Void, Never>?
+    @State private var activity: String?
+    @State private var isDownloading = false
     @State private var message: String?
+
+    private var bundledCityPacks: [URL] {
+        (Bundle.main.urls(forResourcesWithExtension: "sqlite", subdirectory: "Location Packs") ?? [])
+            .sorted { countryName(for: $0).localizedStandardCompare(countryName(for: $1)) == .orderedAscending }
+    }
+
+    private var availableCityPacks: [URL] {
+        let installed = Set(packs.map(\.countryCode))
+        return bundledCityPacks.filter { !installed.contains(countryCode(for: $0)) }
+    }
 
     var body: some View {
         Form {
@@ -96,62 +117,126 @@ struct LocationDataSettings: View {
                 LabeledContent("Country and Region", value: "Included")
                 Link("Natural Earth", destination: URL(string: "https://www.naturalearthdata.com/about/")!)
             }
-            Section("Offline City Data") {
-                if packs.isEmpty {
-                    Text("Add a country pack to look up cities where boundaries are available.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(packs, id: \.countryCode) { pack in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(Locale.current.localizedString(forRegionCode: pack.countryCode) ?? pack.countryCode)
-                            Text("\(pack.release) · \(ByteCountFormatter.string(fromByteCount: pack.byteCount, countStyle: .file))")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: pack.attribution)
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Remove \(pack.countryCode)", systemImage: "minus.circle") {
-                            update { try await library.remove(country: pack.countryCode) }
-                        }
-                        .labelStyle(.iconOnly)
-                        .disabled(working)
-                    }
-                }
-                HStack {
-                    Button("Import Location Pack…") { showsImporter = true }.disabled(working)
-                    Spacer()
-                    Link("About Overture City Data", destination: URL(string: "https://docs.overturemaps.org/guides/divisions/")!)
-                }
-                if working { ProgressView().controlSize(.small) }
-                if let message { Text(message).foregroundStyle(.orange) }
-            }
+            offlineCityData
             GeoapifyLocationSettings(onChange: onChange)
                 .disabled(!automaticallyLooksUpLocation)
         }
         .formStyle(.grouped)
         .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
         .task {
+            isLoadingPacks = true
+            defer { isLoadingPacks = false }
             do { packs = try await library.installed() }
+            catch is CancellationError { return }
             catch { message = error.localizedDescription }
         }
         .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.data]) { result in
             switch result {
-            case let .success(url): update { try await library.install(from: url) }
+            case let .success(url):
+                update("Installing city pack…") { try await library.install(from: url) }
             case let .failure(error):
                 if (error as NSError).code != NSUserCancelledError { message = error.localizedDescription }
             }
         }
+        .alert("Install City Pack from Link", isPresented: $showsDownloadPrompt) {
+            TextField("HTTPS download link", text: $downloadLink)
+            Button("Download and Install") {
+                guard let url = LocationPackDownload.url(from: downloadLink) else { return }
+                downloadLink = ""
+                update("Downloading and verifying city pack…", downloading: true) {
+                    try await LocationPackDownload.install(from: url, into: library)
+                }
+            }
+            .disabled(LocationPackDownload.url(from: downloadLink) == nil)
+            Button("Cancel", role: .cancel) { downloadLink = "" }
+        } message: {
+            Text("Paste a direct download link to a Frame Review city pack (.sqlite).")
+        }
     }
 
-    private func update(_ action: @escaping () async throws -> [OfflinePlacePack]) {
-        working = true
+    private var offlineCityData: some View {
+        Section("Offline City Data") {
+            if packs.isEmpty, !isLoadingPacks {
+                Text("Install a country pack to fill City offline.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(packs, id: \.countryCode) { pack in
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(countryName(pack.countryCode))
+                        Text("\(pack.release) · \(ByteCountFormatter.string(fromByteCount: pack.byteCount, countStyle: .file))")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: pack.attribution)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Remove \(countryName(pack.countryCode))", systemImage: "minus.circle") {
+                        update("Removing city pack…") { try await library.remove(country: pack.countryCode) }
+                    }
+                    .labelStyle(.iconOnly)
+                    .disabled(operation != nil)
+                }
+            }
+            HStack {
+                let available = isLoadingPacks ? [] : availableCityPacks
+                if !available.isEmpty {
+                    Menu("Install Country Pack") {
+                        ForEach(available, id: \.self) { url in
+                            Button(countryName(for: url)) {
+                                update("Installing city pack…") {
+                                    try await library.install(from: url, expectingCountry: countryCode(for: url))
+                                }
+                            }
+                        }
+                    }
+                    .fixedSize()
+                }
+                Button("From Download Link…") { showsDownloadPrompt = true }
+                Button("Import File…") { showsImporter = true }
+            }
+            .disabled(isLoadingPacks || operation != nil)
+            if let activity {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(activity).foregroundStyle(.secondary)
+                    if isDownloading {
+                        Spacer()
+                        Button("Cancel Download") { operation?.cancel() }
+                    }
+                }
+            }
+            if let message { Text(message).foregroundStyle(.orange) }
+            Link("About Overture City Data", destination: URL(string: "https://docs.overturemaps.org/guides/divisions/")!)
+        }
+    }
+
+    private func countryCode(for url: URL) -> String {
+        url.deletingPathExtension().lastPathComponent
+    }
+
+    private func countryName(for url: URL) -> String { countryName(countryCode(for: url)) }
+
+    private func countryName(_ code: String) -> String {
+        Locale.current.localizedString(forRegionCode: code) ?? code
+    }
+
+    private func update(_ label: String, downloading: Bool = false,
+                        _ action: @escaping () async throws -> [OfflinePlacePack]) {
+        guard operation == nil else { return }
+        activity = label
+        isDownloading = downloading
         message = nil
-        Task {
-            defer { working = false }
+        operation = Task {
+            defer {
+                operation = nil
+                activity = nil
+                isDownloading = false
+            }
             do {
                 packs = try await action()
                 onChange()
+            } catch is CancellationError {
+                return
             } catch {
                 message = error.localizedDescription
             }
