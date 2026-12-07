@@ -150,6 +150,7 @@ final class TransferDraft: Identifiable {
     /// A listed card the app can't read yet. One grant of /Volumes covers every card.
     var ingestCardsNeedAccess = false
     var ingestPreview: IngestPreview?
+    var ingestPreparationProgress: JobStatus.Count?
     var ingestNotice: String?
     var ingestStartFeedback: IngestStartFeedback?
     var ingestDestinationWarning: IngestStartFeedback?
@@ -173,7 +174,8 @@ final class TransferDraft: Identifiable {
     var ingestLocationSummary = IngestLocationSummary()
     @ObservationIgnored var ingestGPSLookup: Task<Void, Never>?
     @ObservationIgnored var ingestScans: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored var ingestSourceWork: [UUID: (reads: IngestSourceReads, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored var ingestHistoryWork: [UUID: (route: IngestHistoryRoute, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored var ingestSourceWork: [UUID: (reads: IngestSourceReads, candidates: Set<String>, task: Task<Void, Never>)] = [:]
     private var previewRequest: UUID?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
 
@@ -215,9 +217,12 @@ final class TransferDraft: Identifiable {
             return !copyCaptures.isEmpty && copyDestinationRoot != nil
         }
         if purpose == .ingest, !ingestSources.isEmpty {
+            let needsNewMetadata = !ingestOptions.incremental || (!checkingIngestHistory
+                && incomingIngestSources.contains { !$0.captures.isEmpty }
+                && !ingestSources.contains { $0.history?.canRetry == true })
             return primary != nil
                 && (ingestOptions.backupPath == nil || backup != nil)
-                && ingestOptions.metadata.validationError == nil && ingestCreatorOverrides.validationError == nil
+                && (!needsNewMetadata || (ingestOptions.metadata.validationError == nil && ingestCreatorOverrides.validationError == nil))
                 && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
                 && ingestSources.contains { !$0.captures.isEmpty }
         }
@@ -254,6 +259,7 @@ final class TransferDraft: Identifiable {
                 if previewRequest == request {
                     previewTask = nil
                     previewRequest = nil
+                    ingestPreparationProgress = nil
                 }
                 onFinish()
             }
@@ -276,6 +282,7 @@ final class TransferDraft: Identifiable {
         previewTask?.cancel()
         previewTask = nil
         previewRequest = nil
+        ingestPreparationProgress = nil
         if !committing { waitingForCopyMetadata = false }
     }
 
@@ -300,6 +307,8 @@ final class TransferDraft: Identifiable {
     func cancelIngestScans() {
         for task in ingestScans.values { task.cancel() }
         ingestScans.removeAll()
+        for work in ingestHistoryWork.values { work.task.cancel() }
+        ingestHistoryWork.removeAll()
         for work in ingestSourceWork.values { work.task.cancel() }
         ingestSourceWork.removeAll()
         cancelIngestDestinationCheck()
@@ -314,6 +323,7 @@ final class TransferDraft: Identifiable {
 
     func cancelIngestSourceWork(_ id: UUID) {
         ingestScans.removeValue(forKey: id)?.cancel()
+        ingestHistoryWork.removeValue(forKey: id)?.task.cancel()
         ingestSourceWork.removeValue(forKey: id)?.task.cancel()
     }
 
@@ -338,7 +348,9 @@ extension Workspace {
         }
         guard dialog == nil, !runningTransfer, !hasReviewModal, !exports.isWorking, captureOneCatalogStatus == nil else { return }
         let draft = TransferDraft(purpose: .ingest, prefix: saved.renamePrefix)
-        draft.ingestOptions = manualIngestDefaults
+        var options = manualIngestDefaults
+        draft.ingestLocationOverrides = IngestLocationOverrides.extract(from: &options.metadata)
+        draft.ingestOptions = options
         draft.ingestTriggerCard = card
         restoreIngestDestinations(in: draft)
         transferWorkflow.draft = draft
@@ -409,7 +421,8 @@ extension Workspace {
                 draft.primary = lease
                 draft.ingestOptions.primaryPath = lease.url.path
             }
-            checkIngestDestinations(draft)
+            prepareIngestSources(draft)
+            refreshIngestGPSLocations(draft)
         }
     }
 

@@ -152,7 +152,7 @@ struct PreviewWindowView: View {
         let registration = ReviewWindowCommandRegistration(
             tabID: tab?.id, sessionID: ObjectIdentifier(previewSession),
             presentation: actions.mapValues(\.presentation))
-        return previewLayout(content, tab: tab)
+        return previewLayout(content)
             .environment(\.reviewDefaults, workspace.defaults)
             .environment(\.reviewFocusCoordinator, workspace.focusCoordinator(for: .preview))
             .focusedSceneValue(\.reviewWindowCommands, commandContext)
@@ -205,7 +205,7 @@ struct PreviewWindowView: View {
         return actions
     }
 
-    private func previewLayout(_ content: PreviewContent?, tab: ReviewTab?) -> some View {
+    private func previewLayout(_ content: PreviewContent?) -> some View {
         let strip = filmstripPosition == .bottom ? ReviewResizablePane.filmstripBottom : .filmstripLeft
         return VStack(spacing: 0) {
             PreviewPaneHost(
@@ -221,8 +221,12 @@ struct PreviewWindowView: View {
             ).equatable()
                 .overlay(alignment: .top) { ReviewToolbarShadow() }
             ReviewFooter(workspace: workspace, window: .preview, height: 34) {
-                if let content {
-                    content.informationBar
+                HStack(spacing: 10) {
+                    FolderBrowserNavigationBar(workspace: workspace, window: .preview)
+                    if let content {
+                        content.informationBar
+                            .layoutPriority(1)
+                    }
                 }
             }
         }
@@ -341,16 +345,13 @@ private struct PreviewPaneContents: View {
     private func previewCanvas(_ content: PreviewContent?, tab: ReviewTab?, focus: FocusState<PreviewFocus?>.Binding)
         -> some View
     {
-        VStack(spacing: 0) {
-            FolderBrowserNavigationBar(workspace: workspace, window: .preview)
-            if let content {
-                PreviewCanvasView(content: content, focus: focus, showsMarks: !splitPresentation.visible.contains(.details))
-                    .id(content.tab.id)
-            } else if let tab {
-                ReviewFolderUnavailableView(workspace: workspace, tab: tab)
-            } else {
-                ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
-            }
+        if let content {
+            PreviewCanvasView(content: content, focus: focus, showsMarks: !splitPresentation.visible.contains(.details))
+                .id(content.tab.id)
+        } else if let tab {
+            ReviewFolderUnavailableView(workspace: workspace, tab: tab)
+        } else {
+            ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
         }
     }
 
@@ -462,15 +463,6 @@ private struct PreviewContent {
     }
 
     var informationBar: some View {
-        HStack(spacing: 8) {
-            informationControls
-                .layoutPriority(1)
-        }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
-    }
-
-    private var informationControls: some View {
         HStack(spacing: 6) {
             if mode == .compare {
                 Toggle("Link Zoom", isOn: Binding(get: { session.linked }, set: setLinked))
@@ -492,6 +484,8 @@ private struct PreviewContent {
             .disabled(tab.focused == nil)
             framePosition
         }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
     }
 
     private var framePosition: some View {

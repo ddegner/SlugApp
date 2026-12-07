@@ -150,36 +150,31 @@ struct MetadataFieldsGrid<Data: RandomAccessCollection, Row: View>: View where D
     }
 }
 
-struct MetadataTemplateFieldRow: View {
-    @Binding var template: CaptionTemplate
-    let field: MetadataTemplateField
-    /// Grey text for an empty field, such as the value that applies when it stays empty.
-    var placeholder: String? = nil
-    @State private var textInput: String?
-
-    private var editsSupplementalSlots: Bool {
-        field == .iptc(.supplementalCategories) && template.supplementalCategorySlotMode
-    }
+struct MetadataApplyField<Heading: View, Input: View>: View {
+    let title: String
+    @Binding var applies: Bool
+    var checkboxTint: Color? = nil
+    var checkboxEnabled = true
+    let applyHelp: String
+    @ViewBuilder let heading: () -> Heading
+    @ViewBuilder let input: () -> Input
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Toggle("Apply \(field.title)", isOn: Binding(
-                get: { template.isApplied(field) },
-                set: { template.setTemplateFieldChecked($0, for: field) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.checkbox)
-            .frame(width: 16, height: 20)
-            // Typing applies a field, so Tab moves between the values themselves.
-            .focusable(false)
-            .disabled(editsSupplementalSlots && !template.canApply(field))
-            .help(editsSupplementalSlots ? "Apply the checked categories by position."
-                  : "Apply \(field.title). Check an empty field to clear it.")
+            Toggle("Apply \(title)", isOn: $applies)
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+                .tint(checkboxTint)
+                .frame(width: 16, height: 20)
+                // Typing applies a field, so Tab moves between the values themselves.
+                .focusable(false)
+                .disabled(!checkboxEnabled)
+                .help(applyHelp)
 
             VStack(alignment: .leading, spacing: 4) {
-                fieldHeading
+                heading()
                     .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                fieldInput
+                input()
                     .labelsHidden()
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -187,17 +182,47 @@ struct MetadataTemplateFieldRow: View {
         }
         .padding(.vertical, 2)
     }
+}
+
+struct MetadataTemplateFieldRow: View {
+    @Binding var template: CaptionTemplate
+    let field: MetadataTemplateField
+    /// Grey text for an empty field, such as the value that applies when it stays empty.
+    var placeholder: String? = nil
+    var checkboxTint: Color? = nil
+    var showsKeywordAppend = true
+    @State private var textInput: String?
+
+    private var editsSupplementalSlots: Bool {
+        field == .iptc(.supplementalCategories) && template.supplementalCategorySlotMode
+    }
+
+    var body: some View {
+        MetadataApplyField(
+            title: field.title, applies: Binding(
+                get: { template.isApplied(field) },
+                set: { template.setTemplateFieldChecked($0, for: field) }
+            ), checkboxTint: checkboxTint, checkboxEnabled: !editsSupplementalSlots || template.canApply(field),
+            applyHelp: editsSupplementalSlots ? "Apply the checked categories by position."
+                : "Apply \(field.title). Check an empty field to clear it."
+        ) {
+            fieldHeading
+        } input: {
+            fieldInput
+        }
+    }
 
     private var fieldHeading: some View {
         HStack {
             Text(field.title).font(.caption.weight(.semibold))
-            if field == .common(.keywords) || field == .iptc(.hierarchicalKeywords) {
+            if showsKeywordAppend && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
                 Spacer(minLength: 4)
                 Toggle("Append", isOn: Binding(
                     get: { template.templateKeywordAppends(field) },
                     set: { template.setTemplateKeywordAppend($0, for: field) }
                 ))
                 .toggleStyle(.checkbox)
+                .tint(checkboxTint)
                 .controlSize(.small)
                 .focusable(false)
                 .accessibilityLabel("Append \(field.title)")
@@ -209,6 +234,7 @@ struct MetadataTemplateFieldRow: View {
                     set: { template.setSupplementalCategorySlotMode($0) }
                 ))
                 .toggleStyle(.checkbox)
+                .tint(checkboxTint)
                 .controlSize(.small)
                 .focusable(false)
                 .accessibilityLabel("Edit Supplemental Categories by Slot")
@@ -233,6 +259,7 @@ struct MetadataTemplateFieldRow: View {
                 .lineLimit(1...3)
                 .textFieldStyle(.roundedBorder)
                 .reviewInputOutline()
+                .ingestMetadataTabStop()
         case .common(let common):
             TextField(field.title, text: Binding(
                 get: { textInput ?? (template.isExplicitClear(field) ? "" : template[keyPath: common.text]) },
@@ -244,6 +271,7 @@ struct MetadataTemplateFieldRow: View {
                 .lineLimit(common == .caption ? 2...4 : 1...1)
                 .textFieldStyle(.roundedBorder)
                 .reviewInputOutline()
+                .ingestMetadataTabStop()
         case .iptc(.hierarchicalKeywords):
             IPTCListRows(entryName: "Keyword Path", prompt: "Parent|Child", values: Binding(get: {
                 if case .list(let paths) = template.iptcValue(for: .hierarchicalKeywords) { return paths }
@@ -258,13 +286,13 @@ struct MetadataTemplateFieldRow: View {
                              templateOperation: template.iptcAction(for: iptc),
                              visibleField: iptc, showsFieldTitle: false, placeholder: placeholder)
         case .rating:
-            Picker("Rating", selection: Binding(get: { template.rating }, set: { template.editTemplateRating($0) })) {
-                Text("Choose Rating").tag(nil as Int?)
-                Text("Unrated").tag(0 as Int?)
-                ForEach(1...5, id: \.self) { number in
-                    Text("\(number) \(number == 1 ? "star" : "stars")").tag(number as Int?)
+            let choices: [(Int?, String)] = [(nil, "Choose Rating"), (0, "Unrated")]
+                + (1...5).map { (rating: Int) in
+                    (rating, "\(rating) \(rating == 1 ? "star" : "stars")")
                 }
-            }
+            IngestMetadataPicker(title: "Rating",
+                                 selection: Binding(get: { template.rating }, set: { template.editTemplateRating($0) }),
+                                 choices: choices)
             .labelsHidden()
         case .xmpLabel:
             TextField(field.title, text: Binding(get: {
@@ -277,6 +305,7 @@ struct MetadataTemplateFieldRow: View {
             }), prompt: Text(""))
                 .textFieldStyle(.roundedBorder)
                 .reviewInputOutline()
+                .ingestMetadataTabStop()
         }
     }
 
@@ -290,6 +319,7 @@ struct MetadataTemplateFieldRow: View {
                     ))
                     .labelsHidden()
                     .toggleStyle(.checkbox)
+                    .tint(checkboxTint)
                     .focusable(false)
                     .help("Check this position to apply it. A checked blank clears the position.")
                     Text(slot.rawValue.formatted())
@@ -305,6 +335,7 @@ struct MetadataTemplateFieldRow: View {
                     ), prompt: Text(""))
                     .textFieldStyle(.roundedBorder)
                     .reviewInputOutline()
+                    .ingestMetadataTabStop([1, slot.rawValue])
                 }
             }
         }
@@ -312,7 +343,7 @@ struct MetadataTemplateFieldRow: View {
     }
 
     private var dateSourcePicker: some View {
-        Picker("Date Source", selection: Binding<IPTCTemplateAction>(get: {
+        let selection = Binding<IPTCTemplateAction>(get: {
             switch template.iptcAction(for: .dateCreated) {
             case .fixedDay: .fixedDay
             case .today: .today
@@ -324,13 +355,11 @@ struct MetadataTemplateFieldRow: View {
             let wasChecked = template.isApplied(dateField)
             template.chooseExtendedAction(source, for: .dateCreated)
             if wasChecked { template.setTemplateFieldChecked(true, for: dateField) }
-        })) {
-            Text("Date and Time").tag(IPTCTemplateAction.set)
-            Text("Fixed Date").tag(IPTCTemplateAction.fixedDay)
-            Text("Today").tag(IPTCTemplateAction.today)
-            Text("Capture Time").tag(IPTCTemplateAction.captureTime)
-        }
-        .pickerStyle(.menu)
+        })
+        let choices: [(IPTCTemplateAction, String)] = [
+            (.set, "Date and Time"), (.fixedDay, "Fixed Date"), (.today, "Today"), (.captureTime, "Capture Time")
+        ]
+        return IngestMetadataPicker(title: "Date Source", selection: selection, choices: choices, position: [0])
     }
 }
 

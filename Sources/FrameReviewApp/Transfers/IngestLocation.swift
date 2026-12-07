@@ -6,17 +6,74 @@ enum IngestGPSAvailability: Equatable {
 }
 
 struct IngestLocationOverrides: Equatable, Sendable {
-    var city = ""
-    var stateOrProvince = ""
-    var country = ""
+    var city: String
+    var stateOrProvince: String
+    var country: String
+    // Without an explicit choice, nonblank text applies and blank text follows the GPS setting.
+    private var application: [IPTCField: Bool] = [:]
 
-    var trimmed: Self {
-        .init(city: city.trimmingCharacters(in: .whitespacesAndNewlines),
-              stateOrProvince: stateOrProvince.trimmingCharacters(in: .whitespacesAndNewlines),
-              country: country.trimmingCharacters(in: .whitespacesAndNewlines))
+    init(city: String = "", stateOrProvince: String = "", country: String = "") {
+        self.city = city
+        self.stateOrProvince = stateOrProvince
+        self.country = country
     }
 
-    var hasValues: Bool { !city.isEmpty || !stateOrProvince.isEmpty || !country.isEmpty }
+    /// Transfer the location actions to their dedicated Ingest controls.
+    static func extract(from template: inout CaptionTemplate) -> Self {
+        var overrides = Self()
+        for (field, keyPath) in fields {
+            if template.isApplied(.iptc(field)) {
+                if case .text(let text)? = template.iptcValue(for: field) {
+                    overrides[keyPath: keyPath] = text
+                }
+                overrides.setApplied(true, for: field)
+            }
+            template.setIPTCAction(.leaveAsIs, for: field)
+        }
+        return overrides
+    }
+
+    var trimmed: Self {
+        var copy = self
+        for (_, keyPath) in Self.fields {
+            copy[keyPath: keyPath] = self[keyPath: keyPath].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return copy
+    }
+
+    var hasChanges: Bool { Self.fields.contains { isApplied($0.0) } }
+
+    var gpsFields: Set<IPTCField> {
+        Set(Self.fields.map(\.0).filter { application[$0] != false })
+    }
+
+    func isApplied(_ field: IPTCField, reverseGeocodes: Bool = false) -> Bool {
+        guard let text = trimmedValue(for: field) else { return false }
+        return application[field] ?? (reverseGeocodes || !text.isEmpty)
+    }
+
+    func change(for field: IPTCField) -> XMPChange<String> {
+        guard isApplied(field), let text = trimmedValue(for: field) else { return .unchanged }
+        return text.isEmpty ? .clear : .set(text)
+    }
+
+    mutating func setApplied(_ applied: Bool, for field: IPTCField, reverseGeocodes: Bool = false) {
+        guard let text = trimmedValue(for: field) else { return }
+        // Only remember choices that differ from the ordinary nonblank/blank behavior.
+        application[field] = applied && (reverseGeocodes || !text.isEmpty) ? nil : applied
+    }
+
+    mutating func edit(_ text: String, for field: IPTCField, reverseGeocodes: Bool = false) {
+        guard let keyPath = Self.fields.first(where: { $0.0 == field })?.1 else { return }
+        let wasApplied = isApplied(field)
+        self[keyPath: keyPath] = text
+        if wasApplied { setApplied(true, for: field, reverseGeocodes: reverseGeocodes) }
+    }
+
+    private func trimmedValue(for field: IPTCField) -> String? {
+        guard let keyPath = Self.fields.first(where: { $0.0 == field })?.1 else { return nil }
+        return self[keyPath: keyPath].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     static var fields: [(IPTCField, WritableKeyPath<Self, String>)] {
         [(.city, \.city), (.stateOrProvince, \.stateOrProvince), (.country, \.country)]
@@ -47,13 +104,14 @@ struct IngestLocationExamples: Equatable, Sendable {
 extension TransferDraft {
     var ingestGPSAvailability: IngestGPSAvailability {
         if ingestSources.isEmpty { return .noSources }
-        if ingestSources.contains(where: { source in
+        let incoming = incomingIngestSources
+        if incoming.contains(where: { source in
             source.gpsReports.values.contains { $0.coordinate != nil }
         }) {
             return .available
         }
-        if ingestSources.contains(where: { $0.scanning || $0.readingLocation }) { return .checking }
-        return ingestSources.contains(where: { $0.gpsReports.count < $0.captures.count }) ? .unchecked : .unavailable
+        if checkingIngestHistory || incoming.contains(where: { $0.scanning || $0.readingLocation }) { return .checking }
+        return incoming.contains(where: { $0.gpsReports.count < $0.captures.count }) ? .unchecked : .unavailable
     }
 }
 
@@ -106,8 +164,9 @@ extension Workspace {
         draft.ingestGPSResult = nil
         draft.ingestLocationExamples = IngestLocationExamples()
         guard wantsIngestLocationLookup(draft), dialog === draft, draft.reverseGeocodesGPS, !draft.preparing, !draft.committing,
+              !draft.checkingIngestHistory,
               draft.ingestSources.allSatisfy({ !$0.scanning && !$0.readingLocation && $0.problem == nil }) else { return }
-        let sources = draft.ingestSources
+        let sources = draft.incomingIngestSources
         draft.ingestGPSLookup = Task { [weak self, weak draft] in
             guard let self, let draft else { return }
             let result = await self.resolveIngestLocations(
@@ -231,19 +290,25 @@ enum IngestLocationMetadata {
     static func applying(
         _ overrides: IngestLocationOverrides, to original: XMPPatch?, capture: PhotoCapture, report: CaptureGPSReport?
     ) throws -> XMPPatch? {
-        guard overrides.hasValues else { return original }
-        let fields: [(IPTCField, IPTCRecordField, String)] = [
-            (.city, .locationCity, overrides.city),
-            (.stateOrProvince, .locationStateOrProvince, overrides.stateOrProvince),
-            (.country, .locationCountry, overrides.country)
+        guard overrides.hasChanges else { return original }
+        let fields: [(IPTCField, IPTCRecordField)] = [
+            (.city, .locationCity), (.stateOrProvince, .locationStateOrProvince), (.country, .locationCountry)
         ]
-        let countryCode = countryCodes[countryKey(overrides.country)]
-        var patch = original ?? XMPPatch()
-        for (legacy, _, value) in fields where !value.isEmpty {
-            patch.iptc[legacy] = .set(.text(value))
+        let countryCode: String? = if case .set(let country) = overrides.change(for: .country) {
+            countryCodes[countryKey(country)]
+        } else {
+            nil
         }
-        if !overrides.country.isEmpty { patch.iptc[.countryCode] = countryCode.map { .set(.text($0)) } ?? .clear }
-        if !overrides.city.isEmpty { patch.iptc[.locationAttribution] = .clear }
+        var patch = original ?? XMPPatch()
+        for (legacy, _) in fields {
+            switch overrides.change(for: legacy) {
+            case .set(let text): patch.iptc[legacy] = .set(.text(text))
+            case .clear: patch.iptc[legacy] = .clear
+            case .unchanged: break
+            }
+        }
+        if overrides.isApplied(.country) { patch.iptc[.countryCode] = countryCode.map { .set(.text($0)) } ?? .clear }
+        if overrides.isApplied(.city) { patch.iptc[.locationAttribution] = .clear }
 
         var records: [IPTCRecord]
         switch patch.iptc[.locationCreated] {
@@ -257,14 +322,22 @@ enum IngestLocationMetadata {
             records = existing
         default: return patch
         }
+        let previous = records
         if records.isEmpty { records.append(IPTCRecord()) }
         for index in records.indices {
-            for (_, member, value) in fields where !value.isEmpty {
-                records[index].fields[member] = .text(value)
+            for (legacy, member) in fields {
+                switch overrides.change(for: legacy) {
+                case .set(let text): records[index].fields[member] = .text(text)
+                case .clear: records[index].fields[member] = nil
+                case .unchanged: break
+                }
             }
-            if !overrides.country.isEmpty { records[index].fields[.locationCountryCode] = countryCode.map(IPTCValue.text) }
+            if overrides.isApplied(.country) { records[index].fields[.locationCountryCode] = countryCode.map(IPTCValue.text) }
         }
-        patch.iptc[.locationCreated] = .set(.records(records))
+        records.removeAll { $0.fields.isEmpty }
+        if records != previous {
+            patch.iptc[.locationCreated] = records.isEmpty ? .clear : .set(.records(records))
+        }
         return patch
     }
 
@@ -289,7 +362,7 @@ enum IngestLocationMetadata {
 
     static func photoMechanicPatch(
         _ original: XMPPatch?, report: CaptureGPSReport?, place: OfflinePlace?, onlineAttribution: String? = nil, capture: URL,
-        summary: inout IngestLocationSummary
+        fields selected: Set<IPTCField>, summary: inout IngestLocationSummary
     ) -> XMPPatch? {
         let hasTemplateCity: Bool
         if case .set(.text(let city)) = original?.iptc[.city] {
@@ -297,20 +370,20 @@ enum IngestLocationMetadata {
         } else {
             hasTemplateCity = false
         }
-        if place?.city == nil, !hasTemplateCity, report?.hasExistingLocation != true {
+        if selected.contains(.city), place?.city == nil, !hasTemplateCity, report?.hasExistingLocation != true {
             summary.requiresLocation(capture)
         }
         guard let place else { return original }
-        let fields: [(IPTCField, String?)] = [
-            (.city, place.city), (.stateOrProvince, place.region),
-            (.country, place.country), (.countryCode, place.countryCode)
+        let fields: [(output: IPTCField, checkbox: IPTCField, value: String?)] = [
+            (.city, .city, place.city), (.stateOrProvince, .stateOrProvince, place.region),
+            (.country, .country, place.country), (.countryCode, .country, place.countryCode)
         ]
         var patch = original ?? XMPPatch()
-        for (field, value) in fields {
+        for (field, checkbox, value) in fields where selected.contains(checkbox) {
             guard let value, !value.isEmpty else { continue }
             patch.iptc[field] = .set(.text(value))
         }
-        if let onlineAttribution, place.city != nil {
+        if selected.contains(.city), let onlineAttribution, place.city != nil {
             patch.iptc[.locationAttribution] = .set(.text(onlineAttribution))
         }
         return patch == XMPPatch() ? nil : patch
@@ -318,35 +391,37 @@ enum IngestLocationMetadata {
 
     static func patch(
         _ original: XMPPatch?, report: CaptureGPSReport?, place: OfflinePlace?, onlineAttribution: String? = nil, capture: URL,
-        summary: inout IngestLocationSummary
+        fields selected: Set<IPTCField>, summary: inout IngestLocationSummary
     ) -> XMPPatch? {
+        let fillsCity = selected.contains(.city)
         if let write = original?.iptc[.locationCreated], write != .unchanged { return original }
         guard original?.iptcAppends[.locationCreated] == nil else { return original }
         if report?.hasConflictingLocations == true || (place != nil && report?.canReadExistingLocation == false) {
-            summary.requiresLocation(capture)
+            if fillsCity { summary.requiresLocation(capture) }
             return original
         }
         let existing = report?.existingLocationCreated ?? []
         guard existing.count <= 1 else { return original }
         var record = existing.first ?? IPTCRecord()
         guard let place else {
-            if report?.hasExistingLocation != true && !hasCity(record) { summary.requiresLocation(capture) }
+            if fillsCity, report?.hasExistingLocation != true, !hasCity(record) { summary.requiresLocation(capture) }
             return original
         }
-        let values: [(IPTCRecordField, String?)] = [
-            (.locationCity, place.city), (.locationStateOrProvince, place.region),
-            (.locationCountry, place.country), (.locationCountryCode, place.countryCode)
+        let values: [(output: IPTCRecordField, checkbox: IPTCField, value: String?)] = [
+            (.locationCity, .city, place.city), (.locationStateOrProvince, .stateOrProvince, place.region),
+            (.locationCountry, .country, place.country), (.locationCountryCode, .country, place.countryCode)
         ]
-        for key in [IPTCRecordField.locationCountry, .locationCountryCode, .locationStateOrProvince] {
+        // A skipped GPS field cannot permit mixing a conflicting place into the existing record.
+        for (key, _, value) in values where key != .locationCity {
             guard let old = record.fields[key], case let .text(current) = old,
                   !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let found = values.first(where: { $0.0 == key })?.1 else { continue }
+                  let found = value else { continue }
             if current.localizedCaseInsensitiveCompare(found) != .orderedSame {
-                if !hasCity(record) { summary.requiresLocation(capture) }
+                if fillsCity, !hasCity(record) { summary.requiresLocation(capture) }
                 return original
             }
         }
-        for (key, value) in values {
+        for (key, checkbox, value) in values where selected.contains(checkbox) {
             guard let value, !value.isEmpty else { continue }
             if let old = record.fields[key] {
                 if case let .text(text) = old, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -356,11 +431,11 @@ enum IngestLocationMetadata {
                 record.fields[key] = .text(value)
             }
         }
-        if !hasCity(record) { summary.requiresLocation(capture) }
+        if fillsCity, !hasCity(record) { summary.requiresLocation(capture) }
         guard !record.fields.isEmpty, record != existing.first else { return original }
         var patched = original ?? XMPPatch()
         patched.iptc[.locationCreated] = .set(.records([record]))
-        if let onlineAttribution, hasCity(record) {
+        if fillsCity, let onlineAttribution, hasCity(record) {
             patched.iptc[.locationAttribution] = .set(.text(onlineAttribution))
         }
         return patched

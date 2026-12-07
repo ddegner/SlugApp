@@ -46,6 +46,18 @@ enum ReviewTheme {
     }
 }
 
+struct ReviewSubsectionHeading: View {
+    let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(.callout)
+            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+    }
+}
+
 @MainActor
 enum ReviewPasteboard {
     static func copy(_ text: String) {

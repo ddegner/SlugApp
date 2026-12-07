@@ -3,6 +3,67 @@ import XCTest
 
 @MainActor
 final class ReviewInteractionUITests: XCTestCase {
+    func testIncrementalIngestSkipsACompletedCaptureAtANewDestination() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let source = fixture.root.appending(path: "Ingest Source", directoryHint: .isDirectory)
+        let first = fixture.root.appending(path: "First Ingest Output", directoryHint: .isDirectory)
+        let second = fixture.root.appending(path: "Second Ingest Output", directoryHint: .isDirectory)
+        for folder in [source, first, second] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let image = fixture.root.appending(path: ReviewUIFixture.filename(1))
+        try FileManager.default.copyItem(at: image, to: source.appending(path: "Original.jpg"))
+        try await fixture.start(openPreview: false)
+
+        let app = fixture.app
+        let ingest = app.windows["ingest"]
+        func openIngest() async throws {
+            app.typeKey("g", modifierFlags: .command)
+            try await fixture.wait { ingest.exists }
+        }
+        func chooseFolder(_ folder: URL, button: XCUIElement, prompt: String) async throws {
+            button.click()
+            let choose = ingest.sheets.buttons[prompt].firstMatch
+            try await fixture.wait { choose.exists }
+            app.typeKey("g", modifierFlags: [.command, .shift])
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText(folder.path)
+            app.typeKey(.return, modifierFlags: [])
+            try await fixture.wait { choose.isEnabled }
+            choose.click()
+            try await fixture.wait { !choose.exists }
+        }
+        func copies(in folder: URL) throws -> [URL] {
+            let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
+            return enumerator.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "jpg" }
+        }
+
+        try await openIngest()
+        try await chooseFolder(source, button: ingest.buttons["Add Folder…"], prompt: "Add")
+        try await chooseFolder(first, button: ingest.buttons["Choose Folder… Ingest Destination"], prompt: "Choose Folder")
+        ingest.textFields.firstMatch.click()
+        ingest.textFields.firstMatch.typeText("Workflow")
+        ingest.buttons["Start"].click()
+        let ingestToolbarButton = app.windows["review"].toolbars.buttons["Ingest"].firstMatch
+        try await fixture.wait(timeout: .seconds(15)) {
+            (try? copies(in: first).count) == 1 && !ingest.exists && ingestToolbarButton.isEnabled
+        }
+        let published = try XCTUnwrap(try copies(in: first).first)
+        XCTAssertEqual(try Data(contentsOf: published), try Data(contentsOf: image))
+
+        try await openIngest()
+        try await chooseFolder(source, button: ingest.buttons["Add Folder…"], prompt: "Add")
+        try await chooseFolder(second, button: ingest.buttons["Change Ingest Destination"], prompt: "Choose Folder")
+        XCTAssertEqual(String(describing: ingest.checkBoxes["Incremental Ingest"].value ?? ""), "1")
+        ingest.buttons["Start"].click()
+        try await fixture.wait(timeout: .seconds(15)) {
+            ingest.staticTexts["No new captures to ingest. 1 already ingested."].exists
+        }
+        XCTAssertTrue(try copies(in: second).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: published), try Data(contentsOf: image))
+    }
+
     func testSidebarReflowsAndFieldTitlesReorderInEverySection() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

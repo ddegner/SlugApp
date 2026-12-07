@@ -11,15 +11,18 @@ struct InspectorLayoutRecoveryTests {
         original.moveField(.capture(.iso), before: .capture(.captureDate), in: .photoInfo)
         original.setShown(true, field: .metadata(.creator), section: .metadata)
         original.setPinned(true, field: .capture(.iso))
-        original.setExtendedMetadataExpanded(true)
         var saved = try object(original)
+        saved["isExtendedMetadataExpanded"] = true
         for key in ["order", "metadataFields", "photoInfoFields", "summaryFields", "extendedMetadataOrder"] {
             let entries = try #require(saved[key] as? [Any])
             saved[key] = entries.flatMap { [$0, $0] }
         }
         let restored = try decode(saved)
         #expect(restored == original)
-        #expect(Set(restored.visibleMetadataFields).count == restored.visibleMetadataFields.count)
+        let encoded = try object(restored)
+        #expect(encoded["isExtendedMetadataExpanded"] == nil)
+        let visible = restored.visibleMetadataFields(includingExtended: true)
+        #expect(Set(visible).count == visible.count)
     }
 
     @Test func missingSectionsAreRestoredAfterTheSavedSectionOrder() throws {
@@ -52,7 +55,6 @@ struct InspectorLayoutRecoveryTests {
         #expect(restored.summaryFields.isEmpty)
         #expect(restored.order == InspectorLayout().order)
         #expect(restored.extendedMetadataFields.contains(.metadata(.caption)))
-        #expect(!restored.isExtendedMetadataExpanded)
     }
 
     @Test func olderPreferencesKeepTheirValidChoicesWithoutTheNewExtendedKeys() throws {

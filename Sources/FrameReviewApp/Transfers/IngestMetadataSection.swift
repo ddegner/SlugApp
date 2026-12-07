@@ -19,13 +19,16 @@ struct IngestMetadataSection: View {
     @State private var templateError: String?
 
     private static let locationFields: [MetadataTemplateField] = [.iptc(.city), .iptc(.stateOrProvince), .iptc(.country)]
+    private let checkboxTint = Color(nsColor: .systemGray)
 
     var body: some View {
         let options = draft.ingestOptions
         let layout = options.metadataLayout
         let assignment = layout.fields(in: .assignment).filter { !Self.locationFields.contains($0) }
         let creator = layout.fields(in: .savedDefaults).filter { !Self.locationFields.contains($0) }
+        let tabFields = assignment + Self.locationFields + creator
         let hidden = options.metadata.appliedFields.filter { layout.section(for: $0) == nil && !Self.locationFields.contains($0) }
+        let examples = workspace.ingestLocationExamples(for: draft)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 IngestHeading("Metadata")
@@ -50,23 +53,37 @@ struct IngestMetadataSection: View {
                 Text("Use Customize Fields to show fields.")
                     .font(.caption)
                     .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-            } else {
-                MetadataFieldsGrid(assignment) { field in
-                    MetadataTemplateFieldRow(template: metadata, field: field)
-                }
-                .id(draft.ingestTemplateRevision)
             }
-            locationRow
+            MetadataFieldsGrid(assignment + Self.locationFields) { field in
+                Group {
+                    switch field {
+                    case .iptc(.city):
+                        locationField("City", field: .city, value: \.city, examples: examples.city, focus: .city)
+                    case .iptc(.stateOrProvince):
+                        locationField("State/Province", field: .stateOrProvince, value: \.stateOrProvince,
+                                      examples: examples.stateOrProvince, focus: .state)
+                    case .iptc(.country):
+                        locationField("Country", field: .country, value: \.country, examples: examples.country, focus: .country)
+                    default:
+                        MetadataTemplateFieldRow(template: metadata, field: field, checkboxTint: checkboxTint,
+                                                 showsKeywordAppend: false)
+                    }
+                }
+                .environment(\.ingestMetadataTabIndex, tabFields.firstIndex(of: field))
+            }
+            .id(draft.ingestTemplateRevision)
             if !creator.isEmpty {
                 DisclosureGroup(isExpanded: $creatorExpanded) {
                     MetadataFieldsGrid(creator) { field in
-                        MetadataTemplateFieldRow(template: creatorOverrides, field: field, placeholder: creatorPlaceholder(field))
+                        MetadataTemplateFieldRow(template: creatorOverrides, field: field,
+                                                 placeholder: creatorPlaceholder(field), checkboxTint: checkboxTint,
+                                                 showsKeywordAppend: false)
+                            .environment(\.ingestMetadataTabIndex, tabFields.firstIndex(of: field))
                     }
                     .id(draft.ingestTemplateRevision)
-                    .padding(.top, 4)
                 } label: {
                     HStack(spacing: 8) {
-                        Text("Creator Defaults").font(.subheadline.weight(.semibold))
+                        ReviewSubsectionHeading("Creator Defaults")
                         if !creatorExpanded, let summary = creatorSummary(creator) {
                             Text(verbatim: summary)
                                 .font(.caption)
@@ -77,6 +94,7 @@ struct IngestMetadataSection: View {
                     }
                     .help("From Creator Defaults in Settings. Values you type here apply to this ingest only.")
                 }
+                .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
             }
         }
         .sheet(isPresented: $customizingFields) {
@@ -123,6 +141,7 @@ struct IngestMetadataSection: View {
         .accessibilityLabel("Template")
         .accessibilityValue(name)
         .help("Show a template’s fields and fill them with its values")
+        .ingestTabStop(.template, includesTextEditors: false)
     }
 
     private var editMenu: some View {
@@ -247,38 +266,52 @@ struct IngestMetadataSection: View {
 
     // MARK: Location
 
-    private var locationRow: some View {
-        let examples = workspace.ingestLocationExamples(for: draft)
-        return HStack(alignment: .top, spacing: 12) {
-            locationField("City", \.city, examples: examples.city, focus: .city, showsGlobe: true)
-            locationField("State/Province", \.stateOrProvince, examples: examples.stateOrProvince, focus: .state)
-            locationField("Country", \.country, examples: examples.country, focus: .country)
-        }
-        .padding(.leading, 24)
-    }
-
     private var reverseGeocodes: Bool {
         workspace.preferences.automaticLocationLookupEnabled && draft.reverseGeocodesGPS
     }
 
     private func locationField(
-        _ title: String, _ value: WritableKeyPath<IngestLocationOverrides, String>, examples: [String],
-        focus target: IngestFocus, showsGlobe: Bool = false
+        _ title: String, field: IPTCField, value: KeyPath<IngestLocationOverrides, String>, examples: [String],
+        focus target: IngestFocus
     ) -> some View {
-        let suggestions = reverseGeocodes ? examples : []
-        let prompt = suggestions.prefix(3).joined(separator: ", ") + (suggestions.count > 3 ? ", …" : "")
-        let help = reverseGeocodes
-            ? "Leave empty to use each photo’s GPS location. Type a value to use it for every photo in this ingest."
-            : "Type a value to use it for every photo in this ingest."
-        return VStack(alignment: .leading, spacing: 4) {
+        let location = draft.ingestLocationOverrides
+        let applied = location.isApplied(field, reverseGeocodes: reverseGeocodes)
+        let clears = location.change(for: field) == .clear
+        let suggestions = reverseGeocodes && applied && !clears ? examples : []
+        let prompt = clears ? "Clear field" :
+            suggestions.prefix(3).joined(separator: ", ") + (suggestions.count > 3 ? ", …" : "")
+        let applyHelp = if clears {
+            "Clear this field on every photo. Uncheck to keep existing values."
+        } else if reverseGeocodes {
+            "Include this location field. An empty field can use GPS when available."
+        } else {
+            "Apply this value to every photo. Check an empty field to clear it."
+        }
+        let help = if clears {
+            "This field is set to clear. Enter a value to replace it."
+        } else if reverseGeocodes {
+            "Leave a checked field empty to use GPS. Enter a value to override it for every photo."
+        } else {
+            "Enter a value to apply it to every photo in this ingest."
+        }
+        return MetadataApplyField(
+            title: title, applies: Binding(
+                get: { draft.ingestLocationOverrides.isApplied(field, reverseGeocodes: reverseGeocodes) },
+                set: { checked in
+                    var overrides = draft.ingestLocationOverrides
+                    overrides.setApplied(checked, for: field, reverseGeocodes: reverseGeocodes)
+                    workspace.setIngestLocationOverrides(overrides, in: draft)
+                }
+            ), checkboxTint: checkboxTint, applyHelp: applyHelp
+        ) {
             HStack(spacing: 5) {
                 Text(title).font(.caption.weight(.semibold))
-                if showsGlobe { geocodingButton }
+                if field == .city { geocodingButton }
             }
-            .frame(minHeight: 20, alignment: .leading)
+        } input: {
             TextField(title, text: Binding(get: { draft.ingestLocationOverrides[keyPath: value] }, set: { text in
                 var overrides = draft.ingestLocationOverrides
-                overrides[keyPath: value] = text
+                overrides.edit(text, for: field, reverseGeocodes: reverseGeocodes)
                 workspace.setIngestLocationOverrides(overrides, in: draft)
             }), prompt: Text(verbatim: prompt))
             .textFieldStyle(.roundedBorder)
@@ -292,8 +325,8 @@ struct IngestMetadataSection: View {
             .accessibilityLabel(title)
             .accessibilityHint(suggestions.isEmpty ? "" : "Found in GPS: \(suggestions.joined(separator: ", "))")
             .help(suggestions.isEmpty ? help : "\(help) Found in GPS: \(suggestions.joined(separator: ", ")).")
+            .ingestMetadataTabStop()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var geocodingButton: some View {
@@ -325,7 +358,7 @@ struct IngestMetadataSection: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help("\(reverseGeocodes ? "Stop filling" : "Fill") empty location fields from each photo’s GPS. \(description)")
+        .help("\(reverseGeocodes ? "Stop filling" : "Fill") checked location fields without manual values from each photo’s GPS. \(description)")
         .accessibilityLabel("Locations from GPS")
         .accessibilityValue(reverseGeocodes ? "On" : "Off")
         .accessibilityHint(description)

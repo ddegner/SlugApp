@@ -164,7 +164,7 @@ struct ReviewFocusHardeningTests {
         await settle(host)
         #expect(caption() != nil)
         #expect(workspace.preferences.inspectorLayout == layout)
-        #expect(!workspace.preferences.inspectorLayout!.isExtendedMetadataExpanded)
+        #expect(workspace.extendedMetadataWindows.isEmpty)
     }
 
     @Observable fileprivate final class ChoiceState { var disabled = false }

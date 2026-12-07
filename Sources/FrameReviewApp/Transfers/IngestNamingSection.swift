@@ -1,7 +1,7 @@
 import FrameReviewCore
 import SwiftUI
 
-/// Slug and sequence number on one line, an example of the result, and the patterns under Edit Naming.
+/// The filename inputs and their live example, with patterns under Naming Options.
 struct IngestNamingSection: View {
     let workspace: Workspace
     let draft: TransferDraft
@@ -20,40 +20,36 @@ struct IngestNamingSection: View {
 
     var body: some View {
         let current = draft.ingestOptions
-        VStack(alignment: .leading, spacing: 7) {
-            IngestHeading("Naming")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                IngestHeading("Naming")
+                Spacer(minLength: 0)
+                PaneIconButton(title: "Naming Options", symbol: "pencil",
+                               help: isExpanded ? "Hide Naming Options" : "Show Naming Options") {
+                    isExpanded.toggle()
+                }
+                .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
+            }
             if current.usesSlug || current.usesFilenameSequence {
-                HStack(alignment: .center, spacing: 12) {
+                HStack(spacing: 8) {
                     if current.usesSlug {
-                        labeled("Slug") {
-                            TextField("Slug", text: options.slug, prompt: Text(""))
-                                .textFieldStyle(.roundedBorder)
-                                .reviewInputOutline()
-                                .focused(focus, equals: .slug)
-                                .help("Names the folder and files of this ingest.")
-                        }
-                        .ingestStartTarget(.slug, highlighted: highlightedField)
+                        TextField("Slug", text: options.slug, prompt: Text(""))
+                            .textFieldStyle(.roundedBorder)
+                            .reviewInputOutline()
+                            .focused(focus, equals: .slug)
+                            .help("Names the folder and files of this ingest.")
+                            .ingestStartTarget(.slug, highlighted: highlightedField)
+                            .ingestTabStop(.name)
                     }
                     if current.usesFilenameSequence {
-                        labeled("Sequence") {
-                            IngestSequenceField(value: current.filenameSequenceValue, focus: focus) { start, digits in
-                                var updated = draft.ingestOptions
-                                updated.sequenceStart = start
-                                updated.sequenceDigits = digits
-                                options.wrappedValue = updated
-                            }
-                            .frame(width: 88)
+                        IngestSequenceField(value: current.filenameSequenceValue, focus: focus) { start, digits in
+                            var updated = draft.ingestOptions
+                            updated.sequenceStart = start
+                            updated.sequenceDigits = digits
+                            options.wrappedValue = updated
                         }
-                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(width: 54)
                         .ingestStartTarget(.sequence, highlighted: highlightedField)
-                        Toggle("Reset Daily", isOn: Binding(get: { draft.ingestOptions.resetsSequenceDaily }, set: {
-                            workspace.rememberIngestSetting(\.resetsSequenceDaily, $0, in: draft)
-                        }))
-                        .toggleStyle(.checkbox)
-                        .fixedSize()
-                        .help(current.resetsSequenceDaily
-                              ? "Each capture date starts at this number. A date an earlier ingest used continues from its last number."
-                              : "Numbers continue from the last ingest. Turn on to start each capture date at this number.")
                     }
                 }
             }
@@ -61,19 +57,16 @@ struct IngestNamingSection: View {
             if let warning = draft.ingestDestinationWarning, warning.field == .fileNames {
                 IngestWarningLabel(message: warning.message)
             }
-            DisclosureGroup("Edit Naming", isExpanded: $isExpanded) {
-                patterns.padding(.top, 4)
+            if isExpanded {
+                namingOptions.padding(.top, 4)
             }
         }
     }
 
-    private func labeled<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                .accessibilityHidden(true)
-            content()
-        }
+    private func fieldLabel(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -82,16 +75,16 @@ struct IngestNamingSection: View {
         if !current.folderPattern.isEmpty || !current.filenamePattern.isEmpty {
             switch Self.example(for: draft) {
             case .success(let path):
-                Label {
-                    Text(verbatim: path)
-                        .font(.callout.monospaced())
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(path)
-                } icon: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "arrow.turn.down.right")
+                    Text(verbatim: path)
+                        .typesettingLanguage(Locale.Language(identifier: "zxx"))
+                        .font(.callout.monospaced())
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                .help(path)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Example name")
                 .accessibilityValue(path)
@@ -103,29 +96,35 @@ struct IngestNamingSection: View {
         }
     }
 
-    /// The first photo's folder and name, with a placeholder for an empty slug.
-    static func example(for draft: TransferDraft) -> Result<String, any Error> {
+    /// The first photo's folder and name, with placeholders for values that aren't ready.
+    static func example(
+        for draft: TransferDraft, on date: Date = .now, timeZone: TimeZone = .current
+    ) -> Result<String, any Error> {
         var options = draft.ingestOptions
         if options.slug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { options.slug = "Slug" }
-        let capture = draft.ingestSources.lazy.compactMap { $0.captures.first(where: { $0.files.contains { $0.kind.isImage } }) }.first
-        let image = capture?.files.first { $0.kind.isImage }?.url
-        let date = Date()
-        let captureDay = options.usesCaptureDate ? "YYYY-MM-DD" : nil
+        let sample = draft.incomingIngestSources.lazy.compactMap { source -> (source: IngestSourceEntry, capture: PhotoCapture)? in
+            source.captures.first(where: { $0.files.contains { $0.kind.isImage } }).map { (source, $0) }
+        }.first
+        let captureDay = sample.flatMap { $0.source.preparedCaptureDay(for: $0.capture, on: date, timeZone: timeZone) }
+        let patternDay = captureDay ?? (options.usesCaptureDate ? "YYYY-MM-DD" : nil)
+        var numbers = IngestSequenceNumbers(options)
+        let sequence = numbers.take(on: captureDay)
         return Result {
-            let folder = try options.folderComponents(on: date, captureDay: captureDay)
-            let original = capture?.storageStem ?? "IMG_0001"
-            let stem = try options.outputStem(original: original, on: date, sequence: options.sequenceStart, captureDay: captureDay)
+            let folder = try options.folderComponents(on: date, timeZone: timeZone, captureDay: patternDay)
+            let original = sample?.capture.storageStem ?? "IMG_0001"
+            let stem = try options.outputStem(original: original, on: date, sequence: sequence,
+                                              timeZone: timeZone, captureDay: patternDay)
             var name = stem ?? original
-            if let ext = image?.pathExtension, !ext.isEmpty { name += ".\(ext)" }
+            if let ext = sample?.capture.primary.url.pathExtension, !ext.isEmpty { name += ".\(ext)" }
             return (folder + [name]).joined(separator: "/")
         }
     }
 
-    private var patterns: some View {
+    private var namingOptions: some View {
         let current = draft.ingestOptions
-        return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 6) {
-            GridRow {
-                Text("Folder Name").foregroundStyle(ReviewTheme.secondaryText(in: colorScheme)).gridColumnAlignment(.trailing)
+        return VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                fieldLabel("Folder Name")
                 HStack(spacing: 6) {
                     TextField("Folder Name", text: options.folderPattern, prompt: Text("Use destination folder"))
                         .textFieldStyle(.roundedBorder)
@@ -138,8 +137,8 @@ struct IngestNamingSection: View {
                 }
                 .ingestStartTarget(.folderName, highlighted: highlightedField)
             }
-            GridRow {
-                Text("File Names").foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+            VStack(alignment: .leading, spacing: 4) {
+                fieldLabel("File Names")
                 HStack(spacing: 6) {
                     TextField("File Names", text: options.filenamePattern, prompt: Text("Keep original names"))
                         .textFieldStyle(.roundedBorder)
@@ -152,9 +151,19 @@ struct IngestNamingSection: View {
                 }
                 .ingestStartTarget(.fileNames, highlighted: highlightedField)
             }
+            if current.usesFilenameSequence {
+                Toggle("Reset Sequence Number daily", isOn: Binding(get: { draft.ingestOptions.resetsSequenceDaily }, set: {
+                    workspace.rememberIngestSetting(\.resetsSequenceDaily, $0, in: draft)
+                }))
+                .toggleStyle(.checkbox)
+                .tint(Color(nsColor: .systemGray))
+                .help(current.resetsSequenceDaily
+                      ? "Each capture date starts at this number. A date an earlier ingest used continues from its last number."
+                      : "Numbers continue from the last ingest. Turn on to start each capture date at this number.")
+            }
             if current.usesIngestNumber {
-                GridRow {
-                    Text("Ingest Number").foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                VStack(alignment: .leading, spacing: 4) {
+                    fieldLabel("Ingest Number")
                     HStack(spacing: 8) {
                         TextField("Ingest Number", value: options.ingestNumber, format: .number.grouping(.never))
                             .textFieldStyle(.roundedBorder)

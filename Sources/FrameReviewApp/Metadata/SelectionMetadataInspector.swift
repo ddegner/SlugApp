@@ -5,6 +5,7 @@ struct SelectionMetadataInspector<Marks: View>: View {
     let workspace: Workspace
     let session: SelectionMetadataSession
     @Binding var layout: InspectorLayout
+    @Binding var extendedMetadataExpanded: Bool
     var revealsCaption = false
     let fieldFocus: FocusState<InspectorField?>.Binding
     let iptcFocus: FocusState<IPTCEditTarget?>.Binding
@@ -38,17 +39,14 @@ struct SelectionMetadataInspector<Marks: View>: View {
                     }
                     Text("Metadata").font(SidebarTypography.sectionHeading)
                     fieldGrid(displayedLayout.metadataFields, collection: .metadata)
-                    InspectorExtendedMetadata(isExpanded: Binding(
-                        get: { layout.isExtendedMetadataExpanded },
-                        set: { layout.setExtendedMetadataExpanded($0) }
-                    )) {
+                    InspectorExtendedMetadata(isExpanded: $extendedMetadataExpanded) {
                         fieldGrid(displayedLayout.extendedMetadataFields, collection: .extendedMetadata)
                     }
                     actions
                 }
                 .font(SidebarTypography.item)
                 .padding(8)
-                .environment(\.reviewMetadataFieldOrder, displayedLayout.visibleMetadataFields)
+                .environment(\.reviewMetadataFieldOrder, displayedLayout.visibleMetadataFields(includingExtended: extendedMetadataExpanded))
             }
         }
         .onChange(of: session.scope) { _, _ in replacing.removeAll() }

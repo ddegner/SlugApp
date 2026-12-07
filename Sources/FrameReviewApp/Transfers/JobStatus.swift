@@ -86,6 +86,7 @@ struct JobStatus: Equatable, Identifiable {
         let singular = progress.total == 1
         let units = switch workflow {
         case .export: singular ? "photo prepared" : "photos prepared"
+        case .ingest where phase == .preparing: singular ? "capture checked" : "captures checked"
         case .batchMetadata:
             "\(singular ? "frame" : "frames") \(phase == .checking ? "checked" : phase == .running ? "processed" : "verified")"
         default: singular ? "file verified" : "files verified"
@@ -202,6 +203,7 @@ extension Workspace {
             statuses.append(.transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running))
         } else if let draft = dialog, draft.isStartingIngest {
             statuses.append(JobStatus(id: draft.id, workflow: .ingest, phase: .preparing,
+                                      progress: draft.committing ? nil : draft.ingestPreparationProgress,
                                       destination: draft.primary?.url.path,
                                       titleOverride: draft.committing ? "Starting copy…" : "Preparing ingest…"))
         }

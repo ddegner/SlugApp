@@ -49,21 +49,6 @@ struct FolderBrowserNavigationBar: View {
     }
 
     var body: some View {
-        if window == .contactSheet {
-            navigation
-        } else {
-            VStack(spacing: 0) {
-                navigation
-                    .font(.callout)
-                    .padding(.horizontal, 8)
-                    .frame(height: 34)
-                    .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))
-                Divider()
-            }
-        }
-    }
-
-    private var navigation: some View {
         HStack(spacing: 8) {
             if let folder = currentFolder {
                 path(for: folder)
@@ -103,6 +88,8 @@ struct FolderBrowserNavigationBar: View {
                     .accessibilityIdentifier("folder-navigation-reconnect")
             }
         }
+        .font(.caption)
+        .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
         .buttonStyle(.borderless)
         .controlSize(.small)
         .accessibilityElement(children: .contain)

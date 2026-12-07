@@ -18,7 +18,7 @@ struct MetadataSidebarTests {
         var restored = try JSONDecoder().decode(InspectorLayout.self, from: JSONSerialization.data(withJSONObject: legacy))
         #expect(restored.metadataFields == original.metadataFields)
         #expect(restored.photoInfoFields == original.photoInfoFields)
-        #expect(!restored.isExtendedMetadataExpanded)
+        #expect(restored.visibleMetadataFields(includingExtended: false) == original.metadataFields)
         #expect(restored.extendedMetadataFields.count > 50)
         #expect(!restored.extendedMetadataFields.contains(.metadata(.creator)))
         #expect(!restored.extendedMetadataFields.contains(.iptc(.city)))
@@ -28,11 +28,11 @@ struct MetadataSidebarTests {
 
         restored.moveFields([.iptc(.altText), .iptc(.contactEmail)], before: restored.extendedMetadataFields.first,
                             in: .extendedMetadata)
-        restored.setExtendedMetadataExpanded(true)
         let roundTrip = try JSONDecoder().decode(InspectorLayout.self, from: JSONEncoder().encode(restored))
         #expect(roundTrip == restored)
         #expect(roundTrip.extendedMetadataFields.prefix(2) == [.iptc(.contactEmail), .iptc(.altText)])
-        #expect(Set(roundTrip.visibleMetadataFields).count == roundTrip.visibleMetadataFields.count)
+        let visible = roundTrip.visibleMetadataFields(includingExtended: true)
+        #expect(Set(visible).count == visible.count)
         restored.setShown(false, field: .iptc(.city), section: .metadata)
         #expect(restored.extendedMetadataFields.contains(.iptc(.city)))
     }
@@ -112,8 +112,11 @@ struct MetadataSidebarTests {
         #expect(coordinator.actualTarget(in: window) == .metadata(.metadata(.headline)))
         layout.moveFields([.metadata(.caption)], before: .metadata(.headline), in: .metadata)
 
-        layout.setExtendedMetadataExpanded(true)
         workspace.preferences.inspectorLayout = layout
+        workspace.setExtendedMetadataExpanded(true, in: .preview)
+        await settle(host)
+        #expect(editor("Osaka", in: host) == nil)
+        workspace.setExtendedMetadataExpanded(true, in: .contactSheet)
         await settle(host)
         let city = try #require(editor("Osaka", in: host))
         let keywords = try #require(editor("Keyword", in: host))
@@ -143,8 +146,7 @@ struct MetadataSidebarTests {
             #expect(saved.metadata.iptc[.city] == .text("Kyoto"))
             #expect(saved.metadata.caption == "Caption value")
         }
-        layout.setExtendedMetadataExpanded(false)
-        workspace.preferences.inspectorLayout = layout
+        workspace.setExtendedMetadataExpanded(false, in: .contactSheet)
         await settle(host)
         #expect(editor("Kyoto", in: host) == nil)
         window.setContentSize(NSSize(width: 320, height: 900))

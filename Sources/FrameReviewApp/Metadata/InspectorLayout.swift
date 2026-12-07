@@ -110,7 +110,6 @@ struct InspectorLayout: Codable, Equatable {
     private(set) var metadataFields: [InspectorField] = [.metadata(.caption), .metadata(.headline), .metadata(.keywords)]
     private(set) var summaryFields: [InspectorField] = [.capture(.captureDate), .capture(.captureTime)]
     private var extendedMetadataOrder: [InspectorField] = Self.editableMetadataFields
-    private(set) var isExtendedMetadataExpanded = false
 
     private static let editableMetadataFields = InspectorMetadataField.allCases.map(InspectorField.metadata)
         + IPTCField.allCases.filter { $0.group != .review }.map(InspectorField.iptc)
@@ -120,15 +119,15 @@ struct InspectorLayout: Codable, Equatable {
         extendedMetadataOrder.filter { !metadataFields.contains($0) }
     }
 
-    var visibleMetadataFields: [InspectorField] {
-        metadataFields + (isExtendedMetadataExpanded ? extendedMetadataFields : [])
+    func visibleMetadataFields(includingExtended: Bool) -> [InspectorField] {
+        metadataFields + (includingExtended ? extendedMetadataFields : [])
     }
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
         case order, expanded, photoInfoFields, metadataFields, summaryFields
-        case extendedMetadataOrder, isExtendedMetadataExpanded
+        case extendedMetadataOrder
     }
 
     init(from decoder: any Decoder) throws {
@@ -146,11 +145,6 @@ struct InspectorLayout: Codable, Equatable {
         extendedMetadataOrder = (saved + Self.editableMetadataFields).filter {
             Self.editableMetadataFields.contains($0) && seen.insert($0).inserted
         }
-        isExtendedMetadataExpanded = try values.decodeIfPresent(Bool.self, forKey: .isExtendedMetadataExpanded) ?? false
-    }
-
-    mutating func setExtendedMetadataExpanded(_ expanded: Bool) {
-        isExtendedMetadataExpanded = expanded
     }
 
     mutating func moveFields(_ fields: [InspectorField], before target: InspectorField?, in collection: InspectorFieldCollection) {

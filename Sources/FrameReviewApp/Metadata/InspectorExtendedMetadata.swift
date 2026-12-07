@@ -8,9 +8,9 @@ struct InspectorExtendedMetadata<Content: View>: View {
         DisclosureGroup(isExpanded: $isExpanded) {
             if isExpanded { content().padding(.top, 6) }
         } label: {
-            Text("Extended Metadata").font(SidebarTypography.sectionHeading)
+            ReviewSubsectionHeading("Extended Metadata")
                 .accessibilityIdentifier("extended-metadata")
         }
-        .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0, skipsHeaderFocus: true))
+        .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8, skipsHeaderFocus: true))
     }
 }
