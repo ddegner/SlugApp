@@ -10,6 +10,64 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct IngestWorkflowTests {
+    @Test func destinationWarningTracksTheCurrentNameAndStartChecksAgain() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        _ = try fixture.write("Frame.JPG", under: card, contents: "source")
+        let existing = try fixture.write("Existing.JPG", under: fixture.destination, contents: "existing")
+        let (workspace, _) = try await fixture.open()
+        workspace.preferences.automaticLocationLookupEnabled = false
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(filenamePattern: "Existing")
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        await draft.ingestDestinationCheck?.value
+        #expect(draft.ingestDestinationWarning?.field == .fileNames)
+        #expect(!draft.preparing)
+        #expect(try String(contentsOf: existing, encoding: .utf8) == "existing")
+
+        workspace.setIngestOptions(IngestOptions(filenamePattern: "Fresh"), in: draft)
+        #expect(draft.ingestDestinationWarning == nil)
+        await draft.ingestDestinationCheck?.value
+        #expect(draft.ingestDestinationWarning == nil)
+        let lateConflict = try fixture.write("Fresh.JPG", under: fixture.destination, contents: "late conflict")
+        await (try #require(workspace.startIngest(draft))).value
+        #expect(workspace.currentJob == nil)
+        #expect(workspace.dialog === draft)
+        #expect(draft.error?.contains("Fresh.JPG") == true)
+        #expect(try String(contentsOf: lateConflict, encoding: .utf8) == "late conflict")
+    }
+
+    @Test func aChangedImageCannotUseItsPreparedCaptureDate() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let photo = card.appending(path: "Frame.JPG")
+        try writeDatedJPEG(to: photo)
+        let (workspace, _) = try await fixture.open()
+        workspace.preferences.automaticLocationLookupEnabled = false
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(folderPattern: "{datesort}_{slug}", slug: "Assignment")
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        #expect(draft.qualifies)
+        #expect(draft.ingestSources.first?.gpsReports.isEmpty == true)
+
+        let writer = try FileHandle(forWritingTo: photo)
+        try writer.seekToEnd()
+        try writer.write(contentsOf: Data([0]))
+        try writer.close()
+        await (try #require(workspace.startIngest(draft))).value
+        #expect(workspace.currentJob == nil)
+        #expect(draft.ingestSources.first?.problem == "Source changed. Read it again.")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
+    }
+
     @Test func startWithIncompleteSetupHighlightsEachBlockingFieldWithoutWriting() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -23,6 +81,7 @@ struct IngestWorkflowTests {
             #expect(workspace.startIngest(draft) == nil, sourceLocation: sourceLocation)
             #expect(draft.ingestStartFeedback?.field == field, sourceLocation: sourceLocation)
             #expect(!draft.preparing, sourceLocation: sourceLocation)
+            #expect(draft.windowPresentationID != nil, sourceLocation: sourceLocation)
         }
 
         expectBlocked(.sources)
@@ -634,11 +693,12 @@ struct IngestWorkflowTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
+        _ = try fixture.write("DCIM/100MEDIA/Alpha.ARW", under: card, contents: "raw of first capture")
         _ = try fixture.write("DCIM/100MEDIA/Alpha.JPG", under: card, contents: "first capture")
         _ = try fixture.write("DCIM/100MEDIA/Alpha.xmp", under: card, contents: Self.sourceXMP)
         _ = try fixture.write("DCIM/200MEDIA/Zulu.JPG", under: card, contents: "later capture")
         _ = try fixture.write("Previous.JPG", under: fixture.review, contents: "previous take")
-        let names = ["Alpha.JPG", "Alpha.xmp", "Zulu.JPG"]
+        let names = ["Alpha.ARW", "Alpha.JPG", "Alpha.xmp", "Zulu.JPG"]
         let reached = OSAllocatedUnfairLock(initialState: Set<String>())
         let gates = Dictionary(uniqueKeysWithValues: names.map { ($0, DispatchSemaphore(value: 0)) })
         let (workspace, originalTab) = try await fixture.open(transferFault: { item, checkpoint in
@@ -662,14 +722,14 @@ struct IngestWorkflowTests {
         workspace.beginIngest()
         let draft = try #require(workspace.dialog)
         draft.primary = FolderLease(fixture.destination)
-        draft.ingestOptions = IngestOptions(folderPattern: "Assignment")
+        draft.ingestOptions = IngestOptions(folderPattern: "Assignment", filenamePattern: "Copy-{original}")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for task in draft.ingestScans.values { await task.value }
         await (try #require(workspace.previewTransfer(draft))).value
         let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest preview unavailable"))
         let firstFolder = preview.primary.appending(path: "Assignment", directoryHint: .isDirectory)
-        let firstPhoto = firstFolder.appending(path: "Alpha.JPG")
-        let laterPhoto = firstFolder.appending(path: "Zulu.JPG")
+        let firstPhoto = firstFolder.appending(path: "Copy-Alpha.ARW")
+        let laterPhoto = firstFolder.appending(path: "Copy-Zulu.JPG")
         #expect(preview.items.first?.destination.path == firstPhoto.path)
         #expect(preview.items.last?.destination.path == laterPhoto.path)
         #expect(!FileManager.default.fileExists(atPath: firstFolder.path))
@@ -679,40 +739,50 @@ struct IngestWorkflowTests {
         let inspection: Result<Void, any Error>
         do {
             try await waitForIngest("initial progress before publication") {
-                reached.withLock { $0.contains("Alpha.JPG") } && workspace.liveTransferProgress?.primary.total == 3
+                reached.withLock { $0.contains("Alpha.ARW") } && workspace.liveTransferProgress?.primary.total == 4
+                    && workspace.activeTab?.lease.url.path == firstFolder.path
             }
+            let openedTab = try #require(workspace.activeTab)
             #expect(workspace.dialog == nil)
             #expect(workspace.runningTransfer)
-            #expect(workspace.activeID == originalTab.id)
-            #expect(workspace.tabs.map(\.id) == [originalTab.id])
-            #expect(presentations.isEmpty)
+            #expect(workspace.tabs.map(\.id) == [originalTab.id, openedTab.id])
+            #expect(presentations == [.contactSheet])
             #expect(workspace.liveTransferProgress?.primary.completed == 0)
             #expect(FileManager.default.fileExists(atPath: firstFolder.path))
             #expect(!FileManager.default.fileExists(atPath: firstPhoto.path))
+            #expect(!FileManager.default.fileExists(atPath: laterPhoto.path))
+            #expect(openedTab.showsPlannedIngestSlots)
+            #expect(openedTab.plannedIngestSlots.map(\.filename) == [firstPhoto.lastPathComponent, laterPhoto.lastPathComponent])
+            let firstSlot = try #require(openedTab.plannedIngestSlots.first)
+            #expect(Set(firstSlot.imageURLs.map(\.lastPathComponent)) == ["Copy-Alpha.ARW", "Copy-Alpha.JPG"])
+            #expect(openedTab.visible.isEmpty)
+            #expect(openedTab.focus == nil)
+            #expect(openedTab.selection.isEmpty)
             let operations = try #require(workspace.operations)
             let jobID = try #require(workspace.currentJob?.id)
             let recorded = try #require(try await operations.historyReader.job(id: jobID))
             #expect(recorded.items.map(\.destination) == preview.items.map(\.destination))
             #expect(recorded.ingestFinishAction == .openFirst)
 
+            gates["Alpha.ARW"]?.signal()
             gates["Alpha.JPG"]?.signal()
             try await waitForIngest("the sidecar pause") { reached.withLock { $0.contains("Alpha.xmp") } }
             #expect(FileManager.default.fileExists(atPath: firstPhoto.path))
-            #expect(!FileManager.default.fileExists(atPath: firstFolder.appending(path: "Alpha.xmp").path))
-            #expect(workspace.tabs.map(\.id) == [originalTab.id])
-            // A user can open the folder themselves before its companions finish.
-            // Verification must refresh that withheld capture and reuse the existing tab.
-            workspace.addTab(FolderLease(firstFolder), activateTab: false)
-            let openedTab = try #require(workspace.tabs.first { $0.lease.url.path == firstFolder.path })
-            workspace.activate(openedTab)
+            #expect(!FileManager.default.fileExists(atPath: firstFolder.appending(path: "Copy-Alpha.xmp").path))
+            // A manual return to this folder reuses the tab created for the confirmed plan.
+            workspace.activate(originalTab)
+            workspace.addTab(FolderLease(firstFolder))
+            #expect(workspace.tabs.map(\.id) == [originalTab.id, openedTab.id])
             openedTab.watcher = nil
             let heldID = CopyDestinations.captureID(for: firstPhoto)
+            workspace.refresh()
             while let scan = openedTab.scanTask { await scan.value }
             try await waitForIngest("the scan to withhold the published JPEG") {
                 openedTab.withheldIngestCaptureIDs.contains(heldID)
             }
             #expect(openedTab.captures.isEmpty)
             #expect(openedTab.visible.isEmpty)
+            #expect(openedTab.plannedIngestSlots.first?.id == firstSlot.id)
             #expect(workspace.activeTab === openedTab)
             let outputRootID = try #require(workspace.sidebarRoots.roots.first { $0.path == firstFolder.path }).id
             #expect(workspace.transferReservations?[jobID]?.captureIDs.contains(heldID) == true)
@@ -722,17 +792,18 @@ struct IngestWorkflowTests {
                 reached.withLock { $0.contains("Zulu.JPG") } && openedTab.captures.first?.filename == firstPhoto.lastPathComponent
             }
             let capture = try #require(openedTab.captures.first)
+            #expect(capture.id == firstSlot.id)
             #expect(capture.primary.url.resolvingSymlinksInPath().path == firstPhoto.path)
-            #expect(Set(capture.files.map(\.url.lastPathComponent)) == ["Alpha.JPG", "Alpha.xmp"])
+            #expect(Set(capture.files.map(\.url.lastPathComponent)) == ["Copy-Alpha.ARW", "Copy-Alpha.JPG", "Copy-Alpha.xmp"])
             #expect(workspace.activeID == openedTab.id)
             #expect(workspace.tabs.map(\.id) == [originalTab.id, openedTab.id])
             #expect(workspace.sidebarRoots.roots.filter { $0.path == firstFolder.path }.map(\.id) == [outputRootID])
             #expect(originalTab.focus == previous)
             #expect(originalTab.selection == [previous])
-            // Manual navigation retains ownership of the visible Contact Sheet.
-            #expect(presentations.isEmpty)
+            // Publication leaves the selected tab in place.
+            #expect(presentations == [.contactSheet])
             #expect(!FileManager.default.fileExists(atPath: laterPhoto.path))
-            #expect(workspace.liveTransferProgress?.primary.completed == 2)
+            #expect(workspace.liveTransferProgress?.primary.completed == 3)
             #expect(workspace.transferBlock(for: capture) == nil)
             #expect(workspace.transferReservations?[jobID]?.captureIDs.contains(CopyDestinations.captureID(for: laterPhoto)) == true)
             workspace.activate(originalTab)
@@ -748,7 +819,8 @@ struct IngestWorkflowTests {
         #expect(workspace.activeID == originalTab.id)
         #expect(workspace.tabs.count == 2)
         #expect(workspace.tabs.contains { $0.lease.url.path == laterPhoto.deletingLastPathComponent().path })
-        #expect(presentations.isEmpty)
+        #expect(presentations == [.contactSheet])
+        #expect(workspace.tabs.allSatisfy { $0.plannedIngestSlots.isEmpty })
         #expect(workspace.currentJob?.isComplete == true)
         #expect(try String(contentsOf: laterPhoto, encoding: .utf8) == "later capture")
     }
@@ -805,21 +877,35 @@ struct IngestWorkflowTests {
         }
         let inspection: Result<Void, any Error>
         do {
-            try await waitForIngest("the first photo before publication") { reached.withLock { $0.contains("Alpha.JPG") } }
+            try await waitForIngest("the first planned folder before publication") {
+                reached.withLock { $0.contains("Alpha.JPG") }
+                    && workspace.tabs.contains {
+                        $0.lease.url.path == folders[0].path && !$0.plannedIngestSlots.isEmpty
+                    }
+            }
+            let firstTab = try #require(workspace.tabs.first { $0.lease.url.path == folders[0].path })
+            let activity = try #require(workspace.displayedJobStatuses.first { $0.workflow == .ingest })
+            #expect(activity.phase == .running)
+            #expect(activity.id != draft.id)
+            #expect(activity.progress?.completed == 0)
+            #expect((activity.progress?.total ?? 0) > 0)
             #expect(workspace.runningTransfer)
             #expect(workspace.dialog == nil)
-            #expect(workspace.tabs.count == (changesTabsBeforeFirst ? 2 : 1))
-            #expect(workspace.activeID == originalTab.id)
-            #expect(presentations.isEmpty)
+            #expect(workspace.tabs.count == (changesTabsBeforeFirst ? 3 : 2))
+            #expect(workspace.activeID == (changesTabsBeforeFirst ? originalTab.id : firstTab.id))
+            #expect(presentations == (changesTabsBeforeFirst ? [] : [.contactSheet]))
+            #expect(firstTab.plannedIngestSlots.map(\.filename) == ["Alpha.JPG", "Bravo.JPG"])
+            #expect(firstTab.visible.isEmpty)
+            #expect(!workspace.tabs.contains { $0.lease.url.path == folders[1].path || $0.lease.url.path == folders[2].path })
             gates["Alpha.JPG"]?.signal()
             try await waitForIngest("the first photo's unfinished companion") { reached.withLock { $0.contains("Alpha.xmp") } }
-            #expect(!workspace.tabs.contains { $0.lease.url.path == folders[0].path })
+            #expect(firstTab.visible.isEmpty)
             gates["Alpha.xmp"]?.signal()
             try await waitForIngest("the first verified output while the next photo is paused") {
                 reached.withLock { $0.contains("Bravo.JPG") }
                     && workspace.tabs.contains(where: { $0.lease.url.path == folders[0].path })
             }
-            let firstTab = try #require(workspace.tabs.first { $0.lease.url.path == folders[0].path })
+            #expect(workspace.tabs.first { $0.lease.url.path == folders[0].path } === firstTab)
             #expect(workspace.runningTransfer)
             #expect(workspace.activeID == (changesTabsBeforeFirst ? originalTab.id : firstTab.id))
             #expect(presentations == (changesTabsBeforeFirst ? [] : [.contactSheet]))
@@ -869,6 +955,7 @@ struct IngestWorkflowTests {
             #expect(try Data(contentsOf: folders[2].appending(path: "Delta.JPG")) == Data(contentsOf: card.appending(path: "Delta.JPG")))
             #expect(workspace.folderBrowserSuspended.contains(thirdTab.id))
             #expect(thirdTab.captures.isEmpty)
+            #expect(thirdTab.plannedIngestSlots.map(\.filename) == ["Delta.JPG", "Echo.JPG"])
             #expect(workspace.sidebarRoots.roots.filter { $0.path == folders[2].path }.count == 1)
             #expect(workspace.activeID == (changesTabsBeforeFirst ? originalTab.id : firstTab.id))
             #expect(originalTab.focus == previous)
@@ -891,6 +978,7 @@ struct IngestWorkflowTests {
         #expect(originalTab.selection == [previous])
         #expect(presentations == (changesTabsBeforeFirst ? [] : [.contactSheet]))
         #expect(workspace.tabs.filter { folders.map(\.path).contains($0.lease.url.path) }.count == 3)
+        #expect(workspace.tabs.allSatisfy { $0.plannedIngestSlots.isEmpty })
         #expect(workspace.sidebarRoots.roots.filter { folders.map(\.path).contains($0.path) }.map(\.path) == folders.map(\.path))
         #expect(workspace.dialog == nil)
         #expect(workspace.notice == nil)
@@ -950,6 +1038,7 @@ struct IngestWorkflowTests {
         #expect(job.items.last?.status == .pending)
         #expect(workspace.tabs.count == 1 + failedOutput)
         #expect(workspace.tabs.first === originalTab)
+        #expect(workspace.tabs.allSatisfy { $0.plannedIngestSlots.isEmpty })
         for index in failedOutput..<3 {
             let path = try #require(draft.primary).url.appending(path: "202402\(27 + index)_Desk").path
             #expect(!workspace.tabs.contains { $0.lease.url.path == path })
@@ -1016,8 +1105,67 @@ struct IngestWorkflowTests {
         #expect(workspace.transferTask == nil)
         #expect(workspace.activeID == originalTab.id)
         #expect(workspace.tabs.map(\.id) == [originalTab.id])
+        #expect(originalTab.plannedIngestSlots.isEmpty)
         #expect(presentations.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: preview.primary.appending(path: "Assignment").path))
+    }
+
+    @Test(arguments: [false, true])
+    func closingAPlannedIngestTabDoesNotAutomaticallyReopenIt(_ opensFolderManually: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        _ = try fixture.write("Frame.JPG", under: card, contents: "photo")
+        let reached = OSAllocatedUnfairLock(initialState: false)
+        let gate = DispatchSemaphore(value: 0)
+        let (workspace, originalTab) = try await fixture.open(transferFault: { item, checkpoint in
+            guard item.role == .primary, item.source.lastPathComponent == "Frame.JPG",
+                  case .beforePublish = checkpoint else { return }
+            reached.withLock { $0 = true }
+            guard gate.wait(timeout: .now() + .seconds(20)) == .success else {
+                throw FileOperationError.journal("The ingest test did not release the capture.")
+            }
+        })
+        defer {
+            gate.signal()
+            workspace.tabs.forEach(workspace.close)
+        }
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(folderPattern: "Assignment", filenamePattern: "{original}")
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        await (try #require(workspace.startIngest(draft))).value
+        let transfer = try #require(workspace.transferTask)
+        let folder = fixture.destination.appending(path: "Assignment").resolvingSymlinksInPath()
+        try await waitForIngest("the planned tab while publication is paused") {
+            reached.withLock { $0 } && workspace.activeTab?.lease.url.path == folder.path
+        }
+        let planned = try #require(workspace.activeTab)
+        #expect(planned.plannedIngestSlots.map(\.filename) == ["Frame.JPG"])
+        workspace.close(planned)
+        #expect(workspace.activeTab === originalTab)
+        #expect(!workspace.tabs.contains { $0.lease.url.path == folder.path })
+
+        if opensFolderManually {
+            workspace.addTab(FolderLease(folder))
+            let reopened = try #require(workspace.activeTab)
+            #expect(reopened.id != planned.id)
+            #expect(reopened.plannedIngestSlots.map(\.filename) == ["Frame.JPG"])
+            #expect(reopened.visible.isEmpty)
+        }
+
+        gate.signal()
+        await transfer.value
+        #expect(workspace.currentJob?.isComplete == true)
+        #expect(!workspace.tabs.contains { $0.id == planned.id })
+        #expect(workspace.tabs.contains { $0.lease.url.path == folder.path } == opensFolderManually)
+        if !opensFolderManually { workspace.addTab(FolderLease(folder)) }
+        let output = try #require(workspace.activeTab)
+        try await waitForIngest("the copied photo after opening the output") { output.visible.count == 1 }
+        #expect(output.visible.first?.filename == "Frame.JPG")
+        #expect(output.plannedIngestSlots.isEmpty)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil))
@@ -1061,6 +1209,7 @@ struct IngestWorkflowTests {
         #expect(capture.files.count == 2)
         #expect(workspace.transferBlock(for: capture) == nil)
         #expect(workspace.activeID == primaryTab.id)
+        #expect(primaryTab.plannedIngestSlots.isEmpty)
     }
 
     private func waitForIngest(_ step: String, diagnostics: @autoclosure () -> String = "", until condition: () -> Bool) async throws {
@@ -1344,7 +1493,8 @@ struct IngestWorkflowTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
 
-    @Test func cancellingDirectStartBeforePlanningDoesNotWriteOutputOrJournal() async throws {
+    @Test(arguments: [false, true])
+    func cancellingDirectStartBeforePlanningDoesNotWriteOutputOrJournal(quitting: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
@@ -1359,7 +1509,17 @@ struct IngestWorkflowTests {
         for scan in draft.ingestScans.values { await scan.value }
 
         let start = try #require(workspace.startIngest(draft))
-        workspace.cancelTransferDraft(draft)
+        if quitting {
+            var confirmed = false
+            let quit = workspace.prepareToQuit(confirmStop: {
+                confirmed = true
+                return true
+            })
+            #expect(await quit.value)
+            #expect(confirmed)
+        } else {
+            workspace.cancelTransferDraft(draft)
+        }
         #expect(start.isCancelled)
         await start.value
 
@@ -1599,7 +1759,8 @@ struct IngestWorkflowTests {
         draft.primary = FolderLease(fixture.destination)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
-        #expect(draft.ingestGPSAvailability == .available)
+        #expect(draft.ingestGPSAvailability == .unchecked)
+        #expect(draft.ingestSources.first?.gpsReports.isEmpty == true)
         #expect(draft.ingestGPSLookup == nil)
         let suppressed = await workspace.resolveIngestLocations(draft.ingestSources, configuredOnlineKey: {
             Issue.record("The master switch should prevent accessing any online credentials.")
@@ -1620,26 +1781,33 @@ struct IngestWorkflowTests {
         #expect(try Data(contentsOf: source) == sourceBytes)
     }
 
-    @Test func typedLocationWorksWithoutGPSOrAMetadataTemplateAndStartsFreshNextTime() async throws {
+    @Test(arguments: [false, true])
+    func typedLocationWorksWithAutomaticLookupOffAndStartsFreshNextTime(existingPlace: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Untagged Card")
-        try writeDatedJPEG(to: card.appending(path: "Frame.JPG"))
+        let photo = card.appending(path: "Frame.JPG")
+        let coordinate = try #require(GPSCoordinate(latitude: 42.3736, longitude: -71.1097))
+        try writeDatedJPEG(to: photo, gps: coordinate)
+        let photoBytes = try Data(contentsOf: photo)
 
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.automaticLocationLookupEnabled = false
         workspace.preferences.metadataWriteMode = .sidecar
         let sourceSidecar = card.appending(path: "Frame.xmp")
-        let original = try await workspace.metadata.read(sourceSidecar)
-        _ = try await workspace.metadata.apply(XMPPatch(iptc: [
-            .locationCreated: .set(.records([IPTCRecord(fields: [
-                .locationName: .text("Existing site"), .locationCity: .text("Boston"),
-                .locationCountry: .text("United States of America"), .locationCountryCode: .text("US")
-            ])])),
-            .city: .set(.text("Boston")), .country: .set(.text("United States of America")),
-            .countryCode: .set(.text("US")), .locationAttribution: .set(.text("Prior GPS source"))
-        ]), to: sourceSidecar, expected: original.version)
-        let originalBytes = try Data(contentsOf: sourceSidecar)
+        if existingPlace {
+            let original = try await workspace.metadata.read(sourceSidecar)
+            _ = try await workspace.metadata.apply(XMPPatch(iptc: [
+                .locationCreated: .set(.records([IPTCRecord(fields: [
+                    .locationName: .text("Existing site"), .locationCity: .text("Boston"),
+                    .locationCountry: .text("United States of America"), .locationCountryCode: .text("US")
+                ])])),
+                .city: .set(.text("Boston")), .country: .set(.text("United States of America")),
+                .countryCode: .set(.text("US")), .locationAttribution: .set(.text("Prior GPS source"))
+            ]), to: sourceSidecar, expected: original.version)
+        }
+        let originalBytes = existingPlace ? try Data(contentsOf: sourceSidecar) : nil
 
         workspace.beginIngest()
         let draft = try #require(workspace.dialog)
@@ -1649,11 +1817,17 @@ struct IngestWorkflowTests {
         #expect(!draft.reverseGeocodesGPS)
         #expect(draft.ingestOptions.template == nil)
         #expect(draft.ingestOptions.metadata == CaptionTemplate())
-        draft.ingestLocationOverrides = IngestLocationOverrides(city: "Montréal", stateOrProvince: "Quebec", country: "Canada")
+        #expect(draft.ingestSources.first?.gpsReports.isEmpty == true)
+        workspace.setIngestLocationOverrides(.init(city: "Montréal", stateOrProvince: "Quebec", country: "Canada"), in: draft)
+        let source = try #require(draft.ingestSources.first)
+        #expect(draft.ingestSourceWork[source.id] == nil)
+        #expect(draft.ingestGPSLookup == nil)
 
         await (try #require(workspace.startIngest(draft))).value
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
+        #expect(draft.ingestSources.first?.gpsReports.isEmpty == true)
+        #expect(try Data(contentsOf: fixture.destination.appending(path: "Frame.JPG")) == photoBytes)
         let metadata = try await workspace.metadata.read(fixture.destination.appending(path: "Frame.xmp")).metadata
         #expect(metadata.iptc[.city] == .text("Montréal"))
         #expect(metadata.iptc[.stateOrProvince] == .text("Quebec"))
@@ -1665,12 +1839,13 @@ struct IngestWorkflowTests {
             return
         }
         let record = try #require(records.first)
-        #expect(record.fields[.locationName] == .text("Existing site"))
+        #expect(record.fields[.locationName] == (existingPlace ? .text("Existing site") : nil))
         #expect(record.fields[.locationCity] == .text("Montréal"))
         #expect(record.fields[.locationStateOrProvince] == .text("Quebec"))
         #expect(record.fields[.locationCountry] == .text("Canada"))
         #expect(record.fields[.locationCountryCode] == .text("CA"))
-        #expect(try Data(contentsOf: sourceSidecar) == originalBytes)
+        if let originalBytes { #expect(try Data(contentsOf: sourceSidecar) == originalBytes) }
+        else { #expect(!FileManager.default.fileExists(atPath: sourceSidecar.path)) }
 
         workspace.beginIngest()
         let next = try #require(workspace.dialog)
@@ -1679,7 +1854,33 @@ struct IngestWorkflowTests {
         #expect(next.ingestLocationOverrides.country.isEmpty)
     }
 
-    @Test func startFromProvisionalSampleWaitsForPhotoCoordinates() async throws {
+    @Test func disablingAutomaticLookupCancelsQueuedGPSReads() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let coordinate = try #require(GPSCoordinate(latitude: 42.375, longitude: -71.125))
+        try writeDatedJPEG(to: card.appending(path: "GPS.JPG"), gps: coordinate)
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        let source = try await Workspace.scanIngestSource(FolderLease(card))
+        draft.ingestSources = [source]
+        workspace.prepareIngestSources(draft)
+        let work = try #require(draft.ingestSourceWork[source.id])
+        #expect(work.reads.contains(.location))
+
+        workspace.setAutomaticLocationLookup(false)
+        await work.task.value
+
+        #expect(work.task.isCancelled)
+        #expect(draft.ingestSourceWork[source.id] == nil)
+        #expect(draft.ingestSources.first?.readingLocation == false)
+        #expect(draft.ingestSources.first?.gpsReports.isEmpty == true)
+        #expect(draft.ingestGPSLookup == nil)
+    }
+
+    @Test func startFromInventoryWaitsForRequestedPhotoCoordinatesInTheFooter() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
@@ -1694,21 +1895,29 @@ struct IngestWorkflowTests {
 
         let completed = try await Workspace.scanIngestSource(FolderLease(card), includesGPS: true)
         var provisional = completed
-        provisional.scanning = true
+        provisional.readingLocation = true
         provisional.gpsReports = [:]
         draft.ingestSources = [provisional]
         #expect(draft.ingestGPSAvailability == .checking)
         #expect(!draft.reverseGeocodesGPS)
         var finishScan: CheckedContinuation<Void, Never>?
         defer { finishScan?.resume() }
-        draft.ingestScans[completed.id] = Task {
+        let location: Task<Void, Never> = Task {
             await withCheckedContinuation { finishScan = $0 }
             draft.ingestSources = [completed]
-            draft.ingestScans.removeValue(forKey: completed.id)
+            draft.ingestSourceWork.removeValue(forKey: completed.id)
         }
+        draft.ingestSourceWork[completed.id] = (.location, location)
         try await waitForIngest("pending GPS scan") { finishScan != nil }
         #expect(draft.qualifies)
         let start = try #require(workspace.startIngest(draft))
+        #expect(draft.windowPresentationID == nil)
+        #expect(!workspace.canBeginIngest)
+        let activity = try #require(workspace.displayedJobStatuses.first { $0.id == draft.id })
+        #expect(activity.workflow == .ingest)
+        #expect(activity.phase == .preparing)
+        #expect(activity.headline == "Preparing ingest…")
+        #expect(activity.showsProgressImmediately)
         await Task.yield()
         #expect(draft.preparing)
         #expect(workspace.currentJob == nil)
@@ -1718,6 +1927,7 @@ struct IngestWorkflowTests {
         await start.value
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
+        #expect(workspace.displayedJobStatuses.allSatisfy { $0.id != draft.id })
         let written = try await workspace.metadata.read(fixture.destination.appending(path: "GPS.xmp"))
         #expect(written.metadata.iptc[.locationCreated] == .records([IPTCRecord(fields: [
             .locationCountry: .text("United States of America"), .locationCountryCode: .text("US"),
@@ -2083,8 +2293,10 @@ struct IngestWorkflowTests {
         workspace.beginIngest()
         let draft = try #require(workspace.dialog)
         draft.primary = FolderLease(fixture.destination)
-        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        let source = FolderLease(card)
+        workspace.addIngestFolders([source], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
+        let presentationID = try #require(draft.windowPresentationID)
         if reviewed {
             await (try #require(workspace.previewTransfer(draft))).value
             try #require(draft.ingestPreview != nil)
@@ -2092,8 +2304,15 @@ struct IngestWorkflowTests {
         try FileManager.default.moveItem(at: card, to: fixture.root.appending(path: "Unmounted"))
         _ = try fixture.write("Frame.JPG", under: card, contents: "replacement")
 
-        let attempted = reviewed ? workspace.commitTransfer(draft) : workspace.previewTransfer(draft)
+        let attempted = reviewed ? workspace.commitTransfer(draft) : workspace.startIngest(draft)
+        if !reviewed { #expect(draft.windowPresentationID == nil) }
         await (try #require(attempted)).value
+        #expect(workspace.dialog === draft)
+        if !reviewed {
+            let reopenedPresentationID = try #require(draft.windowPresentationID)
+            #expect(reopenedPresentationID != presentationID)
+            #expect(draft.ingestStartFeedback?.field == .source(source.url.path))
+        }
         #expect(draft.ingestSources.first?.problem == "Source changed. Read it again.")
         #expect(draft.ingestSources.first?.captures.isEmpty == true)
         #expect(draft.ingestPreview == nil)

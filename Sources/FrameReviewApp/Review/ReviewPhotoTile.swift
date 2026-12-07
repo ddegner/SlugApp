@@ -104,7 +104,7 @@ final class PhotoTile: NSCollectionViewItem {
     private let overlay = PhotoTileOverlay()
     private static let imageBackground = NSColor.black.withAlphaComponent(0.22).cgColor
     private var lastPresentation: Presentation?
-    private var request: ReviewImageRequest?
+    private(set) var request: ReviewImageRequest?
     private var load: Task<Void, Never>?
     private weak var imageLease: FolderLease?
     private(set) var imageState: ImageState = .needsLoad
@@ -112,7 +112,10 @@ final class PhotoTile: NSCollectionViewItem {
     private(set) var profileLoads = 0
     #endif
     private(set) var captureID: String?
+    private(set) var pendingIngestFilename: String?
+
     func beginFilenameEditing(with event: NSEvent, filename: String, onCommit: @escaping (String) -> Void) -> Bool {
+        guard pendingIngestFilename == nil else { return false }
         let point = overlay.convert(event.locationInWindow, from: nil)
         guard let hit = overlay.filenameHitFrame, hit.contains(point), let window = surface.window else { return false }
         let field = InlinePhotoNameField(frame: NSRect(x: hit.minX, y: hit.minY,
@@ -171,11 +174,28 @@ final class PhotoTile: NSCollectionViewItem {
         view = surface
     }
 
+    func showPendingIngest(filename: String) {
+        _ = view
+        guard pendingIngestFilename != filename else { return }
+        clearPresentation()
+        pendingIngestFilename = filename
+        overlay.metadata = .init(filename: filename, rating: 0, tagged: false, label: nil,
+                                 focused: false, selected: false)
+        surface.toolTip = filename
+        surface.setAccessibilityRole(.staticText)
+        surface.setAccessibilityLabel(filename)
+        updateTileAppearance()
+    }
+
     func show(
         capture: PhotoCapture, request: ReviewImageRequest?, mark: LocalMark, rating: Int?, selected: Bool, focused: Bool,
         workspace: Workspace, lease: FolderLease, deferThumbnailUpgrade: @escaping () -> Bool = { false }
     ) {
         _ = view
+        if pendingIngestFilename != nil {
+            pendingIngestFilename = nil
+            surface.setAccessibilityRole(.button)
+        }
         captureID = capture.id
         let label = workspace.marksStore.entry(for: capture.id).portableLabel ?? (mark.label == .none ? "" : mark.label.title)
         updatePresentation(for: capture, mark: mark, label: label, rating: rating, selected: selected, focused: focused)
@@ -291,7 +311,8 @@ final class PhotoTile: NSCollectionViewItem {
 
     private func updateThumbnailPresentation() {
         guard let layer = pixelsView.layer else { return }
-        let placeholder = showsThumbnailPlaceholder && lastPresentation != nil && layer.contents == nil
+        let waitingForIngest = pendingIngestFilename != nil
+        let placeholder = waitingForIngest || (showsThumbnailPlaceholder && lastPresentation != nil && layer.contents == nil)
         let unavailable = placeholder && imageState == .failed
         overlay.thumbnailUnavailable = unavailable
         var background = overlay.usesDarkTheme ? nil : Self.imageBackground
@@ -302,7 +323,9 @@ final class PhotoTile: NSCollectionViewItem {
         }
         if layer.backgroundColor != background { layer.backgroundColor = background }
 
-        let status = placeholder ? (unavailable ? "Thumbnail unavailable" : "Thumbnail loading") : nil
+        let status: String? = if waitingForIngest { "Waiting for ingest" }
+            else if placeholder { unavailable ? "Thumbnail unavailable" : "Thumbnail loading" }
+            else { nil }
         if lastPresentation?.focused == true {
             surface.setAccessibilityHelp(status.map { "Current frame, \($0)" } ?? "Current frame")
         } else {
@@ -327,16 +350,24 @@ final class PhotoTile: NSCollectionViewItem {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        clearPresentation()
+        updateTileAppearance()
+    }
+
+    private func clearPresentation() {
         cancelVisible()
         captureID = nil
+        pendingIngestFilename = nil
         lastPresentation = nil
         request = nil
         imageLease = nil
         imageState = .needsLoad
         pixelsView.layer?.contents = nil
         overlay.metadata = nil
-        updateTileAppearance()
         surface.toolTip = nil
+        surface.setAccessibilityRole(.button)
+        surface.setAccessibilityLabel(nil)
+        surface.setAccessibilityValue(nil)
         accessibilitySelect = nil
         imageReady = nil
     }

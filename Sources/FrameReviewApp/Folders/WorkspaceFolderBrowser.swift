@@ -425,7 +425,9 @@ extension Workspace {
     }
 
     func suspendFolderBrowserContext(_ tab: ReviewTab) {
-        folderBrowserSnapshots[tab.lease.url.path] = FolderReviewSnapshot(tab)
+        if !tab.isProvisionalIngestTab {
+            folderBrowserSnapshots[tab.lease.url.path] = FolderReviewSnapshot(tab)
+        }
         folderBrowserSuspended.insert(tab.id)
         tab.pendingFolderRefresh = nil
         tab.scanTask?.cancel()
@@ -454,7 +456,7 @@ extension Workspace {
 
     func trimFolderBrowserContexts() {
         let clean = tabs.filter { tab in
-            guard activeID != tab.id, !tab.isRenaming,
+            guard activeID != tab.id, !tab.isRenaming, !tab.isProvisionalIngestTab,
                   !hasUncommittedSelectionMetadata(in: tab.id),
                   metadataRecoveryTasks[tab.id] == nil,
                   metadataEmbeddingProgress?.tabID != tab.id,

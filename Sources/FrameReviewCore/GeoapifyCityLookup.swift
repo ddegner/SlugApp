@@ -263,13 +263,20 @@ public actor GeoapifyCityLookup {
             return distance.map { (0...1_000).contains($0) } ?? true
         }
 
+        private var isHighConfidence: Bool {
+            if isReusable { return true }
+            // Geoapify can return a city at the requested point without a city-level score.
+            guard rank?.confidenceCityLevel == nil, distance == 0, city?.nilIfBlank != nil else { return false }
+            return rank?.confidence.map { (0.9...1).contains($0) } ?? true
+        }
+
         func suggestion(anchorDistance: Double) -> GeoapifyCitySuggestion {
             let standardAttribution = "Powered by Geoapify (https://www.geoapify.com/) · "
                 + "© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)"
             let attribution = [standardAttribution, datasource?.additionalCredit].compactMap { $0 }.joined(separator: " · ")
             return GeoapifyCitySuggestion(city: cityName ?? "", region: state?.nilIfBlank, country: country?.nilIfBlank,
                                           countryCode: Location.normalizedCountryCode(countryCode),
-                                          isHighConfidence: isReusable, attribution: attribution,
+                                          isHighConfidence: isHighConfidence, attribution: attribution,
                                           anchorDistanceMeters: anchorDistance)
         }
 

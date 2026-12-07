@@ -2,7 +2,7 @@ import Foundation
 import FrameReviewCore
 
 enum IngestGPSAvailability: Equatable {
-    case noSources, checking, available, unavailable
+    case noSources, unchecked, checking, available, unavailable
 }
 
 struct IngestLocationOverrides: Equatable, Sendable {
@@ -52,11 +52,16 @@ extension TransferDraft {
         }) {
             return .available
         }
-        return ingestSources.contains(where: \.scanning) ? .checking : .unavailable
+        if ingestSources.contains(where: { $0.scanning || $0.readingLocation }) { return .checking }
+        return ingestSources.contains(where: { $0.gpsReports.count < $0.captures.count }) ? .unchecked : .unavailable
     }
 }
 
 extension Workspace {
+    func wantsIngestLocationLookup(_ draft: TransferDraft) -> Bool {
+        preferences.automaticLocationLookupEnabled && draft.ingestGPSOverride != false
+    }
+
     func setAutomaticLocationLookup(_ enabled: Bool) {
         guard preferences.automaticLocationLookupEnabled != enabled else { return }
         preferences.automaticLocationLookupEnabled = enabled
@@ -64,6 +69,7 @@ extension Workspace {
         if !enabled { geoapifySession = nil }
         guard let draft = dialog, draft.purpose == .ingest, !draft.committing else { return }
         draft.invalidatePlan()
+        prepareIngestSources(draft)
         refreshIngestGPSLocations(draft)
     }
 
@@ -81,12 +87,14 @@ extension Workspace {
         guard canEditTransferDraft(draft), overrides != draft.ingestLocationOverrides else { return }
         draft.ingestLocationOverrides = overrides
         draft.invalidatePlan()
+        prepareIngestSources(draft)
     }
 
     func setIngestReverseGeocoding(_ enabled: Bool, in draft: TransferDraft) {
         guard preferences.automaticLocationLookupEnabled, canEditTransferDraft(draft), draft.ingestGPSOverride != enabled else { return }
         draft.reverseGeocodesGPS = enabled
         draft.invalidatePlan()
+        prepareIngestSources(draft)
         refreshIngestGPSLocations(draft)
     }
 
@@ -97,8 +105,8 @@ extension Workspace {
         draft.cancelIngestGPSLookup()
         draft.ingestGPSResult = nil
         draft.ingestLocationExamples = IngestLocationExamples()
-        guard preferences.automaticLocationLookupEnabled, dialog === draft, draft.reverseGeocodesGPS, !draft.preparing, !draft.committing,
-              !draft.ingestSources.contains(where: \.scanning) else { return }
+        guard wantsIngestLocationLookup(draft), dialog === draft, draft.reverseGeocodesGPS, !draft.preparing, !draft.committing,
+              draft.ingestSources.allSatisfy({ !$0.scanning && !$0.readingLocation && $0.problem == nil }) else { return }
         let sources = draft.ingestSources
         draft.ingestGPSLookup = Task { [weak self, weak draft] in
             guard let self, let draft else { return }
@@ -221,8 +229,8 @@ struct IngestLocationSummary: Equatable, Sendable {
 
 enum IngestLocationMetadata {
     static func applying(
-        _ overrides: IngestLocationOverrides, to original: XMPPatch?, report: CaptureGPSReport?
-    ) -> XMPPatch? {
+        _ overrides: IngestLocationOverrides, to original: XMPPatch?, capture: PhotoCapture, report: CaptureGPSReport?
+    ) throws -> XMPPatch? {
         guard overrides.hasValues else { return original }
         let fields: [(IPTCField, IPTCRecordField, String)] = [
             (.city, .locationCity, overrides.city),
@@ -242,8 +250,11 @@ enum IngestLocationMetadata {
         case .set(.records(let explicit)): records = explicit
         case .clear: records = []
         case nil, .unchanged:
-            guard report?.canReadExistingLocation != false, report?.hasConflictingLocations != true else { return patch }
-            records = report?.existingLocationCreated ?? []
+            let existing = if let report { report.editableLocationCreated } else {
+                try CaptureGPSReport.readEditableLocationCreated(for: capture)
+            }
+            guard let existing else { return patch }
+            records = existing
         default: return patch
         }
         if records.isEmpty { records.append(IPTCRecord()) }

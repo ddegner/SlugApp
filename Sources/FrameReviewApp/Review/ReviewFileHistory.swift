@@ -1,12 +1,9 @@
 import Foundation
 import FrameReviewCore
-import os
 
 @MainActor
 final class ReviewFileHistory {
     var receipt: ReviewFileHistoryReceipt
-    var jobID: UUID?
-    let retired = OSAllocatedUnfairLock(initialState: Set<UUID>())
 
     init(_ receipt: ReviewFileHistoryReceipt) { self.receipt = receipt }
 

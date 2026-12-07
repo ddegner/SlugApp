@@ -777,7 +777,7 @@ public struct MetadataFileChange: Sendable {
     fileprivate let directoryIdentity: MetadataDirectoryIdentity
     fileprivate let bytes: MetadataByteChanges
 
-    public var byteCount: Int { bytes.byteCount + 512 }
+    public var byteCount: Int { bytes.byteCount }
 
     public func source(for direction: ReviewHistoryDirection) -> State { direction == .undo ? after : before }
     public func destination(for direction: ReviewHistoryDirection) -> State { direction == .undo ? before : after }
@@ -2856,7 +2856,7 @@ public actor XMPStore {
                 }
                 return (prepared.before, previous, previous, prepared.projection)
             }
-            let history = try recordingChanges?.prepare(from: current.data, to: replacement.data)
+            let history = recordingChanges?.prepare(from: current.data, to: replacement.data)
             let saved = try directory.publish(
                 replacement.data, replacing: current, keepingData: false,
                 didPublish: { publication = .uncertain },
@@ -3212,32 +3212,48 @@ public actor XMPStore {
                 throw XMPStoreError.sourceChanged
             }
         }
-        let saved: MetadataFileContents
-        if target.version.exists {
-            let replacement = try change.bytes.applying(direction, to: current.data ?? Data())
-            guard target.version.digest == Data(SHA256.hash(data: replacement)) else { throw XMPStoreError.conflict }
-            let observeStaged: (@Sendable (stat) -> Void)?
-            if let willExchange, let file = source.file {
-                observeStaged = { willExchange(StagedMetadataEmbedding(original: file, staged: $0)) }
-            } else {
-                observeStaged = nil
-            }
-            saved = try directory.publish(replacement, replacing: current, keepingData: false,
-                                          willExchange: observeStaged, beforeExchange: beforeExchange) { [beforePublish] in
-                try beforePublish?()
-                try preflight()
-            }
-        } else {
-            guard change.kind == .sidecar else { throw XMPStoreError.conflict }
-            try beforeExchange?(.missing)
-            try directory.removeVerifiedSidecar(current, didPublish: {}, didRestoreDisplacedVersion: {}, afterMove: afterExchange) { [beforePublish] in
-                try beforePublish?()
-                try preflight()
-            }
-            saved = try directory.checked(.missing, keepingData: false)
+        var publication = XMPSidecarWriteFailure.Publication.notPublished
+        var intended: XMPVersion?
+        let recordIntent: (XMPVersion) throws -> Void = { version in
+            intended = version
+            try beforeExchange?(version)
         }
-        let visible = try historyDirectory(for: change).checked(saved.version, keepingData: false)
-        return MetadataFileChange.state(visible, at: change.url, kind: change.kind)
+        do {
+            let saved: MetadataFileContents
+            if target.version.exists {
+                let replacement = try change.bytes.applying(direction, to: current.data ?? Data())
+                guard target.version.digest == Data(SHA256.hash(data: replacement)) else { throw XMPStoreError.conflict }
+                let observeStaged: (@Sendable (stat) -> Void)?
+                if let willExchange, let file = source.file {
+                    observeStaged = { willExchange(StagedMetadataEmbedding(original: file, staged: $0)) }
+                } else {
+                    observeStaged = nil
+                }
+                saved = try directory.publish(
+                    replacement, replacing: current, keepingData: false, willExchange: observeStaged,
+                    didPublish: { publication = .uncertain }, didRestoreDisplacedVersion: { publication = .notPublished },
+                    afterExchange: afterExchange, beforeExchange: recordIntent
+                ) { [beforePublish] in
+                    try beforePublish?()
+                    try preflight()
+                }
+            } else {
+                guard change.kind == .sidecar else { throw XMPStoreError.conflict }
+                try recordIntent(.missing)
+                try directory.removeVerifiedSidecar(
+                    current, didPublish: { publication = .uncertain },
+                    didRestoreDisplacedVersion: { publication = .notPublished }, afterMove: afterExchange
+                ) { [beforePublish] in
+                    try beforePublish?()
+                    try preflight()
+                }
+                saved = try directory.checked(.missing, keepingData: false)
+            }
+            let visible = try historyDirectory(for: change).checked(saved.version, keepingData: false)
+            return MetadataFileChange.state(visible, at: change.url, kind: change.kind)
+        } catch {
+            throw XMPSidecarWriteFailure(publication: publication, underlyingError: error, intendedVersion: intended)
+        }
     }
 
     private func historyDirectory(for change: MetadataFileChange) throws -> MetadataFileDirectory {
@@ -3361,6 +3377,30 @@ public actor XMPStore {
         return try renderMetadataProjection(recipe.patch, in: image, fields: fields, readerVersion: recipe.readerVersion,
                                             requiresWritableTarget: requiresWritableTarget,
                                             authorityRecipe: verifiesAuthority ? recipe : nil)
+    }
+
+    static func planSonyARWProjection(
+        _ recipe: MetadataProjectionRecipe, at url: URL, reading file: CaptureMetadataFile
+    ) throws -> SonyARWXMPLayout.Edit? {
+        try validateLiteralRecipe(recipe)
+        if recipe.isEmpty { return nil }
+        let directory = try MetadataFileDirectory(url, kind: .arw)
+        try directory.checkForManifestSidecars()
+        let layout = try SonyARWXMPLayout(file)
+        let packet = try imageXMPPacket(layout.packet(in: file), layout: .arw(layout), kind: .arw,
+                                       readerVersion: recipe.readerVersion, checksManifestReferences: true)
+        let before = try packet.snapshot(version: .missing)
+        let replacement = try replacementPacket(
+            recipe.patch, packet: packet, before: before, forTIFF: true,
+            fractionalRating: recipe.fractionalRating, creatorSequence: recipe.creatorSequence,
+            localized: recipe.localized ?? [], metadataReaderVersion: recipe.readerVersion, preservesKeywordEntries: true
+        )
+        try directory.checkForManifestSidecars()
+        return try replacement.map { try layout.edit(replacingPacket: $0.data, originalByteCount: Int(file.length)) }
+    }
+
+    static func checkSonyARWProjectionAllowed(at url: URL) throws {
+        try MetadataFileDirectory(url, kind: .arw).checkForManifestSidecars()
     }
 
     private static func renderMetadataProjection(
@@ -3520,7 +3560,7 @@ public actor XMPStore {
         } else {
             verifyStaged = nil
         }
-        let history = try recordingChanges?.prepare(from: data, to: output)
+        let history = recordingChanges?.prepare(from: data, to: output)
         let saved = try directory.publish(
             output, replacing: current, keepingData: verifiesOnDisk, willExchange: observeStagedFile, didPublish: didPublish,
             didRestoreDisplacedVersion: didRestoreDisplacedVersion, afterExchange: afterExchange,
@@ -3659,6 +3699,15 @@ public actor XMPStore {
         case .sidecar:
             throw XMPStoreError.invalidLocation
         }
+        let packet = try imageXMPPacket(embeddedPacket, layout: layout, kind: kind, readerVersion: readerVersion,
+                                        checksManifestReferences: checksManifestReferences)
+        return (data, packet, layout)
+    }
+
+    private static func imageXMPPacket(
+        _ embeddedPacket: Data?, layout: ImageXMPLayout, kind: MetadataFileDirectory.Kind,
+        readerVersion: ImageMetadataReaderVersion, checksManifestReferences: Bool
+    ) throws -> XMPPacket {
         let packet: XMPPacket
         let subjectPolicy: XMPPacket.JPEGSubjectPolicy
         if case .jpeg = layout {
@@ -3681,7 +3730,7 @@ public actor XMPStore {
         guard try !packet.referencesExtendedJPEGPacket() else { throw kind.formatError }
         if kind == .jpeg, try packet.referencesC2PAManifest() { throw XMPStoreError.protectedJPEG }
         if kind.writesRAWPacket || checksManifestReferences, try packet.referencesC2PAManifest() { throw kind.formatError }
-        return (data, packet, layout)
+        return packet
     }
 
     private func write(

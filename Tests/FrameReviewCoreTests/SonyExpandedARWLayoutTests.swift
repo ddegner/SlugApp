@@ -10,6 +10,11 @@ struct SonyExpandedARWLayoutTests {
             .map { URL(filePath: $0, directoryHint: .isDirectory) }
     }
 
+    private static var alpha7RVFirmwareThreeDirectory: URL? {
+        ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ALPHA7RV_V3_DIR"]
+            .map { URL(filePath: $0, directoryHint: .isDirectory) }
+    }
+
     enum Sample: String, CaseIterable, Sendable {
         case alpha9Compressed14 = "1541"
         case alpha9Uncompressed14 = "1542"
@@ -114,6 +119,59 @@ struct SonyExpandedARWLayoutTests {
         mismatched.replaceSubrange((width + 8)..<(width + 10), with: TIFFByteOrder.little.bytes(mismatchedSize.0))
         mismatched.replaceSubrange((height + 8)..<(height + 10), with: TIFFByteOrder.little.bytes(mismatchedSize.1))
         #expect(throws: XMPStoreError.unsupportedARW) { try SonyARWXMPLayout(mismatched) }
+    }
+
+    @Test(.enabled(if: alpha7RVFirmwareThreeDirectory != nil))
+    func embedsAlpha7RVFirmwareThreeDuringIngest() async throws {
+        let source = try #require(Self.alpha7RVFirmwareThreeDirectory)
+        let rawFiles = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension.lowercased() == "arw" }.sorted { $0.path < $1.path }
+        try #require(!rawFiles.isEmpty)
+        let work = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let destination = work.appending(path: "Ingest", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+
+        let headline = "Sony ARW embedding verification"
+        let groups = rawFiles.map { raw in
+            let stem = raw.deletingPathExtension()
+            let companion = stem.appendingPathExtension("HIF")
+            let files = FileManager.default.fileExists(atPath: companion.path) ? [raw, companion] : [raw]
+            return IngestGroup(files: files, metadata: PhotoCopyMetadata(
+                image: raw, sidecar: stem.appendingPathExtension("xmp"), patch: XMPPatch(headline: .set(headline)),
+                writePolicy: .sidecarAndRAW
+            ))
+        }
+        let operations = try FileOperations(journalURL: work.appending(path: "Transfers.sqlite"))
+        let preview = try await operations.previewIngest(groups: groups, primary: destination)
+        let accepted = try await operations.confirmIngest(preview)
+        let (result, _) = try await operations.runReportingProgress(jobID: accepted.id, stopOnCopyFailure: true) { _ in }
+        try #require(result.isComplete)
+        #expect(result.items.allSatisfy { $0.metadataIssue == nil })
+
+        let metadata = XMPStore()
+        for raw in rawFiles {
+            let copied = destination.appending(path: raw.lastPathComponent)
+            let image = try #require(PhotoFile(url: copied, kind: .raw))
+            let stored = try await metadata.readARW(image)
+            #expect(stored.metadata.headline == headline)
+            let sidecar = try await metadata.read(copied.deletingPathExtension().appendingPathExtension("xmp"))
+            #expect(sidecar.metadata.headline == headline)
+
+            let original = try Data(contentsOf: raw, options: .mappedIfSafe)
+            let edited = try Data(contentsOf: copied, options: .mappedIfSafe)
+            let row = try directoryRow(700, in: original)
+            let reference = (row + 4)..<(row + 12)
+            try #require(edited.count > original.count)
+            #expect(edited.prefix(reference.lowerBound) == original.prefix(reference.lowerBound))
+            #expect(edited[reference.upperBound..<original.count] == original[reference.upperBound..<original.count])
+
+            let companion = raw.deletingPathExtension().appendingPathExtension("HIF")
+            if FileManager.default.fileExists(atPath: companion.path) {
+                let copiedCompanion = destination.appending(path: companion.lastPathComponent)
+                #expect(try Data(contentsOf: copiedCompanion) == Data(contentsOf: companion))
+            }
+        }
     }
 
     private func read(_ sample: Sample) throws -> Data {

@@ -96,6 +96,7 @@ final class GridSurface: NSCollectionView {
             owner.workspace.clearSelection(surfaceMode: owner.surfaceMode)
             return
         }
+        guard let capture = owner.capture(at: index) else { return }
         let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
         if event.clickCount == 1, event.modifierFlags.intersection(modifiers).isEmpty,
            owner.beginFilenameEditing(at: index, event: event) { return }
@@ -110,8 +111,7 @@ final class GridSurface: NSCollectionView {
             monitorArrangementPointer()
             return
         }
-        if event.clickCount == 1, let capture = owner.capture(at: index),
-           event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+        if event.clickCount == 1, event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
             let alreadySelected = owner.tab.selection.contains(capture.id)
             let defers = alreadySelected || event.modifierFlags.contains(.command)
             if !defers { owner.choose(at: index, modifiers: event.modifierFlags) }

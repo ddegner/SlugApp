@@ -70,8 +70,8 @@ struct JobStatus: Equatable, Identifiable {
     var message: String?
     var canStop = false
     var titleOverride: String?
-    var progressAlreadyDelayed: Bool {
-        [.saveMetadata, .batchMetadata, .embedMetadata].contains(workflow)
+    var showsProgressImmediately: Bool {
+        [.ingest, .saveMetadata, .batchMetadata, .embedMetadata].contains(workflow)
     }
 
     var headline: String {
@@ -140,7 +140,7 @@ final class ReviewJobActivityClock {
         let previous = deadlines
         deadlines = deadlines.filter { ids.contains($0.key) }
         for status in active where deadlines[status.id] == nil {
-            deadlines[status.id] = now.advanced(by: status.progressAlreadyDelayed ? .zero : .milliseconds(500))
+            deadlines[status.id] = now.advanced(by: status.showsProgressImmediately ? .zero : .milliseconds(500))
         }
         let ready = Set(deadlines.compactMap { $0.value <= now ? $0.key : nil })
         if ready != visibleIDs { visibleIDs = ready }
@@ -200,6 +200,10 @@ extension Workspace {
         }
         if runningTransfer, let summary = currentJobSummary {
             statuses.append(.transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running))
+        } else if let draft = dialog, draft.isStartingIngest {
+            statuses.append(JobStatus(id: draft.id, workflow: .ingest, phase: .preparing,
+                                      destination: draft.primary?.url.path,
+                                      titleOverride: draft.committing ? "Starting copy…" : "Preparing ingest…"))
         }
         if let activity = exports.activity {
             switch activity {

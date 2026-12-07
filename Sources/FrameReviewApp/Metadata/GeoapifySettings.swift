@@ -7,26 +7,25 @@ enum GeoapifySettings {
 
     static func configuredAPIKey(defaults: UserDefaults = .standard) throws -> String? {
         guard defaults.bool(forKey: enabledPreferenceKey) else { return nil }
+        return try storedAPIKey()
+    }
+
+    fileprivate static func hasSavedAPIKey() throws -> Bool {
+        try storedAPIKey() != nil
+    }
+
+    private static func storedAPIKey() throws -> String? {
         var query = keychainItem
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status != errSecItemNotFound else { return nil }
-        guard status == errSecSuccess, let bytes = result as? Data,
-              let value = String(data: bytes, encoding: .utf8), !value.isEmpty else {
-            throw KeyError.read
+        guard status == errSecSuccess else { throw KeyError.read(status) }
+        guard let bytes = result as? Data, let value = String(data: bytes, encoding: .utf8), !value.isEmpty else {
+            throw KeyError.invalidStoredValue
         }
         return value
-    }
-
-    fileprivate static func hasSavedAPIKey() throws -> Bool {
-        var query = keychainItem
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        let status = SecItemCopyMatching(query as CFDictionary, nil)
-        if status == errSecItemNotFound { return false }
-        guard status == errSecSuccess else { throw KeyError.read }
-        return true
     }
 
     fileprivate static func saveAPIKey(_ value: String) throws {
@@ -38,20 +37,18 @@ enum GeoapifySettings {
         var item = keychainItem
         item[kSecValueData as String] = data
         item[kSecAttrLabel as String] = "Frame Review Geoapify API Key"
-        let status = SecItemAdd(item as CFDictionary, nil)
+        var status = SecItemAdd(item as CFDictionary, nil)
         if status == errSecDuplicateItem {
             let changes = [kSecValueData as String: data]
-            guard SecItemUpdate(keychainItem as CFDictionary, changes as CFDictionary) == errSecSuccess else {
-                throw KeyError.save
-            }
-        } else if status != errSecSuccess {
-            throw KeyError.save
+            status = SecItemUpdate(keychainItem as CFDictionary, changes as CFDictionary)
         }
+        guard status == errSecSuccess else { throw KeyError.save(status) }
+        guard try storedAPIKey() == key else { throw KeyError.verification }
     }
 
     fileprivate static func removeAPIKey() throws {
         let status = SecItemDelete(keychainItem as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeyError.remove }
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeyError.remove(status) }
     }
 
     private static var keychainItem: [String: Any] {
@@ -63,14 +60,17 @@ enum GeoapifySettings {
     }
 
     private enum KeyError: LocalizedError {
-        case invalid, read, save, remove
+        case invalid, invalidStoredValue, verification
+        case read(OSStatus), save(OSStatus), remove(OSStatus)
 
         var errorDescription: String? {
             switch self {
             case .invalid: "Enter a Geoapify API key without spaces."
-            case .read: "Couldn’t read the Geoapify API key from the macOS Keychain."
-            case .save: "Couldn’t save the Geoapify API key to the macOS Keychain."
-            case .remove: "Couldn’t remove the Geoapify API key from the macOS Keychain."
+            case .invalidStoredValue: "The saved Geoapify API key is unreadable. Enter the key again to replace it."
+            case .verification: "Couldn’t verify the saved Geoapify API key in the macOS Keychain."
+            case .read(let status): "Couldn’t read the Geoapify API key from the macOS Keychain (error \(status))."
+            case .save(let status): "Couldn’t save the Geoapify API key to the macOS Keychain (error \(status))."
+            case .remove(let status): "Couldn’t remove the Geoapify API key from the macOS Keychain (error \(status))."
             }
         }
     }
@@ -81,17 +81,26 @@ struct GeoapifyLocationSettings: View {
     @AppStorage(GeoapifySettings.enabledPreferenceKey) private var enabled = false
     @State private var keyInput = ""
     @State private var hasKey = false
-    @State private var working = true
+    @State private var working = false
     @State private var message: String?
+
+    private var canSaveKey: Bool {
+        !working && !keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         Section("Online Fallback") {
             HStack {
                 SecureField(hasKey ? "Replacement API key" : "Geoapify API key", text: $keyInput)
+                    .onSubmit(saveKey)
+                    .disabled(working)
                 Button(hasKey ? "Replace Key" : "Save Key", action: saveKey)
-                    .disabled(working || keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSaveKey)
                 if hasKey {
                     Button("Remove Key", role: .destructive, action: removeKey).disabled(working)
+                }
+                if working {
+                    ProgressView().controlSize(.small).accessibilityLabel("Accessing macOS Keychain")
                 }
             }
             .buttonStyle(.bordered)
@@ -99,10 +108,12 @@ struct GeoapifyLocationSettings: View {
             if let message { Text(message).foregroundStyle(.orange) }
             Toggle("Look up missing cities online", isOn: $enabled)
                 .onChange(of: enabled) { _, _ in onChange() }
-            Text(enabled && !hasKey
-                 ? "Add a Geoapify API key to start looking up missing cities."
-                 : "Ingest sends GPS coordinates to Geoapify when an offline city match is unavailable.")
-                .foregroundStyle(.secondary)
+            if !working {
+                Text(enabled && !hasKey
+                     ? "Add a Geoapify API key to start looking up missing cities."
+                     : "Ingest sends GPS coordinates to Geoapify when an offline city match is unavailable.")
+                    .foregroundStyle(.secondary)
+            }
             Link("Get a Geoapify API Key", destination: URL(string: "https://www.geoapify.com/get-started-with-maps-api/")!)
             HStack {
                 Link("Powered by Geoapify", destination: URL(string: "https://www.geoapify.com/")!)
@@ -111,7 +122,7 @@ struct GeoapifyLocationSettings: View {
             .font(.caption)
         }
         .task {
-            await updateKeyState {
+            updateKeyState {
                 try GeoapifySettings.hasSavedAPIKey()
             }
         }
@@ -119,35 +130,36 @@ struct GeoapifyLocationSettings: View {
     }
 
     private func saveKey() {
+        guard canSaveKey else { return }
         let key = keyInput
-        keyInput = ""
-        Task {
-            await updateKeyState(notify: true) {
-                try GeoapifySettings.saveAPIKey(key)
-                return true
-            }
+        updateKeyState(notify: true) {
+            try GeoapifySettings.saveAPIKey(key)
+            return true
         }
     }
 
     private func removeKey() {
-        keyInput = ""
-        Task {
-            await updateKeyState(notify: true) {
-                try GeoapifySettings.removeAPIKey()
-                return false
-            }
+        updateKeyState(notify: true) {
+            try GeoapifySettings.removeAPIKey()
+            return false
         }
     }
 
-    private func updateKeyState(notify: Bool = false, _ readOrUpdate: @escaping @Sendable () throws -> Bool) async {
+    private func updateKeyState(notify: Bool = false, _ readOrUpdate: @escaping @Sendable () throws -> Bool) {
+        guard !working else { return }
         working = true
         message = nil
-        defer { working = false }
-        do {
-            hasKey = try await Task.detached(priority: .userInitiated, operation: readOrUpdate).value
-            if notify { onChange() }
-        } catch {
-            message = error.localizedDescription
+        Task {
+            defer { working = false }
+            do {
+                hasKey = try await Task.detached(priority: .userInitiated, operation: readOrUpdate).value
+                if notify {
+                    keyInput = ""
+                    onChange()
+                }
+            } catch {
+                message = error.localizedDescription
+            }
         }
     }
 }

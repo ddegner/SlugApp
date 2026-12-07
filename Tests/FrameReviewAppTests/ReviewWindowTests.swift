@@ -1428,6 +1428,185 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func plannedIngestTileGainsItsPhotoInPlaceAfterVerification() async throws {
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        let names = (1...96).map { String(format: "Frame %03d.JPG", $0) }
+        try await withReview(photoNames: [names[0]], photoData: jpeg) { workspace, tab, captures in
+            tab.mode = .grid
+            let folder = captures[0].directory
+            let slots = plannedIngestSlots(Array(names.dropFirst()), in: folder)
+            tab.setIngestGridSlots(slots)
+            #expect(tab.showsPlannedIngestSlots)
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+                updatePlannedIngestGrid(controller, tab: tab)
+                let target = IndexPath(item: 64, section: 0)
+                let slot = slots[target.item - 1]
+                let frame = try #require(layout.layoutAttributesForItem(at: target)?.frame)
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: frame.minY))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                scroll.layoutSubtreeIfNeeded()
+                grid.layoutSubtreeIfNeeded()
+                let pending = try #require(grid.item(at: target) as? PhotoTile)
+                #expect(pending.view.accessibilityLabel()?.contains(slot.filename) == true)
+                #expect(pending.view.accessibilityHelp() == "Waiting for ingest")
+                #expect(pending.pendingIngestFilename == slot.filename)
+                #expect(pending.view.subviews.first?.layer?.contents == nil)
+                #expect(!pending.view.accessibilityPerformPress())
+                #expect(controller.capture(at: target) == nil)
+                #expect(tab.visible.map(\.id) == [captures[0].id])
+                #expect(tab.selection == [captures[0].id])
+                #expect(!FileManager.default.fileExists(atPath: slot.imageURLs[0].path))
+                let scrollOrigin = scroll.documentVisibleRect.origin
+
+                try jpeg.write(to: slot.imageURLs[0])
+                for try await batch in PhotoLibrary.scan(folder) where batch.isComplete {
+                    tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
+                }
+                #expect(!tab.plannedIngestSlots.contains { $0.id == slot.id })
+                updatePlannedIngestGrid(controller, tab: tab)
+                for _ in 0..<100 {
+                    if (grid.item(at: target) as? PhotoTile)?.imageState == .displayed { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let ready = try #require(grid.item(at: target) as? PhotoTile)
+                #expect(ready.pendingIngestFilename == nil)
+                #expect(ready.imageState == .displayed)
+                #expect(controller.capture(at: target)?.id == slot.id)
+                #expect(layout.layoutAttributesForItem(at: target)?.frame == frame)
+                #expect(abs(scroll.documentVisibleRect.origin.y - scrollOrigin.y) <= 0.5)
+                #expect(scroll.documentVisibleRect.origin.x == scrollOrigin.x)
+                #expect(ready.view.accessibilityPerformPress())
+                #expect(tab.selection == [slot.id])
+            }
+        }
+    }
+
+    @Test func tenThousandPlannedIngestTilesOnlyMaterializeTheViewportWithoutImageRequests() async throws {
+        let names = (1...10_000).map { String(format: "Pending %05d.JPG", $0) }
+        try await withReview(photoNames: []) { workspace, tab, _ in
+            tab.mode = .grid
+            let slots = plannedIngestSlots(names, in: tab.lease.url)
+            tab.setIngestGridSlots(slots)
+            try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+                let data = try #require(grid.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
+                #expect(data.snapshot().numberOfItems == slots.count)
+                #expect(tab.visible.isEmpty)
+
+                @MainActor func checkViewport(at target: IndexPath, withOffscreen other: IndexPath) throws {
+                    let frame = try #require(layout.layoutAttributesForItem(at: target)?.frame)
+                    scroll.contentView.scroll(to: CGPoint(x: 0, y: frame.minY))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                    scroll.layoutSubtreeIfNeeded()
+                    grid.layoutSubtreeIfNeeded()
+                    #expect(scroll.documentVisibleRect.intersects(frame))
+                    let visible = grid.visibleItems().compactMap { $0 as? PhotoTile }
+                    #expect(!visible.isEmpty)
+                    #expect(visible.count <= 30)
+                    #expect(visible.allSatisfy {
+                        $0.pendingIngestFilename != nil && $0.request == nil &&
+                            $0.view.subviews.first?.layer?.contents == nil
+                    })
+                    #expect(grid.item(at: other) == nil)
+                    #expect(controller.capturesInViewport().isEmpty)
+                    #expect(controller.capture(at: target) == nil)
+                    let tile = try #require(grid.item(at: target) as? PhotoTile)
+                    #expect(tile.pendingIngestFilename == names[target.item])
+                    #expect(tile.view.accessibilityHelp() == "Waiting for ingest")
+                }
+
+                let first = IndexPath(item: 0, section: 0)
+                let deep = IndexPath(item: 7_500, section: 0)
+                try checkViewport(at: first, withOffscreen: deep)
+                controller.collectionView(grid, prefetchItemsAt: [deep])
+                try checkViewport(at: deep, withOffscreen: first)
+                #expect(tab.selection.isEmpty)
+            }
+        }
+    }
+
+    @Test func plannedIngestTilesMergeInFilenameOrderAndReturnAfterFiltersOrOtherSorts() async throws {
+        try await withReview(photoNames: ["Frame 2.JPG", "Frame 10.JPG"]) { workspace, tab, _ in
+            tab.mode = .grid
+            let folder = try #require(tab.visible.first?.directory)
+            let slots = plannedIngestSlots(["Frame 1.JPG", "Frame 3.JPG", "Frame 11.JPG"], in: folder)
+            tab.setIngestGridSlots(slots)
+            let namesByID = Dictionary(uniqueKeysWithValues: slots.map { ($0.id, $0.filename) } +
+                tab.visible.map { ($0.id, $0.filename) })
+            let ascending = ["Frame 1.JPG", "Frame 2.JPG", "Frame 3.JPG", "Frame 10.JPG", "Frame 11.JPG"]
+            let reversed = Array(ascending.reversed())
+
+            try await withPinchGrid(workspace, tab) { controller, _, grid, _ in
+                let data = try #require(grid.dataSource as? NSCollectionViewDiffableDataSource<Int, String>)
+                func displayedFilenames() -> [String] {
+                    data.snapshot().itemIdentifiers.compactMap { namesByID[$0] }
+                }
+                @MainActor func refresh() {
+                    tab.updateVisible(marks: [:], ratings: [:])
+                    updatePlannedIngestGrid(controller, tab: tab)
+                }
+
+                updatePlannedIngestGrid(controller, tab: tab)
+                #expect(displayedFilenames() == ascending)
+                tab.reverse = true
+                refresh()
+                #expect(displayedFilenames() == reversed)
+
+                let selected = try #require(tab.visible.first { $0.filename == "Frame 10.JPG" })
+                tab.choose(selected.id, extending: false, toggling: false)
+                tab.scope = .selected
+                refresh()
+                #expect(!tab.showsPlannedIngestSlots)
+                #expect(displayedFilenames() == ["Frame 10.JPG"])
+                tab.scope = .all
+                refresh()
+                #expect(displayedFilenames() == reversed)
+
+                tab.filenameQuery = "Frame 11.JPG"
+                refresh()
+                #expect(!tab.showsPlannedIngestSlots)
+                #expect(displayedFilenames().isEmpty)
+                tab.filenameQuery = ""
+                refresh()
+                #expect(displayedFilenames() == reversed)
+
+                tab.sort = .modified
+                refresh()
+                #expect(!tab.showsPlannedIngestSlots)
+                #expect(Set(displayedFilenames()) == ["Frame 2.JPG", "Frame 10.JPG"])
+                tab.sort = .filename
+                refresh()
+                #expect(tab.showsPlannedIngestSlots)
+                #expect(displayedFilenames() == reversed)
+                #expect(tab.selection == [selected.id])
+            }
+        }
+    }
+
+    private func plannedIngestSlots(_ filenames: [String], in directory: URL) -> [IngestGridSlot] {
+        let canonical = directory.resolvingSymlinksInPath()
+        let caseSensitive = PhotoLibrary.caseSensitiveNames(at: canonical)
+        return filenames.map { name in
+            let image = canonical.appending(path: name)
+            let id = PhotoLibrary.captureID(for: directory.appending(path: name), caseSensitive: caseSensitive)
+            return IngestGridSlot(id: id, filename: name, sortStem: IngestGridSlot.sortStem(forCaptureID: id),
+                                  reservationID: CopyDestinations.captureID(for: image), directory: canonical,
+                                  imageURLs: [image])
+        }
+    }
+
+    private func updatePlannedIngestGrid(_ controller: GridController, tab: ReviewTab) {
+        let presentation = tab.showsPlannedIngestSlots
+            ? IngestGridPresentation(generation: tab.ingestGridGeneration, reverse: tab.reverse)
+            : nil
+        controller.update(generation: tab.layoutGeneration, size: 176, ingestPresentation: presentation)
+    }
+
     @Test func contactSheetWheelRevealsTheFolderShelfAboveTheFirstRow() async throws {
         let names = (1...96).map { String(format: "Frame %03d.JPG", $0) }
         try await withReview(photoNames: names) { workspace, tab, _ in

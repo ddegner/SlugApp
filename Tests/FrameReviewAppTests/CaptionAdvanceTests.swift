@@ -837,6 +837,92 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func autosaveUndoFollowsTheRatingThatWroteFirst(_ undoWhileRatingIsPending: Bool) async throws {
+        let gate = HistoryPublishGate()
+        try await withShortlist(mode: .grid, writeMode: .sidecar,
+                                metadataWriter: XMPStore(beforePublish: gate.pause)) { workspace, tab, captures in
+            defer { gate.resume() }
+            let photo = captures[0]
+            tab.selection = [photo.id]
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "Debounced caption" }
+            try #require(workspace.hasScheduledMetadataAutosave(for: photo))
+
+            gate.arm()
+            let rating = try #require(workspace.rate(4, surfaceMode: .grid))
+            try await waitUntil { gate.entered }
+            if undoWhileRatingIsPending { workspace.runReviewHistory(.undo) }
+            else { workspace.finishMetadataAutosave(for: photo.id) }
+            gate.resume()
+            await rating.value
+            await workspace.focusedMetadataWrites[photo.id]?.value
+            if !undoWhileRatingIsPending { workspace.runReviewHistory(.undo) }
+            await workspace.reviewUndoTask?.value
+
+            let afterCaptionUndo = try await workspace.metadata.read(photo.sidecar)
+            #expect(afterCaptionUndo.metadata.rating == 4)
+            #expect(afterCaptionUndo.metadata.caption == nil)
+            #expect(workspace.reviewStatusMessage.text == "Undid caption edit")
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            let afterRedo = try await workspace.metadata.read(photo.sidecar)
+            #expect(afterRedo.metadata.rating == 4)
+            #expect(afterRedo.metadata.caption == "Debounced caption")
+        }
+    }
+
+    @Test func historyBudgetDropsDependentEntriesWhenAnActionIsTooLarge() async throws {
+        try await withShortlist(mode: .grid) { _, tab, captures in
+            let affected = ReviewTagChange(capture: captures[0], before: true, after: false)
+            let unrelated = ReviewTagChange(capture: captures[1], before: true, after: false)
+            let small = ReviewHistoryEffect.tags([affected])
+            let other = ReviewHistoryEffect.tags([unrelated])
+            let history = ReviewUndoHistory(byteLimit: small.overhead + other.overhead)
+            @MainActor func add(_ effects: [ReviewTagChange]) -> ReviewHistoryAction {
+                let action = ReviewHistoryAction(name: "Tags", leases: [tab.lease], targets: Set(effects.map(\.capture.id)),
+                                                 recorder: MetadataChangeRecorder(budget: history.budget))
+                history.begin(action)
+                history.finish(action, with: .tags(effects))
+                return action
+            }
+            let old = add([affected])
+            let safe = add([unrelated])
+            let oversized = add([affected, affected, affected])
+            #expect(old.effect == nil && oversized.effect == nil)
+            #expect(history.next(.undo) === safe)
+            #expect(history.budget.retainedBytes == other.overhead)
+        }
+    }
+
+    @Test func historyBudgetMakesRoomAfterAReceiptIsSkipped() async throws {
+        try await withShortlist(mode: .grid) { _, tab, captures in
+            let olderCapture = captures[0]
+            let history = ReviewUndoHistory(byteLimit: 640)
+            let older = ReviewHistoryAction(name: "Tag", leases: [tab.lease], targets: [olderCapture.id],
+                                            recorder: MetadataChangeRecorder(budget: history.budget))
+            history.begin(older)
+            history.finish(older, with: .tags([.init(capture: olderCapture, before: false, after: true)]))
+            let recorder = MetadataChangeRecorder(budget: history.budget)
+            let skipped = ReviewHistoryAction(name: "Caption", leases: [tab.lease], targets: [captures[1].id], recorder: recorder)
+            history.begin(skipped)
+            let bytes = Data([1, 2, 3])
+            #expect(recorder.prepare(from: nil, to: bytes) == nil)
+            try #require(recorder.capacityExceeded)
+            history.finish(skipped, with: nil, historyBoundary: true)
+            #expect(history.next(.undo) == nil)
+            #expect(history.budget.retainedBytes == 0)
+            let later = MetadataChangeRecorder(budget: history.budget)
+            #expect(later.prepare(from: nil, to: bytes) != nil)
+        }
+    }
+
     @Test func appKitKeepsUnsubmittedTypingNativeAndSharesSavedHistoryAcrossWindows() async throws {
         _ = NSApplication.shared
         try await withShortlist(mode: .grid, writeMode: .sidecar) { workspace, tab, captures in
@@ -1010,55 +1096,116 @@ struct CaptionAdvanceTests {
         }
     }
 
-    @Test func failedMetadataReplayVerifiesTheCompletedPartBeforeResuming() async throws {
-        let publications = OSAllocatedUnfairLock(initialState: 0)
+    @Test(arguments: [false, true])
+    func metadataReplayFailureIsTerminalAndLogsTheVerifiedWrites(_ redo: Bool) async throws {
+        let publications = OSAllocatedUnfairLock<Int?>(initialState: nil)
         let writer = XMPStore(beforePublish: {
-            let call = publications.withLock { count in count += 1; return count }
-            if call == 4 { throw CocoaError(.fileWriteOutOfSpace) }
+            let fails = publications.withLock { remaining in
+                guard let count = remaining else { return false }
+                remaining = count - 1
+                return count == 1
+            }
+            if fails { throw CocoaError(.fileWriteOutOfSpace) }
         })
         try await withShortlist(mode: .grid, writeMode: .sidecar, metadataWriter: writer) { workspace, tab, captures in
             let (first, last) = (captures[0], captures[2])
+            let other = captures[1]
+            tab.selection = [other.id]
+            workspace.setPickedForSelection(false)
+            let unrelated = try #require(workspace.reviewUndoHistory.next(.undo))
+            try #require(await unrelated.result())
+
             tab.selection = [first.id, last.id]
             let rate = try #require(workspace.rate(4, surfaceMode: .grid))
             await rate.value
             let savedFirst = try Data(contentsOf: first.sidecar)
-            let savedLast = try Data(contentsOf: last.sidecar)
-            let action = try #require(workspace.reviewUndoHistory.next(.undo))
+            if redo {
+                workspace.runReviewHistory(.undo)
+                await workspace.reviewUndoTask?.value
+            }
 
-            workspace.runReviewHistory(.undo)
+            let direction: ReviewHistoryDirection = redo ? .redo : .undo
+            let verified = redo ? first : last
+            let failed = redo ? last : first
+            publications.withLock { $0 = 2 }
+            workspace.runReviewHistory(direction)
             await workspace.reviewUndoTask?.value
-            try #require(!FileManager.default.fileExists(atPath: last.sidecar.path))
-            #expect(try Data(contentsOf: first.sidecar) == savedFirst)
-            #expect(workspace.reviewUndoHistory.next(.undo) === action)
+            #expect(workspace.reviewUndoHistory.next(.undo) === unrelated)
             #expect(workspace.reviewUndoHistory.next(.redo) == nil)
             #expect(workspace.reviewStatusMessage.text == nil)
+            let log = await workspace.jobLog.snapshot()
+            let failure = try #require(log.entries.first { $0.step == "\(direction.name) failed" && $0.severity == .error })
+            let entries = log.entries.filter { $0.jobID == failure.jobID }
+            #expect(entries.contains { $0.step == "Verified metadata" && $0.affectedPath == verified.sidecar.path })
+            #expect(entries.contains { $0.step == "Metadata was not written" && $0.affectedPath == failed.sidecar.path })
+            #expect(failure.message.contains("1 of 2 metadata writes verified"))
 
-            let external = XMPStore()
-            let version = try await external.read(last.sidecar).version
-            _ = try await external.apply(.init(caption: .set("External caption")), to: last.sidecar, expected: version)
-            let foreign = try Data(contentsOf: last.sidecar)
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value
-            #expect(try Data(contentsOf: last.sidecar) == foreign)
+            #expect(workspace.marksStore.entry(for: other.id).localMark?.picked == true)
             #expect(try Data(contentsOf: first.sidecar) == savedFirst)
-            #expect(workspace.reviewUndoHistory.next(.undo) === action)
-            await workspace.jobLog.flush()
-            let failed = await workspace.jobLog.snapshot()
-            #expect(failed.entries.filter { $0.step == "Undo failed" && $0.severity == .error }.count == 2)
-            #expect(!failed.entries.contains { $0.step == "Undid" })
-
-            try FileManager.default.removeItem(at: last.sidecar)
-            workspace.runReviewHistory(.undo)
-            await workspace.reviewUndoTask?.value
-            #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
             #expect(!FileManager.default.fileExists(atPath: last.sidecar.path))
-            #expect(workspace.reviewStatusMessage.text == "Undid rating changes on 2 photos")
+        }
+    }
 
-            workspace.runReviewHistory(.redo)
+    @Test func unverifiedMetadataPublicationIsLoggedAndEndsTheAttempt() async throws {
+        let competingWrite = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let externalSidecar = Data("Written by another app during Undo".utf8)
+        let writer = XMPStore(beforePublish: {}, afterExchange: {
+            if let url = competingWrite.withLock({ $0 }) { try? externalSidecar.write(to: url, options: .atomic) }
+        })
+        try await withShortlist(mode: .grid, writeMode: .sidecar, metadataWriter: writer) { workspace, tab, captures in
+            let photo = captures[0]
+            tab.selection = [photo.id]
+            let rating = try #require(workspace.rate(3, surfaceMode: .grid))
+            await rating.value
+            try #require(workspace.reviewUndoHistory.next(.undo) != nil)
+            competingWrite.withLock { $0 = photo.sidecar }
+
+            workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value
-            #expect(try Data(contentsOf: first.sidecar) == savedFirst)
-            #expect(try Data(contentsOf: last.sidecar) == savedLast)
-            #expect(workspace.reviewStatusMessage.text == "Redid rating changes on 2 photos")
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+            #expect(try Data(contentsOf: photo.sidecar) == externalSidecar)
+            let log = await workspace.jobLog.snapshot()
+            #expect(log.entries.contains { $0.step == "Metadata state could not be verified" && $0.affectedPath == photo.sidecar.path })
+            #expect(log.entries.contains { $0.step == "Undo failed" && $0.message.contains("0 of 1 metadata writes verified") })
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func failedTagReversalKeepsTheSavedMarkAndEndsTheAttempt(_ redo: Bool) async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let photo = captures[0]
+            let checkpoint = tab.lease.url.deletingLastPathComponent().appending(path: "Support/Workspace.json")
+            tab.selection = [photo.id]
+            workspace.setPickedForSelection(false)
+            let tagged = try #require(workspace.reviewUndoHistory.next(.undo))
+            try #require(await tagged.result())
+            if redo {
+                workspace.runReviewHistory(.undo)
+                await workspace.reviewUndoTask?.value
+            }
+            let previous = try Data(contentsOf: checkpoint)
+            try FileManager.default.removeItem(at: checkpoint)
+            try FileManager.default.createDirectory(at: checkpoint, withIntermediateDirectories: false)
+            let direction: ReviewHistoryDirection = redo ? .redo : .undo
+            workspace.runReviewHistory(direction)
+            await workspace.reviewUndoTask?.value
+
+            #expect(workspace.tagSaveIssue == nil)
+            #expect(workspace.marksStore.entry(for: photo.id).localMark?.picked == redo)
+            #expect(workspace.reviewUndoHistory.next(direction) == nil)
+            let log = await workspace.jobLog.snapshot()
+            #expect(log.entries.contains { $0.step == "Local marks were not saved" })
+            #expect(log.entries.contains { $0.step == "\(direction.name) failed" })
+
+            try FileManager.default.removeItem(at: checkpoint)
+            try previous.write(to: checkpoint)
+            workspace.retryTagSave()
+            workspace.runReviewHistory(direction)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: checkpoint) == previous)
         }
     }
 
@@ -1071,11 +1218,11 @@ struct CaptionAdvanceTests {
             let sidecar = try Data(contentsOf: photo.sidecar)
             let replacement = try testJPEG(red: 0.9)
             try replacement.write(to: photo.primary.url, options: .atomic)
-            let entry = try #require(workspace.reviewUndoHistory.next(.undo))
+            try #require(workspace.reviewUndoHistory.next(.undo) != nil)
 
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value
-            #expect(workspace.reviewUndoHistory.next(.undo) === entry)
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
             #expect(workspace.reviewUndoHistory.next(.redo) == nil)
             #expect(workspace.reviewStatusMessage.text == nil)
             #expect(workspace.jobStatuses(includingBriefMetadataJobs: true).contains { $0.phase == .failed })

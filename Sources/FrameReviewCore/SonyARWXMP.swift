@@ -4,37 +4,93 @@ struct SonyARWXMPLayout {
     static let fileLimit = TIFFXMPDirectory.fileLimit
     private let directory: TIFFXMPDirectory
 
-    init(_ data: Data) throws {
-        guard data.count <= Self.fileLimit else { throw XMPStoreError.arwTooLarge }
-        directory = try data.withUnsafeBytes { bytes in
-            var reader = Reader(bytes: bytes)
-            return try reader.read()
+    struct Edit {
+        let referenceOffset: Int
+        let reference: Data
+        let packet: Data
+        let originalByteCount: Int
+
+        var outputByteCount: Int64 { Int64(originalByteCount + originalByteCount % 2 + packet.count) }
+
+        var appendedBytes: Data {
+            guard originalByteCount % 2 != 0 else { return packet }
+            var data = Data([0])
+            data.append(packet)
+            return data
         }
+
+        func apply(to buffer: UnsafeMutableRawBufferPointer, at offset: Int) {
+            let start = max(offset, referenceOffset)
+            let end = min(offset + buffer.count, referenceOffset + reference.count)
+            guard start < end else { return }
+            let target = UnsafeMutableRawBufferPointer(rebasing: buffer[(start - offset)..<(end - offset)])
+            _ = reference.copyBytes(to: target, from: (start - referenceOffset)..<(end - referenceOffset))
+        }
+
+        func verify(in file: CaptureMetadataFile) throws {
+            guard file.length == UInt64(outputByteCount),
+                  try SonyARWXMPLayout(file).packet(in: file) == packet else {
+                throw XMPStoreError.invalidPacket
+            }
+        }
+    }
+
+    init(_ data: Data) throws {
+        try self.init(byteCount: data.count) { range in
+            data.withUnsafeBytes { Data($0[range]) }
+        }
+    }
+
+    init(_ file: CaptureMetadataFile) throws {
+        guard file.length <= UInt64(Self.fileLimit) else { throw XMPStoreError.arwTooLarge }
+        // Most TIFF tables are near the start. Read distant ranges only as validation needs them.
+        let header = try file.read(0..<min(file.length, 64 * 1024))
+        try self.init(byteCount: Int(file.length)) { range in
+            if range.upperBound <= header.count { return header.subdata(in: range) }
+            return try file.read(UInt64(range.lowerBound)..<UInt64(range.upperBound))
+        }
+    }
+
+    private init(byteCount: Int, readBytes: @escaping (Range<Int>) throws -> Data) throws {
+        guard byteCount <= Self.fileLimit else { throw XMPStoreError.arwTooLarge }
+        var reader = Reader(byteCount: byteCount, readBytes: readBytes)
+        directory = try reader.read()
     }
 
     func packet(in arw: Data) -> Data? {
-        if let range = directory.packetRange, arw[range.lowerBound] == 0,
-           arw[range].allSatisfy({ $0 == 0 }) {
-            return nil
-        }
-        return directory.packet(in: arw)
+        packet { arw.subdata(in: $0) }
     }
 
-    func replacingPacket(_ packet: Data, in arw: Data) throws -> Data {
+    func packet(in file: CaptureMetadataFile) throws -> Data? {
+        try packet { try file.read(UInt64($0.lowerBound)..<UInt64($0.upperBound)) }
+    }
+
+    private func packet(read: (Range<Int>) throws -> Data) rethrows -> Data? {
+        guard let range = directory.packetRange else { return nil }
+        let payload = try read(range)
+        if payload.first == 0, payload.allSatisfy({ $0 == 0 }) { return nil }
+        return TIFFXMPDirectory.packetData(in: payload, range: payload.indices)
+    }
+
+    func edit(replacingPacket packet: Data, originalByteCount: Int) throws -> Edit {
         guard packet.count > 4, packet.count <= TIFFXMPDirectory.packetLimit else { throw XMPStoreError.tooLarge }
         guard let row = directory.packetEntry else { throw XMPStoreError.unsupportedARW }
-        let packetOffset = arw.count + arw.count % 2
+        let packetOffset = originalByteCount + originalByteCount % 2
         guard packetOffset + packet.count <= Self.fileLimit else { throw XMPStoreError.arwTooLarge }
 
         // ImageIO's Sony thumbnail reader needs the original IFD0. Keep its row and type and update only the packet count and pointer.
-        let fields = (row + 4)..<(row + 12)
+        let reference = Data(directory.order.bytes(UInt32(packet.count)) + directory.order.bytes(UInt32(packetOffset)))
+        return Edit(referenceOffset: row + 4, reference: reference, packet: packet, originalByteCount: originalByteCount)
+    }
+
+    func replacingPacket(_ packet: Data, in arw: Data) throws -> Data {
+        let edit = try edit(replacingPacket: packet, originalByteCount: arw.count)
+        let fields = edit.referenceOffset..<(edit.referenceOffset + edit.reference.count)
         var output = Data()
-        output.reserveCapacity(packetOffset + packet.count)
+        output.reserveCapacity(Int(edit.outputByteCount))
         output.append(arw)
-        if arw.count != packetOffset { output.append(0) }
-        output.append(packet)
-        output.replaceSubrange(fields, with: directory.order.bytes(UInt32(packet.count))
-                               + directory.order.bytes(UInt32(packetOffset)))
+        output.append(edit.appendedBytes)
+        output.replaceSubrange(fields, with: edit.reference)
 
         try Task.checkCancellation()
         let readback = try Self(output)
@@ -67,9 +123,9 @@ private extension SonyARWXMPLayout {
         let stripSize: (width: Int, height: Int)
         let stripEncodings: Set<StripEncoding>
         var authorCopyright = false
-        var gps = false
+        var gps = GPSLayout.none
         var extraEXIFTags: Set<UInt16> = []
-        var fullPreviewSize: (width: Int, height: Int)?
+        var fullPreviewSize: PreviewSize?
         var apsC: CropProfile?
         var lossless: LosslessProfile?
         var makerNoteFirstTag = 0x1003
@@ -80,36 +136,62 @@ private extension SonyARWXMPLayout {
                  stripEncodings: [.compressed12, .compressed14, .uncompressed14]),
             Self(model: "ILCE-7M4", firmware: "2.00", stripSize: (7040, 4688),
                  stripEncodings: [.compressed14, .uncompressed14],
-                 extraEXIFTags: [37520, 37521, 37522, 42080], fullPreviewSize: (7008, 4672)),
+                 extraEXIFTags: [37520, 37521, 37522, 42080], fullPreviewSize: PreviewSize(width: 7008, height: 4672)),
             Self(model: "ILCE-9", firmware: "1.00", stripSize: (6048, 4024),
                  stripEncodings: [.compressed14, .uncompressed14]),
             Self(model: "ILCE-9M2", firmware: "2.00", stripSize: (6048, 4024),
                  stripEncodings: [.compressed12, .compressed14, .uncompressed14], authorCopyright: true,
                  extraEXIFTags: [37520, 37521, 37522]),
             Self(model: "ILCE-1", firmware: "1.00", stripSize: (8672, 5784),
-                 stripEncodings: [.compressed14, .uncompressed14], authorCopyright: true, gps: true,
-                 extraEXIFTags: [37520, 37521, 37522, 42033, 42080], fullPreviewSize: (8640, 5760),
+                 stripEncodings: [.compressed14, .uncompressed14], authorCopyright: true, gps: .void,
+                 extraEXIFTags: [37520, 37521, 37522, 42033, 42080], fullPreviewSize: PreviewSize(width: 8640, height: 5760),
                  lossless: LosslessProfile(paddedSize: (8704, 6144), sensorSize: (8664, 5784))),
             Self(model: "ILCE-7RM5", firmware: "1.00", stripSize: (9600, 6376),
                  stripEncodings: [.compressed14],
-                 extraEXIFTags: [37520, 37521, 37522, 42080], fullPreviewSize: (9504, 6336),
+                 extraEXIFTags: [37520, 37521, 37522, 42080], fullPreviewSize: PreviewSize(width: 9504, height: 6336),
                  apsC: CropProfile(stripSize: (6304, 4180), encodings: [.compressed14, .uncompressed14],
-                                   fullPreviewSize: (6240, 4160)),
+                                   fullPreviewSize: PreviewSize(width: 6240, height: 4160)),
                  lossless: LosslessProfile(paddedSize: (9728, 6656), sensorSize: (9568, 6376)),
+                 makerNoteFirstTag: 0x2000),
+            Self(model: "ILCE-7RM5", firmware: "3.00", stripSize: (9600, 6376),
+                 stripEncodings: [.uncompressed14], gps: .optionalFix,
+                 extraEXIFTags: [37520, 37521, 37522, 42080],
+                 fullPreviewSize: PreviewSize(width: 9504, height: 6336, fourByThreeWidth: 8448),
+                 apsC: CropProfile(stripSize: (6304, 4180), encodings: [.uncompressed14],
+                                   fullPreviewSize: PreviewSize(width: 6240, height: 4160, fourByThreeWidth: 5552)),
                  makerNoteFirstTag: 0x2000),
         ]
 
         var rootExtraTags: Set<UInt16> {
             var tags = authorCopyright ? DirectoryKind.authorTags : []
-            if gps { tags.insert(34853) }
+            if gps != .none { tags.insert(34853) }
             return tags
+        }
+    }
+
+    enum GPSLayout {
+        case none, void, optionalFix
+
+        static let fixFields: [(tag: UInt16, type: UInt16, count: Int)] = [
+            (1, 2, 2), (2, 5, 3), (3, 2, 2), (4, 5, 3), (7, 5, 3), (10, 2, 2), (29, 2, 11),
+        ]
+        static let fixTags = Set(fixFields.map(\.tag))
+    }
+
+    struct PreviewSize {
+        let width: Int
+        let height: Int
+        var fourByThreeWidth: Int?
+
+        func matches(width: Int, height: Int) -> Bool {
+            height == self.height && (width == self.width || width == fourByThreeWidth)
         }
     }
 
     struct CropProfile {
         let stripSize: (width: Int, height: Int)
         let encodings: Set<StripEncoding>
-        let fullPreviewSize: (width: Int, height: Int)
+        let fullPreviewSize: PreviewSize
     }
 
     struct LosslessProfile {
@@ -169,24 +251,28 @@ private extension SonyARWXMPLayout {
     }
 
     struct Reader {
-        let bytes: UnsafeRawBufferPointer
+        let byteCount: Int
+        let readBytes: (Range<Int>) throws -> Data
         private let order: TIFFByteOrder = .little
         private let typeWidths = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8]
         private var occupied: [Range<Int>] = []
 
-        init(bytes: UnsafeRawBufferPointer) { self.bytes = bytes }
+        init(byteCount: Int, readBytes: @escaping (Range<Int>) throws -> Data) {
+            self.byteCount = byteCount
+            self.readBytes = readBytes
+        }
 
         mutating func read() throws -> TIFFXMPDirectory {
-            guard bytes.count >= 8, bytes.prefix(4).elementsEqual([0x49, 0x49, 42, 0]) else {
+            guard byteCount >= 8, try readBytes(0..<4).elementsEqual([0x49, 0x49, 42, 0]) else {
                 throw XMPStoreError.unsupportedARW
             }
-            guard number(at: 4) == 8 else { throw XMPStoreError.unsupportedARW }
+            guard try number(at: 4) == 8 else { throw XMPStoreError.unsupportedARW }
             let root = try readDirectory(at: 8, kind: .root, extraTags: DirectoryKind.authorTags.union([34853]), hasNext: true)
             guard let packet = root.fields[TIFFXMPDirectory.xmpTag], packet.type == 1 || packet.type == 7,
                   (5...TIFFXMPDirectory.packetLimit).contains(packet.count), packet.range.lowerBound.isMultiple(of: 2),
-                  matches(root.fields[271], type: 2, bytes: "SONY\0".utf8),
-                  let profile = CameraProfile.validated.first(where: { profile in
-                      matches(root.fields[272], type: 2, bytes: (profile.model + "\0").utf8) &&
+                  try matches(root.fields[271], type: 2, bytes: "SONY\0".utf8),
+                  let profile = try CameraProfile.validated.first(where: { profile in
+                      try matches(root.fields[272], type: 2, bytes: (profile.model + "\0").utf8) &&
                           matches(root.fields[305], type: 2, bytes: (profile.model + " v" + profile.firmware + "\0").utf8)
                   }),
                   let privateData = root.fields[50740], privateData.type == 1, privateData.count == 4 else {
@@ -214,9 +300,10 @@ private extension SonyARWXMPLayout {
             if let interop = exif.fields[40965] {
                 _ = try readDirectory(at: long(interop), kind: .interop)
             }
-            if profile.gps {
-                let gps = try readDirectory(at: long(root.fields[34853]), kind: .gps)
-                try verifyGPS(in: gps)
+            if profile.gps == .void || root.fields[34853] != nil {
+                let extraTags = profile.gps == .optionalFix ? GPSLayout.fixTags : []
+                let gps = try readDirectory(at: long(root.fields[34853]), kind: .gps, extraTags: extraTags)
+                try verifyGPS(in: gps, layout: profile.gps)
             }
             try verifySR2(at: number(at: privateData.range.lowerBound))
 
@@ -233,76 +320,85 @@ private extension SonyARWXMPLayout {
             try Task.checkCancellation()
             guard offset % 2 == 0 else { throw XMPStoreError.unsupportedARW }
             _ = try boundedRange(offset, length: 2)
-            let count = short(at: offset)
+            let count = try short(at: offset)
             guard kind == .idc ? count == 0 : (1...128).contains(count) else { throw XMPStoreError.unsupportedARW }
             let table = try boundedRange(offset, length: 6 + count * 12)
             occupied.append(table)
             let entries = (offset + 2)..<(table.upperBound - 4)
-            let next = number(at: entries.upperBound)
-            guard hasNext == (next != 0) else { throw XMPStoreError.unsupportedARW }
-
-            var fields: [UInt16: Field] = [:]
-            var previousTag: UInt16?
-            for row in stride(from: entries.lowerBound, to: entries.upperBound, by: 12) {
-                let tag = order.uint16(bytes, at: row)
-                let type = order.uint16(bytes, at: row + 2)
-                let elements = number(at: row + 4)
-                // Sony's camera SubIFD uses a non-numeric order for several valid strip and CFA tags.
-                guard kind.allows(tag) || extraTags.contains(tag), fields[tag] == nil,
-                      kind == .raw || previousTag.map({ $0 < tag }) ?? true,
-                      type > 0, Int(type) < typeWidths.count, elements > 0 else {
-                    throw XMPStoreError.unsupportedARW
+            let tableBytes = try readBytes(table)
+            return try tableBytes.withUnsafeBytes { bytes in
+                let next = Int(order.uint32(bytes, at: entries.upperBound - offset))
+                guard hasNext == (next != 0) else { throw XMPStoreError.unsupportedARW }
+                var fields: [UInt16: Field] = [:]
+                var previousTag: UInt16?
+                for row in stride(from: entries.lowerBound, to: entries.upperBound, by: 12) {
+                    let local = row - offset
+                    let tag = order.uint16(bytes, at: local)
+                    let type = order.uint16(bytes, at: local + 2)
+                    let elements = Int(order.uint32(bytes, at: local + 4))
+                    // Sony's camera SubIFD uses a non-numeric order for some strip and CFA tags.
+                    guard kind.allows(tag) || extraTags.contains(tag), fields[tag] == nil,
+                          kind == .raw || previousTag.map({ $0 < tag }) ?? true,
+                          type > 0, Int(type) < typeWidths.count, elements > 0 else {
+                        throw XMPStoreError.unsupportedARW
+                    }
+                    previousTag = tag
+                    let length = elements * typeWidths[Int(type)]
+                    let start = length <= 4 ? row + 8 : Int(order.uint32(bytes, at: local + 8))
+                    let range = try boundedRange(start, length: length)
+                    if length > 4 { occupied.append(range) }
+                    fields[tag] = Field(type: type, count: elements, row: row, range: range)
                 }
-                previousTag = tag
-                let length = elements * typeWidths[Int(type)]
-                let range = try boundedRange(length <= 4 ? row + 8 : number(at: row + 8), length: length)
-                if length > 4 { occupied.append(range) }
-                fields[tag] = Field(type: type, count: elements, row: row, range: range)
+                return Directory(entries: entries, next: next, fields: fields)
             }
-            return Directory(entries: entries, next: next, fields: fields)
         }
 
         private mutating func verifyJPEG(in directory: Directory, compression: Int = 6) throws {
             let tags = directory.fields
             guard try long(tags[254]) == 1, try short(tags[259]) == compression else { throw XMPStoreError.unsupportedARW }
             let image = try boundedRange(long(tags[513]), length: long(tags[514]))
-            guard image.count > 4, bytes[image.lowerBound..<(image.lowerBound + 2)].elementsEqual([0xff, 0xd8]),
-                  bytes[(image.upperBound - 2)..<image.upperBound].elementsEqual([0xff, 0xd9]) else {
+            guard image.count > 4, try readBytes(image.prefix(2)).elementsEqual([0xff, 0xd8]),
+                  try readBytes(image.suffix(2)).elementsEqual([0xff, 0xd9]) else {
                 throw XMPStoreError.unsupportedARW
             }
             occupied.append(image)
         }
 
-        private mutating func verifyFullPreview(in directory: Directory, size: (width: Int, height: Int)) throws {
+        private mutating func verifyFullPreview(in directory: Directory, size: PreviewSize) throws {
             let tags = directory.fields
-            guard try short(tags[256]) == size.width, try short(tags[257]) == size.height,
-                  matches(tags[258], type: 3, bytes: [8, 0, 8, 0, 8, 0]),
+            guard try size.matches(width: short(tags[256]), height: short(tags[257])),
+                  try matches(tags[258], type: 3, bytes: [8, 0, 8, 0, 8, 0]),
                   try short(tags[262]) == 6, try short(tags[277]) == 3, try short(tags[284]) == 1 else {
                 throw XMPStoreError.unsupportedARW
             }
             try verifyJPEG(in: directory, compression: 7)
         }
 
-        private func verifyGPS(in directory: Directory) throws {
+        private func verifyGPS(in directory: Directory, layout: GPSLayout) throws {
             let tags = directory.fields
-            guard matches(tags[0], type: 1, bytes: [2, 3, 0, 0]),
-                  matches(tags[9], type: 2, bytes: "V\0".utf8),
-                  matches(tags[18], type: 2, bytes: "WGS-84\0".utf8),
-                  try short(tags[30]) == 0 else {
+            guard try matches(tags[0], type: 1, bytes: [2, 3, 0, 0]),
+                  try matches(tags[18], type: 2, bytes: "WGS-84\0".utf8),
+                  let status = tags[9], status.type == 2, status.count == 2, tags[30]?.type == 3, tags[30]?.count == 1 else {
+                throw XMPStoreError.unsupportedARW
+            }
+            if tags.count == 4, try matches(status, type: 2, bytes: "V\0".utf8), try short(tags[30]) == 0 { return }
+            // Validate the recorded fix's fields and storage ranges without interpreting coordinates.
+            guard layout == .optionalFix, tags.count == 4 + GPSLayout.fixFields.count,
+                  GPSLayout.fixFields.allSatisfy({ tags[$0.tag]?.type == $0.type && tags[$0.tag]?.count == $0.count }) else {
                 throw XMPStoreError.unsupportedARW
             }
         }
 
         private mutating func verifyRaw(
             in directory: Directory, profile: CameraProfile
-        ) throws -> (width: Int, height: Int)? {
+        ) throws -> PreviewSize? {
             let tags = directory.fields
             let width = try short(tags[256]), height = try short(tags[257])
             guard try long(tags[254]) == 0,
                   try short(tags[262]) == 32803, try short(tags[277]) == 1, try short(tags[278]) == height,
                   try short(tags[284]) == 1, try short(tags[28673]) == 1, try long(tags[28704]) == 0,
-                  matches(tags[33421], type: 3, bytes: [0x02, 0, 0x02, 0]),
-                  matches(tags[33422], type: 1, bytes: [0, 1, 1, 2]) else {
+                  try matches(tags[33421], type: 3, bytes: [0x02, 0, 0x02, 0]),
+                  try matches(tags[33422], type: 1, bytes: [0, 1, 1, 2]) else {
                 throw XMPStoreError.unsupportedARW
             }
             let storage = try (short(tags[259]), short(tags[258]), short(tags[28672]))
@@ -314,7 +410,7 @@ private extension SonyARWXMPLayout {
                 return profile.fullPreviewSize
             }
             let encoding = try StripEncoding(storage: storage)
-            let fullPreviewSize: (width: Int, height: Int)?
+            let fullPreviewSize: PreviewSize?
             if (width, height) == profile.stripSize, profile.stripEncodings.contains(encoding) {
                 fullPreviewSize = profile.fullPreviewSize
             } else if let crop = profile.apsC, (width, height) == crop.stripSize, crop.encodings.contains(encoding) {
@@ -337,7 +433,7 @@ private extension SonyARWXMPLayout {
             guard try short(tags[322]) == tileSize, try short(tags[323]) == tileSize,
                   let offsets = tags[324], offsets.type == 4, offsets.count == tileCount,
                   let lengths = tags[325], lengths.type == 4, lengths.count == tileCount,
-                  matches(tags[28728], type: 4, bytes: sensorSize) else {
+                  try matches(tags[28728], type: 4, bytes: sensorSize) else {
                 throw XMPStoreError.unsupportedARW
             }
             let image = try boundedRange(long(tags[273]), length: long(tags[279]))
@@ -349,12 +445,12 @@ private extension SonyARWXMPLayout {
             var tiles: [Range<Int>] = []
             tiles.reserveCapacity(tileCount)
             for index in 0..<tileCount {
-                let offset = number(at: offsets.range.lowerBound + 4 * index)
-                let length = number(at: lengths.range.lowerBound + 4 * index)
+                let offset = try number(at: offsets.range.lowerBound + 4 * index)
+                let length = try number(at: lengths.range.lowerBound + 4 * index)
                 let tile = try boundedRange(offset, length: length)
                 guard tile.count >= frame.count + 2, tile.lowerBound >= image.lowerBound,
-                      tile.upperBound <= image.upperBound, bytes[tile.prefix(frame.count)].elementsEqual(frame),
-                      hasLosslessTileEnd(tile, headerLength: frame.count) else {
+                      tile.upperBound <= image.upperBound, try readBytes(tile.prefix(frame.count)).elementsEqual(frame),
+                      try hasLosslessTileEnd(tile, headerLength: frame.count) else {
                     throw XMPStoreError.unsupportedARW
                 }
                 tiles.append(tile)
@@ -368,35 +464,35 @@ private extension SonyARWXMPLayout {
             occupied.append(image)
         }
 
-        private func hasLosslessTileEnd(_ tile: Range<Int>, headerLength: Int) -> Bool {
+        private func hasLosslessTileEnd(_ tile: Range<Int>, headerLength: Int) throws -> Bool {
             let tailStart = max(tile.lowerBound + headerLength, tile.upperBound - 17)
-            let tail = bytes[tailStart..<tile.upperBound]
+            let tail = try readBytes(tailStart..<tile.upperBound)
             // Sony pads the EOI with up to fifteen 0xff bytes.
-            guard let end = tail.lastIndex(where: { $0 != 0xff }), end > tailStart else { return false }
-            return bytes[end - 1] == 0xff && bytes[end] == 0xd9
+            guard let end = tail.lastIndex(where: { $0 != 0xff }), end > tail.startIndex else { return false }
+            return tail[end - 1] == 0xff && tail[end] == 0xd9
         }
 
         private func verifyMakerNote(in directory: Directory, firstTag: Int) throws {
             guard let note = directory.fields[37500], note.type == 7, note.count >= 18 else {
                 throw XMPStoreError.unsupportedARW
             }
-            let count = short(at: note.range.lowerBound)
+            let count = try short(at: note.range.lowerBound)
             guard (1...128).contains(count), 2 + count * 12 <= note.count,
-                  short(at: note.range.lowerBound + 2) == firstTag else { throw XMPStoreError.unsupportedARW }
+                  try short(at: note.range.lowerBound + 2) == firstTag else { throw XMPStoreError.unsupportedARW }
             let start = note.range.lowerBound + 2
             let end = start + count * 12
             var tags = Set<UInt16>()
             for row in stride(from: start, to: end, by: 12) {
-                let tag = order.uint16(bytes, at: row)
-                let type = short(at: row + 2)
-                let count = number(at: row + 4)
+                let tag = UInt16(try short(at: row))
+                let type = try short(at: row + 2)
+                let count = try number(at: row + 4)
                 guard tag != TIFFXMPDirectory.xmpTag, tag != 52545, tags.insert(tag).inserted,
                       [1, 2, 3, 4, 5, 7, 8, 9, 10].contains(type), count > 0 else {
                     throw XMPStoreError.unsupportedARW
                 }
                 let length = count * typeWidths[type]
                 if length > 4 {
-                    let offset = number(at: row + 8)
+                    let offset = try number(at: row + 8)
                     // The documented camera fixtures place the first value immediately after the table.
                     guard offset >= end, offset <= note.range.upperBound,
                           length <= note.range.upperBound - offset else { throw XMPStoreError.unsupportedARW }
@@ -409,7 +505,7 @@ private extension SonyARWXMPLayout {
             let tags = directory.fields
             let encrypted = try boundedRange(long(tags[0x7200]), length: long(tags[0x7201]))
             guard !encrypted.isEmpty, encrypted.lowerBound == directory.entries.upperBound + 4,
-                  matches(tags[0x7221], type: 7, bytes: [0x11, 0x22, 0x33, 0x44]) else {
+                  try matches(tags[0x7221], type: 7, bytes: [0x11, 0x22, 0x33, 0x44]) else {
                 throw XMPStoreError.unsupportedARW
             }
             occupied.append(encrypted)
@@ -417,28 +513,33 @@ private extension SonyARWXMPLayout {
         }
 
         private func boundedRange(_ offset: Int, length: Int) throws -> Range<Int> {
-            guard offset >= 8, offset <= bytes.count, length <= bytes.count - offset else {
+            guard offset >= 8, offset <= byteCount, length <= byteCount - offset else {
                 throw XMPStoreError.unsupportedARW
             }
             return offset..<(offset + length)
         }
 
-        private func matches(_ field: Field?, type: UInt16, bytes expected: some Sequence<UInt8>) -> Bool {
-            guard let field, field.type == type else { return false }
-            return bytes[field.range].elementsEqual(expected)
+        private func matches(_ field: Field?, type: UInt16, bytes expected: some Collection<UInt8>) throws -> Bool {
+            guard let field, field.type == type, field.range.count == expected.count else { return false }
+            return try readBytes(field.range).elementsEqual(expected)
         }
 
         private func short(_ field: Field?) throws -> Int {
             guard let field, field.type == 3, field.count == 1 else { throw XMPStoreError.unsupportedARW }
-            return short(at: field.range.lowerBound)
+            return try short(at: field.range.lowerBound)
         }
 
         private func long(_ field: Field?) throws -> Int {
             guard let field, field.type == 4, field.count == 1 else { throw XMPStoreError.unsupportedARW }
-            return number(at: field.range.lowerBound)
+            return try number(at: field.range.lowerBound)
         }
 
-        private func short(at offset: Int) -> Int { Int(order.uint16(bytes, at: offset)) }
-        private func number(at offset: Int) -> Int { Int(order.uint32(bytes, at: offset)) }
+        private func short(at offset: Int) throws -> Int {
+            try readBytes(offset..<(offset + 2)).withUnsafeBytes { Int(order.uint16($0, at: 0)) }
+        }
+
+        private func number(at offset: Int) throws -> Int {
+            try readBytes(offset..<(offset + 4)).withUnsafeBytes { Int(order.uint32($0, at: 0)) }
+        }
     }
 }

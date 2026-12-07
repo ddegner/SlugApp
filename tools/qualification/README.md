@@ -4,7 +4,7 @@ Run from the repository root on macOS with the supported Xcode selected. Use dis
 
 ## Automated checks
 
-Build and run the macOS `FrameReviewUITests` scheme in Release, with parallel UI testing disabled. Each fixture creates photographs, a folder tree, defaults, and support data independently. macOS may require the owner to approve XCTest UI Automation using Touch ID.
+Build and run the macOS `FrameReviewUITests` scheme in Release, with parallel UI testing disabled. Each fixture creates photographs, a folder tree, defaults, and support data independently. If macOS displays “XCTest is trying to Enable UI Automation,” approve the request in that dialog using the Mac login password or the authentication option shown. An automation setup timeout happens before any test case starts. Use `xcrun xcresulttool get test-results tests --path RESULT.xcresult` to distinguish a runner failure from a failed test assertion.
 
 `run-model-tests.py OUTPUT` builds/discovers tests, runs pure models concurrently, then runs workflow and native suites serially in fresh processes. It bounds each test process and records every result. The fresh-process boundary avoids sharing NSApplication, responders, and native window state between suites. `--skip-build` reuses a build whose sources have already been verified.
 
