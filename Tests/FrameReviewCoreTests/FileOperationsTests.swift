@@ -74,6 +74,197 @@ struct FileOperationsTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func moveReusesVerifiedCopiesAndUndoKeepsEarlierCopies(_ allAlreadyPresent: Bool) async throws {
+        let fixture = try OperationFixture()
+        let stem = "FrameReviewExistingMove-\(UUID())"
+        defer {
+            if let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                        appropriateFor: fixture.output, create: false),
+               let files = try? FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
+                for file in files where file.lastPathComponent.hasPrefix(stem) {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
+            fixture.cleanUp()
+        }
+        let extensions = ["ARW", "HIF", "xmp"]
+        let bytes = [Data([1]), Data([2]), Data([3])]
+        let originals = try zip(extensions, bytes).map { suffix, data in
+            try fixture.makeFile("\(stem).\(suffix)", bytes: data)
+        }
+        let outputs = originals.map { fixture.output.appending(path: $0.lastPathComponent) }
+        let earlierCopies = allAlreadyPresent ? Array(outputs.indices) : [0]
+        for index in earlierCopies { try bytes[index].write(to: outputs[index]) }
+        let earlierRevisions = try earlierCopies.map { index in
+            let kind = try #require(PhotoFile.Kind.from(extension: extensions[index]))
+            return try #require(PhotoFile(url: outputs[index], kind: kind))
+        }
+
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewPhotoCopy(groups: [PhotoCopyGroup(files: originals)], destination: fixture.output,
+                                                            conflicts: .unique)
+        #expect(preview.alreadyPresentFileCount == earlierCopies.count)
+        let plan = try await operations.confirmPhotoCopy(preview, after: nil)
+        let copied = try await operations.run(jobID: plan.id)
+        try #require(copied.isComplete)
+        let receipt = try await operations.fileHistoryReceipt(for: copied)
+        #expect(receipt.relocatedCaptureGroups.isEmpty)
+        try await operations.trashVerifiedCopySources(copied)
+        #expect(originals.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+
+        let (undone, restored) = try await operations.replayFileHistory(receipt, direction: .undo, jobID: UUID(), progress: { _ in })
+        #expect(undone.isComplete)
+        for index in originals.indices {
+            #expect(try Data(contentsOf: originals[index]) == bytes[index])
+            #expect(FileManager.default.fileExists(atPath: outputs[index].path) == earlierCopies.contains(index))
+        }
+        #expect(earlierRevisions.allSatisfy { $0.isCurrent() })
+
+        let (redone, _) = try await operations.replayFileHistory(restored, direction: .redo, jobID: UUID(), progress: { _ in })
+        #expect(redone.isComplete)
+        #expect(originals.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        #expect(earlierRevisions.allSatisfy { $0.isCurrent() })
+        #expect(try outputs.map { try Data(contentsOf: $0) } == bytes)
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path)) == Set(outputs.map(\.lastPathComponent)))
+    }
+
+    @Test func moveRejectsAChangedExistingCopyBeforeRetiringOriginals() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let image = try fixture.makeFile("Frame.ARW", bytes: Data([1]))
+        let sidecar = try fixture.makeFile("Frame.xmp", bytes: Data([2]))
+        let outputImage = fixture.output.appending(path: image.lastPathComponent)
+        let outputSidecar = fixture.output.appending(path: sidecar.lastPathComponent)
+        try Data([1]).write(to: outputImage)
+        try Data([2]).write(to: outputSidecar)
+
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewPhotoCopy(groups: [PhotoCopyGroup(files: [image, sidecar])],
+                                                            destination: fixture.output, conflicts: .unique)
+        let plan = try await operations.confirmPhotoCopy(preview, after: nil)
+        let copied = try await operations.run(jobID: plan.id)
+        try #require(copied.isComplete)
+        _ = try await operations.fileHistoryReceipt(for: copied)
+        try Data([9]).write(to: outputSidecar, options: .atomic)
+
+        do {
+            try await operations.trashVerifiedCopySources(copied)
+            Issue.record("Expected the altered destination to block source retirement.")
+        } catch FileOperationError.changed(let path) {
+            #expect(path == outputSidecar)
+        }
+        #expect(try Data(contentsOf: image) == Data([1]))
+        #expect(try Data(contentsOf: sidecar) == Data([2]))
+        #expect(try Data(contentsOf: outputSidecar) == Data([9]))
+    }
+
+    @Test func photoMoveReviewsIdenticalNamesAndKeepBothNumbersTheEntireCapture() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let originals = try ["ARW", "HIF", "xmp"].map { try fixture.makeFile("Frame.\($0)", bytes: Data($0.utf8)) }
+        for original in originals { try FileManager.default.copyItem(at: original, to: fixture.output.appending(path: original.lastPathComponent)) }
+        let earlierCopy = fixture.output.appending(path: "Frame copy.xmp")
+        try Data([9]).write(to: earlierCopy)
+        let skipped = try fixture.makeFile("Skip.JPG", bytes: Data([1]))
+        let existingSkipped = fixture.output.appending(path: skipped.lastPathComponent)
+        try Data([2]).write(to: existingSkipped)
+
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewPhotoTransfer(groups: [.init(files: originals), .init(files: [skipped])],
+                                                             destination: fixture.output)
+        #expect(preview.conflicts.map(\.filename) == ["Frame.ARW", "Skip.JPG"])
+        #expect(try await operations.jobs().isEmpty)
+        let plan = try #require(try await operations.confirmPhotoTransfer(preview, choices: [0: .keepBoth, 1: .skip]))
+        #expect(plan.items.map(\.destination.lastPathComponent) == ["Frame copy 2.ARW", "Frame copy 2.HIF", "Frame copy 2.xmp"])
+        let written = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }.job
+        #expect(written.isComplete)
+        for item in written.items { #expect(try Data(contentsOf: item.destination) == Data(contentsOf: item.source)) }
+        #expect(try Data(contentsOf: earlierCopy) == Data([9]))
+        #expect(try Data(contentsOf: existingSkipped) == Data([2]))
+        #expect(try Data(contentsOf: skipped) == Data([1]))
+    }
+
+    @Test func photoMoveWithAnExtraDestinationCompanionCanSkipWithoutWriting() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let image = try fixture.makeFile("Frame.ARW", bytes: Data([1]))
+        let sidecar = fixture.output.appending(path: "Frame.xmp")
+        try Data([2]).write(to: sidecar)
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewPhotoTransfer(groups: [.init(files: [image])], destination: fixture.output)
+        let conflict = try #require(preview.conflicts.first)
+        guard case .companionDestinationConflict(_, let existing) = conflict.replacementBlock else {
+            Issue.record("Expected a destination-only companion to prevent Replace.")
+            return
+        }
+        #expect(existing == sidecar)
+        #expect(try await operations.confirmPhotoTransfer(preview, choices: [conflict.id: .skip]) == nil)
+        #expect(try await operations.jobs().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path) == [sidecar.lastPathComponent])
+    }
+
+    @Test func photoMoveReplaceRejectsAnEditAfterApprovalBeforePublishing() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let source = try fixture.makeFile("Frame.ARW", bytes: Data([1]))
+        let target = fixture.output.appending(path: source.lastPathComponent)
+        try Data([2]).write(to: target)
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.destination == target, case .beforePublish = checkpoint { try Data([3]).write(to: target, options: .atomic) }
+        }
+        let preview = try await operations.previewPhotoTransfer(groups: [.init(files: [source])], destination: fixture.output)
+        let plan = try #require(try await operations.confirmPhotoTransfer(preview, choices: [0: .replace]))
+        let copy = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }.job
+        #expect(copy.items.map(\.status) == [.failed])
+        #expect(try Data(contentsOf: source) == Data([1]))
+        #expect(try Data(contentsOf: target) == Data([3]))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path) == [target.lastPathComponent])
+    }
+
+    @Test(arguments: [false, true])
+    func photoMoveReplacePreservesTheEarlierCopyThroughPublication(_ interrupted: Bool) async throws {
+        let fixture = try OperationFixture()
+        let stem = "FrameReviewReplace-\(UUID())"
+        let trash = try FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: fixture.output, create: false)
+        defer {
+            if let files = try? FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
+                for file in files where file.lastPathComponent.hasPrefix(stem) { try? FileManager.default.removeItem(at: file) }
+            }
+            fixture.cleanUp()
+        }
+        let source = try fixture.makeFile("\(stem).ARW", bytes: Data([1]))
+        let sidecar = try fixture.makeFile("\(stem).xmp", bytes: Data([2]))
+        let target = fixture.output.appending(path: source.lastPathComponent)
+        let targetSidecar = fixture.output.appending(path: sidecar.lastPathComponent)
+        try Data([3]).write(to: target)
+        try Data([4]).write(to: targetSidecar)
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if interrupted, item.source == source, case .afterPublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let preview = try await operations.previewPhotoTransfer(groups: [.init(files: [source, sidecar])], destination: fixture.output)
+        let plan = try #require(try await operations.confirmPhotoTransfer(preview, choices: [0: .replace]))
+        let copy = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }.job
+        #expect(try Data(contentsOf: target) == Data([1]))
+        if interrupted {
+            #expect(copy.items.map(\.status) == [.failed, .pending])
+            let backup = try #require(copy.items[0].residualStage)
+            #expect(try Data(contentsOf: backup) == Data([3]))
+            #expect(try Data(contentsOf: targetSidecar) == Data([4]))
+            #expect(try Data(contentsOf: source) == Data([1]))
+            #expect(try Data(contentsOf: sidecar) == Data([2]))
+        } else {
+            try #require(copy.isComplete)
+            #expect(try Data(contentsOf: targetSidecar) == Data([2]))
+            #expect(try Data(contentsOf: trash.appending(path: target.lastPathComponent)) == Data([3]))
+            #expect(try Data(contentsOf: trash.appending(path: targetSidecar.lastPathComponent)) == Data([4]))
+            _ = try await operations.fileHistoryReceipt(for: copy)
+            try await operations.trashVerifiedCopySources(copy)
+            #expect(!FileManager.default.fileExists(atPath: source.path))
+            #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        }
+    }
+
     @Test func moveReplayKeepsTheRemainingSourceWhenARestoredCopyChangesMidRetirement() async throws {
         let fixture = try OperationFixture()
         let stem = "FrameReviewUndoRetirement-" + UUID().uuidString

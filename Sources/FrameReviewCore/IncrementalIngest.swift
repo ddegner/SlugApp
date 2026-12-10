@@ -86,7 +86,7 @@ struct IngestVerificationIndex {
                 && template.map { receipt.templateSidecar?.matchesIngestTemplate(of: $0) == true } == true
             guard receipt.item.verifiedSHA256 == digest || priorPolicy else { continue }
             do {
-                if let proof = try receipt.item.ingestReceiptProof() { return proof }
+                if let proof = try receipt.item.completedCopyProof(includingReviewedOutput: false) { return proof }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

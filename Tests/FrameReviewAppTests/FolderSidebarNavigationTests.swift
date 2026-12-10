@@ -123,7 +123,8 @@ struct FolderSidebarNavigationTests {
         try await wait(host) { outline.numberOfRows >= 6 }
         let history = workspace.browser.backHistory
         workspace.removeSidebarRoot(root.id)
-        try await wait(host) { workspace.sidebarRoots.roots.isEmpty && outline.numberOfRows == 6 }
+        // Both section groups and headers stay visible alongside the remaining favorite.
+        try await wait(host) { workspace.sidebarRoots.roots.isEmpty && outline.numberOfRows == 5 }
         #expect(workspace.activeTab === current)
         #expect(current.focused?.id == photo.id)
         #expect(workspace.browser.current?.reference.path == child.path)
@@ -145,23 +146,26 @@ struct FolderSidebarNavigationTests {
         let root = try #require(workspace.sidebarRoots.root(containing: folder))
         workspace.openSidebarRoot(root, selectionPath: deep.path)
         await settle(workspace)
+        // Both section groups and headers plus the open root, with two descendants when expanded.
+        let collapsedRowCount = 5
+        let expandedRowCount = collapsedRowCount + 2
         let (firstHost, firstWindow) = sidebar(workspace, defaults: fixture.defaults)
         let firstOutline = try await outline(in: firstHost)
-        try await wait(firstHost) { firstOutline.numberOfRows == 8 && firstOutline.selectedRow == 4 }
+        try await wait(firstHost) { firstOutline.numberOfRows == expandedRowCount && firstOutline.selectedRow == 4 }
         let history = workspace.browser.backHistory
         firstWindow.contentView = nil
         firstWindow.close()
         let (host, window) = sidebar(workspace, defaults: fixture.defaults)
         defer { window.close() }
         let outline = try await outline(in: host)
-        try await wait(host) { outline.numberOfRows == 8 && outline.selectedRow == 4 }
+        try await wait(host) { outline.numberOfRows == expandedRowCount && outline.selectedRow == 4 }
         #expect(workspace.browser.current?.reference.path == deep.path)
         #expect(workspace.browser.backHistory == history)
         outline.collapseItem(try #require(outline.item(atRow: 2)))
-        try await wait(host) { outline.numberOfRows == 6 && outline.selectedRow == 2 }
+        try await wait(host) { outline.numberOfRows == collapsedRowCount && outline.selectedRow == 2 }
         #expect(workspace.browser.current?.reference.path == deep.path)
         outline.expandItem(try #require(outline.item(atRow: 2)))
-        try await wait(host) { outline.numberOfRows == 8 && outline.selectedRow == 4 }
+        try await wait(host) { outline.numberOfRows == expandedRowCount && outline.selectedRow == 4 }
         #expect(workspace.browser.backHistory == history)
     }
 

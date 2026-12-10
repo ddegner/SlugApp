@@ -21,8 +21,10 @@ struct CaptureOneCatalogWorkflowTests {
         try #require(workspace.canBeginCaptureOneCatalog)
         workspace.beginCaptureOneCatalog()
         let request = try #require(workspace.captureOneCatalogRequest)
-        #expect(request.name == "Shoot Files Selects")
+        #expect(request.name == "Shoot Files")
         #expect(request.selectionLabel == "2 selected photos")
+        #expect(request.existingCatalogs.isEmpty)
+        #expect(request.defaultExistingCatalog == nil)
         request.name = "  Final Selects.cocatalog  "
         // The request retains the selected files even if the review selection changes.
         tab.selection = [unselected.id]
@@ -51,6 +53,151 @@ struct CaptureOneCatalogWorkflowTests {
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: outcome.id))
         #expect(Set(log.entries.map(\.step)) == ["Started", "Done"])
         #expect(log.entries.allSatisfy { $0.affectedPath == catalog.path })
+    }
+
+    @Test func checksAnExistingCatalogAgainstTheSelectedOriginalsAfterRestart() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF", "Unselected.JPG"])
+        defer { fixture.remove() }
+        let matchingName = try fixture.createCatalog("Shoot Files")
+        let chosen = try fixture.createCatalog("Chosen")
+        let subfolder = fixture.photos.appending(path: "Nested", directoryHint: .isDirectory)
+        _ = try fixture.createCatalog("Nested Catalog", in: subfolder)
+        let incomplete = fixture.photos.appending(path: "Incomplete.cocatalog", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: incomplete, withIntermediateDirectories: true)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let selected = try #require(tab.visible.first { $0.filename == "Selected.NEF" })
+        tab.selection = [selected.id]
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        #expect(request.existingCatalogs == [chosen, matchingName])
+        #expect(request.defaultExistingCatalog == matchingName)
+        #expect(request.name == "Shoot Files 2")
+
+        let task = try #require(workspace.addToCaptureOneCatalog(request, catalog: chosen) { actualCatalog, originals in
+            #expect(actualCatalog == chosen)
+            #expect(originals == [selected.primary.url])
+            throw CaptureOneVerificationPending(message: "Capture One is still importing.")
+        })
+        await task.value
+        let outcome = try #require(workspace.displayedJobStatus)
+        #expect(outcome.phase == .awaitingVerification)
+        #expect(outcome.destination == chosen.path)
+        #expect(workspace.captureOneCatalogReceipts[outcome.id]?.allowOtherImages == true)
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
+
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        let reopenedOriginal = try #require(reopenedTab.visible.first { $0.filename == "Selected.NEF" })
+        reopenedTab.selection = [reopenedOriginal.id]
+        reopened.beginCaptureOneCatalog()
+        let repeated = try #require(reopened.captureOneCatalogRequest)
+        #expect(reopened.addToCaptureOneCatalog(repeated, catalog: chosen) { _, _ in
+            Issue.record("An existing catalog with an unconfirmed import received a second submission.")
+            return chosen
+        } == nil)
+        reopened.notice = nil
+
+        let recheck = try #require(reopened.checkCaptureOneResult(outcome.id) { actualCatalog, originals, allowOtherImages in
+            #expect(actualCatalog == chosen)
+            #expect(originals == [selected.primary.url])
+            #expect(allowOtherImages)
+            return actualCatalog
+        })
+        await recheck.value
+        #expect(reopened.captureOneCatalogReceipts[outcome.id]?.phase == .verified)
+        #expect(reopened.displayedJobStatus?.phase == .done)
+    }
+
+    @Test func retriesTheLegacyPathCheckFailureForTheSameSelectionInTheExistingCatalog() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF", "Unselected.JPG"])
+        defer { fixture.remove() }
+        let catalog = try fixture.createCatalog("Shoot Files Selects")
+        let id = UUID()
+        let original = fixture.photos.appending(path: "Selected.NEF")
+        let legacy = CaptureOneCatalogReceipt(
+            id: id, catalog: catalog, originals: [original], folderBookmark: nil, startedAt: .now,
+            phase: .needsAttention,
+            detail: "Capture One created the catalog at a different location. Capture One created \(catalog.path)."
+        )
+        let store = CaptureOneCatalogReceiptStore(url: fixture.support.appending(path: "CaptureOneCatalogs.json"))
+        try store.save([id: legacy])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let selected = try #require(tab.visible.first { $0.filename == "Selected.NEF" })
+        let unselected = try #require(tab.visible.first { $0.filename == "Unselected.JPG" })
+        tab.selection = [unselected.id]
+        workspace.beginCaptureOneCatalog()
+        let changed = try #require(workspace.captureOneCatalogRequest)
+        let newSelection = try #require(workspace.addToCaptureOneCatalog(changed, catalog: catalog) { destination, originals in
+            #expect(originals == [unselected.primary.url])
+            return destination
+        })
+        await newSelection.value
+        #expect(workspace.displayedJobStatus?.id != id)
+        #expect(workspace.displayedJobStatus?.phase == .done)
+        #expect(workspace.captureOneCatalogReceipts[id] == legacy)
+        workspace.notice = nil
+
+        let check = try #require(workspace.checkCaptureOneResult(id) { actualCatalog, originals, allowOtherImages in
+            #expect(actualCatalog == catalog)
+            #expect(originals.map(CaptureOneCatalog.canonicalPath) == [CaptureOneCatalog.canonicalPath(original)])
+            #expect(!allowOtherImages)
+            throw CaptureOneVerificationPending(message: "Capture One lists 0 of 1 requested originals so far.")
+        })
+        await check.value
+        #expect(workspace.captureOneCatalogReceipts[id]?.canRetryImport == true)
+
+        tab.selection = [selected.id]
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let task = try #require(workspace.addToCaptureOneCatalog(request, catalog: catalog) { actualCatalog, originals in
+            #expect(actualCatalog == catalog)
+            #expect(originals == [selected.primary.url])
+            #expect(workspace.captureOneCatalogReceipts[id]?.phase == .awaitingVerification)
+            return actualCatalog
+        })
+        await task.value
+        #expect(workspace.displayedJobStatus?.id == id)
+        #expect(workspace.displayedJobStatus?.phase == .done)
+        #expect(workspace.captureOneCatalogReceipts.count == 2)
+        #expect(workspace.captureOneCatalogReceipts[id]?.phase == .verified)
+        #expect(workspace.captureOneCatalogReceipts[id]?.allowOtherImages == true)
+    }
+
+    @Test func retriesAnExistingCatalogAfterAConfirmedFailureBeforeImport() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let catalog = try fixture.createCatalog("Catalog")
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        #expect(request.defaultExistingCatalog == catalog)
+        let detail = "Capture One did not respond to the Automation check."
+        let first = try #require(workspace.addToCaptureOneCatalog(request, catalog: catalog) { _, _ in
+            throw CaptureOneImportNotSubmitted(detail: detail)
+        })
+        await first.value
+        let failure = try #require(workspace.displayedJobStatus)
+        #expect(failure.phase == .needsAttention)
+        #expect(failure.message?.contains(detail) == true)
+
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        reopened.selectAll()
+        reopened.beginCaptureOneCatalog()
+        let retry = try #require(reopened.captureOneCatalogRequest)
+        let second = try #require(reopened.addToCaptureOneCatalog(retry, catalog: catalog) { actualCatalog, originals in
+            #expect(actualCatalog == catalog)
+            #expect(originals.map(\.lastPathComponent) == ["Selected.NEF"])
+            return actualCatalog
+        })
+        await second.value
+        #expect(reopened.displayedJobStatus?.id == failure.id)
+        #expect(reopened.displayedJobStatus?.phase == .done)
+        #expect(reopened.captureOneCatalogReceipts[failure.id]?.phase == .verified)
     }
 
     @Test func reportsAnUnverifiedImportAndReleasesTheSelection() async throws {
@@ -150,7 +297,7 @@ struct CaptureOneCatalogWorkflowTests {
         workspace.selectAll()
         workspace.beginCaptureOneCatalog()
         let request = try #require(workspace.captureOneCatalogRequest)
-        let catalog = fixture.photos.appending(path: "Shoot Files Selects.cocatalog", directoryHint: .isDirectory)
+        let catalog = fixture.photos.appending(path: "Shoot Files.cocatalog", directoryHint: .isDirectory)
         let task = try #require(workspace.createCaptureOneCatalog(request) { _, _, _ in
             throw CaptureOneVerificationPending(message: "Capture One has not yet confirmed the selection.")
         })
@@ -180,9 +327,10 @@ struct CaptureOneCatalogWorkflowTests {
         } == nil)
         reopened.notice = nil
 
-        let recheck = try #require(reopened.checkCaptureOneResult(pending.id) { actualCatalog, originals in
+        let recheck = try #require(reopened.checkCaptureOneResult(pending.id) { actualCatalog, originals, allowOtherImages in
             #expect(actualCatalog == catalog)
             #expect(originals.map(\.lastPathComponent) == ["Selected.NEF"])
+            #expect(!allowOtherImages)
             return actualCatalog
         })
         await recheck.value
@@ -252,6 +400,8 @@ struct CaptureOneCatalogWorkflowTests {
         let photos: URL
         let defaultsSuite: String
 
+        var support: URL { root.appending(path: "Support", directoryHint: .isDirectory) }
+
         init(names: [String]) throws {
             root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
                 .appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -263,10 +413,17 @@ struct CaptureOneCatalogWorkflowTests {
             }
         }
 
+        func createCatalog(_ name: String, in folder: URL? = nil) throws -> URL {
+            let package = (folder ?? photos).appending(path: "\(name).cocatalog", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+            try Data().write(to: package.appending(path: "\(name).cocatalogdb"))
+            return package
+        }
+
         @MainActor func open() async throws -> (Workspace, ReviewTab) {
             let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
             let workspace = testWorkspace(
-                supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
+                supportDirectory: support,
                 folderAccess: FolderAccess(defaults: defaults)
             )
             let tab = ReviewTab(lease: FolderLease(photos))

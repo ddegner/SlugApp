@@ -428,6 +428,15 @@ private struct ReviewScene: ViewModifier {
                 PairedJPEGImportView(workspace: workspace, request: request)
                     .modifier(ReviewWindowSurface())
             }
+            .sheet(isPresented: Binding(
+                get: { workspace.captureOneCatalogRequest?.window == role },
+                set: { if !$0, workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() } }
+            )) {
+                if let request = workspace.captureOneCatalogRequest, request.window == role {
+                    CaptureOneCatalogSheet(workspace: workspace, request: request)
+                        .modifier(ReviewWindowSurface())
+                }
+            }
             .alert("Save changes to the selected photos?", isPresented: Binding(
                 get: {
                     let departure = workspace.selectionMetadataState.departure
@@ -457,17 +466,6 @@ private struct ReviewScene: ViewModifier {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(workspace.notice ?? "")
-            }
-            .alert("New Capture One Catalog", isPresented: Binding(
-                get: { workspace.captureOneCatalogRequest?.window == role },
-                set: { if !$0, workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() } }
-            ), presenting: workspace.captureOneCatalogRequest) { request in
-                TextField("Catalog Name", text: Binding(get: { request.name }, set: { request.name = $0 }))
-                Button("Create Catalog") { workspace.createCaptureOneCatalog(request) }
-                    .disabled(request.catalogName == nil)
-                Button("Cancel", role: .cancel) {}
-            } message: { request in
-                Text("Add \(request.selectionLabel) and keep the originals in place. The catalog will be saved in “\(request.source.url.lastPathComponent)”.\(request.unmatchedMessage)")
             }
             .alert(workspace.metadataEmbeddingRequest?.format.confirmationTitle ?? "Embed Saved Metadata?", isPresented: Binding(
                 get: { workspace.metadataEmbeddingRequest?.window == role },
@@ -554,6 +552,69 @@ private struct ReviewScene: ViewModifier {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()
+        }
+    }
+}
+
+private struct CaptureOneCatalogSheet: View {
+    private enum Destination: Hashable {
+        case create, existing(URL)
+    }
+
+    let workspace: Workspace
+    @Bindable var request: CaptureOneCatalogRequest
+    @Environment(\.dismiss) private var dismiss
+    @State private var destination: Destination
+
+    init(workspace: Workspace, request: CaptureOneCatalogRequest) {
+        self.workspace = workspace
+        self.request = request
+        _destination = State(initialValue: request.defaultExistingCatalog.map(Destination.existing) ?? .create)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 4) {
+                Text("Open selects in").fixedSize()
+                Picker("Capture One catalog", selection: $destination) {
+                    ForEach(request.existingCatalogs, id: \.self) { catalog in
+                        Text(catalog.deletingPathExtension().lastPathComponent).tag(Destination.existing(catalog))
+                    }
+                    if !request.existingCatalogs.isEmpty { Divider() }
+                    Text("a new").tag(Destination.create)
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                Text("Capture One catalog.").fixedSize()
+            }
+            if destination == .create {
+                LabeledContent("Catalog Name") {
+                    TextField("Catalog Name", text: $request.name)
+                        .labelsHidden()
+                }
+            }
+            if request.unmatchedCount > 0 {
+                Text(request.unmatchedMessage.trimmingCharacters(in: .whitespaces))
+                    .font(.callout)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                Button(destination == .create ? "Create Catalog" : "Add to Catalog", action: submit)
+                    .disabled(destination == .create && request.catalogName == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    private func submit() {
+        switch destination {
+        case .create:
+            workspace.createCaptureOneCatalog(request)
+        case .existing(let catalog):
+            workspace.addToCaptureOneCatalog(request, catalog: catalog)
         }
     }
 }

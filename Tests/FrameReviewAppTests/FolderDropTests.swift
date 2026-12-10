@@ -261,22 +261,108 @@ struct FolderDropTests {
             try Data([99]).write(to: existing)
             workspace.openDroppedFolders([try #require(FolderLease.droppedFolder(destination))])
             await workspace.activeTab?.scanTask?.value
+            let window = openDropWindow(workspace)
+            defer { closeDropWindow(window, workspace: workspace) }
             let pasteboard = NSPasteboard.withUniqueName()
             defer { pasteboard.releaseGlobally() }
             #expect(pasteboard.writeObjects(urls.map { $0 as NSURL }))
 
             try #require(workspace.receivePhotoDrop(pasteboard, into: destination, opensFolders: false, move: false))
+            try #require(await eventually { window.attachedSheet != nil })
+            try #require(workspace.photoTransferConflictAlert).buttons[0].performClick(nil)
             await workspace.dropTransferTask?.value
 
             #expect(try Data(contentsOf: existing) == Data([99]))
             let copies = try FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
                 .filter { $0.lastPathComponent != existing.lastPathComponent }
             #expect(copies.count == filenames.count)
-            #expect(Set(copies.map { $0.deletingPathExtension().lastPathComponent }).count == 1)
+            #expect(Set(copies.map { $0.deletingPathExtension().lastPathComponent }) == ["Capture copy"])
             for (index, file) in urls.enumerated() {
                 let copy = try #require(copies.first { $0.pathExtension == file.pathExtension })
                 #expect(try Data(contentsOf: copy) == Data([UInt8(index + 1)]))
             }
+        }
+    }
+
+    @Test(arguments: [nil, .keepBoth, .skip] as [PhotoTransferConflictChoice?], [false, true])
+    func sidebarTransfersShareConflictChoicesAndApplyToAll(_ choice: PhotoTransferConflictChoice?, move: Bool) async throws {
+        try await withWorkspace { workspace, root in
+            let source = try makeFolder("Source", in: root)
+            let destination = try makeFolder("Destination", in: root)
+            let stem = "FrameReviewMoveAlert-\(UUID())"
+            defer {
+                if let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                            appropriateFor: source, create: false),
+                   let paths = try? FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
+                    for path in paths where path.lastPathComponent.hasPrefix(stem) { try? FileManager.default.removeItem(at: path) }
+                }
+            }
+            let stems = [stem + " A", stem + " B"]
+            let originals = stems.map { source.appending(path: $0 + ".JPG") }
+            for (index, original) in originals.enumerated() {
+                let bytes = Data([UInt8(index + 1)])
+                try bytes.write(to: original)
+                try bytes.write(to: destination.appending(path: original.lastPathComponent))
+            }
+            _ = workspace.access.authorize(root)
+            workspace.openDroppedFolders([FolderLease(destination)])
+            await workspace.activeTab?.scanTask?.value
+            let window = openDropWindow(workspace)
+            defer { closeDropWindow(window, workspace: workspace) }
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            try #require(pasteboard.writeObjects(originals.map { $0 as NSURL }))
+
+            try #require(workspace.receivePhotoDrop(pasteboard, into: destination, opensFolders: false, move: move))
+            try #require(await eventually { window.attachedSheet != nil })
+            let alert = try #require(workspace.photoTransferConflictAlert)
+            #expect(alert.buttons.map(\.title) == ["Keep Both", "Stop", "Replace"])
+            #expect(alert.suppressionButton?.title == "Apply to All")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).count == 2)
+            if choice == .skip {
+                let option = try #require(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: .option,
+                                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: alert.window.windowNumber,
+                                                          context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 58))
+                NSApp.sendEvent(option)
+                try #require(alert.buttons[0].title == "Skip")
+            }
+            if choice == nil {
+                alert.buttons[1].performClick(nil)
+            } else {
+                alert.suppressionButton?.state = .on
+                alert.buttons[0].performClick(nil)
+            }
+            try #require(await eventually { workspace.dropTransferTask == nil })
+            for (index, original) in originals.enumerated() {
+                let bytes = Data([UInt8(index + 1)])
+                #expect(try Data(contentsOf: destination.appending(path: original.lastPathComponent)) == bytes)
+                let kept = destination.appending(path: stems[index] + " copy.JPG")
+                if choice != .keepBoth {
+                    #expect(try Data(contentsOf: original) == bytes)
+                    #expect(!FileManager.default.fileExists(atPath: kept.path))
+                } else {
+                    #expect(FileManager.default.fileExists(atPath: original.path) != move)
+                    #expect(try Data(contentsOf: kept) == bytes)
+                }
+            }
+        }
+    }
+
+    @Test func duplicateAddsAFinderSuffixEveryTime() async throws {
+        try await withWorkspace { workspace, root in
+            let source = try makeFolder("Source", in: root)
+            let photo = source.appending(path: "Frame.JPG")
+            try Data([1]).write(to: photo)
+            workspace.openDroppedFolders([FolderLease(source)])
+            await workspace.activeTab?.scanTask?.value
+            let capture = try #require(workspace.activeTab?.captures.first)
+            for _ in 0..<2 {
+                workspace.duplicateSelectedPhotos([capture])
+                await workspace.dropTransferTask?.value
+                await workspace.activeTab?.scanTask?.value
+            }
+            let names = try FileManager.default.contentsOfDirectory(atPath: source.path)
+            #expect(Set(names) == ["Frame.JPG", "Frame copy.JPG", "Frame copy 2.JPG"])
         }
     }
 
@@ -348,7 +434,7 @@ struct FolderDropTests {
             _ = workspace.access.authorize(root)
             workspace.transferWorkflow.reservations = [:]
             let drop = try #require(workspace.previewFolderDrop([source], into: destination))
-            #expect(workspace.moveDroppedFolders(drop))
+            #expect(workspace.transferDroppedFolders(drop))
             await workspace.dropTransferTask?.value
             let moved = destination.appending(path: "Source").appending(path: "Image.JPG")
             #expect(try Data(contentsOf: moved) == bytes)
@@ -367,7 +453,7 @@ struct FolderDropTests {
     @Test func outboundDragOffersEveryVisibleSelectedPairAndItsXMP() async throws {
         try await withWorkspace { workspace, root in
             let folder = try makeFolder("Photos", in: root)
-            for name in ["Keep.NEF", "Keep.JPG", "Keep.xmp", "Hidden.JPG"] {
+            for name in ["Keep.NEF", "Keep.JPG", "Keep.xmp", "Hidden.JPG", "Companion.ARW", "Companion.HEIC", "Companion.xmp"] {
                 try Data([0]).write(to: folder.appending(path: name))
             }
             workspace.openDroppedFolders([try #require(FolderLease.droppedFolder(folder))])
@@ -379,7 +465,27 @@ struct FolderDropTests {
 
             let photos = workspace.capturesForDragging(capture)
             #expect(photos.map(\.filename) == ["Keep.NEF"])
-            #expect(ReviewPhotoDrag.fileURLs(for: photos).map(\.lastPathComponent) == ["Keep.NEF", "Keep.JPG", "Keep.xmp"])
+            let files = ReviewPhotoDrag.outboundFiles(for: photos)
+            #expect(files.map(\.url.lastPathComponent) == ["Keep.NEF", "Keep.JPG", "Keep.xmp"])
+            let single = ReviewPhotoDrag.previewLabels(filename: capture.filename, photoCount: photos.count, files: files)
+            #expect(single.title == "Keep.NEF")
+            #expect(single.detail == "NEF + JPG · XMP")
+
+            workspace.setFilenameQuery("Companion", in: tab)
+            let heicCapture = try #require(tab.visible.first)
+            let heicPhotos = workspace.capturesForDragging(heicCapture)
+            let heic = ReviewPhotoDrag.previewLabels(filename: heicCapture.filename, photoCount: heicPhotos.count,
+                                                     files: ReviewPhotoDrag.outboundFiles(for: heicPhotos))
+            #expect(heic.title == "Companion.ARW")
+            #expect(heic.detail == "ARW + HEIC · XMP")
+
+            workspace.setFilenameQuery("", in: tab)
+            let batch = workspace.capturesForDragging(capture)
+            let batchFiles = ReviewPhotoDrag.outboundFiles(for: batch)
+            let multiple = ReviewPhotoDrag.previewLabels(filename: capture.filename, photoCount: batch.count, files: batchFiles)
+            #expect(multiple.title == "\(3.formatted()) photos")
+            let expected = "ARW, NEF, HEIC, \(2.formatted())\u{00A0}JPG, \(2.formatted())\u{00A0}XMP"
+            #expect(multiple.detail == expected)
         }
     }
 
@@ -407,6 +513,22 @@ struct FolderDropTests {
             supportDirectory: root.appendingPathComponent("Support", isDirectory: true),
             folderAccess: access
         )
+    }
+
+    private func openDropWindow(_ workspace: Workspace) -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 30, y: 30, width: 480, height: 260), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        workspace.windowRouter.register(window, as: .contactSheet)
+        window.orderFront(nil)
+        return window
+    }
+
+    private func closeDropWindow(_ window: NSWindow, workspace: Workspace) {
+        workspace.cancelPhotoTransferConflict()
+        workspace.windowRouter.register(nil, as: .contactSheet)
+        window.close()
     }
 
     private func eventually(timeout: Duration = .seconds(2), _ condition: () -> Bool) async -> Bool {

@@ -1,5 +1,11 @@
 import Foundation
 
+struct CaptureOneImportNotSubmitted: LocalizedError {
+    let detail: String
+
+    var errorDescription: String? { detail }
+}
+
 struct CaptureOneCatalogReceipt: Codable, Equatable, Identifiable, Sendable {
     enum Phase: String, Codable, Sendable {
         case awaitingVerification, verified, needsAttention
@@ -12,6 +18,16 @@ struct CaptureOneCatalogReceipt: Codable, Equatable, Identifiable, Sendable {
     let startedAt: Date
     var phase: Phase = .awaitingVerification
     var detail: String?
+    var allowOtherImages: Bool?
+    var importNotSubmitted: Bool?
+
+    var canRetryImport: Bool {
+        guard phase != .verified else { return false }
+        if importNotSubmitted == true { return true }
+        // Older versions reported this exact error before configuring or submitting an import.
+        return phase == .needsAttention
+            && detail == "Capture One created the catalog at a different location. Capture One created \(catalog.path)."
+    }
 
     var logJob: JobLogSnapshot.Job {
         .init(id: id, workflow: .captureOneCatalog, date: startedAt, destination: catalog.lastPathComponent)

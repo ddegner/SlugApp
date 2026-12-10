@@ -11,6 +11,7 @@ final class CaptureOneCatalogRequest {
     let captures: [PhotoCapture]
     let originals: [PhotoFile]
     let unmatchedCount: Int
+    let existingCatalogs: [URL]
     var name: String
 
     init(tabID: UUID, window: ReviewWindow, source: FolderLease, captures: [PhotoCapture], files: ExternalEditorFiles) {
@@ -22,9 +23,29 @@ final class CaptureOneCatalogRequest {
         self.captures = matches.map(\.0)
         originals = matches.flatMap(\.1)
         unmatchedCount = captures.count - matches.count
+        let folderEntries = (try? FileManager.default.contentsOfDirectory(
+            at: source.url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
+        )) ?? []
+        existingCatalogs = folderEntries.filter(Self.isAvailableCatalog).map {
+            source.url.appendingPathComponent($0.lastPathComponent, isDirectory: true)
+        }.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+        let folderName = source.url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseName = Self.validName(folderName) ? folderName : "Catalog"
+        let existingNames = Set(folderEntries.map { $0.lastPathComponent.lowercased() })
+        var availableName = baseName
+        var suffix = 2
+        while existingNames.contains(availableName.lowercased() + ".cocatalog") {
+            availableName = "\(baseName) \(suffix)"
+            suffix += 1
+        }
+        name = availableName
+    }
+
+    var defaultExistingCatalog: URL? {
         let folderName = source.url.lastPathComponent
-        let proposedName = "\(folderName) Selects"
-        name = Self.validName(proposedName) ? proposedName : "Selects"
+        return existingCatalogs.first { $0.deletingPathExtension().lastPathComponent == folderName } ?? existingCatalogs.first
     }
 
     var catalogName: String? {
@@ -38,6 +59,10 @@ final class CaptureOneCatalogRequest {
     private static func validName(_ name: String) -> Bool {
         !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains(":")
             && name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    nonisolated static func isAvailableCatalog(_ catalog: URL) -> Bool {
+        catalog.pathExtension.lowercased() == "cocatalog" && CaptureOneCatalog.catalogDatabaseExists(at: catalog)
     }
 
     var selectionLabel: String {
@@ -87,6 +112,33 @@ extension Workspace {
             catalogDelivery.request = nil
             return nil
         }
+        let folder = request.source.url
+        let catalog = folder.appendingPathComponent(name + ".cocatalog", isDirectory: true)
+        return runCaptureOneHandoff(request, catalog: catalog, addingToExisting: false) { originals in
+            try await createCatalog(name, folder, originals)
+        }
+    }
+
+    @discardableResult
+    func addToCaptureOneCatalog(
+        _ request: CaptureOneCatalogRequest, catalog: URL,
+        using addPhotos: @escaping @MainActor (URL, [URL]) async throws -> URL = CaptureOneCatalog.add
+    ) -> Task<Void, Never>? {
+        guard !isQuitting, catalogDelivery.status == nil else { return nil }
+        guard request.existingCatalogs.contains(catalog), CaptureOneCatalogRequest.isAvailableCatalog(catalog) else {
+            notice = "The selected Capture One catalog is unavailable. Reopen Open Selects in Capture One to choose again."
+            catalogDelivery.request = nil
+            return nil
+        }
+        return runCaptureOneHandoff(request, catalog: catalog, addingToExisting: true) { originals in
+            try await addPhotos(catalog, originals)
+        }
+    }
+
+    private func runCaptureOneHandoff(
+        _ request: CaptureOneCatalogRequest, catalog: URL, addingToExisting: Bool,
+        handoff: @escaping @MainActor ([URL]) async throws -> URL
+    ) -> Task<Void, Never>? {
         guard dialog == nil, !runningTransfer,
               !exports.isWorking, transferCommitTask == nil, let tab = activeTab,
               tab.id == request.tabID, tab.lease === request.source,
@@ -100,16 +152,21 @@ extension Workspace {
             catalogDelivery.request = nil
             return nil
         }
-        let folder = request.source.url
-        let catalog = folder.appendingPathComponent(name + ".cocatalog", isDirectory: true)
-        let pathComparison: String.CompareOptions = PhotoLibrary.caseSensitiveNames(at: folder) ? [] : .caseInsensitive
-        if captureOneCatalogReceipts.values.contains(where: {
-            $0.phase != .verified && $0.catalog.path.compare(catalog.path, options: pathComparison) == .orderedSame
-        }) {
+        let originals = request.originals
+        let originalURLs = originals.map(\.url)
+        let pathComparison: String.CompareOptions = PhotoLibrary.caseSensitiveNames(at: request.source.url) ? [] : .caseInsensitive
+        let catalogPath = CaptureOneCatalog.canonicalPath(catalog)
+        let pending = captureOneCatalogReceipts.values.filter {
+            $0.phase != .verified
+                && CaptureOneCatalog.canonicalPath($0.catalog).compare(catalogPath, options: pathComparison) == .orderedSame
+        }
+        if !pending.isEmpty && (!addingToExisting || pending.contains(where: { !$0.canRetryImport })) {
             notice = "This catalog has a previous handoff to check. Use Check Result in the Log."
             catalogDelivery.request = nil
             return nil
         }
+        let selection = Set(originalURLs.map(CaptureOneCatalog.canonicalPath))
+        let retry = pending.first { Set($0.originals.map(CaptureOneCatalog.canonicalPath)) == selection }
         do {
             try admitHandoff(request.captures)
         } catch {
@@ -119,20 +176,25 @@ extension Workspace {
         }
 
         let destination = catalog.path
-        let jobID = UUID()
-        let originals = request.originals
+        let jobID = retry?.id ?? UUID()
+        let startedAt = retry?.startedAt ?? .now
         let groups = request.reviewedCaptures
         catalogDelivery.status = JobStatus(
             id: jobID, workflow: .captureOneCatalog, phase: .running,
-            destination: destination, message: "Checking \(request.selectionLabel) before creating the catalog."
+            destination: destination, message: "Checking \(request.selectionLabel)."
         )
         catalogDelivery.request = nil
-        recordJobLog(jobID: jobID, workflow: .captureOneCatalog, step: "Started",
-                     message: "Creating “\(name)” with \(request.selectionLabel).", affectedPath: destination)
+        let catalogName = catalog.deletingPathExtension().lastPathComponent
+        let action = addingToExisting
+            ? "Adding \(request.selectionLabel) to “\(catalogName)”."
+            : "Creating “\(catalogName)” with \(request.selectionLabel)."
+        recordJobLog(jobID: jobID, workflow: .captureOneCatalog, step: retry == nil ? "Started" : "Retrying",
+                     message: action, affectedPath: destination)
 
         let lease = request.source
         let count = originals.count
         let task = Task {
+            var attemptRecorded = false
             defer {
                 withExtendedLifetime(lease) {}
                 finishCaptureOneTask(jobID)
@@ -146,27 +208,32 @@ extension Workspace {
                 }
                 try Task.checkCancellation()
                 let receipt = CaptureOneCatalogReceipt(
-                    id: jobID, catalog: catalog, originals: originals.map(\.url),
-                    folderBookmark: try? lease.bookmarkData(readOnly: true), startedAt: .now
+                    id: jobID, catalog: catalog, originals: originalURLs,
+                    folderBookmark: try? lease.bookmarkData(readOnly: true), startedAt: startedAt,
+                    allowOtherImages: addingToExisting ? true : nil
                 )
                 try await saveCaptureOneReceipt(receipt, id: jobID)
+                attemptRecorded = true
                 try Task.checkCancellation()
                 catalogDelivery.submitted = true
                 catalogDelivery.status?.message = "Adding \(request.selectionLabel) by reference."
-                let createdCatalog = try await createCatalog(name, folder, receipt.originals)
+                let completedCatalog = try await handoff(receipt.originals)
                 try Task.checkCancellation()
                 try updateCaptureOneReceipt(jobID, phase: .verified, detail: nil)
                 let result: String
-                if count == request.captures.count {
+                if addingToExisting {
+                    result = "Verified \(request.selectionLabel) in the catalog by reference."
+                } else if count == request.captures.count {
                     result = count == 1 ? "1 photo added by reference." : "\(count) photos added by reference."
                 } else {
                     result = "\(count) originals added by reference."
                 }
                 showJobOutcome(JobStatus(id: jobID, workflow: .captureOneCatalog, phase: .done,
-                                         destination: createdCatalog.path, message: result + request.unmatchedMessage))
+                                         destination: completedCatalog.path, message: result + request.unmatchedMessage))
             } catch {
                 guard !Task.isCancelled else { return }
-                await reportCaptureOneError(error, jobID: jobID, catalog: catalog, duringVerification: false)
+                await reportCaptureOneError(error, jobID: jobID, catalog: catalog, duringVerification: false,
+                                            updateReceipt: attemptRecorded)
             }
         }
         catalogDelivery.task = task
@@ -181,7 +248,7 @@ extension Workspace {
     @discardableResult
     func checkCaptureOneResult(
         _ id: UUID,
-        using checkCatalog: @escaping @MainActor (URL, [URL]) async throws -> URL = CaptureOneCatalog.check
+        using checkCatalog: @escaping @MainActor (URL, [URL], Bool) async throws -> URL = CaptureOneCatalog.check
     ) -> Task<Void, Never>? {
         guard canCheckCaptureOneResult, let receipt = captureOneCatalogReceipts[id], receipt.phase != .verified else {
             return nil
@@ -197,7 +264,7 @@ extension Workspace {
                 let lease = try captureOneVerificationLease(for: receipt, folder: folder)
                 defer { withExtendedLifetime(lease) {} }
                 try Task.checkCancellation()
-                let catalog = try await checkCatalog(receipt.catalog, receipt.originals)
+                let catalog = try await checkCatalog(receipt.catalog, receipt.originals, receipt.allowOtherImages == true)
                 try Task.checkCancellation()
                 try updateCaptureOneReceipt(id, phase: .verified, detail: nil)
                 showJobOutcome(JobStatus(
@@ -278,8 +345,12 @@ extension Workspace {
         }
     }
 
-    private func updateCaptureOneReceipt(_ id: UUID, phase: CaptureOneCatalogReceipt.Phase, detail: String?) throws {
+    private func updateCaptureOneReceipt(
+        _ id: UUID, phase: CaptureOneCatalogReceipt.Phase, detail: String?, importNotSubmitted: Bool = false
+    ) throws {
         guard var receipt = captureOneCatalogReceipts[id] else { return }
+        let canRetry = importNotSubmitted || receipt.canRetryImport
+        receipt.importNotSubmitted = phase != .verified && canRetry ? true : nil
         receipt.phase = phase
         receipt.detail = detail
         var receipts = captureOneCatalogReceipts
@@ -288,29 +359,36 @@ extension Workspace {
     }
 
     private func updateCaptureOneReceiptOrAppendError(
-        _ id: UUID, phase: CaptureOneCatalogReceipt.Phase, detail: String
+        _ id: UUID, phase: CaptureOneCatalogReceipt.Phase, detail: String, importNotSubmitted: Bool = false
     ) -> String {
         do {
-            try updateCaptureOneReceipt(id, phase: phase, detail: detail)
+            try updateCaptureOneReceipt(id, phase: phase, detail: detail, importNotSubmitted: importNotSubmitted)
             return detail
         } catch {
             return "\(detail) \(error.localizedDescription)"
         }
     }
 
-    private func reportCaptureOneError(_ error: Error, jobID: UUID, catalog: URL, duringVerification: Bool) async {
+    private func reportCaptureOneError(
+        _ error: Error, jobID: UUID, catalog: URL, duringVerification: Bool, updateReceipt: Bool = true
+    ) async {
         var detail = error.localizedDescription
         let phase: JobStatus.Phase
         if error is CaptureOneVerificationPending {
             phase = .awaitingVerification
-            detail = updateCaptureOneReceiptOrAppendError(jobID, phase: .awaitingVerification, detail: detail)
+            if updateReceipt {
+                detail = updateCaptureOneReceiptOrAppendError(jobID, phase: .awaitingVerification, detail: detail)
+            }
         } else {
             phase = .needsAttention
-            if duringVerification || FileManager.default.fileExists(atPath: catalog.path) {
-                detail = updateCaptureOneReceiptOrAppendError(jobID, phase: .needsAttention, detail: detail)
-            } else if captureOneCatalogReceipts[jobID] != nil {
-                do { try await saveCaptureOneReceipt(nil, id: jobID) }
-                catch { detail += " \(error.localizedDescription)" }
+            if updateReceipt {
+                if duringVerification || FileManager.default.fileExists(atPath: catalog.path) {
+                    detail = updateCaptureOneReceiptOrAppendError(jobID, phase: .needsAttention, detail: detail,
+                                                                  importNotSubmitted: error is CaptureOneImportNotSubmitted)
+                } else if captureOneCatalogReceipts[jobID] != nil {
+                    do { try await saveCaptureOneReceipt(nil, id: jobID) }
+                    catch { detail += " \(error.localizedDescription)" }
+                }
             }
         }
         guard catalogDelivery.status?.id == jobID, !Task.isCancelled else { return }

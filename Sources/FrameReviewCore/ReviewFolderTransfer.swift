@@ -1,9 +1,14 @@
 import Foundation
 
-/// The directories whose identities must still match when an exclusive folder move commits.
-public struct ReviewFolderMove: Equatable, Sendable {
+public enum FileTransferAction: Equatable, Sendable {
+    case copy, move
+}
+
+/// The directories whose identities must still match when a folder transfer commits.
+public struct ReviewFolderTransfer: Equatable, Sendable {
     public let source: URL
     public let destination: URL
+    public let action: FileTransferAction
     let sourceIdentity: FolderScanRootIdentity
     let sourceParentIdentity: FolderScanRootIdentity
     let destinationParentIdentity: FolderScanRootIdentity

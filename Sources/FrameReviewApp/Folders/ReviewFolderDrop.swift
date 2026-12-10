@@ -2,35 +2,38 @@ import Foundation
 import FrameReviewCore
 
 struct ReviewFolderDrop {
-    let moves: [ReviewFolderMove]
+    let action: FileTransferAction
+    let transfers: [ReviewFolderTransfer]
     let sources: [FolderLease]
     let destination: FolderLease
     let sourceParents: [FolderLease]
 }
 
 extension Workspace {
-    func previewFolderDrop(_ urls: [URL], into destination: URL) -> ReviewFolderDrop? {
-        guard canAcceptFolderMove, !urls.isEmpty else { return nil }
+    func previewFolderDrop(_ urls: [URL], into destination: URL, action: FileTransferAction = .move) -> ReviewFolderDrop? {
+        guard canAcceptFolderTransfer, !urls.isEmpty else { return nil }
         let sources = urls.compactMap(FolderLease.droppedFolder)
         guard sources.count == urls.count else { return nil }
         do {
             let parent = try? access.authorization(for: destination)
             let output = tabs.first { $0.lease.url == destination }?.lease ?? FolderLease(destination, parent: parent)
-            let parents = sources.compactMap { try? access.authorization(for: $0.url.deletingLastPathComponent()) }
-            let moves = try sources.map { try FileOperations.previewReviewFolderMove($0.url, into: output.url) }
-            guard Set(moves.map(\.destination)).count == moves.count else { return nil }
-            // Moving a parent and its child in one drag would invalidate the child's reviewed path.
-            for move in moves {
-                guard !moves.contains(where: {
-                    $0.source != move.source && move.source.pathComponents.starts(with: $0.source.pathComponents)
-                }) else { return nil }
+            let parents = action == .move ? sources.compactMap { try? access.authorization(for: $0.url.deletingLastPathComponent()) } : []
+            let transfers = try sources.map { try FileOperations.previewReviewFolderTransfer($0.url, into: output.url, action: action) }
+            guard Set(transfers.map(\.destination)).count == transfers.count else { return nil }
+            if action == .move {
+                // Moving a parent and its child in one drag would invalidate the child's reviewed path.
+                for move in transfers {
+                    guard !transfers.contains(where: {
+                        $0.source != move.source && move.source.pathComponents.starts(with: $0.source.pathComponents)
+                    }) else { return nil }
+                }
+                guard folderMoveBlock(transfers) == nil else { return nil }
             }
-            guard folderMoveBlock(moves) == nil else { return nil }
-            return ReviewFolderDrop(moves: moves, sources: sources, destination: output, sourceParents: parents)
+            return ReviewFolderDrop(action: action, transfers: transfers, sources: sources, destination: output, sourceParents: parents)
         } catch { return nil }
     }
 
-    func folderMoveCaptures(_ moves: [ReviewFolderMove]) -> [PhotoCapture] {
+    func folderMoveCaptures(_ moves: [ReviewFolderTransfer]) -> [PhotoCapture] {
         var directories: [URL: Bool] = [:]
         return tabs.flatMap(\.captures).filter { capture in
             if let included = directories[capture.directory] { return included }
@@ -41,7 +44,7 @@ extension Workspace {
         }
     }
 
-    func folderMoveBlock(_ moves: [ReviewFolderMove]) -> String? {
+    func folderMoveBlock(_ moves: [ReviewFolderTransfer]) -> String? {
         if let captureOneReceiptReadError { return captureOneReceiptReadError }
         guard let transferReservations else { return "Wait for transfer history to finish loading." }
         func folded(_ value: String) -> String {
