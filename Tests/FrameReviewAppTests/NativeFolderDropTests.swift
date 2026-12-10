@@ -9,6 +9,24 @@ import UniformTypeIdentifiers
 @MainActor
 @Suite(.serialized)
 struct NativeFolderDropTests {
+    @Test func dropTargetStaysInsideItsBounds() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.host.rootView = AnyView(HStack(spacing: 0) {
+            Color.clear
+            Color.clear.frame(width: 160)
+                .reviewPhotoDrop(workspace: fixture.workspace, into: fixture.output)
+        })
+        let sender = try fixture.sender(urls: [fixture.source.appending(path: "Keep.JPG")])
+        fixture.modifiers = .option
+        await fixture.layout()
+
+        sender.draggingLocation.x = 80
+        #expect(fixture.container.draggingEntered(sender).isEmpty)
+        sender.draggingLocation.x = 240
+        #expect(fixture.container.draggingUpdated(sender) == .copy)
+    }
+
     @Test func previewDropHostAcceptsNativeFilePromises() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

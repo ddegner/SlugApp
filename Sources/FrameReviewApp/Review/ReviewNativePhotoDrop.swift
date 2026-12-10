@@ -347,7 +347,9 @@ class ReviewPhotoDropContainer: NSView {
             guard anchor.window === window, !anchor.isHiddenOrHasHiddenAncestor,
                   let workspace = anchor.workspace, workspace.canAcceptPhotoDrop,
                   anchor.destination != nil || anchor.opensFolders else { return false }
-            return anchor.visibleRect.contains(anchor.convert(point, from: nil))
+            // AppKit's visible rect can extend past an unclipped view's bounds.
+            let dropArea = anchor.bounds.intersection(anchor.visibleRect)
+            return dropArea.contains(anchor.convert(point, from: nil))
         }
     }
 

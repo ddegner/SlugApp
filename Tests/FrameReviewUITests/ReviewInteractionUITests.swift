@@ -3,6 +3,70 @@ import XCTest
 
 @MainActor
 final class ReviewInteractionUITests: XCTestCase {
+    func testContactSheetDragsMoveAndOptionCopyPhotosToSidebarFolder() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let destination = fixture.root.appending(path: "Child", directoryHint: .isDirectory)
+        let stems = [2, 3].map { String(ReviewUIFixture.filename($0).dropLast(4)) }
+        let sidecar = Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about=""/>
+                </rdf:RDF>
+            </x:xmpmeta>
+            """.utf8)
+        for stem in stems {
+            try sidecar.write(to: fixture.root.appending(path: stem + ".xmp"))
+        }
+
+        let app = fixture.app
+        app.launch()
+        let contact = app.windows["review"]
+        let sidebar = contact.outlines["folderSidebar"]
+
+        func openFolder(_ folder: URL) async throws {
+            app.typeKey("o", modifierFlags: .command)
+            let choose = app.buttons["Open Folder"].firstMatch
+            try await fixture.wait { choose.exists }
+            app.typeKey("g", modifierFlags: [.command, .shift])
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText(folder.path)
+            app.typeKey(.return, modifierFlags: [])
+            try await fixture.wait { choose.isEnabled }
+            choose.click()
+            try await fixture.wait { contact.title == folder.lastPathComponent }
+        }
+
+        try await openFolder(destination)
+        try await openFolder(fixture.root)
+        if !sidebar.exists { app.typeKey("i", modifierFlags: [.command, .shift]) }
+        let folder = sidebar.buttons[destination.lastPathComponent]
+        try await fixture.wait { folder.exists && folder.isHittable }
+
+        for (stem, copy) in zip(stems, [false, true]) {
+            let photo = contact.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", stem + ".jpg")).firstMatch
+            try await fixture.wait { photo.exists && photo.isHittable }
+            let names = [stem + ".jpg", stem + ".xmp"]
+            let originals = names.map { fixture.root.appending(path: $0) }
+            let transferred = names.map { destination.appending(path: $0) }
+            let contents = try originals.map { try Data(contentsOf: $0) }
+            let from = photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            let to = folder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            XCUIElement.perform(withKeyModifiers: copy ? .option : []) {
+                from.click(forDuration: 0.25, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.4)
+            }
+
+            try await fixture.wait {
+                transferred.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } &&
+                    (copy || originals.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            }
+            XCTAssertEqual(try transferred.map { try Data(contentsOf: $0) }, contents)
+            if copy {
+                XCTAssertEqual(try originals.map { try Data(contentsOf: $0) }, contents)
+            }
+        }
+    }
+
     func testIncrementalIngestSkipsACompletedCaptureAtANewDestination() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

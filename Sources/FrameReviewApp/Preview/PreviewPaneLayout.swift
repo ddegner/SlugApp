@@ -264,8 +264,8 @@ struct ReviewDetailsPane<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        content()
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(ReviewTheme.sidebarBackground(in: colorScheme))
+        Rectangle()
+            .fill(ReviewTheme.sidebarBackground(in: colorScheme))
+            .overlay(alignment: .topLeading, content: content)
     }
 }

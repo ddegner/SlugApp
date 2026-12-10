@@ -156,10 +156,6 @@ struct LocationDataSettings: View {
 
     private var offlineCityData: some View {
         Section("Offline City Data") {
-            if packs.isEmpty, !isLoadingPacks {
-                Text("Install a country pack to fill City offline.")
-                    .foregroundStyle(.secondary)
-            }
             ForEach(packs, id: \.countryCode) { pack in
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {

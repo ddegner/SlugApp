@@ -333,15 +333,6 @@ struct ReviewSidePaneToggle: View {
     }
 }
 
-struct ReviewDetailsPlaceholder: View {
-    var body: some View {
-        Text("Select a frame to see its metadata.")
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .padding(8)
-    }
-}
-
 struct ReviewToolbarLabel: View {
     @Environment(\.reviewToolbarSize) private var size
     @Environment(\.colorScheme) private var colorScheme

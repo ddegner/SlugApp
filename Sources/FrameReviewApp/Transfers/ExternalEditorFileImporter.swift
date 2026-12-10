@@ -21,7 +21,6 @@ struct ExternalEditorFileImporter: ViewModifier {
             }
             .fileDialogDefaultDirectory(request?.directory)
             .fileDialogConfirmationLabel(request?.prompt ?? "Choose Editor")
-            .fileDialogMessage("Choose an external editor")
             .onDisappear {
                 if let request { workspace.cancelExternalEditorPicker(request) }
             }

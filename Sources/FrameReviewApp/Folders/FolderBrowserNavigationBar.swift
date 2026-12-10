@@ -54,9 +54,7 @@ struct FolderBrowserNavigationBar: View {
                 path(for: folder)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                Text("Choose a folder")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
             }
             if workspace.browser.requestID != nil {
                 ProgressView()

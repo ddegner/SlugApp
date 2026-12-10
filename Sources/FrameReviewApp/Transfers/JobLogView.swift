@@ -98,8 +98,15 @@ struct JobLogView: View {
             if let snapshot, displayedRequest?.sharesScope(with: request) == true {
                 if snapshot.entries.isEmpty {
                     let isFiltered = query.errorsOnly || query.jobID != nil || query.workflow != nil || !query.search.isEmpty
-                    ContentUnavailableView(isFiltered ? "No Matching Entries" : "No Log Entries", systemImage: "doc.text")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ContentUnavailableView {
+                        Label {
+                            if isFiltered { Text("No Matching Entries") }
+                        } icon: {
+                            Image(systemName: "doc.text")
+                        }
+                        .accessibilityHidden(!isFiltered)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     entries(snapshot.entries)
                 }
