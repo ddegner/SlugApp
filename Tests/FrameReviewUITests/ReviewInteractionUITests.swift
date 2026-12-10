@@ -3,6 +3,91 @@ import XCTest
 
 @MainActor
 final class ReviewInteractionUITests: XCTestCase {
+    func testSidebarContextMenuOpensTheClickedFolder() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let child = fixture.root.appending(path: "Child", directoryHint: .isDirectory)
+        let photo = fixture.root.appending(path: ReviewUIFixture.filename(1))
+        try FileManager.default.copyItem(at: photo, to: child.appending(path: "Child Photo.jpg"))
+        try await fixture.start(openPreview: false)
+
+        let app = fixture.app
+        let contact = app.windows["review"]
+        let sidebar = contact.outlines["folderSidebar"]
+        let rootDisclosure = sidebar.disclosureTriangles.firstMatch
+        let rootRow = sidebar.staticTexts[fixture.root.lastPathComponent]
+        let childRow = sidebar.buttons[child.lastPathComponent]
+        let childPhoto = contact.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Child Photo.jpg")).firstMatch
+        try await fixture.wait { rootDisclosure.exists && rootDisclosure.isHittable }
+        rootDisclosure.click()
+        try await fixture.wait { childRow.exists && childRow.isHittable }
+
+        childRow.rightClick()
+        let open = app.menuItems["Open Folder"]
+        try await fixture.wait { open.exists && open.isEnabled }
+        XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
+        open.click()
+        try await fixture.wait { contact.title == child.lastPathComponent && childPhoto.exists }
+
+        rootRow.rightClick()
+        try await fixture.wait { open.exists && open.isEnabled }
+        open.click()
+        try await fixture.wait { contact.title == fixture.root.lastPathComponent && !childPhoto.exists }
+    }
+
+    func testSidebarContextMenuOpensTheClickedFolderInFinder() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let folderName = "FrameReview Finder " + UUID().uuidString
+        let folder = fixture.root.appending(path: folderName, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let originalFinderWindows = finderWindows()
+        defer {
+            if let originalFinderWindows { closeNewFinderWindow(named: folderName, preserving: originalFinderWindows) }
+        }
+        try await fixture.start(openPreview: false)
+
+        let app = fixture.app
+        let contact = app.windows["review"]
+        let sidebar = contact.outlines["folderSidebar"]
+        let rootDisclosure = sidebar.disclosureTriangles.firstMatch
+        try await fixture.wait { rootDisclosure.exists && rootDisclosure.isHittable }
+        rootDisclosure.click()
+        let row = sidebar.buttons[folderName]
+        try await fixture.wait { row.exists && row.isHittable }
+        row.rightClick()
+        let open = app.menuItems["Open Folder in Finder"]
+        try await fixture.wait { open.exists && open.isEnabled }
+        open.click()
+
+        let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
+        try await fixture.wait { finder.windows[folderName].exists }
+        XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
+    }
+
+    private func finderWindows() -> [AXUIElement]? {
+        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
+            return []
+        }
+        let app = AXUIElementCreateApplication(finder.processIdentifier)
+        var windows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) == .success else { return nil }
+        return windows as? [AXUIElement]
+    }
+
+    private func closeNewFinderWindow(named name: String, preserving original: [AXUIElement]) {
+        guard let windows = finderWindows() else { return }
+        for window in windows where !original.contains(where: { CFEqual($0, window) }) {
+            var title: CFTypeRef?
+            var close: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
+                  title as? String == name,
+                  AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &close) == .success,
+                  let close, CFGetTypeID(close) == AXUIElementGetTypeID() else { continue }
+            AXUIElementPerformAction(close as! AXUIElement, kAXPressAction as CFString)
+        }
+    }
+
     func testContactSheetDragsMoveAndOptionCopyPhotosToSidebarFolder() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
