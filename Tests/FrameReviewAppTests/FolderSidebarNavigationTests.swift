@@ -7,6 +7,54 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct FolderSidebarNavigationTests {
+    @Test func contextMenuOpensTheClickedFolderAndRestoresItsSelection() async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let root = try fixture.folder("Shoot")
+        let child = try fixture.folder("Shoot/Child")
+        let workspace = fixture.workspace()
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        workspace.addTab(FolderLease(root))
+        await settle(workspace)
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults)
+        defer { window.close() }
+        let outline = try await outline(in: host)
+        try await wait(host) { expandable(outline, at: 2) }
+        let rootItem: Any = try #require(outline.item(atRow: 2))
+        outline.expandItem(rootItem)
+        try await wait(host) { outline.numberOfRows == 6 }
+
+        let childMenu = try contextMenu(in: outline, row: 3, window: window)
+        #expect(childMenu.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+            "Open Folder", "Open Folder in Finder", "Include Subfolders", "Copy Full Folder Path",
+        ])
+        #expect(workspace.browser.current?.reference.path == root.path)
+        try openFolder(from: childMenu)
+        await settle(workspace)
+        try await wait(host) { outline.selectedRow == 3 }
+        #expect(workspace.browser.current?.reference.path == child.path)
+
+        outline.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        await layout(host)
+        #expect(outline.selectedRow == 2)
+        #expect(workspace.browser.current?.reference.path == child.path)
+        let history = workspace.browser.backHistory
+        try openFolder(from: contextMenu(in: outline, row: 3, window: window))
+        await settle(workspace)
+        await layout(host)
+        #expect(outline.selectedRow == 3)
+        #expect(workspace.browser.backHistory == history)
+
+        let rootMenu = try contextMenu(in: outline, row: 2, window: window)
+        #expect(rootMenu.item(withTitle: "Open Folder in Finder") != nil)
+        #expect(rootMenu.items.last?.title == "Remove from Folders")
+        try openFolder(from: rootMenu)
+        await settle(workspace)
+        try await wait(host) { outline.selectedRow == 2 }
+        #expect(workspace.browser.current?.reference.path == root.path)
+    }
+
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
     func nativeArrowAndTypeaheadNavigationKeepsItsOriginAndNeverAddsDuplicateRoots(role: ReviewWindow) async throws {
         _ = NSApplication.shared
@@ -167,6 +215,22 @@ struct FolderSidebarNavigationTests {
         outline.expandItem(try #require(outline.item(atRow: 2)))
         try await wait(host) { outline.numberOfRows == expandedRowCount && outline.selectedRow == 4 }
         #expect(workspace.browser.backHistory == history)
+    }
+
+    private func contextMenu(in outline: NSOutlineView, row: Int, window: NSWindow) throws -> NSMenu {
+        let rowFrame = outline.rect(ofRow: row)
+        let point = outline.convert(NSPoint(x: rowFrame.midX, y: rowFrame.midY), to: nil)
+        let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                                                   timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil,
+                                                   eventNumber: 1, clickCount: 1, pressure: 1))
+        return try #require(outline.menu(for: event))
+    }
+
+    private func openFolder(from menu: NSMenu) throws {
+        let item = try #require(menu.item(withTitle: "Open Folder"))
+        try #require(item.isEnabled)
+        menu.performActionForItem(at: menu.index(of: item))
     }
 
     private func key(_ code: UInt16, characters: String? = nil, in window: NSWindow) throws {

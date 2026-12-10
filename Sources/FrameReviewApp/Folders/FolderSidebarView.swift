@@ -534,7 +534,7 @@ struct FolderSidebarView: View {
         selection = row
     }
 
-    private func clickRow(_ row: RowID, action: () -> Void) {
+    private func activateRow(_ row: RowID, action: () -> Void) {
         guard !isInteractionBlocked else { return }
         selectionRecovery?.cancel()
         disclosureSelection = nil
@@ -701,8 +701,10 @@ struct FolderSidebarView: View {
 
     private func openRow(_ folder: OpenFolderRows, favoritePaths: Set<String>) -> some View {
         let root = folder.root
+        let row = RowID.open(root.id)
         let url = root.url
         let problem = workspace.folderReconnectProblems[root.path] ?? folder.node?.problem
+        let open = { activateRow(row) { workspace.openSidebarRoot(root) } }
         let favorite = favoriteAction(url, isFavorite: favoritePaths.contains(root.path))
         let remove = FolderSidebarAction(id: .close, title: "Remove from Folders", symbol: "minus.circle") {
             workspace.removeSidebarRoot(root.id)
@@ -711,12 +713,11 @@ struct FolderSidebarView: View {
         let moveUp = moveAction(for: root.id, offset: -1, in: openIDs) { workspace.moveSidebarRoots([root.id], before: $0) }
         let moveDown = moveAction(for: root.id, offset: 1, in: openIDs) { workspace.moveSidebarRoots([root.id], before: $0) }
         return FolderSidebarRow(name: root.name, path: root.path, problem: problem,
-                                active: selection == .open(root.id),
+                                active: selection == row,
                                 includesSubfolders: workspace.folderIncludesSubfolders(at: url),
                                 hoverActions: [favorite, remove],
-                                revealsActionsForKeyboard: listFocused && selection == .open(root.id),
-                                moveUp: moveUp, moveDown: moveDown,
-                                activate: { clickRow(.open(root.id)) { workspace.openSidebarRoot(root) } }) {
+                                revealsActionsForKeyboard: listFocused && selection == row,
+                                moveUp: moveUp, moveDown: moveDown, activate: open) {
             if problem != nil {
                 Button("Reconnect \(root.name)", systemImage: "link") { workspace.reconnectSidebarRoot(root) }
                     .labelStyle(.iconOnly)
@@ -724,58 +725,48 @@ struct FolderSidebarView: View {
         }
         .reviewPhotoDrop(workspace: workspace, into: url)
         .contextMenu {
-            if problem != nil {
-                Button("Reconnect \(root.name)", systemImage: "link") { workspace.reconnectSidebarRoot(root) }
-                Button("Retry Open Folder", systemImage: "arrow.clockwise") {
-                    workspace.browseFolderRevision += 1
-                    workspace.openSidebarRoot(root)
-                }
-            }
+            folderMenuActions(root.reference, open: open,
+                              reconnect: problem == nil ? nil : { workspace.reconnectSidebarRoot(root) })
+            Divider()
             favorite.menuItem
-            includeSubfolders(url)
-            remove.menuItem
             moveMenuItems(up: moveUp, down: moveDown)
+            remove.menuItem
         }
     }
 
     private func openChildRow(_ child: FolderReference, of root: SidebarFolderRoot, problem: String?) -> some View {
         let row = RowID.openChild(parent: root.id, path: child.path)
+        let open = { activateRow(row) { workspace.openSidebarRoot(root, selectionPath: child.path) } }
         return FolderSidebarRow(name: child.name, path: child.path,
                                 problem: workspace.folderReconnectProblems[child.path] ?? problem,
                                 active: selection == row,
-                                includesSubfolders: workspace.folderIncludesSubfolders(at: child.url), activate: {
-            clickRow(row) { workspace.openSidebarRoot(root, selectionPath: child.path) }
-        }) { EmptyView() }
+                                includesSubfolders: workspace.folderIncludesSubfolders(at: child.url),
+                                activate: open) { EmptyView() }
         .reviewPhotoDrop(workspace: workspace, into: child.url)
         .contextMenu {
-            Button("Open Folder", systemImage: "folder") { workspace.openSidebarRoot(root, selectionPath: child.path) }
-            includeSubfolders(child.url)
+            folderMenuActions(child, within: root.reference, open: open)
         }
     }
 
     private func favoriteChildRow(_ child: FolderReference, within root: FolderReference, problem: String?) -> some View {
-        FolderSidebarRow(name: child.name, path: child.path,
-                         problem: workspace.folderReconnectProblems[child.path] ?? problem,
-                         active: selection == .favoriteChild(root: root.path, path: child.path),
-                         includesSubfolders: workspace.folderIncludesSubfolders(at: child.url), activate: {
-            clickRow(.favoriteChild(root: root.path, path: child.path)) {
-                workspace.openSidebarFavorite(child, within: root)
-            }
-        }) { EmptyView() }
+        let row = RowID.favoriteChild(root: root.path, path: child.path)
+        let open = { activateRow(row) { workspace.openSidebarFavorite(child, within: root) } }
+        return FolderSidebarRow(name: child.name, path: child.path,
+                                problem: workspace.folderReconnectProblems[child.path] ?? problem,
+                                active: selection == row,
+                                includesSubfolders: workspace.folderIncludesSubfolders(at: child.url),
+                                activate: open) { EmptyView() }
         .reviewPhotoDrop(workspace: workspace, into: child.url)
         .contextMenu {
-            Button("Open Folder", systemImage: "folder") { workspace.openSidebarFavorite(child, within: root) }
-            includeSubfolders(child.url)
+            folderMenuActions(child, within: root, open: open)
         }
     }
 
-    private func openFavorite(_ reference: FolderReference) {
-        workspace.openSidebarFavorite(reference)
-    }
-
     private func favoriteRow(_ reference: FolderReference, listingProblem: String? = nil) -> some View {
+        let row = RowID.favorite(reference.path)
         let url = URL(filePath: reference.path, directoryHint: .isDirectory)
         let problem = savedProblem(at: reference.path) ?? listingProblem
+        let open = { activateRow(row) { workspace.openSidebarFavorite(reference) } }
         let favoritePaths = workspace.favorites.map(\.path)
         let moveUp = moveAction(for: reference.path, offset: -1, in: favoritePaths) { workspace.moveFavorites([reference.path], before: $0) }
         let moveDown = moveAction(for: reference.path, offset: 1, in: favoritePaths) { workspace.moveFavorites([reference.path], before: $0) }
@@ -784,37 +775,57 @@ struct FolderSidebarView: View {
             name: reference.name,
             path: reference.path,
             problem: problem,
-            active: selection == .favorite(reference.path),
+            active: selection == row,
             includesSubfolders: workspace.folderIncludesSubfolders(at: url),
             moveUp: moveUp,
             moveDown: moveDown,
-            activate: { clickRow(.favorite(reference.path)) { openFavorite(reference) } }
+            activate: open
         ) {
             if problem != nil { reconnectFavorite(reference).labelStyle(.iconOnly) }
             folderMenu(reference.name) {
-                favoriteActions(reference, url: url, problem: problem, moveUp: moveUp, moveDown: moveDown)
+                favoriteActions(reference, problem: problem, open: open, moveUp: moveUp, moveDown: moveDown)
             }
         }
         .reviewPhotoDrop(workspace: workspace, into: url)
         .contextMenu {
-            favoriteActions(reference, url: url, problem: problem, moveUp: moveUp, moveDown: moveDown)
+            favoriteActions(reference, problem: problem, open: open, moveUp: moveUp, moveDown: moveDown)
         }
     }
 
     @ViewBuilder
     private func favoriteActions(
-        _ reference: FolderReference, url: URL, problem: String?,
+        _ reference: FolderReference, problem: String?, open: @escaping () -> Void,
         moveUp: (() -> Void)?, moveDown: (() -> Void)?
     ) -> some View {
-        if problem != nil {
-            reconnectFavorite(reference)
-            Button("Retry Open Folder", systemImage: "arrow.clockwise") { retrySavedFolder(reference) }
-        } else {
-            Button("Open Folder", systemImage: "folder") { workspace.openSidebarFavorite(reference) }
-        }
-        favoriteAction(url, isFavorite: true).menuItem
-        includeSubfolders(url)
+        folderMenuActions(reference, open: open,
+                          reconnect: problem == nil ? nil : { workspace.reconnectSidebarFavorite(reference) })
+        Divider()
         moveMenuItems(up: moveUp, down: moveDown)
+        favoriteAction(reference.url, isFavorite: true).menuItem
+    }
+
+    @ViewBuilder
+    private func folderMenuActions(
+        _ reference: FolderReference, within root: FolderReference? = nil, open: @escaping () -> Void,
+        reconnect: (() -> Void)? = nil
+    ) -> some View {
+        if let reconnect {
+            Button("Reconnect \(reference.name)", systemImage: "link", action: reconnect)
+            Button("Retry Open Folder", systemImage: "arrow.clockwise") {
+                workspace.browseFolderRevision += 1
+                open()
+            }
+        } else {
+            Button("Open Folder", systemImage: "folder", action: open)
+        }
+        Button("Open Folder in Finder", systemImage: "macwindow") {
+            workspace.openFolderInFinder(reference, within: root ?? reference)
+        }
+        Divider()
+        includeSubfolders(reference.url)
+        Button("Copy Full Folder Path", systemImage: "doc.on.doc") {
+            ReviewPasteboard.copy(reference.path)
+        }
     }
 
     private func folderMenu<Actions: View>(_ name: String, @ViewBuilder actions: () -> Actions) -> some View {
@@ -837,11 +848,6 @@ struct FolderSidebarView: View {
 
     private func reviewProblem(for tab: ReviewTab) -> String? {
         tab.isDriveDisconnected ? "Drive disconnected" : tab.scanError
-    }
-
-    private func retrySavedFolder(_ reference: FolderReference) {
-        workspace.browseFolderRevision += 1
-        workspace.openSidebarFavorite(reference)
     }
 
     private func reconnectFavorite(_ reference: FolderReference) -> some View {

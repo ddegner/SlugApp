@@ -124,6 +124,26 @@ extension Workspace {
         )
     }
 
+    func openFolderInFinder(_ reference: FolderReference, within root: FolderReference) {
+        guard !hasReviewModal, !isQuitting else { return }
+        Task { [weak self, access] in
+            do {
+                let lease = try await access.openBrowseFolder(reference, within: root)
+                defer { withExtendedLifetime(lease) {} }
+                guard let self, !hasReviewModal, !isQuitting else { return }
+                let workspace = NSWorkspace.shared
+                guard let finder = workspace.urlForApplication(withBundleIdentifier: "com.apple.finder") else {
+                    notice = "Couldn’t find Finder to open “\(reference.name)”."
+                    return
+                }
+                _ = try await workspace.open([lease.url], withApplicationAt: finder, configuration: .init())
+            } catch {
+                guard let self, !isQuitting else { return }
+                notice = "Couldn’t open “\(reference.name)” in Finder. \(error.localizedDescription)"
+            }
+        }
+    }
+
     func navigateFolderBack() {
         guard let target = browser.backDestination else { return }
         requestFolderNavigation(target, origin: .history, history: .back)
