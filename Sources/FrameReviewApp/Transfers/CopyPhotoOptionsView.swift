@@ -1,3 +1,4 @@
+import FrameReviewCore
 import SwiftUI
 
 struct CopyPhotoOptionsView: View {
@@ -12,6 +13,9 @@ struct CopyPhotoOptionsView: View {
     let defaultEmbedSavedXMP: Bool
     let templateAvailable: Bool
     let captionTemplates: [CaptionTemplatePreset]
+    let metadataNamingVariables: Set<String>
+    let templateGPSFields: Set<IPTCField>
+    let templateIssue: String?
     let presets: [CopyPhotoPreset]
     let chooseFolder: () -> Void
     let loadPreset: (CopyPhotoPreset) -> Void
@@ -93,6 +97,9 @@ struct CopyPhotoOptionsView: View {
                     example(provisionalExample)
                 }
             }
+            if metadataNamingVariables.contains("slug"), !usesFilenameSlug, !usesSubfolderSlug {
+                slugField
+            }
         }
     }
 
@@ -103,11 +110,10 @@ struct CopyPhotoOptionsView: View {
                 variables: ["slug", "date", "original", "sequence"], appendLabel: "Append Filename Variable"
             )
             .help("Leave blank to keep original names")
-            if options.filenamePattern.contains("{slug}")
-                && (options.destination == .sourceFolder || !options.subfolderPattern.contains("{slug}")) {
+            if usesFilenameSlug && !usesSubfolderSlug {
                 slugField
             }
-            if options.filenamePattern.contains("{sequence}") {
+            if options.filenamePattern.contains("{sequence}") || metadataNamingVariables.contains("sequence") {
                 labeledField("Sequence Start") {
                     HStack(spacing: 8) {
                         TextField("Sequence Start", value: $options.sequenceStart, format: .number.grouping(.never))
@@ -136,6 +142,7 @@ struct CopyPhotoOptionsView: View {
                 .textFieldStyle(.roundedBorder)
                 .reviewInputOutline()
                 .frame(maxWidth: .infinity)
+                .help("Supplies {slug} in names and metadata templates.")
         }
     }
 
@@ -217,6 +224,10 @@ struct CopyPhotoOptionsView: View {
 
     private var filenamePattern: String { options.filenamePattern.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var usesFilenamePattern: Bool { !filenamePattern.isEmpty }
+    private var usesFilenameSlug: Bool { filenamePattern.contains("{slug}") }
+    private var usesSubfolderSlug: Bool {
+        options.destination != .sourceFolder && options.subfolderPattern.contains("{slug}")
+    }
 
     private var namingSummary: String? {
         let collision: String? = switch options.collision {
@@ -272,6 +283,14 @@ struct CopyPhotoOptionsView: View {
                 }
             } else {
                 Text(templateSummary).font(.caption).foregroundStyle(.secondary)
+            }
+            if !templateGPSFields.isEmpty {
+                let names = IngestLocationOverrides.fields.compactMap { field, _ in templateGPSFields.contains(field) ? field.title : nil }
+                Label("Use GPS for \(names.joined(separator: ", "))", systemImage: "location")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let templateIssue {
+                Text(templateIssue).font(.caption).foregroundStyle(.red)
             }
         }
     }

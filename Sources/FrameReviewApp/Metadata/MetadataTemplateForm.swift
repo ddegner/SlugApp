@@ -20,6 +20,7 @@ struct MetadataTemplateLayoutPreference: DynamicProperty {
 struct MetadataTemplateHeader: View {
     let title: String
     @Binding var layout: MetadataTemplateLayout
+    let requiredFields: Set<MetadataTemplateField>
     @State private var showingFields = false
 
     var body: some View {
@@ -29,7 +30,7 @@ struct MetadataTemplateHeader: View {
             InspectorEditButton(title: "Customize Fields") { showingFields = true }
         }
         .sheet(isPresented: $showingFields) {
-            MetadataTemplateFieldChooser(layout: $layout)
+            MetadataTemplateFieldChooser(layout: $layout, requiredFields: requiredFields)
                 .modifier(ReviewWindowSurface())
         }
     }
@@ -54,7 +55,7 @@ struct MetadataTemplateSelector<Commands: View>: View {
 
 struct MetadataTemplateForm: View {
     @Binding var template: CaptionTemplate
-    let layout: MetadataTemplateLayout
+    let fields: BatchTemplateFields
     var twoColumns = false
     @State private var assignmentExpanded = true
     @State private var defaultsExpanded = false
@@ -75,18 +76,25 @@ struct MetadataTemplateForm: View {
     }
 
     private func section(_ section: MetadataTemplateSection, isExpanded: Binding<Bool>) -> some View {
-        let fields = layout.fields(in: section)
+        let rows = fields.layout.fields(in: section)
+        let applying = rows.count(where: fields.applied.contains)
         return DisclosureGroup(isExpanded: isExpanded) {
             VStack(alignment: .leading, spacing: 5) {
-                if fields.isEmpty {
+                if rows.isEmpty {
                     Text("Use Customize Fields to add fields.")
                         .foregroundStyle(.secondary)
                 }
-                MetadataTemplateRows(template: $template, fields: fields, twoColumns: twoColumns)
+                MetadataTemplateRows(template: $template, fields: rows, derived: fields.derived,
+                                     lookupAllowed: fields.lookupAllowed, twoColumns: twoColumns)
             }
             .padding(.vertical, 4)
         } label: {
-            Text(section.title).font(.headline)
+            HStack {
+                Text(section.title).font(.headline)
+                if !isExpanded.wrappedValue, applying > 0 {
+                    Text("\(applying) to apply").font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }
@@ -94,23 +102,28 @@ struct MetadataTemplateForm: View {
 struct MetadataTemplateRows: View {
     @Binding var template: CaptionTemplate
     let fields: [MetadataTemplateField]
+    let derived: Set<MetadataTemplateField>
+    let lookupAllowed: Bool
     var twoColumns = false
 
     var body: some View {
         if twoColumns {
-            MetadataFieldsGrid(fields) { field in
-                MetadataTemplateFieldRow(template: $template, field: field)
-            }
+            MetadataFieldsGrid(fields, row: row)
         } else {
             VStack(alignment: .leading, spacing: 5) {
-                rows
+                ForEach(fields, content: row)
             }
         }
     }
 
-    private var rows: some View {
-        ForEach(fields) { field in
-            MetadataTemplateFieldRow(template: $template, field: field)
+    @ViewBuilder private func row(_ field: MetadataTemplateField) -> some View {
+        if field == .iptc(.locationAttribution), derived.contains(field) {
+            LabeledContent(field.title) { Text("From location rules").foregroundStyle(.secondary) }
+                .font(.caption)
+                .padding(.vertical, 3)
+        } else {
+            MetadataTemplateFieldRow(template: $template, field: field, offersGPS: true,
+                                     lookupAllowed: lookupAllowed, derived: derived.contains(field))
         }
     }
 }
@@ -191,19 +204,37 @@ struct MetadataTemplateFieldRow: View {
     var placeholder: String? = nil
     var checkboxTint: Color? = nil
     var showsKeywordAppend = true
+    var offersGPS = false
+    var lookupAllowed = true
+    var derived = false
     @State private var textInput: String?
 
     private var editsSupplementalSlots: Bool {
         field == .iptc(.supplementalCategories) && template.supplementalCategorySlotMode
     }
 
+    private var gpsField: IPTCField? {
+        guard offersGPS, case .iptc(let iptc) = field, IngestLocationOverrides.fields.contains(where: { $0.0 == iptc }) else { return nil }
+        return iptc
+    }
+
+    private var usesGPS: Bool { gpsField.map { template.requestedGPSFields.contains($0) } == true }
+
+    private var canUseGPS: Bool {
+        !template.isApplied(.iptc(.locationCreated)) && template.ingestPreservedFields?.contains(.iptc(.locationCreated)) != true
+    }
+
     var body: some View {
         MetadataApplyField(
             title: field.title, applies: Binding(
-                get: { template.isApplied(field) },
-                set: { template.setTemplateFieldChecked($0, for: field) }
+                get: { usesGPS || template.isApplied(field) },
+                set: { checked in
+                    if !checked, let gpsField, usesGPS { template.setTemplateGPS(false, for: gpsField) }
+                    else { template.setTemplateFieldChecked(checked, for: field) }
+                }
             ), checkboxTint: checkboxTint, checkboxEnabled: !editsSupplementalSlots || template.canApply(field),
-            applyHelp: editsSupplementalSlots ? "Apply the checked categories by position."
+            applyHelp: usesGPS ? "Apply location from this photo's GPS when available."
+                : editsSupplementalSlots ? "Apply the checked categories by position."
                 : "Apply \(field.title). Check an empty field to clear it."
         ) {
             fieldHeading
@@ -215,7 +246,33 @@ struct MetadataTemplateFieldRow: View {
     private var fieldHeading: some View {
         HStack {
             Text(field.title).font(.caption.weight(.semibold))
-            if showsKeywordAppend && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
+            if derived { Text("From location rules").font(.caption).foregroundStyle(.secondary) }
+            if let gpsField {
+                if usesGPS {
+                    Text(canUseGPS ? (lookupAllowed ? "Use GPS" : "GPS off in Settings") : "GPS paused")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if template.ingestPreservedFields?.contains(field) == true {
+                    Text("Keep Incoming").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Menu {
+                    Button("Use GPS") { template.setTemplateGPS(true, for: gpsField) }
+                        .disabled(!canUseGPS)
+                    Button("Keep Incoming") {
+                        template.setTemplateGPS(false, for: gpsField)
+                        template.keepIncomingInIngest(true, for: field)
+                    }
+                    Button("Clear") {
+                        template.setTemplateGPS(false, for: gpsField)
+                        template.clearIngestField(field)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("\(field.title) rule")
+            } else if showsKeywordAppend && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
                 Spacer(minLength: 4)
                 Toggle("Append", isOn: Binding(
                     get: { template.templateKeywordAppends(field) },
@@ -284,7 +341,7 @@ struct MetadataTemplateFieldRow: View {
             IPTCFieldsEditor(value: { template.iptcValue(for: $0) },
                              edit: { template.editTemplateIPTC($1, for: $0) },
                              templateOperation: template.iptcAction(for: iptc),
-                             visibleField: iptc, showsFieldTitle: false, placeholder: placeholder)
+                             visibleField: iptc, showsFieldTitle: false, placeholder: usesGPS ? "From GPS" : placeholder)
         case .rating:
             let choices: [(Int?, String)] = [(nil, "Choose Rating"), (0, "Unrated")]
                 + (1...5).map { (rating: Int) in
@@ -365,13 +422,11 @@ struct MetadataTemplateFieldRow: View {
 
 struct MetadataTemplateApplySummary: View {
     let template: CaptionTemplate
-    let layout: MetadataTemplateLayout
+    let fields: BatchTemplateFields
     @State private var showingSummary = false
 
     var body: some View {
-        let fields = template.appliedFields
-        let hidden = fields.filter { layout.section(for: $0) == nil }
-        let visible = fields.filter { layout.section(for: $0) != nil }
+        let applied = MetadataTemplateSection.allCases.flatMap { fields.layout.fields(in: $0) }.filter(fields.applied.contains)
         Button {
             showingSummary.toggle()
         } label: {
@@ -379,12 +434,11 @@ struct MetadataTemplateApplySummary: View {
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("Fields to Apply")
-        .accessibilityValue(hidden.isEmpty ? "" : "Includes hidden fields")
-        .help(hidden.isEmpty ? "Fields to Apply" : "Fields to Apply, including hidden fields")
+        .help("Fields to Apply")
         .popover(isPresented: $showingSummary, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Fields to Apply").font(.headline)
-                if fields.isEmpty {
+                if applied.isEmpty {
                     Text("No fields will change.").foregroundStyle(.secondary)
                 } else {
                     let patch = template.xmpPatch
@@ -392,7 +446,7 @@ struct MetadataTemplateApplySummary: View {
                     let slotSummary = supplementalSlotSummary(patch.supplementalCategoryEdits)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 7) {
-                            ForEach(hidden + visible) { field in
+                            ForEach(applied) { field in
                                 HStack(alignment: .top) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(field.title)
@@ -401,19 +455,18 @@ struct MetadataTemplateApplySummary: View {
                                         }
                                     }
                                     Spacer()
-                                    if clears.contains(field) {
+                                    if fields.gps.contains(field) {
+                                        Text("Use GPS").foregroundStyle(.secondary)
+                                    } else if fields.derived.contains(field) {
+                                        Text("From location rules").foregroundStyle(.secondary)
+                                    } else if clears.contains(field) {
                                         Text("Clear").foregroundStyle(.secondary)
-                                    }
-                                    if layout.section(for: field) == nil {
-                                        Image(systemName: "eye.slash")
-                                            .accessibilityLabel("Hidden")
-                                            .foregroundStyle(.secondary)
                                     }
                                 }
                             }
                         }
                     }
-                    .frame(height: min(CGFloat(fields.count * 25 + (slotSummary == nil ? 0 : 16)), 290))
+                    .frame(height: min(CGFloat(applied.count * 25 + (slotSummary == nil ? 0 : 16)), 290))
                 }
             }
             .padding(14)
@@ -440,17 +493,21 @@ struct MetadataTemplateApplySummary: View {
 
 struct MetadataTemplateFieldChooser: View {
     @Binding var layout: MetadataTemplateLayout
+    var requiredFields: Set<MetadataTemplateField> = []
     var allowsReordering = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
 
+    private var visibleLayout: MetadataTemplateLayout { layout.including(requiredFields) }
+
     var body: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let fields = MetadataTemplateField.allCases.filter { field in
-            field != .iptc(.locationAttribution) && (search.isEmpty || field.searchText.localizedStandardContains(search))
+            (field != .iptc(.locationAttribution) || requiredFields.contains(field)) &&
+            (search.isEmpty || field.searchText.localizedStandardContains(search))
         }
-        let catalogFields = allowsReordering ? fields.filter { layout.section(for: $0) == nil } : fields
+        let catalogFields = allowsReordering ? fields.filter { visibleLayout.section(for: $0) == nil } : fields
         VStack(alignment: .leading, spacing: 10) {
             Text("Customize Fields").font(.headline)
             TextField("Find fields", text: $query, prompt: Text("Search fields"))
@@ -490,14 +547,14 @@ struct MetadataTemplateFieldChooser: View {
 
     private func orderedSections(matching fields: Set<MetadataTemplateField>, canReorder: Bool) -> some View {
         ForEach(MetadataTemplateSection.allCases) { section in
-            let order = layout.fields(in: section)
+            let order = visibleLayout.fields(in: section)
             let visible = order.filter { fields.contains($0) }
             if !visible.isEmpty {
                 Section(section.title) {
                     ForEach(visible) { field in
                         HStack(spacing: 8) {
                             visibilityPicker(field)
-                            if canReorder {
+                            if canReorder, layout.section(for: field) != nil {
                                 moveButton(field, offset: -1, enabled: order.first != field)
                                 moveButton(field, offset: 1, enabled: order.last != field)
                             }
@@ -510,13 +567,18 @@ struct MetadataTemplateFieldChooser: View {
 
     private func visibilityPicker(_ field: MetadataTemplateField) -> some View {
         Picker(field.title, selection: Binding(
-            get: { layout.section(for: field) },
-            set: { layout.setSection($0, for: field) }
+            get: { visibleLayout.section(for: field) },
+            set: { section in
+                guard section != nil || !requiredFields.contains(field) else { return }
+                layout.setSection(section, for: field)
+            }
         )) {
             ForEach(MetadataTemplateSection.allCases) { section in
                 Text(section.title).tag(section as MetadataTemplateSection?)
             }
-            Text("Hidden").tag(nil as MetadataTemplateSection?)
+            if !requiredFields.contains(field) {
+                Text("Hidden").tag(nil as MetadataTemplateSection?)
+            }
         }
         .pickerStyle(.menu)
     }
@@ -533,7 +595,7 @@ struct MetadataTemplateFieldChooser: View {
     }
 }
 
-private extension MetadataTemplateField {
+extension MetadataTemplateField {
     var catalogGroup: IPTCFieldGroup {
         switch self {
         case .common(.caption), .common(.headline), .common(.keywords): .editorial

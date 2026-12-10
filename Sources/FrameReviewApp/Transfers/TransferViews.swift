@@ -108,7 +108,7 @@ struct TransferSheet: View {
                     Button("Review Plan") { workspace.previewTransfer(draft) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!draft.qualifies)
+                        .disabled(!draft.qualifies || copyTemplateIssue != nil)
                 }
             }
         }
@@ -120,6 +120,11 @@ struct TransferSheet: View {
         }
         .frame(width: draft.purpose == .ingest ? nil : 610)
         .interactiveDismissDisabled(draft.committing)
+    }
+
+    private var copyTemplateIssue: String? {
+        guard draft.purpose == .copyPhotos else { return nil }
+        return workspace.copyMetadataCompatibilityIssue(for: draft.copyOptions)
     }
 
     private var ingestActions: some View {
@@ -143,14 +148,13 @@ struct TransferSheet: View {
     }
 
     private var commitTitle: String {
-        let keepsMetadata = draft.previewCaptionTemplateName != nil && !draft.previewCaptionTemplateHasChanges
         switch draft.purpose {
         case .ingest: return "Start"
         case .rename: return "Rename Files"
         case .copyPhotos:
             if let preview = draft.copyPreview, !preview.items.isEmpty, preview.nameConflicts.isEmpty,
                preview.alreadyPresentFileCount == preview.items.count { return "Finish Copy" }
-            return keepsMetadata ? "Keep Metadata and Copy" : "Copy Photos"
+            return "Copy Photos"
         }
     }
 
@@ -176,6 +180,10 @@ struct TransferSheet: View {
                     defaultEmbedSavedXMP: workspace.preferences.metadataWriteMode.embedsJPEG,
                     templateAvailable: workspace.templateLibrary.current.hasStoredValues,
                     captionTemplates: workspace.templateLibrary.namedPresets,
+                    metadataNamingVariables: workspace.copyMetadataNamingVariables(for: draft.copyOptions),
+                    templateGPSFields: (try? workspace.copyMetadataTemplate(for: draft.copyOptions))
+                        .map { MetadataTemplatePreparation($0).requestedGPSFields } ?? [],
+                    templateIssue: copyTemplateIssue,
                     presets: workspace.saved.copyPhotoPresets ?? [],
                     chooseFolder: { workspace.chooseCopyPhotoFolder(draft) },
                     loadPreset: { workspace.loadCopyPhotoPreset($0, in: draft) },
@@ -229,6 +237,7 @@ struct TransferSheet: View {
         let skipped = preview.skippedGroups.count
         let present = preview.alreadyPresentFileCount
         let toCopy = preview.items.count - present
+        let metadata = CopyMetadataReviewField.summary(for: preview.items)
         let names = preview.skippedGroups.prefix(5).map { draft.copyCaptures[$0].filename }
         return VStack(alignment: .leading, spacing: 8) {
             Text(preview.destination.path)
@@ -245,9 +254,24 @@ struct TransferSheet: View {
                 Text(names.joined(separator: ", ") + (skipped > names.count ? ", …" : ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if toCopy > 0 { captionTemplateSummary }
+            captionTemplateSummary
             projectionSummary(embedded: preview.items.count { $0.embedsMetadata && !$0.isAlreadyPresent },
                               issues: preview.items.compactMap(\.metadataIssue))
+            if !metadata.isEmpty {
+                Divider()
+                Text("Metadata to Write").font(.headline)
+                ViewThatFits(in: .vertical) {
+                    CopyMetadataReviewRows(fields: metadata, compact: true)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ScrollView {
+                        CopyMetadataReviewRows(fields: metadata, compact: true)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+                .frame(maxHeight: 145)
+            } else if draft.previewCaptionTemplateName != nil && preview.nameConflicts.isEmpty {
+                Text("0 metadata edits").font(.caption).foregroundStyle(.secondary)
+            }
             if !preview.items.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -259,16 +283,22 @@ struct TransferSheet: View {
                                 ForEach(items) { plannedCopyFile($0) }
                             } label: {
                                 LabeledContent(source) {
-                                    Text(copyFileCounts(present: present, toCopy: range.count - present))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 8) {
+                                        if items.contains(where: { $0.metadataWrite != nil }) {
+                                            Label("Metadata", systemImage: "list.bullet.rectangle")
+                                                .labelStyle(.iconOnly)
+                                        }
+                                        Text(copyFileCounts(present: present, toCopy: range.count - present))
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 }
                             }
                             Divider()
                         }
                     }
                 }
-                .frame(height: min(300, CGFloat(preview.items.count * 44)))
+                .frame(height: min(300, max(metadata.isEmpty ? 0 : 170, CGFloat(preview.items.count * 44))))
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
@@ -294,6 +324,10 @@ struct TransferSheet: View {
                     .foregroundStyle(.secondary)
             }
             if let issue = item.metadataIssue { projectionIssue(issue) }
+            if let write = item.metadataWrite {
+                CopyMetadataReviewRows(fields: CopyMetadataReviewField.fields(in: write))
+                    .padding(.vertical, 4)
+            }
         }
         .padding(.vertical, 3)
         .help(item.destination.path)
@@ -321,16 +355,16 @@ struct TransferSheet: View {
 
     @ViewBuilder private var captionTemplateSummary: some View {
         if let name = draft.previewCaptionTemplateName {
-            if draft.previewCaptionTemplateHasChanges {
-                Text("Apply “\(name)” to the output metadata.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                Label("All fields in “\(name)” are unchecked. Keep existing metadata.", systemImage: "info.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        } else if draft.previewCaptionTemplateHasChanges {
-            Text("Apply metadata to the output.")
+            LabeledContent("Template", value: name)
                 .font(.caption).foregroundStyle(.secondary)
+        }
+        if !draft.copyTemplateGPSFields.isEmpty {
+            let fields = IngestLocationOverrides.fields.compactMap { field, _ in draft.copyTemplateGPSFields.contains(field) ? field.title : nil }
+            Label("Use GPS for \(fields.joined(separator: ", "))", systemImage: "location")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let warning = draft.copyTemplateLocationWarning {
+            Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
         }
     }
 

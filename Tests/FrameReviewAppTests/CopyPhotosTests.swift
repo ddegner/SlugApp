@@ -412,9 +412,17 @@ struct CopyPhotosTests {
         try existingBytes.write(to: existing)
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        var template = CaptionTemplate()
+        template.editTemplateText("Frame {sequence}", for: .caption)
+        _ = workspace.templateLibrary.saveCurrentCaptionTemplate(template)
         workspace.selectAll()
         workspace.beginCopyPhotos()
         let draft = try #require(workspace.dialog)
+        var options = draft.copyOptions
+        options.applyTemplate = true
+        options.sequenceStart = 37
+        workspace.setCopyPhotoOptions(options, for: draft)
 
         try await #require(workspace.previewTransfer(draft)).value
         #expect(draft.copyPreview?.nameConflicts.count == 1)
@@ -431,6 +439,8 @@ struct CopyPhotosTests {
         await workspace.transferTask?.value
         #expect(try Data(contentsOf: copy) == sourceBytes)
         #expect(try Data(contentsOf: existing) == existingBytes)
+        let sidecar = copy.deletingPathExtension().appendingPathExtension("xmp")
+        #expect(try await workspace.metadata.read(sidecar).metadata.caption == "Frame 0037")
         workspace.selectAll()
         workspace.beginCopyPhotos()
         let next = try #require(workspace.dialog)
@@ -438,13 +448,47 @@ struct CopyPhotosTests {
         try await #require(workspace.previewTransfer(next)).value
         let repeated = try #require(next.copyPreview)
         #expect(repeated.nameConflicts.isEmpty)
-        #expect(repeated.alreadyPresentFileCount == 1)
+        #expect(repeated.alreadyPresentFileCount == 2)
         #expect(repeated.items.first?.destination == copy)
 
         try Data("edited alternate".utf8).write(to: copy)
         try await #require(workspace.previewTransfer(next)).value
         #expect(next.copyPreview?.nameConflicts.count == 1)
         workspace.cancelTransferDraft(next)
+    }
+
+    @Test func ingestOnlyVariablesAreRejectedByBothTemplateEntryPoints() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Frame.JPG": Data("photo".utf8)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        var template = CaptionTemplate()
+        template.editTemplateText("{ingestdate} {iseq}", for: .headline)
+        template.editTemplateText("Portable", for: .caption)
+        _ = workspace.templateLibrary.saveCurrentCaptionTemplate(template)
+        workspace.selectAll()
+        let issue = try #require(workspace.copyMetadataCompatibilityIssue(for: .init(applyTemplate: true)))
+        #expect(issue.contains("{ingestdate}") && issue.contains("{ingestsequence}"))
+        do {
+            _ = try await workspace.prepareBatchTemplate(template)
+            Issue.record("Batch accepted an Ingest-only template")
+        } catch {
+            #expect(error.localizedDescription == issue)
+        }
+
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        var options = draft.copyOptions
+        options.applyTemplate = true
+        workspace.setCopyPhotoOptions(options, for: draft)
+        #expect(workspace.previewTransfer(draft) == nil)
+        #expect(draft.error == issue)
+        workspace.cancelTransferDraft(draft)
+        template.setApplied(false, for: .common(.headline))
+        _ = workspace.templateLibrary.saveCurrentCaptionTemplate(template)
+        #expect(workspace.copyMetadataCompatibilityIssue(for: options) == nil)
+        #expect(try await workspace.prepareBatchTemplate(template).targets.count == 1)
     }
 
     @Test func rememberedCopyDestinationNeedsReconnectIfItsAuthorizedChildIsMissingOrAFile() async throws {
@@ -923,6 +967,12 @@ struct CopyPhotosTests {
         await planning.value
         let preview = try #require(draft.copyPreview)
         #expect(Set(preview.items.map { $0.destination.lastPathComponent }) == ["Frame.JPG", "Frame.xmp"])
+        let reviewed = try #require(preview.items.first { $0.destination.pathExtension == "xmp" }?.metadataWrite)
+        let fields = CopyMetadataReviewField.fields(in: reviewed)
+        #expect(fields.first { $0.id == .common(.caption) }?.value == "Editorial: Source caption")
+        #expect(fields.first { $0.id == .common(.headline) }?.value == "Clear")
+        #expect(fields.first { $0.id == .common(.keywords) }?.value == "source keyword\nafter the concert")
+        #expect(preview.items.first { $0.destination.pathExtension == "JPG" }?.metadataWrite == nil)
         #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
 
         let preparing = try #require(workspace.commitTransfer(draft))
@@ -938,10 +988,68 @@ struct CopyPhotosTests {
         #expect(copied.metadata.rating == 4)
         #expect(copied.metadata.label == "Blue")
         #expect(copied.metadata.keywords == ["source keyword", "after the concert"])
-        #expect(copied.metadata.iptc == [.city: .text("Boston"), .contactEmail: .text("desk@example.com")])
+        #expect(copied.metadata.iptc == [.city: .text("Boston"), .contactEmail: .text("desk@example.com"),
+                                         .locationAttribution: .text("")])
         #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == originals["Frame.JPG"])
         for (name, data) in originals {
             #expect(try Data(contentsOf: fixture.photos.appending(path: name)) == data)
+        }
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+    }
+
+    @Test func copyUsesNamingValuesInMetadataEvenWhenNamesOmitTheSlug() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals = ["First.JPG": Data("first source".utf8), "Second.JPG": Data("second source".utf8)]
+        try fixture.writeSources(originals)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let template = try CaptionTemplate(importing: XMPPatch(
+            headline: .set("{original} {date} {sequence}"),
+            iptc: [.objectTitle: .set(.text("{slug}"))], templateVariableStyle: .frameReview
+        ))
+        let preset = try workspace.saveNamedCaptionTemplate(template, named: "Delivery")
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        var options = CopyPhotoOptions(
+            destination: .sourceSubfolder, subfolderPattern: "Delivery", filenamePattern: "{original}_{date}_{sequence}",
+            sequenceStart: 9, sequenceDigits: 3, applyTemplate: true, captionTemplateID: preset.id
+        )
+        workspace.setCopyPhotoOptions(options, for: draft)
+        #expect(workspace.copyMetadataNamingVariables(for: options) == ["slug", "original", "date", "sequence"])
+        #expect(workspace.previewTransfer(draft) == nil)
+        #expect(draft.error == CopyPhotoPatternError.missingSlug.localizedDescription)
+
+        options.slug = "  FIELD-STUDY  "
+        workspace.setCopyPhotoOptions(options, for: draft)
+        await (try #require(workspace.previewTransfer(draft))).value
+        let preview = try #require(draft.copyPreview, Comment(rawValue: draft.error ?? "Copy review unavailable"))
+        let summary = CopyMetadataReviewField.summary(for: preview.items)
+        #expect(summary.first { $0.id == .common(.headline) }?.value == "Varies by file")
+        #expect(summary.first { $0.id == .iptc(.objectTitle) }?.value == "FIELD-STUDY")
+        await (try #require(workspace.commitTransfer(draft))).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+
+        let sidecars = preview.items.map(\.destination).filter { $0.pathExtension == "xmp" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        try #require(sidecars.count == 2)
+        for (index, sidecar) in sidecars.enumerated() {
+            let nameParts = sidecar.deletingPathExtension().lastPathComponent.split(separator: "_")
+            try #require(nameParts.count == 3)
+            #expect(nameParts[0] == (index == 0 ? "First" : "Second"))
+            #expect(nameParts[2] == (index == 0 ? "009" : "010"))
+            let copied = try await workspace.metadata.read(sidecar)
+            #expect(copied.metadata.iptc[.objectTitle] == .text("FIELD-STUDY"))
+            #expect(copied.metadata.headline == nameParts.joined(separator: " "))
+            #expect(preview.items.first { $0.destination == sidecar }?.metadataWrite?.patch.headline == .set(nameParts.joined(separator: " ")))
+        }
+        for (name, data) in originals {
+            #expect(try Data(contentsOf: fixture.photos.appending(path: name)) == data)
+            #expect(!FileManager.default.fileExists(atPath: fixture.photos.appending(path: name).deletingPathExtension()
+                .appendingPathExtension("xmp").path))
         }
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }

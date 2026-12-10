@@ -32,6 +32,8 @@ enum CopyPhotoCollision: String, Codable, CaseIterable {
 }
 
 struct CopyPhotoOptions: Codable, Equatable {
+    static let supportedMetadataNamingVariables: Set<String> = ["slug", "date", "original", "sequence", "todaysort"]
+
     var destination: CopyPhotoDestination = .chosenFolder
     var chosenFolderPath: String?
     var subfolderPattern = ""
@@ -52,14 +54,16 @@ struct CopyPhotoOptions: Codable, Equatable {
         return !capture.isPair || components == .jpegOnly
     }
 
-    func destinationSubfolder(on date: Date) throws -> String? {
+    var trimmedSlug: String { slug.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func destinationSubfolder(on date: Date, timeZone: TimeZone = .current) throws -> String? {
         guard destination != .sourceFolder else { return nil }
         let pattern = subfolderPattern.trimmingCharacters(in: .whitespacesAndNewlines)
         if pattern.isEmpty {
             if destination == .sourceSubfolder { throw CopyPhotoPatternError.missingSubfolder }
             return nil
         }
-        return try render(pattern, on: date, original: nil, offset: nil)
+        return try render(pattern, on: date, original: nil, offset: nil, timeZone: timeZone)
     }
 
     func outputStem(
@@ -70,6 +74,12 @@ struct CopyPhotoOptions: Codable, Equatable {
         guard !pattern.isEmpty else { return nil }
         return try render(pattern, on: date, original: original, offset: offset, timeZone: timeZone,
                           additionalVariable: additionalVariable)
+    }
+
+    func sequenceValue(at offset: Int) throws -> String {
+        let recipe = RenameRecipe(prefix: "", start: sequenceStart, padding: sequenceDigits)
+        guard let number = try? recipe.filename(groupOffset: offset, extension: "") else { throw CopyPhotoPatternError.invalidSequence }
+        return number
     }
 
     private func render(
@@ -85,28 +95,11 @@ struct CopyPhotoOptions: Codable, Equatable {
             }
             result += remainder[..<opening]
             let name = String(remainder[remainder.index(after: opening)..<closing])
-            switch name {
-            case "slug":
-                let slug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !slug.isEmpty else { throw CopyPhotoPatternError.missingSlug }
-                result += slug
-            case "date":
-                result += Date.ISO8601FormatStyle(timeZone: timeZone)
-                    .year().month().day().dateSeparator(.dash).format(date)
-            case "original":
-                guard let original else { throw CopyPhotoPatternError.filenameVariableInSubfolder(name) }
-                result += original
-            case "sequence":
-                guard let offset else { throw CopyPhotoPatternError.filenameVariableInSubfolder(name) }
-                let recipe = RenameRecipe(prefix: "", start: sequenceStart, padding: sequenceDigits)
-                guard let number = try? recipe.filename(groupOffset: offset, extension: "") else {
-                    throw CopyPhotoPatternError.invalidSequence
-                }
-                result += number
-            default:
-                guard let value = try additionalVariable(name) else { throw CopyPhotoPatternError.unknownVariable(name) }
-                result += value
+            guard let value = try namingValue(name, on: date, original: original, offset: offset, timeZone: timeZone)
+                ?? additionalVariable(name) else {
+                throw CopyPhotoPatternError.unknownVariable(name)
             }
+            result += value
             remainder = remainder[remainder.index(after: closing)...]
         }
         result += remainder
@@ -116,6 +109,30 @@ struct CopyPhotoOptions: Codable, Equatable {
         }
         return result
     }
+
+    private func namingValue(
+        _ name: String, on date: Date, original: String?, offset: Int?, timeZone: TimeZone
+    ) throws -> String? {
+        switch name {
+        case "slug":
+            guard !trimmedSlug.isEmpty else { throw CopyPhotoPatternError.missingSlug }
+            return trimmedSlug
+        case "date":
+            return Self.dateValue(date, in: timeZone)
+        case "original":
+            guard let original else { throw CopyPhotoPatternError.filenameVariableInSubfolder(name) }
+            return original
+        case "sequence":
+            guard let offset else { throw CopyPhotoPatternError.filenameVariableInSubfolder(name) }
+            return try sequenceValue(at: offset)
+        default:
+            return nil
+        }
+    }
+
+    private static func dateValue(_ date: Date, in timeZone: TimeZone) -> String {
+        Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day().dateSeparator(.dash).format(date)
+    }
 }
 
 struct CopyPhotoPreset: Codable, Equatable, Identifiable {
@@ -124,7 +141,7 @@ struct CopyPhotoPreset: Codable, Equatable, Identifiable {
     var options: CopyPhotoOptions
 }
 
-private enum CopyPhotoPatternError: LocalizedError {
+enum CopyPhotoPatternError: LocalizedError {
     case missingSubfolder
     case unbalancedBraces
     case unknownVariable(String)

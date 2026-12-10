@@ -1,4 +1,25 @@
 import Foundation
+
+extension IPTCField {
+    public var capturePlaceMember: IPTCRecordField? {
+        switch self {
+        case .city: .locationCity
+        case .stateOrProvince: .locationStateOrProvince
+        case .country: .locationCountry
+        case .countryCode: .locationCountryCode
+        default: nil
+        }
+    }
+}
+
+extension IPTCValue {
+    public func capturePlaceText(_ field: IPTCRecordField) -> String? {
+        guard case .records(let records) = self, records.count == 1,
+              case .text(let text) = records.first?.fields[field],
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+}
 import ImageIO
 
 public enum IPTCFieldGroup: String, CaseIterable, Sendable {

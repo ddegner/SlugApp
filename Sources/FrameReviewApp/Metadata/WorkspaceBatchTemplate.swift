@@ -3,19 +3,20 @@ import FrameReviewCore
 import Observation
 
 enum BatchMetadataEdit {
-    case template(CaptionTemplate, XMPPatch)
+    case template(CaptionTemplate, MetadataTemplatePreparation, MetadataTemplateRun, sequenceStart: Int)
     case fields(XMPPatch)
     case editorialPaste(EditorialMetadataSnapshot)
     case pairedJPEGImport(PairedJPEGMetadataImportMode)
 
     var template: CaptionTemplate? {
-        if case let .template(template, _) = self { return template }
+        if case let .template(template, _, _, _) = self { return template }
         return nil
     }
 
     var patch: XMPPatch {
         switch self {
-        case .template(_, let patch), .fields(let patch): patch
+        case .template(_, let preparation, _, _): preparation.patch
+        case .fields(let patch): patch
         case .editorialPaste, .pairedJPEGImport: XMPPatch()
         }
     }
@@ -23,7 +24,8 @@ enum BatchMetadataEdit {
     var hasChanges: Bool {
         switch self {
         case .editorialPaste, .pairedJPEGImport: true
-        case .template, .fields: patch != XMPPatch()
+        case .template(_, let preparation, _, _): preparation.hasWork
+        case .fields: patch != XMPPatch()
         }
     }
 }
@@ -33,14 +35,17 @@ struct BatchTemplateReview {
         let capture: PhotoCapture
         let write: CaptureMetadataWritePlan
         let jpegImport: PairedJPEGMetadataImportPlan?
+        let templatePatch: XMPPatch?
 
-        init(capture: PhotoCapture, write: CaptureMetadataWritePlan, jpegImport: PairedJPEGMetadataImportPlan? = nil) {
+        init(capture: PhotoCapture, write: CaptureMetadataWritePlan, jpegImport: PairedJPEGMetadataImportPlan? = nil,
+             templatePatch: XMPPatch? = nil) {
             self.capture = capture
             self.write = write
             self.jpegImport = jpegImport
+            self.templatePatch = templatePatch
         }
 
-        var authoredPatch: XMPPatch? { jpegImport?.patch }
+        var authoredPatch: XMPPatch? { jpegImport?.patch ?? templatePatch }
     }
 
     let tabID: UUID
@@ -52,6 +57,9 @@ struct BatchTemplateReview {
     let calendar: Calendar
     let policy: MetadataWritePolicy
     let targets: [Target]
+    let templatePlaces: MetadataTemplatePlaces?
+    let templateNumbers: [String: String]
+    let locationWarning: String?
 
     var template: CaptionTemplate? { edit.template }
 }
@@ -138,20 +146,23 @@ struct BatchTemplateReviewError: LocalizedError {
 
 extension Workspace {
     func startBatchTemplate(
-        _ template: CaptionTemplate, retrying prior: BatchTemplateResult? = nil
+        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1, retrying prior: BatchTemplateResult? = nil
     ) async throws -> BatchTemplateExecution {
-        let review = try await prepareBatchTemplate(template, retrying: prior)
+        let review = try await prepareBatchTemplate(template, slug: slug, sequenceStart: sequenceStart, retrying: prior)
         try Task.checkCancellation()
         return try applyBatchTemplate(review, merging: prior)
     }
 
     func prepareBatchTemplate(
-        _ template: CaptionTemplate, retrying prior: BatchTemplateResult? = nil
+        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1, retrying prior: BatchTemplateResult? = nil
     ) async throws -> BatchTemplateReview {
-        if prior == nil, let error = template.validationError { throw error }
-        let timeZone = TimeZone.current
-        let edit = BatchMetadataEdit.template(template, template.xmpPatch.resolvingToday(in: timeZone))
-        return try await prepareBatchMetadata(edit, in: timeZone, retrying: prior)
+        if let prior { return try await prepareBatchMetadata(prior.review.edit, in: prior.review.timeZone, retrying: prior) }
+        if let error = template.validationError { throw error }
+        let preparation = MetadataTemplatePreparation(template)
+        if let issue = preparation.inputIssue(slug: slug) { throw BatchTemplateReviewError(issue) }
+        let run = MetadataTemplateRun(slug: slug)
+        let edit = BatchMetadataEdit.template(template, preparation, run, sequenceStart: sequenceStart)
+        return try await prepareBatchMetadata(edit, in: run.timeZone, retrying: nil)
     }
 
     func preparePairedJPEGMetadataImport(_ mode: PairedJPEGMetadataImportMode) async throws -> BatchTemplateReview {
@@ -224,8 +235,25 @@ extension Workspace {
         if let capture = captures.first(where: { changed.contains($0.id) }) {
             throw BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
         }
+        let templatePlaces: MetadataTemplatePlaces?
+        var templateNumbers: [String: String] = prior?.review.templateNumbers ?? [:]
+        if case .template(_, let preparation, _, let start) = edit {
+            if prior == nil, preparation.requiredVariables.contains("sequence") {
+                let recipe = RenameRecipe(prefix: "", start: start, padding: 5)
+                let (_, overflow) = start.addingReportingOverflow(captures.count - 1)
+                guard start >= 0, !overflow else { throw BatchTemplateReviewError("Enter a valid starting sequence.") }
+                for (offset, capture) in captures.enumerated() {
+                    templateNumbers[capture.id] = try recipe.filename(groupOffset: offset, extension: "")
+                }
+            }
+            templatePlaces = try await prepareMetadataTemplatePlaces(preparation, for: captures, retaining: prior?.review.templatePlaces)
+        } else {
+            templatePlaces = nil
+        }
         let planner = XMPStore(qos: .utility)
         var targets: [BatchTemplateReview.Target] = []
+        var locationSummary = IngestLocationSummary()
+        var locationWarnings = TemplateLocationWarnings()
         targets.reserveCapacity(captures.count)
         for capture in captures {
             try Task.checkCancellation()
@@ -241,7 +269,18 @@ extension Workspace {
                 case .pairedJPEGImport(let mode):
                     let result = try await planner.planPairedJPEGMetadataImport(mode, to: capture, policy: policy)
                     targets.append(.init(capture: capture, write: result.write, jpegImport: result))
-                case .template, .fields:
+                case .template(_, let preparation, let run, _):
+                    let prepared = try preparation.prepare(capture, run: run, sequence: templateNumbers[capture.id],
+                                                           report: templatePlaces?.reports[capture.id], locations: templatePlaces?.results,
+                                                           summary: &locationSummary)
+                    let patch = prepared.patch ?? XMPPatch()
+                    let write = try await planner.planCaptureWrite(
+                        patch, to: capture, policy: policy, fixedDateTimeZone: timeZone,
+                        locale: locale, calendar: calendar, expectedSidecarVersion: expected?.version
+                    )
+                    targets.append(.init(capture: capture, write: write, templatePatch: patch))
+                    locationWarnings.record(prepared.unresolved)
+                case .fields:
                     let write = try await planner.planCaptureWrite(
                         edit.patch, to: capture, policy: policy, fixedDateTimeZone: timeZone,
                         locale: locale, calendar: calendar, expectedSidecarVersion: expected?.version
@@ -257,7 +296,10 @@ extension Workspace {
         try Task.checkCancellation()
         if let error = batchScopeIssue(tab, lease: lease, selection: selection, captures: captures) { throw error }
         return BatchTemplateReview(tabID: tab.id, lease: lease, selection: selection, edit: edit,
-                                   timeZone: timeZone, locale: locale, calendar: calendar, policy: policy, targets: targets)
+                                   timeZone: timeZone, locale: locale, calendar: calendar, policy: policy, targets: targets,
+                                   templatePlaces: templatePlaces, templateNumbers: templateNumbers,
+                                   locationWarning: locationWarnings.message(lookupAllowed: templatePlaces?.lookupAllowed == true,
+                                                                             results: templatePlaces?.results))
     }
 
     func applyBatchTemplate(
@@ -294,6 +336,10 @@ extension Workspace {
         }
         recordJobLog(jobID: execution.jobID, workflow: .batchMetadata, step: prior == nil ? "Started" : "Retry started",
                      message: startMessage, affectedPath: execution.destination)
+        if let warning = review.locationWarning {
+            recordJobLog(jobID: execution.jobID, workflow: .batchMetadata, severity: .warning,
+                         step: "Template GPS", message: warning, affectedPath: execution.destination)
+        }
         marksStore.beginWrites(ids)
         for id in ids { metadataWriteGeneration[id, default: 0] += 1 }
         focusedMetadataWrites[taskID] = Task {

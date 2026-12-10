@@ -93,6 +93,25 @@ extension Workspace {
         saveWorkspace()
     }
 
+    func copyMetadataNamingVariables(for options: CopyPhotoOptions) -> Set<String> {
+        guard let template = try? copyMetadataTemplate(for: options) else { return [] }
+        return MetadataTemplatePreparation(template).referencedVariables.intersection(CopyPhotoOptions.supportedMetadataNamingVariables)
+    }
+
+    func copyMetadataTemplate(for options: CopyPhotoOptions) throws -> CaptionTemplate? {
+        guard options.applyTemplate else { return nil }
+        return try templateLibrary.resolveCaptionTemplate(id: options.captionTemplateID)
+    }
+
+    func copyMetadataCompatibilityIssue(for options: CopyPhotoOptions) -> String? {
+        do {
+            guard let template = try copyMetadataTemplate(for: options) else { return nil }
+            return template.validationError?.localizedDescription ?? MetadataTemplatePreparation(template).compatibilityIssue
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     func previewCopyPhotos(
         _ draft: TransferDraft, operations: FileOperations, collisionOverride: CopyPhotoCollision? = nil
     ) -> Task<Void, Never>? {
@@ -100,16 +119,19 @@ extension Workspace {
         let options = draft.copyOptions
         let writePolicy = preferences.metadataWriteMode
         let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsJPEG
-        let date = Date()
-        let metadata: (name: String?, patch: XMPPatch?)
+        let run = MetadataTemplateRun(slug: options.slug)
+        let templateName: String?
+        let metadata: MetadataTemplatePreparation?
         do {
-            if options.applyTemplate {
-                let template = try templateLibrary.resolveCaptionTemplate(id: options.captionTemplateID)
+            if let template = try copyMetadataTemplate(for: options) {
                 if let invalid = template.validationError { throw invalid }
-                let patch = template.xmpPatch
-                metadata = (templateLibrary.captionTemplateName(id: options.captionTemplateID), patch == XMPPatch() ? nil : patch)
+                let preparation = MetadataTemplatePreparation(template)
+                if let issue = preparation.inputIssue(slug: options.slug) { throw HandoffAdmissionError(reason: issue) }
+                templateName = templateLibrary.captionTemplateName(id: options.captionTemplateID)
+                metadata = preparation.hasWork ? preparation : nil
             } else {
-                metadata = (nil, nil)
+                templateName = nil
+                metadata = nil
             }
         } catch {
             draft.error = error.localizedDescription
@@ -131,11 +153,17 @@ extension Workspace {
             if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
                 throw HandoffAdmissionError(reason: block)
             }
-            let subfolder = try options.destinationSubfolder(on: date)
-            let worker = Task.detached(priority: .utility) {
-                try Self.copyPhotoGroups(captures, options: options, patch: metadata.patch, date: date, writePolicy: writePolicy)
+            let subfolder = try options.destinationSubfolder(on: run.date, timeZone: run.timeZone)
+            let places: MetadataTemplatePlaces? = if let metadata {
+                try await prepareMetadataTemplatePlaces(metadata, for: captures)
+            } else {
+                nil
             }
-            let groups = try await withTaskCancellationHandler {
+            let worker = Task.detached(priority: .utility) {
+                try Self.copyPhotoGroups(captures, options: options, metadata: metadata, run: run,
+                                         places: places, writePolicy: writePolicy)
+            }
+            let (groups, locationWarning) = try await withTaskCancellationHandler {
                 try await worker.value
             } onCancel: {
                 worker.cancel()
@@ -153,8 +181,10 @@ extension Workspace {
             draft.copyPreview = preview
             draft.reviewedCopyCaptures = captures
             draft.reviewedCopyWritePolicy = writePolicy
-            draft.previewCaptionTemplateName = metadata.name
-            draft.previewCaptionTemplateHasChanges = metadata.patch != nil
+            draft.previewCaptionTemplateName = templateName
+            draft.previewCaptionTemplateHasChanges = groups.contains { $0.metadata != nil }
+            draft.copyTemplateGPSFields = metadata?.requestedGPSFields ?? []
+            draft.copyTemplateLocationWarning = locationWarning
         }
     }
 
@@ -243,7 +273,12 @@ extension Workspace {
                     try self.admitHandoff(captures, copyPlan: preview)
                 }
                 let destination = FolderLease.reusing(root, for: preview.destination)
+                let locationWarning = draft.copyTemplateLocationWarning
                 guard startConfirmedTransfer(draft, job: job, copyDestination: destination) != nil else { return }
+                if let locationWarning {
+                    recordJobLog(jobID: job.id, workflow: .copyPhotos, severity: .warning, step: "Template GPS",
+                                 message: locationWarning, affectedPath: destination.url.path)
+                }
                 saved.copyPhotoOptions = draft.copyOptions
                 saveWorkspace()
             } catch {
@@ -278,10 +313,19 @@ extension Workspace {
     }
 
     nonisolated private static func copyPhotoGroups(
-        _ captures: [PhotoCapture], options: CopyPhotoOptions, patch: XMPPatch?, date: Date, writePolicy: MetadataWritePolicy
-    ) throws -> [PhotoCopyGroup] {
-        try captures.enumerated().map { offset, capture in
+        _ captures: [PhotoCapture], options: CopyPhotoOptions, metadata: MetadataTemplatePreparation?, run: MetadataTemplateRun,
+        places: MetadataTemplatePlaces?, writePolicy: MetadataWritePolicy
+    ) throws -> ([PhotoCopyGroup], String?) {
+        let usesSequence = metadata?.requiredVariables.contains("sequence") == true
+        var summary = IngestLocationSummary()
+        var warnings = TemplateLocationWarnings()
+        let groups = try captures.enumerated().map { offset, capture in
             try Task.checkCancellation()
+            let sequence = usesSequence ? try options.sequenceValue(at: offset) : nil
+            let prepared = try metadata?.prepare(capture, run: run, sequence: sequence, report: places?.reports[capture.id],
+                                                 locations: places?.results, summary: &summary)
+            if let prepared { warnings.record(prepared.unresolved) }
+            let patch = prepared?.patch
             let isJPEGPair = capture.isPair && PhotoFile.Kind.isJPEGExtension(capture.raster?.url.pathExtension ?? "")
             let selection = isJPEGPair ? options.components : .both
             let members = capture.files.filter { file in
@@ -294,17 +338,18 @@ extension Workspace {
             }
             let urls = members.map(\.url)
             let metadata = patch.map { patch in
-                PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: patch, writePolicy: writePolicy)
+                return PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: patch, writePolicy: writePolicy)
             }
             let hasOutputXMP = metadata != nil || members.contains { $0.kind == .xmp }
             return PhotoCopyGroup(
                 files: urls,
-                outputStem: try options.outputStem(original: capture.storageStem, on: date, offset: offset),
+                outputStem: try options.outputStem(original: capture.storageStem, on: run.date, offset: offset, timeZone: run.timeZone),
                 metadata: metadata,
                 expectedNoSidecar: hasOutputXMP ? nil : capture.sidecar,
                 reviewedCapture: capture,
                 embedSavedJPEG: hasOutputXMP && options.deliversJPEG(capture) && (options.embedSavedXMP ?? writePolicy.embedsJPEG)
             )
         }
+        return (groups, warnings.message(lookupAllowed: places?.lookupAllowed == true, results: places?.results))
     }
 }

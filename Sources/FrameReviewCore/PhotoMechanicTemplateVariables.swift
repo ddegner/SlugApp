@@ -7,10 +7,26 @@ enum PhotoMechanicTemplateVariables {
 
     enum Variable: Hashable, Sendable {
         case city, country, credit, event, state, sublocation, captureDay, captureMonth, captureYear
-        case captureShortDate, filenameBase
+        case captureShortDate, captureDate, dateSort, filenameBase
+        case operation(String)
         case editorialDate(EditorialDatePart)
 
-        init?(spelling: Substring) {
+        init?(spelling: Substring, style: XMPTemplateVariableStyle) {
+            if style.expandsAllMetadataFields {
+                switch spelling {
+                case "slug", "ingestdate":
+                    self = .operation(String(spelling))
+                    return
+                case "date" where style == .frameReview: self = .operation("date"); return
+                case "sequence", "seqn": self = .operation("sequence"); return
+                case "ingestsequence", "ingestseq", "iseq": self = .operation("ingestsequence"); return
+                case "todaysort", "tdys": self = .operation("todaysort"); return
+                case "original": self = .filenameBase; return
+                case "capturedate", "datesortdash", "dtsd": self = .captureDate; return
+                case "datesort", "dats": self = .dateSort; return
+                default: break
+                }
+            }
             switch spelling {
             case "city": self = .city
             case "country", "cnty": self = .country
@@ -35,6 +51,24 @@ enum PhotoMechanicTemplateVariables {
             default: return nil
             }
         }
+
+        var contextName: String? {
+            switch self {
+            case .operation(let name): name
+            case .filenameBase: "original"
+            case .captureDate: "capturedate"
+            case .dateSort: "datesort"
+            case .captureDay: "day0"
+            case .captureMonth: "month0"
+            case .captureYear: "year4"
+            default: nil
+            }
+        }
+
+        var requiredContextName: String? {
+            if case .operation(let name) = self { return name }
+            return nil
+        }
     }
 
     private struct Expression {
@@ -43,19 +77,27 @@ enum PhotoMechanicTemplateVariables {
         let modifier: PhotoMechanicVariableSubstring
     }
 
-    static func references(in text: String, field: String) throws -> Set<Variable> {
-        Set(try expressions(in: text, field: field).map { $0.variable })
+    static func references(in text: String, field: String, style: XMPTemplateVariableStyle = .photoMechanic) throws -> Set<Variable> {
+        Set(try expressions(in: text, field: field, style: style).map(\.variable))
     }
 
-    static func expand(_ text: String, values: [Variable: String], field: String) throws -> String {
-        let expressions = try expressions(in: text, field: field)
+    static func expand(
+        _ text: String, values: [Variable: String], field: String, style: XMPTemplateVariableStyle = .photoMechanic
+    ) throws -> String {
+        try expand(text, field: field, style: style) { values[$0] }
+    }
+
+    static func expand(
+        _ text: String, field: String, style: XMPTemplateVariableStyle, value: (Variable) throws -> String?
+    ) throws -> String {
+        let expressions = try expressions(in: text, field: field, style: style)
         guard !expressions.isEmpty else { return text }
         var result = ""
         var cursor = text.startIndex
         for expression in expressions {
             result.append(contentsOf: text[cursor..<expression.range.lowerBound])
-            let value = values[expression.variable] ?? ""
-            result += expression.modifier.applying(to: value)
+            let replacement = try value(expression.variable) ?? ""
+            result += expression.modifier.applying(to: replacement)
             cursor = expression.range.upperBound
         }
         result.append(contentsOf: text[cursor...])
@@ -66,12 +108,20 @@ enum PhotoMechanicTemplateVariables {
         text.contains(/\{[^{}\r\n]+\}/) || hasCodeReplacement(in: text)
     }
 
+    static func containsFrameReviewVariable(in text: String) -> Bool {
+        text.matches(of: /\{([^{}\r\n:]+)(?::[^{}\r\n]*)?\}/).contains {
+            Variable(spelling: $0.1, style: .frameReview) != nil
+        }
+    }
+
     static func unsupported(_ field: String) -> PhotoMechanicTemplateError {
         .unsupported(["\(field) variables or code replacements"])
     }
 
-    private static func expressions(in text: String, field: String) throws -> [Expression] {
-        if hasCodeReplacement(in: text) { throw unsupported(field) }
+    private static func expressions(
+        in text: String, field: String, style: XMPTemplateVariableStyle
+    ) throws -> [Expression] {
+        if !style.expandsAllMetadataFields, hasCodeReplacement(in: text) { throw unsupported(field) }
         var result: [Expression] = []
         var hasUnbalancedBraces = false
         for match in text.matches(of: /\{([^{}\r\n]*)\}|[{}]/) {
@@ -81,11 +131,16 @@ enum PhotoMechanicTemplateVariables {
             }
             if spelling.isEmpty { continue }
             let separator = spelling.firstIndex(of: ":") ?? spelling.endIndex
-            guard let variable = Variable(spelling: spelling[..<separator]),
-                  let modifier = PhotoMechanicVariableSubstring(suffix: spelling[separator...]) else { throw unsupported(field) }
+            guard let variable = Variable(spelling: spelling[..<separator], style: style) else {
+                if style.expandsAllMetadataFields { continue }
+                throw unsupported(field)
+            }
+            guard let modifier = PhotoMechanicVariableSubstring(suffix: spelling[separator...]) else {
+                throw unsupported(field)
+            }
             result.append(Expression(range: match.range, variable: variable, modifier: modifier))
         }
-        if hasUnbalancedBraces && !result.isEmpty { throw unsupported(field) }
+        if !style.expandsAllMetadataFields, hasUnbalancedBraces && !result.isEmpty { throw unsupported(field) }
         return result
     }
 

@@ -146,6 +146,7 @@ public enum PhotoMechanicTemplate {
 
     public static func encode(_ patch: XMPPatch) throws -> Data {
         var unavailable: [String] = []
+        unavailable += patch.requiredTemplateVariables.sorted().map { "Frame Review variable {\($0)}" }
         if patch.label != .unchanged { unavailable.append("XMP Label") }
         let supported = Set(fields.map(\.field))
         let replaceFields = Set(patch.iptc.keys).subtracting([.photoMechanicColorClass, .photoMechanicTag, .hierarchicalKeywords])
@@ -218,7 +219,7 @@ public enum PhotoMechanicTemplate {
                     case .clear: value = emptyValue(for: iptc)
                     }
                     if try writeIPTC(value, for: iptc, in: packet,
-                                     allowingVariables: patch.templateVariableStyle == .photoMechanic) {
+                                     allowingVariables: patch.templateVariableStyle != nil) {
                         expected.templateVariableStyle = .photoMechanic
                     }
                     expected.iptc[iptc] = isEmpty(value) ? .clear : .set(value)
@@ -239,7 +240,7 @@ public enum PhotoMechanicTemplate {
                 expected.captionPlacement = placement
             }
             field.set(value.isEmpty ? .clear : .set(value), in: &expected)
-            if try validate([value], for: field, allowingVariables: patch.templateVariableStyle == .photoMechanic) {
+            if try validate([value], for: field, allowingVariables: patch.templateVariableStyle != nil) {
                 expected.templateVariableStyle = .photoMechanic
             }
             packet.setTemplateValues(field.property, values: [value], array: field.array)

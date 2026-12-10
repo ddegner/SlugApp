@@ -17,7 +17,7 @@ struct IngestOptions: Codable, Equatable {
     var filenamePattern = ""
     var sequenceStart = 1
     var sequenceDigits = 4
-    /// Number each capture date separately, starting at `sequenceStart`.
+    /// Number each capture date separately, starting at one.
     var resetsSequenceDaily = false
     /// The next filename number for capture dates an earlier ingest numbered with daily sequence reset on.
     var dailySequences: [String: Int] = [:]
@@ -57,7 +57,28 @@ struct IngestOptions: Codable, Equatable {
             || (resetsSequenceDaily && usesFilenameSequence)
     }
 
-    var filenameSequenceValue: String { Self.formatSequence(sequenceStart, digits: sequenceDigits) }
+    func needsSlug(for metadataVariables: Set<String>) -> Bool {
+        usesSlug || metadataVariables.contains("slug")
+    }
+
+    func usesSequence(for metadataVariables: Set<String>) -> Bool {
+        usesFilenameSequence || metadataVariables.contains("sequence")
+    }
+
+    func needsCaptureDate(for metadataVariables: Set<String>) -> Bool {
+        usesCaptureDate || !metadataVariables.isDisjoint(with: Self.captureDateVariables)
+            || (resetsSequenceDaily && usesSequence(for: metadataVariables))
+    }
+
+    func usesIngestNumber(for metadataVariables: Set<String>) -> Bool {
+        usesIngestNumber || metadataVariables.contains("ingestsequence")
+    }
+
+    var filenameSequenceValue: String { Self.formatSequence(IngestSequenceNumbers(self).next, digits: sequenceDigits) }
+
+    func dailySequenceValue(on date: Date, timeZone: TimeZone = .current) -> String {
+        Self.formatSequence(dailySequences[Self.day(date, in: timeZone)] ?? 1, digits: sequenceDigits)
+    }
 
     static func formatSequence(_ number: Int, digits: Int) -> String {
         (try? RenameRecipe(prefix: "", start: number, padding: digits).filename(groupOffset: 0, extension: "")) ?? String(number)
@@ -65,9 +86,9 @@ struct IngestOptions: Codable, Equatable {
 
     static func parseFilenameSequence(_ value: String) -> (start: Int, digits: Int)? {
         let digits = value.utf8.count
-        guard (1...19).contains(digits), value.utf8.allSatisfy({ (48...57).contains($0) }),
-              let start = Int(value), digits <= 12 || value == String(start) else { return nil }
-        return (start, min(digits, 12))
+        guard (1...12).contains(digits), value.utf8.allSatisfy({ (48...57).contains($0) }),
+              let start = Int(value) else { return nil }
+        return (start, digits)
     }
 
     func folderComponents(on date: Date, timeZone: TimeZone = .current, captureDay: String? = nil) throws -> [String] {
@@ -140,28 +161,27 @@ struct IngestOptions: Codable, Equatable {
 
 /// Hands out filename numbers for one ingest and records where the next ingest continues.
 struct IngestSequenceNumbers: Equatable, Sendable {
-    private static let rememberedDays = 400
-
-    private let start: Int
+    private let maximum: Int
     private let resetsDaily: Bool
     private(set) var next: Int
     private(set) var daily: [String: Int]
 
     init(_ options: IngestOptions) {
-        start = options.sequenceStart
+        maximum = (0..<min(max(1, options.sequenceDigits), 12)).reduce(0) { value, _ in value * 10 + 9 }
         resetsDaily = options.resetsSequenceDaily
-        next = options.sequenceStart
+        next = (0...maximum).contains(options.sequenceStart) ? options.sequenceStart : 1
         daily = options.dailySequences
     }
 
-    mutating func take(on captureDay: String?) -> Int {
+    mutating func take(on captureDay: String?) throws -> Int {
         if resetsDaily, let captureDay {
-            let number = daily[captureDay] ?? start
-            daily[captureDay] = number < Int.max ? number + 1 : number
+            let number = daily[captureDay] ?? 1
+            guard number <= maximum else { throw IngestSequenceError.exhausted(captureDay) }
+            daily[captureDay] = number + 1
             return number
         }
         let number = next
-        if next < Int.max { next += 1 }
+        next = next == maximum ? 1 : next + 1
         return number
     }
 
@@ -169,12 +189,21 @@ struct IngestSequenceNumbers: Equatable, Sendable {
     func recorded(in options: IngestOptions) -> IngestOptions {
         var options = options
         if resetsDaily {
-            let kept = daily.keys.sorted(by: >).prefix(Self.rememberedDays)
-            options.dailySequences = daily.filter { kept.contains($0.key) }
+            options.dailySequences = daily
         } else {
             options.sequenceStart = next
         }
         return options
+    }
+}
+
+enum IngestSequenceError: LocalizedError {
+    case exhausted(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .exhausted(let day): "Sequence numbers for \(day) reached the digit limit. Increase Digits in Naming Options."
+        }
     }
 }
 

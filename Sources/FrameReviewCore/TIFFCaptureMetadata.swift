@@ -17,8 +17,10 @@ enum ImageMetadataReaderVersion: Int, Codable, Sendable {
     case protectedCreatorIdentityInheritance
     case captureMetadataWritePolicy
     case jpegLegacyIPTCWriting
+    case frameReviewTemplateVariables
+    case sharedCaptureTemplates
 
-    static let current = Self.jpegLegacyIPTCWriting
+    static let current = Self.sharedCaptureTemplates
 
     var jpegHeaders: JPEGXMPLayout.HeaderVersion {
         rawValue >= Self.boundedJPEGAndHEIFXMP.rawValue ? .bounded : .original
@@ -38,6 +40,8 @@ enum ImageMetadataReaderVersion: Int, Codable, Sendable {
     var protectsInheritedCreatorIdentityAppend: Bool { rawValue >= Self.protectedCreatorIdentityInheritance.rawValue }
     var usesCaptureMetadataWritePolicy: Bool { rawValue >= Self.captureMetadataWritePolicy.rawValue }
     var writesMissingJPEGLegacyFields: Bool { rawValue >= Self.jpegLegacyIPTCWriting.rawValue }
+    var expandsFrameReviewTemplateVariables: Bool { rawValue >= Self.frameReviewTemplateVariables.rawValue }
+    var usesSharedCaptureTemplates: Bool { rawValue >= Self.sharedCaptureTemplates.rawValue }
 }
 
 struct TIFFCaptureMetadata: Equatable {

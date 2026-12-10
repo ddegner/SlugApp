@@ -8,6 +8,32 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct BatchTemplateReviewTests {
+    @Test func batchLayoutIncludesActiveAndDerivedFieldsOmittedByTheSavedLayout() {
+        var template = CaptionTemplate(caption: "Assignment", headline: "Dormant", keywordText: "desk")
+        template.setApplied(false, for: .common(.headline))
+        template.clearIngestField(.iptc(.rightsUsageTerms))
+        template.editTemplateIPTC(.text("Canada"), for: .country)
+        template.setTemplateGPS(true, for: .city)
+        let layout = MetadataTemplateLayout(assignment: [.common(.caption)], savedDefaults: [])
+        let preparation = MetadataTemplatePreparation(template)
+        let fields = BatchTemplateFields(layout: layout, template: template, preparation: preparation, lookupAllowed: true)
+
+        #expect(fields.layout.fields(in: .assignment) == [.common(.caption)])
+        #expect(fields.applied == [.common(.caption), .common(.keywords), .iptc(.rightsUsageTerms), .iptc(.city),
+                                   .iptc(.country), .iptc(.countryCode), .iptc(.locationCreated), .iptc(.locationAttribution)])
+        #expect(fields.derived == [.iptc(.countryCode), .iptc(.locationCreated), .iptc(.locationAttribution)])
+        #expect(Set(fields.layout.fields(in: .savedDefaults)) == fields.applied.subtracting([.common(.caption)]))
+        #expect(fields.layout.section(for: .common(.headline)) == nil)
+        #expect(layout.fields(in: .savedDefaults).isEmpty)
+
+        let reset = MetadataTemplateLayout.standard.including(fields.required)
+        #expect(fields.applied.allSatisfy { reset.section(for: $0) != nil })
+
+        let lookupOff = BatchTemplateFields(layout: layout, template: template, preparation: preparation, lookupAllowed: false)
+        #expect(lookupOff.layout.section(for: .iptc(.city)) == .savedDefaults)
+        #expect(!lookupOff.applied.contains(.iptc(.city)) && !lookupOff.applied.contains(.iptc(.locationAttribution)))
+    }
+
     @Test func incompleteSelectionKeywordsBlockEverySaveEntryPoint() async throws {
         try await withFrames { workspace, tab, frames in
             tab.selection = Set(frames.prefix(2).map(\.id))
@@ -455,10 +481,11 @@ struct BatchTemplateReviewTests {
             let selected = Array(frames.prefix(5))
             let failed = selected[1]
             let outside = frames[5]
-            let template = try appendTemplate()
+            var template = try appendTemplate()
+            template.editTemplateIPTC(.text("{sequence}"), for: .objectTitle)
             let original = try folderBytes(tab)
 
-            let firstApply = try await workspace.startBatchTemplate(template)
+            let firstApply = try await workspace.startBatchTemplate(template, sequenceStart: 37)
             let mixed = try await waitForResult(firstApply, in: workspace)
 
             #expect(mixed.outcomes.map(\.status) == [.saved, .failed, .unwritten, .unwritten, .unwritten])
@@ -495,9 +522,32 @@ struct BatchTemplateReviewTests {
             #expect(finished.retryableIDs.isEmpty)
             let saved = try await workspace.metadata.read(failed.sidecar)
             #expect(saved.metadata.caption == caption(for: selected[0].primary.url) + suffix)
+            for (index, frame) in selected.enumerated() {
+                let readback = try await workspace.metadata.read(frame.sidecar)
+                #expect(readback.metadata.iptc[.objectTitle] == .text("000\(37 + index)"))
+            }
             let afterRetry = try folderBytes(tab)
             let touched = Set(tail.map { $0.sidecar.lastPathComponent })
             #expect(afterRetry.filter { !touched.contains($0.key) } == afterFirstApply.filter { !touched.contains($0.key) })
+        }
+    }
+
+    @Test func batchSequenceFollowsVisibleContactSheetOrder() async throws {
+        try await withFrames { workspace, tab, frames in
+            let first = frames[0], last = frames[4]
+            tab.reverse = true
+            tab.enabledRatings = [4]
+            tab.replaceCaptures(frames, complete: true, marks: [:], ratings: [first.id: 4, last.id: 4])
+            tab.selection = Set(frames.map(\.id))
+            try #require(workspace.currentSelection.map(\.id) == [last.id, first.id])
+            var template = CaptionTemplate()
+            template.editTemplateText("Frame {seqn}", for: .headline)
+            let execution = try await workspace.startBatchTemplate(template)
+            let result = try await waitForResult(execution, in: workspace)
+            #expect(result.isSuccessful)
+            #expect(try await workspace.metadata.read(last.sidecar).metadata.headline == "Frame 00001")
+            #expect(try await workspace.metadata.read(first.sidecar).metadata.headline == "Frame 00002")
+            #expect(try await workspace.metadata.read(frames[1].sidecar).metadata.headline == nil)
         }
     }
 

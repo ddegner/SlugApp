@@ -195,11 +195,17 @@ fileprivate struct ReviewedCopyOutput: Codable, Sendable {
     let digest: String
 }
 
+fileprivate struct CopyMetadataCompanion: Codable, Equatable, Sendable {
+    let image: URL
+    let version: FileVersion
+}
+
 fileprivate struct PreparedCopyMetadata: Codable, Sendable {
     let image: URL
     let imageVersion: FileVersion
     let sidecar: URL
     let sidecarVersion: FileVersion?
+    let companion: CopyMetadataCompanion?
     let patch: XMPPatch
     // A reopened job uses the preview's creation clock and day even if the Mac's time zone changed.
     let fixedDateBirthClock: String?
@@ -212,7 +218,8 @@ fileprivate struct PreparedCopyMetadata: Codable, Sendable {
     var plannedByteCount: Int64?
 
     var sources: CopyMetadataSources {
-        CopyMetadataSources(image: image, imageVersion: imageVersion, sidecar: sidecar, sidecarVersion: sidecarVersion)
+        CopyMetadataSources(image: image, imageVersion: imageVersion, sidecar: sidecar, sidecarVersion: sidecarVersion,
+                            companion: companion)
     }
 
     func checkSources() throws {
@@ -257,7 +264,9 @@ fileprivate struct PreparedCopyMetadata: Codable, Sendable {
         return bytes
     }
 
-    func planWithImageProjection(requiresAuthoritativeEmbedding: Bool = false) throws -> (sidecar: Self?, projection: MetadataProjectionRecipe) {
+    func planWithImageProjection(
+        requiresAuthoritativeEmbedding: Bool = false
+    ) throws -> (sidecar: Self?, projection: MetadataProjectionRecipe, rewritesSidecar: Bool) {
         try checkSources()
         let rendered = try XMPStore.renderCopyMetadata(
             patch, sourceSidecar: sidecar, sourceImage: image, fixedDateBirthClock: fixedDateBirthClock,
@@ -268,12 +277,12 @@ fileprivate struct PreparedCopyMetadata: Codable, Sendable {
         try checkSources()
         guard let bytes = rendered.sidecar else {
             guard sidecarVersion == nil else { throw FileOperationError.changed(sidecar) }
-            return (nil, rendered.projection)
+            return (nil, rendered.projection, false)
         }
         var planned = self
         planned.plannedDigest = Self.digest(bytes)
         planned.plannedByteCount = Int64(bytes.count)
-        return (planned, rendered.projection)
+        return (planned, rendered.projection, rendered.rewritesSidecar)
     }
 
     static func digest(_ bytes: Data) -> String {
@@ -286,10 +295,14 @@ fileprivate struct CopyMetadataSources: Codable, Equatable, Sendable {
     let imageVersion: FileVersion
     let sidecar: URL
     let sidecarVersion: FileVersion?
+    var companion: CopyMetadataCompanion? = nil
 
     func check() throws {
         guard try FileVersion.readIfPresent(image) == imageVersion else { throw FileOperationError.changed(image) }
         guard try FileVersion.readIfPresent(sidecar) == sidecarVersion else { throw FileOperationError.changed(sidecar) }
+        if let companion, try FileVersion.readIfPresent(companion.image) != companion.version {
+            throw FileOperationError.changed(companion.image)
+        }
     }
 }
 
@@ -305,10 +318,10 @@ fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
         let output: RenderedCopyMetadata
         if let savedJPEG {
             guard let image = PhotoFile(url: source, kind: .raster),
-                  let bytes = try Self.renderSavedJPEG(
+                  let bytes = try Self.planSavedJPEG(
                     in: image, sources: metadataSources, template: savedJPEG.template,
                     readerVersion: savedJPEG.readerVersion ?? .captureMetadataWritePolicy
-                  ),
+                  ).bytes,
                   Int64(bytes.count) == savedJPEG.outputByteCount,
                   PreparedCopyMetadata.digest(bytes) == savedJPEG.outputDigest else {
                 throw FileOperationError.changed(source)
@@ -343,18 +356,18 @@ fileprivate struct PreparedCopyImageMetadata: Codable, Sendable {
         return output
     }
 
-    static func renderSavedJPEG(
+    static func planSavedJPEG(
         in image: PhotoFile, sources: CopyMetadataSources, template: PreparedCopyMetadata?,
         readerVersion: ImageMetadataReaderVersion
-    ) throws -> Data? {
+    ) throws -> (bytes: Data?, projection: MetadataProjectionRecipe?) {
         try sources.check()
-        let bytes = if let template {
-            try XMPStore.renderSavedJPEGMetadata(packet: template.render(), in: image, readerVersion: readerVersion)
+        let rendered = if let template {
+            try XMPStore.planSavedJPEGMetadata(packet: template.render(), in: image, readerVersion: readerVersion)
         } else {
-            try XMPStore.renderSavedJPEGMetadata(from: sources.sidecar, in: image, readerVersion: readerVersion)
+            try XMPStore.planSavedJPEGMetadata(from: sources.sidecar, in: image, readerVersion: readerVersion)
         }
         try sources.check()
-        return bytes
+        return rendered
     }
 }
 
@@ -637,6 +650,8 @@ public struct PhotoCopyItem: Identifiable, Sendable {
     public let isAlreadyPresent: Bool
     public let embedsMetadata: Bool
     public let metadataIssue: CopyMetadataIssue?
+    /// Resolved metadata applied to this output by the reviewed copy.
+    public let metadataWrite: MetadataProjectionRecipe?
 }
 
 public struct PhotoCopyNameConflict: Identifiable, Sendable {
@@ -672,17 +687,20 @@ public struct IngestGroup: Sendable {
     public let relativeDirectory: [String]
     public let sourceRoot: URL?
     let sourceReceipt: IngestSourceCaptureReceipt?
+    let incompleteJobs: Set<UUID>
 
     public init(
         files: [URL], relativeDirectory: [String] = [], outputStem: String? = nil,
         metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil, sourceRoot: URL? = nil,
-        reviewedCapture: PhotoCapture? = nil, sourceReceipt: IngestSourceCaptureReceipt? = nil
+        reviewedCapture: PhotoCapture? = nil, sourceReceipt: IngestSourceCaptureReceipt? = nil,
+        incompleteJobs: Set<UUID> = []
     ) {
         copy = PhotoCopyGroup(files: files, outputStem: outputStem, metadata: metadata, expectedNoSidecar: expectedNoSidecar,
                               reviewedCapture: reviewedCapture)
         self.relativeDirectory = relativeDirectory
         self.sourceRoot = sourceRoot
         self.sourceReceipt = sourceReceipt
+        self.incompleteJobs = incompleteJobs
     }
 }
 
@@ -715,6 +733,16 @@ public struct IngestPreview: Sendable {
     fileprivate let absentSidecars: [URL]
     fileprivate let proofs: [IngestCaptureProof]
     fileprivate let skippedSourceReceipts: [IngestSourceCaptureReceipt]
+
+    /// The actual changes for the first planned capture, using the same writer as the transfer.
+    public func firstCaptureMetadata() throws -> XMPPatch? {
+        guard let first = captureRanges.first else { return nil }
+        for item in job.items[first] where item.role == .primary {
+            if let projection = item.copyImageMetadata?.projection { return projection.patch }
+            if let metadata = item.copyMetadata { return try metadata.planWithImageProjection().projection.patch }
+        }
+        return nil
+    }
 }
 
 public enum FileOperationCheckpoint: Sendable {
@@ -735,6 +763,7 @@ public enum FileOperationError: LocalizedError, Sendable {
     case duplicateSource(URL)
     case overlappingDestinations
     case ingestDestinationWithinSource(destination: URL, source: URL)
+    case unfinishedIngestFolder(URL)
     case changed(URL)
     case changedRenameSelection(URL)
     case changedCopySelection(URL)
@@ -753,12 +782,14 @@ public enum FileOperationError: LocalizedError, Sendable {
         case let .captureOneReferencedOriginal(url): "A Capture One catalog may reference “\(url.lastPathComponent)”. Use Copy Photos to create a renamed copy."
         case .captureOneProtectionUnavailable: "Frame Review couldn’t read its Capture One catalog protections. Rename the files in Capture One or use Copy Photos to create renamed copies."
         case let .duplicateDestination(url): "A destination named \(url.lastPathComponent) already exists or was planned twice."
-        case let .companionDestinationConflict(destination, existing): "\(destination.lastPathComponent) would share a capture name with \(existing.lastPathComponent). Choose a different name or destination, or move the conflicting file before resuming."
+        case let .companionDestinationConflict(destination, existing): "\(destination.lastPathComponent) would share a capture name with \(existing.lastPathComponent). Choose a different name or destination, or move the conflicting file before continuing."
         case let .unplannedSourceCompanion(source, existing): "\(existing.lastPathComponent) is outside the rename plan for \(source.deletingPathExtension().lastPathComponent). Move it to a safe location before continuing."
         case let .duplicateSource(url): "The selection contains \(url.lastPathComponent) more than once."
         case .overlappingDestinations: "Choose a backup on a different volume from the primary destination."
         case let .ingestDestinationWithinSource(destination, source):
             "The destination “\(destination.lastPathComponent)” is inside the ingest source “\(source.lastPathComponent)”. Choose a different destination."
+        case let .unfinishedIngestFolder(folder):
+            "An earlier ingest left files in “\(folder.lastPathComponent)”. Choose a fresh job folder and start a new ingest from the original card or folder."
         case let .changed(url): "\(url.lastPathComponent) changed since the operation was planned. Review the files and make a new plan."
         case let .changedRenameSelection(url): "\(url.lastPathComponent) changed. Review the current files and reopen Rename."
         case let .changedCopySelection(url): "\(url.lastPathComponent) changed. Review the current files and reopen Copy Photos."
@@ -858,7 +889,7 @@ public actor FileOperations {
             output = root
             target = root.url
         }
-        let (job, skipped, nameConflicts) = try preparePhotoCopy(
+        let (job, skipped, nameConflicts, metadataWrites) = try preparePhotoCopy(
             groups, at: target, in: output, on: root, conflicts: conflicts, templateDate: templateDate
         )
         let included = Set(job.items.map(\.group))
@@ -872,7 +903,7 @@ public actor FileOperations {
                 PhotoCopyItem(id: $0.id, group: $0.group, source: $0.source, destination: $0.destination,
                               isAlreadyPresent: $0.reviewedCopyOutput != nil,
                               embedsMetadata: $0.copyImageMetadata != nil && $0.metadataIssue == nil,
-                              metadataIssue: $0.metadataIssue)
+                              metadataIssue: $0.metadataIssue, metadataWrite: metadataWrites[$0.id])
             },
             captureRanges: captureRanges(in: job.items),
             destination: target, skippedGroups: skipped, nameConflicts: nameConflicts,
@@ -949,9 +980,10 @@ public actor FileOperations {
     public func previewIngest(
         groups: [IngestGroup], primary: URL, backup: URL? = nil, incremental: Bool = false,
         sourceRoots: [URL] = [], sourceHistorySkippedReceipts: [IngestSourceCaptureReceipt] = [], renamesNewConflicts: Bool = false,
+        date: Date? = nil,
         onCheckingCaptures: (@Sendable (_ checked: Int, _ total: Int) -> Void)? = nil
     ) throws -> IngestPreview {
-        let templateDate = copyTemplateDate()
+        let templateDate = copyTemplateDate(on: date)
         var targets = try Self.ingestTargets(primary: primary, backup: backup)
         let rootURLs = Set(groups.compactMap { $0.sourceRoot ?? $0.copy.files.first?.deletingLastPathComponent() } + sourceRoots)
         let sourceRoots = try Self.ingestSourceRoots(rootURLs)
@@ -977,6 +1009,7 @@ public actor FileOperations {
         var sourceReceipts: [Int: IngestSourceCaptureReceipt] = [:]
         var nameIndexes: [String: PhotoCopyNameIndex] = [:]
         var checkedFolders = Set<URL>()
+        var incompleteFolders: [UUID: Set<URL>] = [:]
         var plannedCaptures = 0
         var nextCheckingUpdate = ContinuousClock.now
         for (index, group) in groups.enumerated() {
@@ -989,6 +1022,21 @@ public actor FileOperations {
             guard group.relativeDirectory.allSatisfy(Self.validCopyLeaf) else { throw FileOperationError.invalidRecipe }
             let stem = input.stem(for: group.copy.outputStem, caseSensitive: needsUnifiedStems)
             let outputs = try targets.indices.map { try targets[$0].resolve(group.relativeDirectory) }
+            for id in group.incompleteJobs {
+                let folders: Set<URL>
+                if let cached = incompleteFolders[id] {
+                    folders = cached
+                } else {
+                    let prior = try journal.load(id)
+                    folders = Set((prior?.items ?? []).lazy.filter {
+                        FileManager.default.fileExists(atPath: $0.destination.path)
+                    }.map { $0.destination.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL })
+                    incompleteFolders[id] = folders
+                }
+                if let conflict = outputs.first(where: { folders.contains($0.url.resolvingSymlinksInPath().standardizedFileURL) }) {
+                    throw FileOperationError.unfinishedIngestFolder(conflict.url)
+                }
+            }
             let names = if renamesNewConflicts {
                 try allocateIngestNames(for: input, stem: stem, outputs: outputs, targets: targets,
                                         reservedFolders: reservedFolders, indexes: &nameIndexes)
@@ -1076,6 +1124,18 @@ public actor FileOperations {
         }
         for path in paths { indexes[path]?.reserve(names) }
         return names
+    }
+
+    public func previewIngestSample(
+        _ group: IngestGroup, primary: URL, backup: URL?, renamesNewConflicts: Bool, date: Date
+    ) throws -> (sourceName: String, relativeName: String, patch: XMPPatch?)? {
+        let preview = try previewIngest(groups: [group], primary: primary, backup: backup,
+                                        renamesNewConflicts: renamesNewConflicts, date: date)
+        guard let item = preview.items.first(where: {
+            $0.role == .primary && PhotoFile.Kind.from(extension: $0.destination.pathExtension)?.isImage == true
+        }) else { return nil }
+        let path = item.destination.pathComponents.dropFirst(preview.primary.pathComponents.count).joined(separator: "/")
+        return (item.source.lastPathComponent, path, try preview.firstCaptureMetadata())
     }
 
     private func captureRanges(in items: [FileJobItem]) -> [Range<Int>] {
@@ -1695,6 +1755,7 @@ public actor FileOperations {
         for (capture, receipt) in observed {
             try Task.checkCancellation()
             var match = IngestSourceHistoryMatch.new
+            var incompleteJobs = Set<UUID>()
             for record in records[receipt.sourceKey] ?? [] where receipt.matches(record.receipt) {
                 try Task.checkCancellation()
                 let items = record.itemIDs.compactMap { outputs[$0] }
@@ -1703,12 +1764,14 @@ public actor FileOperations {
                     match = .completed
                     break
                 }
-                if match == .new, Self.overlapsIngestRoute(record.route, items: items, primary: primary, backup: backup) {
-                    match = .incomplete(jobID: record.jobID)
+                if Self.overlapsIngestRoute(record.route, items: items, primary: primary, backup: backup) {
+                    incompleteJobs.insert(record.jobID)
+                    if match == .new { match = .incomplete(jobID: record.jobID) }
                 }
             }
             if match != .new {
-                history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match)
+                history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match,
+                                                             incompleteJobs: match == .completed ? [] : incompleteJobs)
             } else {
                 withoutReceipt.append((capture, receipt))
             }
@@ -1724,11 +1787,11 @@ public actor FileOperations {
             try Task.checkCancellation()
             let candidates = receipt.members.lazy.compactMap { legacy[$0.url.path] }.first ?? []
             var match = IngestSourceHistoryMatch.new
+            var incompleteJobs = Set<UUID>()
             for candidate in candidates {
                 try Task.checkCancellation()
                 let completed = Self.isCompletedIngestCapture(candidate.items)
-                let overlapsRoute = match == .new
-                    && Self.overlapsIngestRoute(nil, items: candidate.items, primary: primary, backup: backup)
+                let overlapsRoute = Self.overlapsIngestRoute(nil, items: candidate.items, primary: primary, backup: backup)
                 guard completed || overlapsRoute,
                       try Self.matchesLegacyIngestCapture(receipt, candidate.items, forRecovery: !completed) else { continue }
                 if completed {
@@ -1739,9 +1802,11 @@ public actor FileOperations {
                                                                itemIDs: candidate.items.map(\.id)))
                     break
                 }
-                match = .incomplete(jobID: candidate.jobID)
+                incompleteJobs.insert(candidate.jobID)
+                if match == .new { match = .incomplete(jobID: candidate.jobID) }
             }
-            history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match)
+            history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match,
+                                                         incompleteJobs: match == .completed ? [] : incompleteJobs)
         }
         try journal.promoteIngestSourceRecords(promotions)
         return history
@@ -2045,18 +2110,19 @@ public actor FileOperations {
     private func preparePhotoCopy(
         _ groups: [PhotoCopyGroup], at destination: URL, in output: JobDirectory?,
         on root: JobDirectory, conflicts: PhotoCopyCollisionPolicy, templateDate: CopyTemplateDate
-    ) throws -> (FileJob, [Int], [PhotoCopyNameConflict]) {
+    ) throws -> (FileJob, [Int], [PhotoCopyNameConflict], [UUID: MetadataProjectionRecipe]) {
         let identity = output?.identity ?? root.identity
         var names = try PhotoCopyNameIndex(output: output, destination: destination, caseSensitive: root.caseSensitive)
         var seen = Set<URL>()
         var skipped: [Int] = []
         var nameConflicts: [PhotoCopyNameConflict] = []
         var items: [FileJobItem] = []
+        var metadataWrites: [UUID: MetadataProjectionRecipe] = [:]
         for (index, group) in groups.enumerated() {
             try Task.checkCancellation()
             let reviewedInput: CopyCaptureInput?
             do {
-                reviewedInput = try prepareCopyCapture(group, seen: &seen, templateDate: templateDate)
+                reviewedInput = try prepareCopyCapture(group, seen: &seen, templateDate: templateDate, reviewsMetadata: true)
             } catch FileOperationError.changedRenameSelection(let url) {
                 throw FileOperationError.changedCopySelection(url)
             }
@@ -2125,11 +2191,35 @@ public actor FileOperations {
                 }
             }
             names.reserve(destinations)
+            for index in groupItems.indices where groupItems[index].reviewedCopyOutput == nil {
+                try Task.checkCancellation()
+                let id = groupItems[index].id
+                metadataWrites[id] = try reviewCopyMetadata(for: &groupItems[index], input: input)
+            }
             items.append(contentsOf: groupItems)
         }
 
         guard !items.isEmpty || !skipped.isEmpty || !nameConflicts.isEmpty else { throw FileOperationError.noFiles }
-        return (FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items), skipped, nameConflicts)
+        return (FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items), skipped, nameConflicts, metadataWrites)
+    }
+
+    private func reviewCopyMetadata(for item: inout FileJobItem, input: CopyCaptureInput) throws -> MetadataProjectionRecipe? {
+        if item.copyMetadata != nil { return input.sidecarWrite }
+        guard let imagePlan = item.copyImageMetadata else { return nil }
+        if let saved = input.imageMetadata[item.source]?.savedWrite { return saved }
+        guard let projection = imagePlan.projection else { return nil }
+        if imagePlan.strictProjection != nil { return projection }
+
+        let rendered = try item.renderTransformedCopy()
+        guard let bytes = rendered.bytes else {
+            item.copyImageMetadata = nil
+            if let issue = rendered.issue { item.metadataIssue = issue }
+            return nil
+        }
+        // Keep a successful projection tied to the reviewed output. A known skip copies the original instead.
+        item.copyImageMetadata?.strictProjection = PreparedStrictCopyProjection(byteCount: Int64(bytes.count),
+                                                                                digest: PreparedCopyMetadata.digest(bytes))
+        return projection
     }
 
     private func matchExistingCopyOutputs(
@@ -2176,13 +2266,13 @@ public actor FileOperations {
         let today: String
     }
 
-    private func copyTemplateDate() -> CopyTemplateDate {
+    private func copyTemplateDate(on date: Date? = nil) -> CopyTemplateDate {
         let (instant, timeZone) = templateClock()
-        return CopyTemplateDate(timeZone: timeZone, today: XMPDateCreatedSource.localDay(instant, in: timeZone))
+        return CopyTemplateDate(timeZone: timeZone, today: XMPDateCreatedSource.localDay(date ?? instant, in: timeZone))
     }
 
     private func prepareCopyCapture(
-        _ group: PhotoCopyGroup, seen: inout Set<URL>, templateDate: CopyTemplateDate
+        _ group: PhotoCopyGroup, seen: inout Set<URL>, templateDate: CopyTemplateDate, reviewsMetadata: Bool = false
     ) throws -> CopyCaptureInput? {
         func reviewedFile(at url: URL) -> PhotoFile? {
             group.reviewedCapture?.files.first { $0.url.path == url.path }
@@ -2210,6 +2300,7 @@ public actor FileOperations {
         }
         var members = files
         var preparedMetadata: PreparedCopyMetadata?
+        var sidecarWrite: MetadataProjectionRecipe?
         var deliveryMetadata: PreparedCopyMetadata?
         var imageMetadata: [URL: CopyImageMetadataPlan] = [:]
         var expectedNoSidecar = group.expectedNoSidecar
@@ -2246,12 +2337,24 @@ public actor FileOperations {
                 throw FileOperationError.invalidRecipe
             }
             var patch = metadata.patch
+            let companion: CopyMetadataCompanion?
+            if patch.captureTemplateContext?.readsCompanion == true, let raster = group.reviewedCapture?.raster,
+               raster.url != metadata.image {
+                let path = resolveCopyPath(raster.url)
+                guard path.deletingLastPathComponent() == metadataImage.deletingLastPathComponent(),
+                      CopyDestinations.captureID(for: path) == CopyDestinations.captureID(for: metadataImage) else {
+                    throw FileOperationError.invalidRecipe
+                }
+                companion = try CopyMetadataCompanion(image: path, version: FileVersion.read(path, matching: raster))
+            } else {
+                companion = nil
+            }
             if patch.dateCreatedSource == .today {
                 patch.dateCreatedSource = .fixedDay(templateDate.today)
             }
             let birth = metadataVersion.identity.created
             let fixedDateBirthClock: String?
-            if case .fixedDay? = patch.dateCreatedSource {
+            if case .fixedDay? = patch.dateCreatedSource, patch.captureTemplateContext?.clock == nil {
                 fixedDateBirthClock = XMPDateCreatedSource.birthClock(
                     seconds: birth.seconds, nanoseconds: birth.nanoseconds, in: templateDate.timeZone
                 )
@@ -2260,7 +2363,7 @@ public actor FileOperations {
             }
             let dateNeeds = patch.templateVariableDateNeeds
             let variableCaptureDayFallback: String?
-            if dateNeeds.fallbackDay {
+            if dateNeeds.fallbackDay, patch.captureTemplateContext?.clock == nil {
                 variableCaptureDayFallback = XMPDateCreatedSource.birthDay(
                     seconds: birth.seconds, nanoseconds: birth.nanoseconds, in: templateDate.timeZone
                 )
@@ -2268,7 +2371,7 @@ public actor FileOperations {
                 variableCaptureDayFallback = nil
             }
             let variableCaptureShortDate: String?
-            if dateNeeds.shortDate {
+            if dateNeeds.shortDate, patch.captureTemplateContext?.clock == nil {
                 let captureDay = PhotoLibrary.captureDateCreatedText(for: metadataImage).map { String($0.prefix(10)) }
                 variableCaptureShortDate = XMPDateCreatedSource.shortCaptureDay(captureDay ?? variableCaptureDayFallback) ?? ""
             } else {
@@ -2291,7 +2394,7 @@ public actor FileOperations {
             }
             let candidate = PreparedCopyMetadata(
                 image: metadataImage, imageVersion: metadataVersion, sidecar: sidecar,
-                sidecarVersion: sidecarVersion, patch: patch,
+                sidecarVersion: sidecarVersion, companion: companion, patch: patch,
                 fixedDateBirthClock: fixedDateBirthClock, variableCaptureDayFallback: variableCaptureDayFallback,
                 variableCaptureShortDate: variableCaptureShortDate,
                 readsContainerMetadata: true, metadataReaderVersion: .current
@@ -2319,12 +2422,13 @@ public actor FileOperations {
                     throw FileOperationError.unavailable(image, error.localizedDescription)
                 }
                 if sidecarVersion == nil { expectedNoSidecar = sidecar }
-            } else if projectionSources.isEmpty {
+            } else if projectionSources.isEmpty, !reviewsMetadata {
                 // Existing sidecars always contribute a destination. Resolve absent candidates to know whether to add one.
                 preparedMetadata = try candidate.sidecarVersion == nil ? candidate.plannedOutput() : candidate
             } else {
                 let plan = try candidate.planWithImageProjection()
                 preparedMetadata = plan.sidecar
+                if reviewsMetadata, plan.rewritesSidecar, !plan.projection.isEmpty { sidecarWrite = plan.projection }
                 for (source, _) in projectionSources {
                     imageMetadata[source] = planCopyImageMetadata(plan.projection, for: source, metadataSources: candidate.sources)
                 }
@@ -2349,13 +2453,14 @@ public actor FileOperations {
                 ?? CopyMetadataSources(image: deliveryJPEG.path, imageVersion: deliveryJPEG.version,
                                        sidecar: sidecar, sidecarVersion: sidecarVersion)
             do {
-                if let bytes = try PreparedCopyImageMetadata.renderSavedJPEG(
+                let rendered = try PreparedCopyImageMetadata.planSavedJPEG(
                     in: deliveryJPEG.file, sources: inputs, template: template, readerVersion: .current
-                ) {
+                )
+                if let bytes = rendered.bytes {
                     let saved = PreparedSavedJPEGCopy(template: template, outputByteCount: Int64(bytes.count),
                                                      outputDigest: PreparedCopyMetadata.digest(bytes), readerVersion: .current)
                     imageMetadata[deliveryJPEG.path] = CopyImageMetadataPlan(
-                        prepared: PreparedCopyImageMetadata(metadataSources: inputs, savedJPEG: saved)
+                        prepared: PreparedCopyImageMetadata(metadataSources: inputs, savedJPEG: saved), savedWrite: rendered.projection
                     )
                 }
             } catch let error as XMPStoreError where !strictEmbedding && members.contains(sidecar) && error.usesJPEGSidecarFallback {
@@ -2375,7 +2480,8 @@ public actor FileOperations {
             }
         }
         return CopyCaptureInput(sources: sources, members: members, imageStem: image.deletingPathExtension().lastPathComponent,
-                                metadata: preparedMetadata, imageMetadata: imageMetadata, expectedNoSidecar: expectedNoSidecar)
+                                metadata: preparedMetadata, imageMetadata: imageMetadata, expectedNoSidecar: expectedNoSidecar,
+                                sidecarWrite: sidecarWrite)
     }
 
     private func planCopyImageMetadata(
@@ -2974,6 +3080,7 @@ private struct CopyCaptureInput {
     let metadata: PreparedCopyMetadata?
     let imageMetadata: [URL: CopyImageMetadataPlan]
     let expectedNoSidecar: URL?
+    var sidecarWrite: MetadataProjectionRecipe? = nil
 
     func stem(for requested: String?, caseSensitive: Bool) -> String? {
         Self.stem(for: requested, members: members, imageStem: imageStem, caseSensitive: caseSensitive)
@@ -2992,6 +3099,7 @@ private struct CopyCaptureInput {
 private struct CopyImageMetadataPlan {
     var prepared: PreparedCopyImageMetadata?
     var issue: CopyMetadataIssue?
+    var savedWrite: MetadataProjectionRecipe?
 }
 
 private enum CopyInputKey: Hashable {

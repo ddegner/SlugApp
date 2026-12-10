@@ -50,8 +50,11 @@ struct CaptionTemplate: Codable, Equatable {
     private var dateCreatedSource: XMPDateCreatedSource? {
         didSet { clearsEmptyFixedDay = nil }
     }
-    private var templateVariableStyle: XMPTemplateVariableStyle?
+    private(set) var templateVariableStyle: XMPTemplateVariableStyle?
     var geocodesPhotoMechanicLocations: Bool?
+    private(set) var ingestPreservedFields: Set<MetadataTemplateField>?
+    var ingestDisabledGPSFields: Set<IPTCField>?
+    var ingestRequestedGPSFields: Set<IPTCField>?
     private var storedFieldApplication: [MetadataTemplateField: FieldApplication]?
 
     var iptc: [IPTCField: XMPChange<IPTCValue>] {
@@ -132,6 +135,7 @@ struct CaptionTemplate: Codable, Equatable {
         let old = storedSupplementalCategorySlots?[slot]
         let hasValue = Self.hasIPTCText(value)
         guard hasValue || old != nil else { return }
+        enableVariables(in: .text(value))
         storeSupplementalCategorySlot(.init(change: hasValue ? .set(value) : .clear, isChecked: old?.isChecked ?? true), for: slot)
     }
 
@@ -169,13 +173,15 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     private var legacyKeywords: [String] {
-        FlatKeywordInput.split(keywordText)
+        FlatKeywordInput.split(keywordText, preservingVariables: templateVariableStyle?.expandsAllMetadataFields == true)
     }
 
     private var normalizedKeywords: [String] {
         var seen = Set<String>()
         return keywords.flatMap { entry in
-            entry.contains(",") ? FlatKeywordInput.split(entry) : [entry]
+            entry.contains(",") ? FlatKeywordInput.split(
+                entry, preservingVariables: templateVariableStyle?.expandsAllMetadataFields == true
+            ) : [entry]
         }.filter { seen.insert($0).inserted }
     }
 
@@ -196,7 +202,103 @@ struct CaptionTemplate: Codable, Equatable {
 
     var appliedFields: [MetadataTemplateField] { MetadataTemplateField.allCases.filter(isApplied) }
 
-    var hasStoredValues: Bool { MetadataTemplateField.allCases.contains(where: canApply) }
+    var hasStoredValues: Bool { !requestedGPSFields.isEmpty || MetadataTemplateField.allCases.contains(where: canApply) }
+
+    var requestedGPSFields: Set<IPTCField> {
+        let supported = Set(IngestLocationOverrides.fields.map(\.0))
+        return (ingestRequestedGPSFields ?? []).intersection(supported).subtracting(ingestDisabledGPSFields ?? []).filter {
+            !isApplied(.iptc($0)) && ingestPreservedFields?.contains(.iptc($0)) != true
+        }
+    }
+
+    mutating func setTemplateGPS(_ enabled: Bool, for field: IPTCField) {
+        var requested = ingestRequestedGPSFields ?? []
+        var disabled = ingestDisabledGPSFields ?? []
+        if enabled {
+            keepIncomingInIngest(false, for: .iptc(field))
+            setIPTCAction(.leaveAsIs, for: field)
+            requested.insert(field)
+            disabled.remove(field)
+        } else {
+            requested.remove(field)
+            disabled.insert(field)
+        }
+        ingestRequestedGPSFields = requested.isEmpty ? nil : requested
+        ingestDisabledGPSFields = disabled.isEmpty ? nil : disabled
+    }
+
+    func excludingFields(_ fields: Set<MetadataTemplateField>) -> Self {
+        var template = self
+        for field in appliedFields where fields.contains(field) {
+            template.setApplied(false, for: field)
+        }
+        return template
+    }
+
+    mutating func keepIncomingInIngest(_ keep: Bool, for field: MetadataTemplateField) {
+        var fields = ingestPreservedFields ?? []
+        if keep { fields.insert(field) }
+        else { fields.remove(field) }
+        ingestPreservedFields = fields.isEmpty ? nil : fields
+        if keep { setApplied(false, for: field) }
+    }
+
+    mutating func clearIngestField(_ field: MetadataTemplateField) {
+        markAuthored(field)
+        switch field {
+        case .common(let common): setAction(.clear, for: common)
+        case .iptc(let iptc): setIPTCAction(.clear, for: iptc)
+        case .rating:
+            rating = nil
+            clearsEmptyRating = true
+        case .xmpLabel: xmpLabel = .clear
+        }
+        setApplied(true, for: field)
+    }
+
+    mutating func copyIngestField(_ field: MetadataTemplateField, from source: Self) {
+        switch field {
+        case .common(.keywords):
+            keywordText = source.keywordText
+            storedKeywords = source.storedKeywords
+            appendKeywords = source.appendKeywords
+            setAction(source.action(for: .keywords), for: .keywords)
+        case .common(let common):
+            self[keyPath: common.text] = source[keyPath: common.text]
+            setAction(source.action(for: common), for: common)
+        case .iptc(let iptcField):
+            iptc[iptcField] = source.iptc[iptcField]
+            iptcAppends[iptcField] = source.iptcAppends[iptcField]
+            _ = takeIPTCValueBeforeClear(for: iptcField)
+            if iptcField == .dateCreated {
+                dateCreatedSource = source.dateCreatedSource
+                clearsEmptyFixedDay = source.clearsEmptyFixedDay
+            }
+            if iptcField == .supplementalCategories {
+                storedSupplementalCategorySlots = source.storedSupplementalCategorySlots
+                storedSupplementalCategorySlotMode = source.storedSupplementalCategorySlotMode
+            }
+            if iptcField == .hierarchicalKeywords {
+                storedHierarchicalKeywordAppend = source.storedHierarchicalKeywordAppend
+            }
+        case .rating:
+            rating = source.rating
+            clearsEmptyRating = source.clearsEmptyRating
+        case .xmpLabel:
+            xmpLabel = source.xmpLabel
+            storedXMPLabelBeforeClear = source.storedXMPLabelBeforeClear
+        }
+        setFieldApplication(source.storedFieldApplication?[field] ?? FieldApplication(), for: field)
+        if templateVariableStyle == nil { templateVariableStyle = source.templateVariableStyle }
+        else if templateVariableStyle == .photoMechanic, source.templateVariableStyle?.expandsAllMetadataFields == true {
+            templateVariableStyle = .photoMechanicExtended
+        }
+    }
+
+    mutating func removeIngestField(_ field: MetadataTemplateField) {
+        keepIncomingInIngest(false, for: field)
+        copyIngestField(field, from: CaptionTemplate())
+    }
 
     func isApplied(_ field: MetadataTemplateField) -> Bool {
         allowsOperation(field) && hasConfiguredOperation(field)
@@ -211,6 +313,7 @@ struct CaptionTemplate: Codable, Equatable {
     mutating func setApplied(_ applied: Bool, for field: MetadataTemplateField) {
         if applied {
             guard canApply(field) else { return }
+            if ingestPreservedFields?.contains(field) == true { keepIncomingInIngest(false, for: field) }
             if case .common(let common) = field, action(for: common) == .leaveAsIs {
                 setAction(common == .keywords && appendKeywords ? .append : .replace, for: common)
             }
@@ -251,10 +354,11 @@ struct CaptionTemplate: Codable, Equatable {
 
     mutating func editTemplateText(_ value: String, for field: CaptionTemplateField) {
         guard field != .keywords else {
-            editTemplateKeywords(FlatKeywordInput.split(value))
+            editTemplateKeywords(FlatKeywordInput.split(value, preservingVariables: XMPPatch.containsTemplateVariable(value)))
             return
         }
         let text = field == .caption ? normalizeCaptionLineEndings(value) : value
+        enableVariables(in: .text(text))
         let wasChecked = isApplied(.common(field))
         markAuthored(.common(field))
         self[keyPath: field.text] = text
@@ -266,6 +370,10 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     mutating func editTemplateIPTC(_ value: IPTCValue, for field: IPTCField) {
+        if requestedGPSFields.contains(field) {
+            setTemplateGPS(false, for: field)
+            setFieldApplication(FieldApplication(), for: .iptc(field))
+        }
         updateTemplateIPTC(value, for: field, append: templateKeywordAppends(.iptc(field)))
     }
 
@@ -319,6 +427,7 @@ struct CaptionTemplate: Codable, Equatable {
         let field = MetadataTemplateField.common(.keywords)
         let wasChecked = isApplied(field)
         markAuthored(field)
+        enableVariables(in: .list(values))
         appendKeywords = append
         setKeywords(values)
         if wasChecked && !normalizedKeywords.contains(where: Self.hasIPTCText) { setAction(.clear, for: .keywords) }
@@ -329,6 +438,7 @@ struct CaptionTemplate: Codable, Equatable {
         let id = MetadataTemplateField.iptc(field)
         let wasChecked = isApplied(id)
         markAuthored(id)
+        enableVariables(in: value)
         if field == .supplementalCategories { discardSupplementalSlotModeForWholeListEdit() }
         _ = takeIPTCValueBeforeClear(for: field)
         let hasValue = Self.hasIPTCValue(value, for: field)
@@ -392,16 +502,18 @@ struct CaptionTemplate: Codable, Equatable {
 
     mutating func editText(_ value: String, for field: CaptionTemplateField) {
         if field == .keywords {
-            editKeywords(FlatKeywordInput.split(value))
+            editKeywords(FlatKeywordInput.split(value, preservingVariables: XMPPatch.containsTemplateVariable(value)))
             return
         }
         markAuthored(.common(field))
+        enableVariables(in: .text(value))
         if action(for: field) == .leaveAsIs || action(for: field) == .clear { setAction(.replace, for: field) }
         self[keyPath: field.text] = value
     }
 
     mutating func editKeywords(_ values: [String]) {
         markAuthored(.common(.keywords))
+        enableVariables(in: .list(values))
         if action(for: .keywords) == .leaveAsIs || action(for: .keywords) == .clear {
             setAction(appendKeywords ? .append : .replace, for: .keywords)
         }
@@ -420,6 +532,7 @@ struct CaptionTemplate: Codable, Equatable {
 
     mutating func editXMPLabel(_ value: String) {
         markAuthored(.xmpLabel)
+        enableVariables(in: .text(value))
         storedXMPLabelBeforeClear = nil
         xmpLabel = .set(value)
     }
@@ -448,6 +561,10 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     private mutating func markAuthored(_ field: MetadataTemplateField) {
+        if ingestPreservedFields?.contains(field) == true {
+            keepIncomingInIngest(false, for: field)
+            setFieldApplication(FieldApplication(), for: field)
+        }
         var state = storedFieldApplication?[field] ?? FieldApplication()
         if storedFieldApplication?[field] == nil, case .common(let common) = field,
            storedActions?[common] == .leaveAsIs, hasApplicableContent(field) {
@@ -579,6 +696,7 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     mutating func editIPTC(_ field: IPTCField, value: IPTCValue) {
+        enableVariables(in: value)
         if field == .supplementalCategories { discardSupplementalSlotModeForWholeListEdit() }
         switch iptcAction(for: field) {
         case .fixedDay:
@@ -587,6 +705,12 @@ struct CaptionTemplate: Codable, Equatable {
             iptcAppends[field] = value
         default:
             iptc[field] = .set(value)
+        }
+    }
+
+    private mutating func enableVariables(in value: IPTCValue) {
+        if templateVariableStyle?.expandsAllMetadataFields != true, XMPPatch.containsTemplateVariable(value) {
+            templateVariableStyle = templateVariableStyle == .photoMechanic ? .photoMechanicExtended : .frameReview
         }
     }
 

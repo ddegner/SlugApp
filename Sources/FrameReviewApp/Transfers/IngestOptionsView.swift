@@ -24,6 +24,17 @@ enum IngestFocus: Hashable {
 
 /// The route and naming share a row above the full-width metadata editor.
 struct IngestOptionsView: View {
+    private struct SampleRequest: Equatable {
+        let options: IngestOptions
+        let defaults: CaptionTemplate
+        let locations: IngestLocationOverrides
+        let gps: ContinuousClock.Instant?
+        let capture: PhotoCapture?
+        let primary: URL?
+        let backup: URL?
+        let policy: MetadataWritePolicy
+    }
+
     let workspace: Workspace
     let draft: TransferDraft
 
@@ -76,6 +87,24 @@ struct IngestOptionsView: View {
             await Task.yield()
             if focus == nil { focus = .sources }
         }
+        .task(id: sampleRequest) {
+            draft.ingestSample = nil
+            do {
+                try await Task.sleep(for: .milliseconds(170))
+                let sample = try await workspace.previewIngestSample(draft)
+                try Task.checkCancellation()
+                draft.ingestSample = sample
+            } catch {
+                // An incomplete setup can still use the naming placeholders; Start reports planning errors.
+            }
+        }
+    }
+
+    private var sampleRequest: SampleRequest {
+        SampleRequest(options: draft.ingestOptions, defaults: workspace.ingestCreatorDefaults,
+                      locations: draft.ingestLocationOverrides, gps: draft.ingestGPSResult?.startedAt,
+                      capture: draft.incomingIngestSources.lazy.compactMap { $0.captures.first }.first,
+                      primary: draft.primary?.url, backup: draft.backup?.url, policy: workspace.preferences.metadataWriteMode)
     }
 
     private var isEditingNamingOption: Bool {
@@ -99,6 +128,10 @@ struct IngestOptionsView: View {
         if target == .folderName || target == .fileNames, !namingExpanded {
             namingExpanded = true
             // Let the naming fields appear before scrolling to them.
+            await Task.yield()
+        }
+        if feedback.field == .sequence, draft.ingestOptions.resetsSequenceDaily, !namingExpanded {
+            namingExpanded = true
             await Task.yield()
         }
         let scroll = { proxy.scrollTo(feedback.field) }

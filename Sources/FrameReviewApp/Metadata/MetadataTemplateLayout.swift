@@ -9,7 +9,7 @@ enum MetadataTemplateSection: String, CaseIterable, Codable, Identifiable {
     case assignment, savedDefaults
 
     var id: Self { self }
-    var title: String { self == .assignment ? "Assignment" : "Saved Defaults" }
+    var title: String { self == .assignment ? "Assignment" : "Additional Fields" }
 }
 
 enum MetadataTemplateField: Hashable, Codable, Identifiable, CaseIterable {
@@ -74,6 +74,11 @@ struct MetadataTemplateLayout: Codable, Equatable {
         MetadataTemplateSection.allCases.first { fields(in: $0).contains(field) }
     }
 
+    func including(_ required: Set<MetadataTemplateField>) -> Self {
+        let additional = MetadataTemplateField.allCases.filter { required.contains($0) && section(for: $0) == nil }
+        return Self(assignment: assignment, savedDefaults: savedDefaults + additional)
+    }
+
     mutating func setSection(_ section: MetadataTemplateSection?, for field: MetadataTemplateField) {
         guard self.section(for: field) != section else { return }
         assignment.removeAll { $0 == field }
@@ -91,5 +96,45 @@ struct MetadataTemplateLayout: Codable, Equatable {
 
     private static func fieldsKeyPath(for section: MetadataTemplateSection) -> WritableKeyPath<Self, [MetadataTemplateField]> {
         section == .assignment ? \.assignment : \.savedDefaults
+    }
+}
+
+struct BatchTemplateFields {
+    let layout: MetadataTemplateLayout
+    let required: Set<MetadataTemplateField>
+    let applied: Set<MetadataTemplateField>
+    let gps: Set<MetadataTemplateField>
+    let derived: Set<MetadataTemplateField>
+    let lookupAllowed: Bool
+
+    init(layout: MetadataTemplateLayout, template: CaptionTemplate, preparation: MetadataTemplatePreparation, lookupAllowed: Bool) {
+        self.lookupAllowed = lookupAllowed
+        let authored = preparation.patch.writtenTemplateFields
+        let requestedGPS = lookupAllowed ? preparation.requestedGPSFields : []
+        gps = Set(requestedGPS.map(MetadataTemplateField.iptc))
+        let location = preparation.patch.projectedCapturePlaceFields(preserving: preparation.preservedFields)
+        let gpsOutput = IngestLocationMetadata.projectedFields(for: requestedGPS, legacy: preparation.legacyGPSProjection)
+            .subtracting(preparation.preservedFields)
+        derived = Set(location.union(gpsOutput).map(MetadataTemplateField.iptc)).subtracting(authored).subtracting(gps)
+        applied = authored.union(gps).union(derived)
+        required = applied.union(template.requestedGPSFields.map(MetadataTemplateField.iptc))
+        self.layout = layout.including(required)
+    }
+}
+
+extension XMPPatch {
+    var writtenTemplateFields: Set<MetadataTemplateField> {
+        let changes: [(CaptionTemplateField, XMPChange<String>)] = [
+            (.caption, caption), (.headline, headline), (.creator, creator), (.credit, credit), (.copyright, copyright)
+        ]
+        var fields = Set(changes.compactMap { field, change in change == .unchanged ? nil : MetadataTemplateField.common(field) })
+        if keywords != .unchanged { fields.insert(.common(.keywords)) }
+        if rating != .unchanged { fields.insert(.rating) }
+        if label != .unchanged { fields.insert(.xmpLabel) }
+        if dateCreatedSource != nil { fields.insert(.iptc(.dateCreated)) }
+        if !supplementalCategoryEdits.isEmpty { fields.insert(.iptc(.supplementalCategories)) }
+        fields.formUnion(iptc.keys.map(MetadataTemplateField.iptc))
+        fields.formUnion(iptcAppends.keys.map(MetadataTemplateField.iptc))
+        return fields
     }
 }

@@ -7,6 +7,60 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MetadataTabNavigationTests {
+    @Test(arguments: [true, false])
+    func ingestTabsThroughTemplatePickerInBothDirections(hasSelection: Bool) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-IngestTab-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = testWorkspace(supportDirectory: root)
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.ingestOptions = IngestOptions(
+            slug: "Test Slug", filenamePattern: "{slug}",
+            template: hasSelection ? .named(IngestMetadataPresets.freelance.id) : nil,
+            metadata: CaptionTemplate(caption: "Test caption")
+        )
+        let host = NSHostingView(rootView: IngestOptionsView(workspace: workspace, draft: draft))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 820, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        for _ in 0..<8 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+
+        let views = descendants(host)
+        let monitor = try #require(views.compactMap { $0 as? IngestTabKeyMonitor.Monitor }.first)
+        let slug = try #require(views.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Test Slug" })
+        let picker = try #require(views.compactMap { $0 as? NSPopUpButton }.first { $0.accessibilityLabel() == "Template" })
+        let caption = try #require(views.first {
+            ($0 as? NSTextView)?.string == "Test caption" || ($0 as? NSTextField)?.stringValue == "Test caption"
+        })
+        #expect(picker.titleOfSelectedItem == (hasSelection ? "Freelance" : "Choose Template…"))
+        #expect(picker.acceptsFirstResponder)
+        try #require(window.makeFirstResponder(slug))
+
+        for (target, backwards) in [(picker as NSView, false), (caption, false), (picker, true), (slug, true)] {
+            let event = try tabEvent(in: window, backwards: backwards)
+            #expect(monitor.handleTab(event, in: window))
+            #expect(ownsFocus(target, in: window))
+        }
+        #expect(draft.ingestOptions.metadata.caption == "Test caption")
+        #expect(draft.ingestOptions.slug == "Test Slug")
+        #expect(picker.itemTitles.contains("Save as Template…"))
+
+        draft.ingestOptions.filenamePattern = "{slug}_{sequence}"
+        draft.ingestOptions.sequenceStart = 37
+        draft.ingestOptions.sequenceDigits = 5
+        for _ in 0..<8 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        let sequence = try #require(descendants(host).compactMap { $0 as? NSTextField }.first { $0.stringValue == "00037" })
+        #expect(sequence.isEditable)
+        draft.ingestOptions.resetsSequenceDaily = true
+        draft.ingestOptions.dailySequences[IngestOptions.day(.now, in: .current)] = 37
+        for _ in 0..<8 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        #expect(!descendants(host).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "00037" && $0.isEditable })
+    }
+
     @Test(arguments: [false, true], [false, true])
     func tabAndShiftTabMoveBetweenDetailsFieldsWithoutChangingText(customOrder: Bool, batch: Bool) async throws {
         _ = NSApplication.shared
@@ -236,12 +290,15 @@ struct MetadataTabNavigationTests {
     }
 
     private func sendTab(in window: NSWindow, backwards: Bool = false) throws {
-        let event = try #require(NSEvent.keyEvent(
+        NSApplication.shared.sendEvent(try tabEvent(in: window, backwards: backwards))
+    }
+
+    private func tabEvent(in window: NSWindow, backwards: Bool) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: backwards ? .shift : [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, characters: backwards ? "\u{19}" : "\t", charactersIgnoringModifiers: "\t",
             isARepeat: false, keyCode: 48
         ))
-        NSApplication.shared.sendEvent(event)
     }
 }
