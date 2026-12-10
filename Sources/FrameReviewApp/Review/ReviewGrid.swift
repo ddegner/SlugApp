@@ -1064,111 +1064,49 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
               let id = data.itemIdentifier(for: index), let position = tab.position[id] else {
             return nil
         }
-        let clickedFrame = PreviewMarkTarget(tab: tab, capture: tab.visible[position])
+        let capture = tab.visible[position]
         let isReference = tab.mode == .compare && tab.reference == id
-        let selectsOnAction = workspace.hasUncommittedSelectionMetadata(in: tab.id)
-        if isReference && !selectsOnAction {
-            if !tab.selection.contains(id) {
-                // Menu eligibility follows the clicked photo. Keep the candidate on screen during tracking.
-                tab.choose(id, extending: false, toggling: false, focusTarget: false)
+        if !workspace.hasUncommittedSelectionMetadata(in: tab.id) {
+            if isReference {
+                if !tab.selection.contains(id) {
+                    tab.choose(id, extending: false, toggling: false, focusTarget: false)
+                }
+            } else if !tab.selection.contains(id) {
+                selectFrame(id)
             }
-        } else if !selectsOnAction {
-            focusMenuFrame(id)
         }
+        let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: capture, window: .contactSheet)
         let menu = NSMenu()
-        func menuItem(_ name: String, _ action: Selector, targetsClickedFrame: Bool = false) -> NSMenuItem {
-            let requiresTarget = selectsOnAction || isReference || targetsClickedFrame
-            let item = NSMenuItem(title: name, action: requiresTarget ? #selector(performMenuFrameAction(_:)) : action,
-                                  keyEquivalent: "")
-            if requiresTarget { item.representedObject = (clickedFrame, action) }
+        menu.autoenablesItems = false
+        func menuItem(_ command: PhotoContextActions.Item) -> NSMenuItem {
+            let item = NSMenuItem(title: command.title, action: #selector(performPhotoMenuAction(_:)), keyEquivalent: "")
+            item.representedObject = (actions, command.action)
             item.target = self
+            item.isEnabled = command.enabled
+            item.state = command.checked == true ? .on : .off
             return item
         }
-        func add(_ name: String, _ action: Selector) { menu.addItem(menuItem(name, action)) }
-        add("Open in Frame Review Preview", #selector(preview))
-        add("Open in Preview", #selector(openInSystemPreview))
-        add("Share…", #selector(sharePhotos(_:)))
-        if tab.canWrite && !workspace.currentSelection.isEmpty {
-            add("Duplicate Photos", #selector(duplicatePhotos))
+        for entry in actions.entries {
+            switch entry {
+            case .item(let command): menu.addItem(menuItem(command))
+            case .separator: menu.addItem(.separator())
+            case .submenu(let title, let commands):
+                let submenu = NSMenu(title: title)
+                submenu.autoenablesItems = false
+                commands.forEach { submenu.addItem(menuItem($0)) }
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.submenu = submenu
+                item.isEnabled = commands.contains(where: \.enabled)
+                menu.addItem(item)
+            }
         }
-        if workspace.canOpenInEditor {
-            add("Open in Editor", #selector(openInEditor))
-        }
-        if workspace.canPinComparisonReference {
-            add("Compare From Here", #selector(compare))
-        }
-        menu.addItem(menuItem(workspace.marksStore.entry(for: id).localMark?.picked == true ? "Untag Frame" : "Tag Frame",
-                              #selector(pick), targetsClickedFrame: true))
-        let ratingMenu = NSMenu()
-        for rating in 0...5 {
-            let item = menuItem(rating == 0 ? "Unrated" : "\(rating) Star\(rating == 1 ? "" : "s")",
-                                #selector(rate(_:)), targetsClickedFrame: true)
-            item.tag = rating
-            ratingMenu.addItem(item)
-        }
-        let ratingItem = NSMenuItem(title: "Rate Frame", action: nil, keyEquivalent: "")
-        ratingItem.submenu = ratingMenu
-        menu.addItem(ratingItem)
-        menu.addItem(.separator())
-
-            if workspace.canEmbedMetadata(in: .jpeg) { add(MetadataEmbeddingFormat.jpeg.commandTitle, #selector(embedJPEG)) }
-            if workspace.canEmbedMetadata(in: .dng) { add(MetadataEmbeddingFormat.dng.commandTitle, #selector(embedDNG)) }
-            if workspace.canEmbedMetadata(in: .arw) { add(MetadataEmbeddingFormat.arw.commandTitle, #selector(embedARW)) }
-            if workspace.canEmbedMetadata(in: .nef) { add(MetadataEmbeddingFormat.nef.commandTitle, #selector(embedNEF)) }
-            if workspace.canBeginCopyPhotos { add("Copy Photos…", #selector(copyPhotos)) }
-            if workspace.canBeginExport { add("Export Photos…", #selector(exportPhotos)) }
-        if workspace.canRename {
-            add("Rename Selection…", #selector(rename))
-        }
-        add("Reveal in Finder", #selector(reveal))
         return menu
     }
 
-    @objc private func performMenuFrameAction(_ sender: NSMenuItem) {
-        guard let (target, action) = sender.representedObject as? (PreviewMarkTarget, Selector) else { return }
-        let frozen = FrozenMenuTarget(workspace: workspace, tab: tab, target: target, lease: tab.lease)
-        guard let capture = frozen.resolveVisible(
-            noticeOnMissing: "The selected photo changed. Open its menu and try again."
-        ) else { return }
-        let perform: @MainActor () -> Void = { [weak self] in
-            // Saving the intervening draft may legitimately revise the selected file's metadata.
-            guard let self, frozen.isStillFocused(capture) else { return }
-            NSApp.sendAction(action, to: self, from: sender)
-        }
-
-            focusMenuFrame(capture.id, afterSelection: perform)
-    }
-
-    private func focusMenuFrame(_ id: String, afterSelection: (@MainActor () -> Void)? = nil) {
-        if !tab.selection.contains(id) { selectFrame(id, afterSelection: afterSelection) }
-        else {
-            tab.cancelPendingReviewPosition()
-            tab.focus = id
-            workspace.loadFocusedMetadata()
-            afterSelection?()
-        }
-    }
-
-    @objc private func preview() { workspace.openPreview() }
-    @objc private func openInSystemPreview() {
-        workspace.openPhotosInPreview(workspace.currentSelection, lease: tab.lease)
-    }
-    @objc private func sharePhotos(_ sender: NSMenuItem) {
-        workspace.sharePhotos(workspace.currentSelection, from: sheet)
-    }
-    @objc private func duplicatePhotos() { workspace.duplicateSelectedPhotos() }
-    @objc private func compare() { workspace.compareFromCurrentFrame() }
-    @objc private func pick() { workspace.togglePick(surfaceMode: surfaceMode) }
-    @objc private func rate(_ sender: NSMenuItem) { workspace.rate(sender.tag, surfaceMode: surfaceMode) }
-    @objc private func embedJPEG() { workspace.requestMetadataEmbedding(in: .jpeg) }
-    @objc private func embedDNG() { workspace.requestMetadataEmbedding(in: .dng) }
-    @objc private func embedARW() { workspace.requestMetadataEmbedding(in: .arw) }
-    @objc private func embedNEF() { workspace.requestMetadataEmbedding(in: .nef) }
-    @objc private func rename() { workspace.beginRename() }
-    @objc private func copyPhotos() { workspace.beginCopyPhotos() }
-    @objc private func exportPhotos() { workspace.beginExport() }
-    @objc private func openInEditor() { workspace.openInEditor() }
-    @objc private func reveal() {
-        if let capture = workspace.focusedCapture { workspace.revealPhotos([capture]) }
+    @objc private func performPhotoMenuAction(_ sender: NSMenuItem) {
+        guard sender.isEnabled,
+              let (actions, action) = sender.representedObject as? (PhotoContextActions, PhotoContextActions.Action)
+        else { return }
+        actions.perform(action)
     }
 }

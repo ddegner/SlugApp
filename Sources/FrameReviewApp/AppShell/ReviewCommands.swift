@@ -84,6 +84,8 @@ struct ReviewCommands: Commands {
                 .disabled(!canUseReviewCommands || !workspace.canBeginCaptureOneCatalog)
             item(.openInEditor)
             item(.revealInFinder)
+            Divider()
+            item(.moveToTrash)
         }
         CommandGroup(after: .pasteboard) {
             item(.deselectPhotos)

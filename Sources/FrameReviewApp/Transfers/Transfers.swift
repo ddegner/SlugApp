@@ -125,6 +125,7 @@ final class TransferDraft: Identifiable {
     var groups: [[URL]] = []
     let renameCaptures: [PhotoCapture]
     var inlineRenameStem: String?
+    var renameWindow = ReviewWindow.contactSheet
     var prefix: String
     var start = 1
     var padding = 4
@@ -362,10 +363,11 @@ extension Workspace {
         refreshIngestMountedVolumes(draft)
     }
 
-    func beginRename() {
+    func beginRename(in window: ReviewWindow? = nil) {
         guard !hasReviewModal, canRename, let tab = activeTab else { return }
         let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix, renameCaptures: currentSelection)
         draft.source = tab.lease
+        draft.renameWindow = window ?? keyReviewWindow
         transferWorkflow.draft = draft
     }
 
@@ -715,6 +717,7 @@ extension Workspace {
     }
 
     func transferBlock(for capture: PhotoCapture) -> String? {
+        if trashingPhotoIDs.contains(capture.id) { return "Wait for Move to Trash to finish." }
         if handoffAdmissionCaptureIDs.contains(capture.id) {
             return captureOneCatalogStatus == nil ? "Wait for Copy or Export to finish preparing this photo."
                 : "Wait for the Capture One catalog handoff to finish."

@@ -187,7 +187,7 @@ enum ShortcutScope: String, CaseIterable, Sendable {
 enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case openFolder, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
     case folderBack, folderForward
-    case ingest, rename, copyPhotos, exportPhotos, openInEditor, revealInFinder
+    case ingest, rename, copyPhotos, exportPhotos, openInEditor, revealInFinder, moveToTrash
     case deselectPhotos, findByFilename
     case singlePhoto, compareHorizontally, compareVertically, zoomIn, zoomOut, toggleFit, zoomToEye
     case fit, actualSize, linkZoom, pinReference
@@ -280,7 +280,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     var menuGroup: String {
         switch self {
         case .openFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
-             .ingest, .rename, .copyPhotos, .exportPhotos, .openInEditor, .revealInFinder: "File"
+             .ingest, .rename, .copyPhotos, .exportPhotos, .openInEditor, .revealInFinder, .moveToTrash: "File"
         case .deselectPhotos, .findByFilename: "Edit"
         case .previousFrame, .nextFrame, .toggleTag, .tag, .untag,
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
@@ -335,6 +335,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .exportPhotos: "Export Photos…"
         case .openInEditor: "Open in Editor"
         case .revealInFinder: "Reveal Frame in Finder"
+        case .moveToTrash: "Move to Trash…"
         case .deselectPhotos: "Deselect Photos"
         case .findByFilename: "Find by Filename…"
         case .singlePhoto: "Single Photo"

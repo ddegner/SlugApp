@@ -150,7 +150,7 @@ struct ShortcutLibraryTests {
             let data = try library.exportPreset(ShortcutPreset.defaultID)
             var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let records = try #require(legacy["commands"] as? [[String: Any]])
-            let additions: Set<String> = ["focusCaption", "copyMetadata", "pasteMetadata", "saveAndPrevious"]
+            let additions: Set<String> = ["focusCaption", "copyMetadata", "pasteMetadata", "saveAndPrevious", "moveToTrash"]
             let old = records.filter { !additions.contains($0["command"] as? String ?? "") }
             let reassigned = replacing(.findByFilename, in: old, key: "c", modifiers: ["shift", "command"])
             legacy["name"] = "Prior keyboard set"
@@ -164,6 +164,7 @@ struct ShortcutLibraryTests {
             #expect(imported.bindings[.copyMetadata] == nil)
             #expect(imported.bindings[.pasteMetadata] == chord("v", [.shift, .command]))
             #expect(imported.bindings[.focusCaption] == chord("i"))
+            #expect(imported.bindings[.moveToTrash] == chord("delete", .command))
 
             let store: [String: Any] = [
                 "schemaVersion": 1, "activePresetID": imported.id,

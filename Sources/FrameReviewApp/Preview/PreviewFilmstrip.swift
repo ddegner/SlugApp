@@ -54,11 +54,11 @@ struct PreviewFilmstrip: View {
                                 workspace: workspace, tab: tab, capture: capture, lease: lease, mode: mode,
                                 pixels: renditionPixels ?? bucket,
                                 loads: isVisible && !isResizing && workspace.previewPresentation.isActive,
-                                selected: tab.selection.contains(capture.id) && tab.focus == capture.id,
-                                choose: { opensReference in
+                                selected: tab.selection.contains(capture.id),
+                                choose: { opensReference, modifiers in
                                     focus.wrappedValue = .filmstrip
-                                    PreviewFilmstripActions(workspace: workspace, tab: tab, capture: capture)
-                                        .choose(opensReference: opensReference)
+                                    FrozenMenuTarget(workspace: workspace, tab: tab, capture: capture)
+                                        .choosePreviewFrame(opensReference: opensReference, modifiers: modifiers)
                                 },
                                 aspect: { ratio in
                                     let file = source(capture)
@@ -283,7 +283,7 @@ private struct PreviewFilmstripTile: View, Equatable {
     let pixels: Int
     let loads: Bool
     let selected: Bool
-    let choose: (Bool) -> Void
+    let choose: (Bool, NSEvent.ModifierFlags) -> Void
     let aspect: (CGFloat) -> Void
     @State private var rendition: (request: ReviewImageRequest, image: ReviewImage)?
     @State private var editing = false
@@ -334,15 +334,16 @@ private struct PreviewFilmstripTile: View, Equatable {
                     let press = pointer
                     pointer = nil
                     press?.finish(translation: value.translation) {
-                        choose(NSApp.currentEvent?.clickCount == 2)
+                        choose(NSApp.currentEvent?.clickCount == 2, NSEvent.modifierFlags)
                     }
                 })
         .onChange(of: workspace.hasReviewModal) { _, presented in if presented { pointer?.cancel() } }
         .onDisappear { pointer?.cancel(); pointer = nil }
         .modifier(PreviewOutgoingDrag(workspace: workspace, capture: capture, enabled: !editing, image: image?.image))
         .contextMenu {
-            PreviewFilmstripMenu(
-                actions: PreviewFilmstripActions(workspace: workspace, tab: tab, capture: capture))
+            if workspace.activeTab === tab, !workspace.hasReviewModal {
+                PhotoContextMenu(actions: PhotoContextActions(workspace: workspace, tab: tab, capture: capture))
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(capture.filename)
@@ -353,7 +354,7 @@ private struct PreviewFilmstripTile: View, Equatable {
             label: workspace.marksStore.entry(for: capture.id).portableLabel
                 ?? workspace.marksStore.entry(for: capture.id).localMark?.label.title ?? "").value)
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { choose(false) }
+        .accessibilityAction { choose(false, []) }
         .onChange(of: image?.pixelWidth, initial: true) { _, _ in
             if let image { aspect(CGFloat(image.pixelWidth) / CGFloat(max(1, image.pixelHeight))) }
         }
@@ -413,7 +414,7 @@ private struct PreviewFilmstripTile: View, Equatable {
                 .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
                 .onTapGesture(count: 2) {
                     guard tab.canWrite else { return }
-                    choose(false)
+                    choose(false, [])
                     name = capture.filename
                     editing = true
                     editsName = true

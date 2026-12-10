@@ -140,7 +140,11 @@ struct PreviewViewport: View {
         }
         .onChange(of: workspace.hasReviewModal) { _, blocked in if blocked { cancel() } }
         .onDisappear { cancel() }
-        .contextMenu { if !isReference { PreviewPhotoMenu(workspace: workspace, capture: capture) } }
+        .contextMenu {
+            if let capture, let tab = workspace.activeTab, !workspace.hasReviewModal {
+                PhotoContextMenu(actions: PhotoContextActions(workspace: workspace, tab: tab, capture: capture))
+            }
+        }
     }
 
     private struct DetailDemand: Equatable {
@@ -218,43 +222,5 @@ struct PreviewViewport: View {
         dragging = false
         interactionToken = nil
         session.cancelInteractions()
-    }
-}
-
-struct PreviewPhotoMenu: View {
-    let workspace: Workspace
-    let capture: PhotoCapture?
-    var body: some View {
-        if let capture, let tab = workspace.activeTab {
-            let target = PreviewMarkTarget(tab: tab, capture: capture)
-            let captures = workspace.capturesForDragging(capture)
-            Button("Open in Preview") {
-                guard valid(target, captures: captures) else { return }
-                workspace.openPhotosInPreview(captures, lease: tab.lease)
-            }
-            ShareLink(items: captures.map { $0.raster?.url ?? $0.primary.url }) { Text("Share…") }
-            if tab.canWrite {
-                Button("Duplicate Photos") {
-                    guard valid(target, captures: captures) else { return }
-                    workspace.duplicateSelectedPhotos(captures)
-                }
-                Button("Rename Photo…") {
-                    guard valid(target, captures: captures) else { return }
-                    workspace.select(capture.id, surfaceMode: .grid) { workspace.beginRename() }
-                }
-            }
-            Divider()
-            Button("Reveal in Finder") {
-                guard valid(target, captures: captures) else { return }
-                workspace.revealPhotos(captures)
-            }
-        }
-    }
-
-    private func valid(_ target: PreviewMarkTarget, captures: [PhotoCapture]) -> Bool {
-        guard !workspace.hasReviewModal, let tab = workspace.activeTab,
-            target.captureIfVisible(in: tab) != nil
-        else { return false }
-        return captures.allSatisfy { tab.byID[$0.id] == $0 && tab.position[$0.id] != nil }
     }
 }

@@ -5,6 +5,53 @@ import Testing
 import os
 
 struct FileOperationsTests {
+    @Test func moveToTrashRejectsACompanionAddedAfterReviewBeforeMovingAnyFiles() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let first = try fixture.makeFile("First.NEF", bytes: Data([1]))
+        let second = try fixture.makeFile("Second.JPG", bytes: Data([2]))
+        let reviewed = try [first, second].map { url in
+            try #require(try PhotoLibrary.currentCapture(containing: url))
+        }
+        let sidecar = try fixture.makeFile("Second.xmp", bytes: Data([3]))
+        let operations = try FileOperations(journalURL: fixture.journal)
+        do {
+            _ = try await operations.movePhotosToTrash(
+                reviewed, under: fixture.source, expectedRoot: FolderScanRootIdentity.identity(at: fixture.source)
+            )
+            Issue.record("Expected new companion to block moving the selection to the Trash.")
+        } catch FileOperationError.changed(let url) {
+            #expect(url == second)
+        }
+        #expect(try [first, second, sidecar].map { try Data(contentsOf: $0) } == [Data([1]), Data([2]), Data([3])])
+    }
+
+    @Test func moveToTrashMovesTheReviewedPairAndSidecar() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let stem = "FrameReviewPhotoTrash-\(UUID())"
+        let pair = try ["NEF", "JPG", "xmp"].enumerated().map { index, suffix in
+            try fixture.makeFile("\(stem).\(suffix)", bytes: Data([UInt8(index)]))
+        }
+        let other = try fixture.makeFile("Other.JPG", bytes: Data([9]))
+        let manager = FileManager.default
+        let trash = try manager.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: pair[0], create: false)
+        let trashed = pair.map { trash.appendingPathComponent($0.lastPathComponent) }
+        defer {
+            for file in trashed where manager.fileExists(atPath: file.path) { try? manager.removeItem(at: file) }
+        }
+        let reviewed = try #require(try PhotoLibrary.currentCapture(containing: pair[0]))
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let result = try await operations.movePhotosToTrash(
+            [reviewed], under: fixture.source, expectedRoot: FolderScanRootIdentity.identity(at: fixture.source)
+        )
+        #expect(result.failure == nil)
+        #expect(result.movedFileCount == 3)
+        #expect(pair.allSatisfy { !manager.fileExists(atPath: $0.path) })
+        #expect(try trashed.map { try Data(contentsOf: $0) } == [Data([0]), Data([1]), Data([2])])
+        #expect(try Data(contentsOf: other) == Data([9]))
+    }
+
     @Test(arguments: [false, true])
     func interruptedHistoryRenameRecordsTheSplitAndCannotRunAgain(_ externalEdit: Bool) async throws {
         let fixture = try OperationFixture()

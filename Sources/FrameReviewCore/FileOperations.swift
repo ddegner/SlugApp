@@ -789,6 +789,11 @@ public enum FileOperationCheckpoint: Sendable {
     case afterStageSync, beforePublish, afterPublish
 }
 
+public struct PhotoTrashResult: Sendable {
+    public let movedFileCount: Int
+    public let failure: String?
+}
+
 public enum FileOperationError: LocalizedError, Sendable {
     case noFiles
     case invalidRecipe
@@ -1878,6 +1883,73 @@ public actor FileOperations {
             else { result.members[index].moved = restored }
         }
         return result
+    }
+
+    /// Move exactly the files reviewed for Trash, including the companions of each capture.
+    public func movePhotosToTrash(
+        _ captures: [PhotoCapture], under root: URL, expectedRoot: FolderScanRootIdentity?
+    ) throws -> PhotoTrashResult {
+        guard !captures.isEmpty else { throw FileOperationError.noFiles }
+        try checkCaptureOneProtectionAvailable()
+        let root = root.resolvingSymlinksInPath()
+        if let expectedRoot, FolderScanRootIdentity.identity(at: root) != expectedRoot {
+            throw FileOperationError.changed(root)
+        }
+        if let changed = try PhotoLibrary.firstChangedReviewedCapture(captures) {
+            throw FileOperationError.changed(changed.primary.url)
+        }
+
+        let files = captures.flatMap(\.files)
+        var folders: [URL: JobDirectory] = [:]
+        var sources = Set<URL>()
+        var reviewed: [(file: PhotoFile, folder: JobDirectory, source: URL)] = []
+        reviewed.reserveCapacity(files.count)
+        for file in files {
+            try Task.checkCancellation()
+            let parent = file.url.deletingLastPathComponent()
+            let folder: JobDirectory
+            if let previouslyChecked = folders[parent] {
+                folder = previouslyChecked
+            } else {
+                folder = try JobDirectory(url: parent, writable: false)
+                guard folder.url.pathComponents.starts(with: root.pathComponents),
+                      FileManager.default.isWritableFile(atPath: folder.url.path) else {
+                    throw FileOperationError.unavailable(parent, "Frame Review can’t move files to the Trash from this folder.")
+                }
+                try folder.checkCaptureOne()
+                folders[parent] = folder
+            }
+            let source = folder.url.appendingPathComponent(file.url.lastPathComponent, isDirectory: false)
+            guard sources.insert(source).inserted else { throw FileOperationError.duplicateSource(source) }
+            try checkCaptureOneSource(source, in: folder)
+            try checkTrashSource(file, in: folder)
+            reviewed.append((file, folder, source))
+        }
+
+        var movedFileCount = 0
+        for (file, folder, source) in reviewed {
+            do {
+                try Task.checkCancellation()
+                try checkTrashSource(file, in: folder)
+                try FileManager.default.trashItem(at: source, resultingItemURL: nil)
+                movedFileCount += 1
+            } catch {
+                return PhotoTrashResult(movedFileCount: movedFileCount,
+                                        failure: "\(file.url.lastPathComponent). \(error.localizedDescription)")
+            }
+        }
+        return PhotoTrashResult(movedFileCount: movedFileCount, failure: nil)
+    }
+
+    private func checkTrashSource(_ file: PhotoFile, in folder: JobDirectory) throws {
+        try folder.checkPathIdentity()
+        guard let state = try folder.state(file.url.lastPathComponent), state.st_mode & S_IFMT == S_IFREG,
+              PhotoFile(url: file.url, kind: file.kind, fileState: state) == file else {
+            throw FileOperationError.changed(file.url)
+        }
+        guard state.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0 else {
+            throw FileOperationError.unavailable(file.url, "Unlock this file in Finder before moving it to the Trash.")
+        }
     }
 
     /// A requested move can retire the originals only after proving every copy and source again.

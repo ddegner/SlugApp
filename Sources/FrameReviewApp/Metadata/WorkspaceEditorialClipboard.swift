@@ -30,8 +30,13 @@ struct SingleEditorialPaste {
 
 extension Workspace {
     var canCopyEditorialMetadata: Bool {
-        guard !isQuitting, !hasReviewModal, let capture = focusedCapture,
-              activeTab?.canReviewPhotos == true, !capture.hasAmbiguousCompanions,
+        guard let capture = focusedCapture else { return false }
+        return canCopyEditorialMetadata(from: capture)
+    }
+
+    func canCopyEditorialMetadata(from capture: PhotoCapture) -> Bool {
+        guard !isQuitting, !hasReviewModal, let tab = activeTab, tab.canReviewPhotos,
+              tab.byID[capture.id] == capture, !capture.hasAmbiguousCompanions,
               !marksStore.entry(for: capture.id).isPending, editorialPastes[capture.id] == nil else { return false }
         guard let draft = draftStore.session(for: capture.id).draft, draft.isDirty else { return true }
         return draft.source == capture.primary && draft.invalidKeywordInput == nil && marksStore.entry(for: capture.id).error == nil
@@ -60,8 +65,9 @@ extension Workspace {
     }
 
     @discardableResult
-    func copyEditorialMetadata() -> Task<Void, Never>? {
-        guard canCopyEditorialMetadata, let capture = focusedCapture, let lease = activeTab?.lease else { return nil }
+    func copyEditorialMetadata(from source: PhotoCapture? = nil) -> Task<Void, Never>? {
+        guard let capture = source ?? focusedCapture, canCopyEditorialMetadata(from: capture),
+              let lease = activeTab?.lease else { return nil }
         let draft = draftStore.session(for: capture.id).draft.flatMap { $0.isDirty ? $0 : nil }
         let patch = draft.map(changedFields)
         editorialCopyTask?.cancel()

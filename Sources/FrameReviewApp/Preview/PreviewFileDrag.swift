@@ -18,13 +18,6 @@ extension Workspace {
         guard !captures.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(captures.map { $0.primary.url })
     }
-
-    func sharePhotos(_ captures: [PhotoCapture], from view: NSView? = nil) {
-        guard let view = view ?? previewWindow?.contentView, !captures.isEmpty else { return }
-        let point = view.convert(view.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
-        NSSharingServicePicker(items: captures.map { $0.raster?.url ?? $0.primary.url })
-            .show(relativeTo: CGRect(origin: point, size: .zero), of: view, preferredEdge: .minY)
-    }
 }
 
 /// SwiftUI owns the gesture. AppKit hands off original URLs because SwiftUI's transferable

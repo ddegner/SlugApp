@@ -763,7 +763,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func previewFilmstripPicksOneFrameAndKeepsAnInheritedBatchUntilAnAction() async throws {
+    @Test func previewFilmstripClickChoosesOnePhotoAndTheMenuAppliesToTheInheritedBatch() async throws {
         try await withReview { workspace, tab, captures in
             let batch: Set<String> = [captures[0].id, captures[1].id]
             tab.mode = .preview; tab.focus = captures[0].id; tab.selection = batch
@@ -772,22 +772,25 @@ struct ReviewWindowTests {
             #expect(workspace.capturesForDragging(captures[0]).map(\.id) == Array(captures.prefix(2).map(\.id)))
             #expect(context.handle(ShortcutChord(key: "a", modifiers: .command), workspace: workspace, filmstrip: true))
             #expect(tab.selection == batch)
-            let second = PreviewFilmstripActions(workspace: workspace, tab: tab, capture: captures[1])
-            second.choose()
+            let second = FrozenMenuTarget(workspace: workspace, tab: tab, capture: captures[1])
+            second.choosePreviewFrame()
             #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
-            second.choose()
+            second.choosePreviewFrame()
             #expect(tab.selection == [captures[1].id])
             tab.focus = captures[0].id; tab.selection = batch
             #expect(context.handle(ShortcutChord(key: "rightArrow", modifiers: .shift), workspace: workspace, filmstrip: true))
             #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
             tab.focus = captures[0].id; tab.selection = batch
             // Constructing a menu target leaves the inherited batch alone until the action runs.
-            let menu = PreviewFilmstripActions(workspace: workspace, tab: tab, capture: captures[1])
+            let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: captures[1])
             #expect(tab.selection == batch)
             menu.perform(.tag)
-            #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+            #expect(tab.focus == captures[1].id && tab.selection == batch)
+            #expect(workspace.marksStore.localSnapshot[captures[0].id]?.picked == true)
             #expect(workspace.marksStore.localSnapshot[captures[1].id]?.picked == true)
-            #expect(workspace.marksStore.localSnapshot[captures[0].id]?.picked != true)
+            let third = FrozenMenuTarget(workspace: workspace, tab: tab, capture: captures[2])
+            third.choosePreviewFrame(modifiers: .command)
+            #expect(tab.visibleSelectionIDs == batch.union([captures[2].id]))
         }
     }
 
@@ -829,7 +832,7 @@ struct ReviewWindowTests {
                 #expect(workspace.marksStore.localSnapshot[candidate.id]?.picked != true)
             }
             if filmstrip {
-                let menu = PreviewFilmstripActions(workspace: workspace, tab: tab, capture: reference)
+                let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: reference)
                 try verify { menu.perform(.tag) }
             } else {
                 try await withPinchGrid(workspace, tab) { controller, _, _, _ in
@@ -852,20 +855,20 @@ struct ReviewWindowTests {
             tab.reference = reference.id
             workspace.select(candidate.id, surfaceMode: .compare)
             workspace.preferences.autoAdvance = false
-            let pin = PreviewFilmstripActions(workspace: workspace, tab: tab, capture: reference)
-            pin.choose()
+            let pin = FrozenMenuTarget(workspace: workspace, tab: tab, capture: reference)
+            pin.choosePreviewFrame()
             #expect(tab.mode == .compare)
             #expect(tab.focused == candidate && tab.selection == [candidate.id])
-            pin.choose()
+            pin.choosePreviewFrame()
             #expect(tab.focused == candidate && tab.selection == [candidate.id])
-            pin.perform(.tag)
+            PhotoContextActions(workspace: workspace, tab: tab, capture: reference).perform(.tag)
             #expect(tab.mode == .preview)
             #expect(tab.focused == reference && tab.selection == [reference.id])
             #expect(workspace.marksStore.localSnapshot[reference.id]?.picked == true)
             #expect(workspace.marksStore.localSnapshot[candidate.id]?.picked != true)
             workspace.setPreviewLayout(.horizontal)
             #expect(tab.focused == candidate)
-            pin.choose(opensReference: true)
+            pin.choosePreviewFrame(opensReference: true)
             #expect(tab.mode == .preview && tab.focused == reference && tab.pinned == reference)
         }
     }
@@ -884,8 +887,7 @@ struct ReviewWindowTests {
                 #expect(tab.mode == .compare)
                 #expect(tab.focused == candidate)
                 #expect(tab.selection == [reference.id])
-                #expect(menu.indexOfItem(withTitle: "Copy Photos…") == -1)
-                #expect(menu.indexOfItem(withTitle: "Rename Selection…") == -1)
+                #expect(menu.item(withTitle: "Rename Photo…")?.isEnabled == false)
                 workspace.releaseHandoffAdmission()
                 let tagIndex = menu.indexOfItem(withTitle: "Tag Frame")
                 try #require(tagIndex >= 0)
@@ -905,6 +907,37 @@ struct ReviewWindowTests {
                 #expect(workspace.marksStore.localSnapshot[reference.id]?.picked == false)
                 #expect(workspace.marksStore.localSnapshot[candidate.id]?.picked != true)
             }
+        }
+    }
+
+    @Test func photoMenuAndDeleteShortcutConfirmTheIntendedPhotos() async throws {
+        try await withReview { workspace, tab, captures in
+            let batch = Array(captures.prefix(2))
+            tab.mode = .preview
+            tab.focus = batch[0].id
+            tab.selection = Set(batch.map(\.id))
+
+            let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: batch[1])
+            menu.perform(.trash)
+            let group = try #require(workspace.photoTrashRequest)
+            #expect(group.window == .preview && group.captures == batch)
+            #expect(group.fileCount == 2)
+            workspace.photoTrashRequest = nil
+            #expect(batch.allSatisfy { $0.primary.isCurrent() })
+
+            let unselected = captures[2]
+            PhotoContextActions(workspace: workspace, tab: tab, capture: unselected).perform(.trash)
+            #expect(workspace.photoTrashRequest?.captures == [unselected])
+            #expect(tab.selection == Set(batch.map(\.id)))
+            workspace.photoTrashRequest = nil
+
+            let delete = ReviewKeyEvent(chord: ShortcutChord(key: "delete", modifiers: .command))
+            #expect(!workspace.routeReviewKey(delete, surface: .metadata, mode: .preview))
+            #expect(workspace.photoTrashRequest == nil)
+            #expect(workspace.routeReviewKey(delete, surface: .canvas, mode: .preview))
+            #expect(workspace.photoTrashRequest?.captures == batch)
+            workspace.photoTrashRequest = nil
+            #expect(captures.allSatisfy { $0.primary.isCurrent() })
         }
     }
 

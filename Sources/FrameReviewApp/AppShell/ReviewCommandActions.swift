@@ -304,13 +304,19 @@ extension Workspace {
             return action { self.setFolderIncludesSubfolders(!self.folderIncludesSubfolders(at: url), at: url) }
         case .favoriteFolder: return action(tab != nil) { self.toggleFavorite() }
         case .ingest: return action(canBeginIngest) { self.beginIngest() }
-        case .rename: return action(canRename) { self.beginRename() }
+        case .rename: return action(canRename) { self.beginRename(in: window) }
         case .copyPhotos: return action(canBeginCopyPhotos) { self.beginCopyPhotos() }
         case .exportPhotos: return action(canBeginExport) { self.beginExport() }
         case .openInEditor: return action(canOpenInEditor) { self.openInEditor() }
         case .revealInFinder:
             guard let capture, canReview else { return .unavailable }
             return action { NSWorkspace.shared.activateFileViewerSelecting([capture.primary.url]) }
+        case .moveToTrash:
+            guard let tab else { return .unavailable }
+            let photos = photoTrashTargets(in: surfaceMode)
+            return action(canMovePhotosToTrash(photos, in: tab)) {
+                self.requestPhotoTrash(photos, in: tab, window: window)
+            }
         case .deselectPhotos:
             return action(canReview && tab?.selection.isEmpty == false) { self.clearSelection(surfaceMode: surfaceMode) }
         case .findByFilename: return action(canReview) { self.findFilename() }
@@ -375,7 +381,7 @@ extension Workspace {
                   transferBlock(for: capture) == nil, sidecarWriteProblem(for: capture) == nil else { return .unavailable }
             return action { self.saveMetadata(capture, surfaceMode: surfaceMode) }
         case .batchTemplate:
-            return action(tab?.canWrite == true && canReview && capture != nil) { self.showTemplateEditor = true }
+            return action(tab?.canWrite == true && canReview && capture != nil) { self.templateEditorWindow = window }
         default:
             return .unavailable
         }

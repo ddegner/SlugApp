@@ -175,7 +175,11 @@ final class Workspace {
     }
     @ObservationIgnored let transferWorkflow = TransferCoordinator()
     var dialog: TransferDraft? { transferWorkflow.draft }
-    var showTemplateEditor = false
+    var templateEditorWindow: ReviewWindow?
+    var showTemplateEditor: Bool {
+        get { templateEditorWindow != nil }
+        set { templateEditorWindow = newValue ? keyReviewWindow : nil }
+    }
     var customSortEditorWindow: ReviewWindow?
     var pairedJPEGImport: PairedJPEGImportRequest?
     var filenameFindRequest = UUID()
@@ -264,6 +268,8 @@ final class Workspace {
     @ObservationIgnored var sidecarOnlyJPEGRevisions: [URL: String] = [:]
     var dropJobStatus: JobStatus?
     var photoTransferConflictAlert: NSAlert?
+    var photoTrashRequest: PhotoTrashRequest?
+    var trashingPhotoIDs: Set<PhotoCapture.ID> = []
     @ObservationIgnored var dropTransferTask: Task<Void, Never>?
     @ObservationIgnored private var folderRenameTask: Task<Void, Never>?
     var folderRenameInProgress = false
@@ -291,7 +297,7 @@ final class Workspace {
         return selectionMetadataState.departure != nil || editorialDiscardRequest != nil || externalEditorPicker != nil
             || folderRenameInProgress || dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker || showTemplateEditor
             || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil || pairedJPEGImport != nil
-            || photoTransferConflictAlert != nil
+            || photoTransferConflictAlert != nil || photoTrashRequest != nil
     }
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
@@ -469,10 +475,15 @@ final class Workspace {
     var canRename: Bool { renameSelectionProblem == nil }
 
     var renameSelectionProblem: String? {
-        guard let tab = activeTab, !currentSelection.isEmpty else { return "Select photos to rename." }
+        guard let tab = activeTab else { return "Select photos to rename." }
+        return renameProblem(for: currentSelection, in: tab)
+    }
+
+    func renameProblem(for captures: [PhotoCapture], in tab: ReviewTab) -> String? {
+        guard !captures.isEmpty else { return "Select photos to rename." }
         guard tab.canWrite else { return "Rename requires a writable local APFS folder." }
         guard canOpenHandoff else { return "Wait for the current operation to finish before renaming." }
-        return currentSelection.lazy.compactMap { self.renameDraftBlock(for: $0) }.first
+        return captures.lazy.compactMap { self.renameDraftBlock(for: $0) }.first
     }
 
     func renameDraftBlock(for capture: PhotoCapture) -> String? {
@@ -1971,6 +1982,7 @@ final class Workspace {
 
     func reviewWindowDidClose(_ role: ReviewWindow) {
         extendedMetadataWindows.remove(role)
+        if photoTrashRequest?.window == role { photoTrashRequest = nil }
         switch role {
         case .contactSheet: windowRouter.register(nil, as: .contactSheet)
         case .preview:

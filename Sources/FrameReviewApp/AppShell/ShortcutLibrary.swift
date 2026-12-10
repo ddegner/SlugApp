@@ -14,7 +14,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
         let standard: [ShortcutCommand: ShortcutChord] = {
             var bindings: [ShortcutCommand: ShortcutChord] = [
                 .openFolder: chord("o", .command), .recheckFolder: chord("/", .command),
-                .ingest: chord("g", .command), .rename: .windowMinimize,
+                .ingest: chord("g", .command), .rename: .windowMinimize, .moveToTrash: chord("delete", .command),
                 .copyPhotos: chord("y", .command), .exportPhotos: chord("x", [.control, .command]),
                 .openInEditor: chord("e", .command), .deselectPhotos: chord("d", .command),
                 .findByFilename: chord("f", .command), .singlePhoto: chord("o"),
@@ -386,21 +386,21 @@ private struct ShortcutSetDocument: Codable {
             guard conflicts.isEmpty else { throw ShortcutLibraryError.conflict(binding.displayLabel, conflicts) }
             bindings[item.command] = binding
         }
-        let currentCommands = Set(ShortcutCommand.allCases)
-        let missing = currentCommands.subtracting(seen)
+        let missing = Set(ShortcutCommand.allCases).subtracting(seen)
+        let legacyMissing = missing.subtracting([.moveToTrash])
         let addedMetadata = Set(Self.addedMetadataCommands)
         let addedHistory = Set(Self.addedFolderHistoryCommands)
-        if missing == addedMetadata || missing == addedHistory || missing == addedMetadata.union(addedHistory) {
-            // Preserve the photographer’s bindings, including commands they explicitly cleared.
-            let defaults = ShortcutLibrary.basePreset(id: basePresetID).bindings
-            for command in Self.addedMetadataCommands where missing.contains(command) {
-                guard let binding = defaults[command],
-                      ShortcutLibrary.conflicts(for: binding, command: command, bindings: bindings).isEmpty
-                else { continue }
-                bindings[command] = binding
-            }
-        } else if !missing.isEmpty {
+        guard legacyMissing.isEmpty || legacyMissing == addedMetadata || legacyMissing == addedHistory
+                || legacyMissing == addedMetadata.union(addedHistory) else {
             throw ShortcutLibraryError.incompleteSet
+        }
+        // Preserve the photographer’s bindings, including commands they explicitly cleared.
+        let defaults = ShortcutLibrary.basePreset(id: basePresetID).bindings
+        for command in Self.addedMetadataCommands + [.moveToTrash] where missing.contains(command) {
+            guard let binding = defaults[command],
+                  ShortcutLibrary.conflicts(for: binding, command: command, bindings: bindings).isEmpty
+            else { continue }
+            bindings[command] = binding
         }
         return bindings
     }

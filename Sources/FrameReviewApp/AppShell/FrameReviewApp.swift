@@ -27,11 +27,12 @@ struct FrameReviewApp: App {
     var body: some Scene {
         Group {
             Window("Contact Sheet", id: ReviewWindow.contactSheet.rawValue) {
-                ContactSheetScene(workspace: workspace)
+                WorkspaceView(workspace: workspace)
                     .frame(minWidth: 680, minHeight: 460)
                     .environment(\.reviewToolbarSize, contactSheetToolbarSize)
                     .modifier(ReviewScene(workspace: workspace, role: .contactSheet,
                                           toolbarLayout: contactSheetToolbarLayout, applicationDelegate: applicationDelegate))
+                    .modifier(PhotoReviewDialogs(workspace: workspace, role: .contactSheet))
             }
             .defaultSize(width: 1380, height: 880)
             .windowResizability(.contentMinSize)
@@ -45,6 +46,7 @@ struct FrameReviewApp: App {
                     .environment(\.reviewToolbarSize, previewToolbarSize)
                     .modifier(ReviewScene(workspace: workspace, role: .preview,
                                           toolbarLayout: previewToolbarLayout, applicationDelegate: applicationDelegate))
+                    .modifier(PhotoReviewDialogs(workspace: workspace, role: .preview))
                     .background {
                         PreviewWindowFrameRegistration(workspace: workspace)
                             .allowsHitTesting(false)
@@ -289,27 +291,41 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-private struct ContactSheetScene: View {
-    @Bindable var workspace: Workspace
+private struct PhotoReviewDialogs: ViewModifier {
+    let workspace: Workspace
+    let role: ReviewWindow
 
-    var body: some View {
-        WorkspaceView(workspace: workspace)
+    func body(content: Content) -> some View {
+        content
             .sheet(item: renameDraft) { draft in
                 TransferSheet(workspace: workspace, draft: draft)
                     .modifier(ReviewWindowSurface())
             }
-            .sheet(isPresented: $workspace.showTemplateEditor) {
+            .sheet(isPresented: Binding(
+                get: { workspace.templateEditorWindow == role },
+                set: { if !$0, workspace.templateEditorWindow == role { workspace.templateEditorWindow = nil } }
+            )) {
                 TemplateEditor(workspace: workspace)
                     .modifier(ReviewWindowSurface())
+            }
+            .alert(workspace.photoTrashRequest?.title ?? "Move Photos to Trash?", isPresented: Binding(
+                get: { workspace.photoTrashRequest?.window == role },
+                set: { if !$0, workspace.photoTrashRequest?.window == role { workspace.photoTrashRequest = nil } }
+            ), presenting: workspace.photoTrashRequest) { request in
+                Button("Move to Trash", role: .destructive) { workspace.confirmPhotoTrash(request) }
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                Text(request.details)
             }
     }
 
     private var renameDraft: Binding<TransferDraft?> {
         Binding(get: {
-            guard let draft = workspace.dialog, draft.purpose == .rename, draft.inlineRenameStem == nil else { return nil }
+            guard let draft = workspace.dialog, draft.purpose == .rename, draft.renameWindow == role,
+                  draft.inlineRenameStem == nil else { return nil }
             return draft
         }, set: { draft in
-            if draft == nil, let current = workspace.dialog, current.purpose == .rename {
+            if draft == nil, let current = workspace.dialog, current.purpose == .rename, current.renameWindow == role {
                 workspace.cancelTransferDraft(current)
             }
         })
@@ -520,6 +536,7 @@ private struct ReviewScene: ViewModifier {
         if workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() }
         if workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil }
         if workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil }
+        if workspace.templateEditorWindow == role { workspace.templateEditorWindow = nil }
         if let request = workspace.editorialDiscardRequest, request.window == role {
             workspace.resolveEditorialDiscard(request, discard: false)
         }
