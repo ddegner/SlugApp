@@ -216,7 +216,7 @@ extension Workspace {
         }
         switch effect {
         case .files, .folders:
-            return canAcceptFolderMove && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
+            return canAcceptFolderTransfer && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
         default:
             return nil
         }
@@ -459,7 +459,7 @@ extension Workspace {
             reviewUndoHistory.rebindMovedFile(expected, to: actual, state: state)
         }
         change.receipt = receipt
-        updateMarksAfterRename(completed, tabs: tabs, selectionTab: nil)
+        updateMarksAfterRename(completed, tabs: tabs, selectionTab: nil, movedGroups: receipt.relocatedCaptureGroups)
     }
 
     private func replayHistoryFolders(_ changes: [ReviewFolderHistory], direction: ReviewHistoryDirection, jobID: UUID) async throws {
@@ -467,7 +467,7 @@ extension Workspace {
         reviewFileReplayID = jobID
         defer { reviewFileReplayID = nil }
         let indices = direction == .undo ? Array(changes.indices.reversed()) : Array(changes.indices)
-        var plannedMoves: [Int: ReviewFolderMove] = [:]
+        var plannedMoves: [Int: ReviewFolderTransfer] = [:]
         for index in indices {
             let change = changes[index]
             let source = direction == .undo ? change.moved : change.original

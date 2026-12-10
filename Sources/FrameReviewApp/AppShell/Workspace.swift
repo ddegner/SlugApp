@@ -263,6 +263,7 @@ final class Workspace {
     var toolbarVisibility: [ReviewWindow: Bool] = [:]
     @ObservationIgnored var sidecarOnlyJPEGRevisions: [URL: String] = [:]
     var dropJobStatus: JobStatus?
+    var photoTransferConflictAlert: NSAlert?
     @ObservationIgnored var dropTransferTask: Task<Void, Never>?
     @ObservationIgnored private var folderRenameTask: Task<Void, Never>?
     var folderRenameInProgress = false
@@ -290,6 +291,7 @@ final class Workspace {
         return selectionMetadataState.departure != nil || editorialDiscardRequest != nil || externalEditorPicker != nil
             || folderRenameInProgress || dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker || showTemplateEditor
             || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil || pairedJPEGImport != nil
+            || photoTransferConflictAlert != nil
     }
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
@@ -718,6 +720,7 @@ final class Workspace {
                 return false
             }
             quitPhase = .stopping
+            cancelPhotoTransferConflict()
             await endCaptureOneWaitForQuit()
             if let draft = dialog, draft.isStartingIngest { cancelTransferDraft(draft) }
             stopTransfer()
@@ -926,44 +929,52 @@ final class Workspace {
         }
     }
 
-    var canAcceptFolderMove: Bool {
+    var canAcceptFolderTransfer: Bool {
         canAcceptPhotoDrop && operations != nil && folderRenameTask == nil
             && !exports.isWorking && captureOneCatalogTask == nil && dialog == nil
     }
 
     @discardableResult
-    func moveDroppedFolders(_ drop: ReviewFolderDrop) -> Bool {
-        guard canAcceptFolderMove, let operations, folderMoveBlock(drop.moves) == nil else { return false }
+    func transferDroppedFolders(_ drop: ReviewFolderDrop) -> Bool {
+        let moving = drop.action == .move
+        guard canAcceptFolderTransfer, let operations, !moving || folderMoveBlock(drop.transfers) == nil else { return false }
         // Recheck the exact proposal shown by the cursor, including all directory identities.
-        guard drop.moves.allSatisfy({
-            (try? FileOperations.previewReviewFolderMove($0.source, into: drop.destination.url)) == $0
+        guard drop.transfers.allSatisfy({
+            (try? FileOperations.previewReviewFolderTransfer($0.source, into: drop.destination.url, action: drop.action)) == $0
         }) else { return false }
         let id = UUID()
-        let captures = folderMoveCaptures(drop.moves)
+        let captures = moving ? folderMoveCaptures(drop.transfers) : []
         for capture in captures { finishMetadataAutosave(for: capture.id) }
-        let history = beginReviewAction(drop.moves.count == 1 ? "folder move" : "move of \(drop.moves.count) folders",
-                                        leases: drop.sources + drop.sourceParents + [drop.destination], targets: [])
+        let history = moving ? beginReviewAction(drop.transfers.count == 1 ? "folder move" : "move of \(drop.transfers.count) folders",
+                                                  leases: drop.sources + drop.sourceParents + [drop.destination], targets: []) : nil
         dropJobStatus = JobStatus(id: id, workflow: .application, phase: .preparing,
-                                  destination: drop.destination.url.path, titleOverride: "Moving Folders")
+                                  destination: drop.destination.url.path, titleOverride: moving ? "Moving Folders" : "Copying Folders")
         dropTransferTask = Task {
             defer {
                 folderRenameInProgress = false
                 dropJobStatus = nil
                 dropTransferTask = nil
                 withExtendedLifetime(drop) {}
-                reviewUndoHistory.finish(history, with: nil)
+                if let history { reviewUndoHistory.finish(history, with: nil) }
             }
             do {
-                try await awaitMetadataForDelivery(captures)
+                if moving { try await awaitMetadataForDelivery(captures) }
                 guard !isQuitting, !hasReviewModal, !runningTransfer, !exports.isWorking,
                       captureOneCatalogTask == nil, dialog == nil else { return }
-                if let block = folderMoveBlock(drop.moves) { throw HandoffAdmissionError(reason: block) }
-                let records = try zip(drop.moves, drop.sources).map { move, source in
+                if moving, let block = folderMoveBlock(drop.transfers) { throw HandoffAdmissionError(reason: block) }
+                let records = try moving ? zip(drop.transfers, drop.sources).map { move, source in
                     try folderHistory(from: move.source, to: move.destination,
                                       originalLease: source, movedLease: drop.destination)
-                }
-                folderRenameInProgress = true
-                for (index, move) in drop.moves.enumerated() {
+                } : []
+                folderRenameInProgress = moving
+                for (index, transfer) in drop.transfers.enumerated() {
+                    if !moving {
+                        try await operations.copyReviewFolder(transfer)
+                        recordJobLog(jobID: id, workflow: .application, step: "Folder copied",
+                                     message: transfer.source.path, affectedPath: transfer.destination.path)
+                        continue
+                    }
+                    let move = transfer
                     let canonicalSource = reviewDirectory(for: move.source)
                     let caseSensitive = PhotoLibrary.caseSensitiveNames(at: canonicalSource)
                     try await operations.moveReviewFolder(move)
@@ -973,13 +984,13 @@ final class Workspace {
                     recordJobLog(jobID: id, workflow: .application, step: "Verified folder move",
                                  message: move.source.path, affectedPath: move.destination.path)
                 }
-                reviewUndoHistory.finish(history, with: .folders(records))
+                if let history { reviewUndoHistory.finish(history, with: .folders(records)) }
                 showJobOutcome(JobStatus(id: id, workflow: .application, phase: .done,
-                                         destination: drop.destination.url.path, titleOverride: "Folders Moved"))
+                                         destination: drop.destination.url.path, titleOverride: moving ? "Folders Moved" : "Folders Copied"))
             } catch {
                 showJobOutcome(JobStatus(id: id, workflow: .application, phase: .failed,
                                          destination: drop.destination.url.path,
-                                         message: error.localizedDescription, titleOverride: "Move Folders"))
+                                         message: error.localizedDescription, titleOverride: moving ? "Move Folders" : "Copy Folders"))
             }
         }
         return true

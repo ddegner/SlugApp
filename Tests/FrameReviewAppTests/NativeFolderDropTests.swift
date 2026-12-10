@@ -40,43 +40,37 @@ struct NativeFolderDropTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func commandCanChangeWithoutMovingThePointerAndTheDropUsesTheLastProposal(move: Bool, filteredMask: Bool) async throws {
+    func optionCanChangeWithoutMovingThePointerAndTheDropUsesTheLastProposal(copy: Bool, filteredMask: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let sender = try fixture.sender()
         await fixture.layout()
 
         #expect(fixture.container.wantsPeriodicDraggingUpdates())
-        #expect(fixture.container.draggingEntered(sender) == .copy)
-        fixture.modifiers = .command
-        if filteredMask { sender.draggingSourceOperationMask = .generic }
-        let movingOperation: NSDragOperation = filteredMask ? .generic : .move
-        #expect(fixture.container.draggingUpdated(sender) == movingOperation)
-        #expect(fixture.container.draggingUpdated(sender) == movingOperation)
-        fixture.modifiers = []
+        #expect(fixture.container.draggingEntered(sender) == .move)
+        fixture.modifiers = .option
         if filteredMask { sender.draggingSourceOperationMask = .copy }
         #expect(fixture.container.draggingUpdated(sender) == .copy)
-        if move {
-            fixture.modifiers = .command
-            if filteredMask { sender.draggingSourceOperationMask = .generic }
-            #expect(fixture.container.draggingUpdated(sender) == movingOperation)
+        #expect(fixture.container.draggingUpdated(sender) == .copy)
+        fixture.modifiers = []
+        if filteredMask { sender.draggingSourceOperationMask = [.copy, .move] }
+        #expect(fixture.container.draggingUpdated(sender) == .move)
+        if copy {
+            fixture.modifiers = .option
+            if filteredMask { sender.draggingSourceOperationMask = .copy }
+            #expect(fixture.container.draggingUpdated(sender) == .copy)
         }
-        // Do not reinterpret a different modifier state after the last cursor proposal.
-        fixture.modifiers = move ? [] : .command
+        // The operation follows the cursor proposal displayed at release.
+        fixture.modifiers = copy ? [] : .option
         try #require(fixture.container.prepareForDragOperation(sender))
         try #require(fixture.container.performDragOperation(sender))
         await fixture.workspace.dropTransferTask?.value
 
-        let moved = fixture.output.appending(path: fixture.source.lastPathComponent)
-        if move {
-            #expect(!FileManager.default.fileExists(atPath: fixture.source.path))
-            #expect(try Data(contentsOf: moved.appending(path: "Keep.JPG")) == fixture.bytes)
-            #expect(fixture.workspace.jobOutcomes.contains { $0.headline == "Folders Moved" })
-        } else {
-            #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
-            #expect(!FileManager.default.fileExists(atPath: moved.path))
-            #expect(fixture.workspace.activeTab?.lease.url == fixture.source)
-        }
+        let transferred = fixture.output.appending(path: fixture.source.lastPathComponent)
+        #expect(FileManager.default.fileExists(atPath: fixture.source.path) == copy)
+        #expect(try Data(contentsOf: transferred.appending(path: "Keep.JPG")) == fixture.bytes)
+        #expect(try Data(contentsOf: transferred.appending(path: "Notes.txt")) == Data([7, 8, 9]))
+        #expect(fixture.workspace.jobOutcomes.contains { $0.headline == (copy ? "Folders Copied" : "Folders Moved") })
     }
 
     @Test func commandHeldAtEntryAndAnExternalGenericMaskCanMove() async throws {
@@ -109,18 +103,63 @@ struct NativeFolderDropTests {
         #expect(FileManager.default.fileExists(atPath: fixture.source.path))
     }
 
-    @Test func lateDestinationReplacementCannotCommitTheDisplayedMove() async throws {
+    @Test(arguments: [false, true])
+    func lateDestinationReplacementCannotCommitTheDisplayedFolderTransfer(copy: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let sender = try fixture.sender()
-        fixture.modifiers = .command
+        fixture.modifiers = copy ? .option : []
         await fixture.layout()
-        #expect(fixture.container.draggingEntered(sender) == .move)
+        #expect(fixture.container.draggingEntered(sender) == (copy ? .copy : .move))
         try FileManager.default.moveItem(at: fixture.output, to: fixture.root.appending(path: "Parked"))
         try FileManager.default.createDirectory(at: fixture.output, withIntermediateDirectories: false)
         #expect(!fixture.container.performDragOperation(sender))
         #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path).isEmpty)
+    }
+
+    @Test func fileDragPolicyUsesVolumeAndExplicitModifiers() {
+        func action(_ modifiers: NSEvent.ModifierFlags, sameVolume: Bool, offered: NSDragOperation = [.copy, .move],
+                    hasOriginals: Bool = true) -> FileTransferAction? {
+            ReviewFileDrag.transfer(offered: offered, modifiers: modifiers, sameVolume: sameVolume, hasOriginals: hasOriginals)?.action
+        }
+        #expect(action([], sameVolume: true) == .move)
+        #expect(action([], sameVolume: false) == .copy)
+        #expect(action(.option, sameVolume: true) == .copy)
+        #expect(action(.command, sameVolume: false) == .move)
+        #expect(action(.command, sameVolume: false, offered: .generic) == .move)
+        #expect(action([.command, .option], sameVolume: true) == nil)
+        #expect(action([], sameVolume: true, hasOriginals: false) == .copy)
+        #expect(action(.command, sameVolume: true, offered: .copy) == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func photoDropsUseTheSameOperationOnFolderRowsAndTheContactSheet(onContactSheet: Bool, copy: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let stem = "FrameReviewPhotoDrag-\(UUID())"
+        let originals = ["JPG", "xmp"].map { fixture.source.appending(path: "\(stem).\($0)") }
+        defer {
+            if let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: fixture.source, create: false),
+               let files = try? FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
+                for file in files where file.lastPathComponent.hasPrefix(stem) { try? FileManager.default.removeItem(at: file) }
+            }
+        }
+        for (index, original) in originals.enumerated() { try Data([UInt8(index + 1)]).write(to: original) }
+        if onContactSheet {
+            fixture.host.rootView = AnyView(Color.clear.reviewPhotoDrop(workspace: fixture.workspace, into: fixture.output, opensFolders: true))
+        }
+        let sender = try fixture.sender(urls: originals)
+        fixture.modifiers = copy ? .option : []
+        await fixture.layout()
+        #expect(fixture.container.draggingEntered(sender) == (copy ? .copy : .move))
+        try #require(fixture.container.performDragOperation(sender))
+        await fixture.workspace.dropTransferTask?.value
+        for (index, original) in originals.enumerated() {
+            let output = fixture.output.appending(path: original.lastPathComponent)
+            #expect(try Data(contentsOf: output) == Data([UInt8(index + 1)]))
+            #expect(FileManager.default.fileExists(atPath: original.path) == copy)
+        }
     }
 
     @Test func moveRelocatesOpenTabsFavoritesAndReviewMarks() async throws {
@@ -139,7 +178,7 @@ struct NativeFolderDropTests {
         tab.selection = [original.id]
         tab.focus = original.id
         workspace.marksStore.setLocalMark(LocalMark(picked: true), for: original.id)
-        #expect(workspace.canAcceptFolderMove)
+        #expect(workspace.canAcceptFolderTransfer)
         let plan = try FileOperations.previewReviewFolderMove(fixture.source, into: fixture.output)
         let canonicalSource = workspace.reviewDirectory(for: plan.source)
         let sourcePrefix = PhotoLibrary.captureID(for: canonicalSource.appendingPathComponent("identifier-placeholder.jpg"),
@@ -148,7 +187,7 @@ struct NativeFolderDropTests {
         #expect(original.id.hasPrefix(String(sourcePrefix) + "/"))
         #expect(workspace.folderMoveBlock([plan]) == nil)
         let drop = try #require(workspace.previewFolderDrop([fixture.source], into: fixture.output))
-        try #require(workspace.moveDroppedFolders(drop))
+        try #require(workspace.transferDroppedFolders(drop))
         await workspace.dropTransferTask?.value
         await tab.scanTask?.value
         await tab.scanTask?.value
@@ -170,11 +209,11 @@ struct NativeFolderDropTests {
         defer { fixture.remove() }
         let sender = try fixture.sender()
         await fixture.layout()
-        #expect(fixture.container.draggingEntered(sender) == .copy)
+        #expect(fixture.container.draggingEntered(sender) == .move)
         fixture.workspace.showTemplateEditor = true
         #expect(!fixture.container.performDragOperation(sender))
         fixture.workspace.showTemplateEditor = false
-        #expect(fixture.container.draggingEntered(sender) == .copy)
+        #expect(fixture.container.draggingEntered(sender) == .move)
         sender.draggingPasteboard.clearContents()
         #expect(!fixture.container.performDragOperation(sender))
         #expect(fixture.workspace.tabs.isEmpty)
@@ -204,7 +243,9 @@ struct NativeFolderDropTests {
             try Data([7, 8, 9]).write(to: source.appending(path: "Notes.txt"))
             domain = "FrameReview.NativeFolderDrop.\(UUID())"
             defaults = try #require(UserDefaults(suiteName: domain))
-            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
+            let access = FolderAccess(defaults: defaults)
+            _ = access.authorize(root)
+            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), folderAccess: access)
             host = NSHostingView(rootView: AnyView(Color.clear.reviewPhotoDrop(workspace: workspace, into: output)))
             window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -223,9 +264,9 @@ struct NativeFolderDropTests {
             }
         }
 
-        func sender() throws -> FolderDraggingInfo {
+        func sender(urls: [URL]? = nil) throws -> FolderDraggingInfo {
             let pasteboard = NSPasteboard.withUniqueName()
-            try #require(pasteboard.writeObjects([source as NSURL]))
+            try #require(pasteboard.writeObjects((urls ?? [source]).map { $0 as NSURL }))
             return FolderDraggingInfo(pasteboard: pasteboard, window: window)
         }
 

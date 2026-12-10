@@ -268,7 +268,7 @@ private struct ReviewToolbarTitleDragSource: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) { start = nil }
 
         func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-            [.copy, .generic]
+            ReviewFileDrag.sourceOperations(in: context)
         }
     }
 }

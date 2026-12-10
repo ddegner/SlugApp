@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -121,6 +122,28 @@ private final class ReviewPhotoDropAnchor: NSView {
     }
 }
 
+enum ReviewFileDrag {
+    static func sourceOperations(in context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? [.copy, .move, .generic] : [.copy, .generic]
+    }
+
+    static func transfer(
+        offered: NSDragOperation, modifiers: NSEvent.ModifierFlags, sameVolume: Bool, hasOriginals: Bool
+    ) -> (action: FileTransferAction, cursor: NSDragOperation)? {
+        let copyRequested = modifiers.contains(.option)
+        let moveRequested = modifiers.contains(.command)
+        // Finder uses Option-Command for aliases.
+        guard !copyRequested || !moveRequested else { return nil }
+        if hasOriginals, moveRequested || (sameVolume && !copyRequested) {
+            if offered.contains(.move) { return (.move, .move) }
+            // Some external file sources advertise a Command move as .generic.
+            if moveRequested, offered.contains(.generic) { return (.move, .generic) }
+        }
+        guard !moveRequested, offered.contains(.copy) else { return nil }
+        return (.copy, .copy)
+    }
+}
+
 /// The pane is an AppKit drag destination while its hosted SwiftUI views retain ordinary mouse handling.
 @MainActor
 class ReviewPhotoDropContainer: NSView {
@@ -130,13 +153,26 @@ class ReviewPhotoDropContainer: NSView {
         let anchor: ReviewPhotoDropAnchor
         let sequence: Int
         let pasteboardChange: Int
-        let operation: NSDragOperation
-        let destination: URL?
+        let cursor: NSDragOperation
+        let action: FileTransferAction
+        let destination: PhotoDropDestination
         let isOpeningTarget: Bool
         let opensFolders: Bool
         var folderDrop: ReviewFolderDrop?
     }
     private var proposal: Proposal?
+    private struct Payload {
+        let sequence: Int
+        let pasteboardChange: Int
+        let urls: [URL]
+        let sourceParents: Set<String>
+        let folderCount: Int
+        let sourceDevice: Int32?
+        let hasOriginals: Bool
+        let canImport: Bool
+    }
+    private var cachedPayload: Payload?
+    private var cachedDestination: (workspace: ObjectIdentifier, destination: PhotoDropDestination)?
     private var cachedFolderDrop: (sequence: Int, pasteboardChange: Int, destination: URL,
                                    workspace: ObjectIdentifier, drop: ReviewFolderDrop)?
     var currentModifierFlags: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
@@ -157,7 +193,10 @@ class ReviewPhotoDropContainer: NSView {
         anchors.remove(anchor)
     }
 
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        clearDrag()
+        return draggingUpdated(sender)
+    }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
         proposal = nil
@@ -167,21 +206,17 @@ class ReviewPhotoDropContainer: NSView {
         }
         proposal = proposedDrop(for: sender, at: anchor)
         setHighlight(proposal == nil ? nil : anchor)
-        return proposal?.operation ?? []
+        return proposal?.cursor ?? []
     }
 
     override func wantsPeriodicDraggingUpdates() -> Bool { true }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        proposal = nil
-        cachedFolderDrop = nil
-        setHighlight(nil)
+        clearDrag()
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {
-        proposal = nil
-        cachedFolderDrop = nil
-        setHighlight(nil)
+        clearDrag()
     }
 
     override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
@@ -189,81 +224,122 @@ class ReviewPhotoDropContainer: NSView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        defer {
-            proposal = nil
-            cachedFolderDrop = nil
-            setHighlight(nil)
-        }
+        defer { clearDrag() }
         guard let proposal = acceptedProposal(for: sender), let workspace = proposal.anchor.workspace else { return false }
-        if let drop = proposal.folderDrop { return workspace.moveDroppedFolders(drop) }
-        let anchor = proposal.anchor
-        return workspace.receiveNativePhotoDrop(sender, into: anchor.destination,
-                                                opensFolders: proposal.opensFolders, move: proposal.operation == .move)
+        if let drop = proposal.folderDrop { return workspace.transferDroppedFolders(drop) }
+        return workspace.receiveNativePhotoDrop(sender, into: proposal.destination,
+                                                opensFolders: proposal.opensFolders, move: proposal.action == .move)
     }
 
     private func acceptedProposal(for sender: any NSDraggingInfo) -> Proposal? {
         guard let proposal, proposal.sequence == sender.draggingSequenceNumber,
               proposal.pasteboardChange == sender.draggingPasteboard.changeCount,
-              sender.draggingSourceOperationMask.contains(proposal.operation),
-              proposal.anchor.destination == proposal.destination,
+              sender.draggingSourceOperationMask.contains(proposal.cursor),
+              proposal.anchor.destination == proposal.destination.requestedURL,
+              proposal.destination.lease.flatMap({ FolderScanRootIdentity.identity(at: $0.url) }) == proposal.destination.identity,
               proposal.anchor.opensFolders == proposal.isOpeningTarget,
               target(at: sender.draggingLocation) === proposal.anchor else { return nil }
         return proposal
     }
 
     private func proposedDrop(for sender: any NSDraggingInfo, at anchor: ReviewPhotoDropAnchor) -> Proposal? {
+        let payload = payload(for: sender)
+        let offered = sender.draggingSourceOperationMask
+        guard let workspace = anchor.workspace else { return nil }
+        let destination = dropDestination(at: anchor.destination, workspace: workspace)
+        let openingFolders = payload.folderCount > 0 && anchor.opensFolders
+        let action: FileTransferAction
+        let cursor: NSDragOperation
+        var folderDrop: ReviewFolderDrop?
+        if openingFolders {
+            // Dropping a folder on the Contact Sheet opens it. A drop on a folder row transfers files.
+            if offered.contains(.copy) { cursor = .copy }
+            else if offered.contains(.generic) { cursor = .generic }
+            else { return nil }
+            action = .copy
+        } else {
+            guard let folder = destination.lease?.url, destination.identity != nil, payload.canImport else { return nil }
+            let sameVolume = payload.sourceDevice != nil && payload.sourceDevice == Self.fileInfo(at: folder)?.device
+            guard let transfer = ReviewFileDrag.transfer(offered: offered, modifiers: currentModifierFlags(), sameVolume: sameVolume,
+                                                         hasOriginals: payload.hasOriginals) else { return nil }
+            (action, cursor) = transfer
+            if payload.folderCount > 0 {
+                guard payload.hasOriginals, payload.folderCount == payload.urls.count,
+                      let drop = self.folderDrop(for: payload.urls, sender: sender, anchor: anchor, action: action) else { return nil }
+                folderDrop = drop
+            } else if action == .move,
+                      payload.sourceParents == [folder.resolvingSymlinksInPath().path] {
+                return nil
+            }
+        }
+        return Proposal(anchor: anchor, sequence: payload.sequence, pasteboardChange: payload.pasteboardChange, cursor: cursor,
+                        action: action, destination: destination,
+                        isOpeningTarget: anchor.opensFolders, opensFolders: openingFolders, folderDrop: folderDrop)
+    }
+
+    private func dropDestination(at url: URL?, workspace: Workspace) -> PhotoDropDestination {
+        let owner = ObjectIdentifier(workspace)
+        if let cachedDestination, cachedDestination.workspace == owner, cachedDestination.destination.requestedURL == url {
+            return cachedDestination.destination
+        }
+        let destination = PhotoDropDestination(url, workspace: workspace)
+        cachedDestination = (owner, destination)
+        return destination
+    }
+
+    private func payload(for sender: any NSDraggingInfo) -> Payload {
+        let sequence = sender.draggingSequenceNumber
+        let change = sender.draggingPasteboard.changeCount
+        if let cachedPayload, cachedPayload.sequence == sequence, cachedPayload.pasteboardChange == change { return cachedPayload }
         let types = Set(sender.draggingPasteboard.types ?? [])
         let files = types.contains(.fileURL)
         let promises = !types.isDisjoint(with: Self.promiseTypes)
         let images = !types.isDisjoint(with: Self.imageTypes)
-        guard (anchor.destination != nil && (files || promises || images)) || (anchor.opensFolders && files) else {
-            return nil
-        }
-        let mask = sender.draggingSourceOperationMask
-        let command = currentModifierFlags().contains(.command)
         let urls = files && !promises ? (sender.draggingPasteboard.readObjects(
             forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
         ) as? [URL] ?? []) : []
-        let containsFolder = urls.contains {
-            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-        }
-        var operation: NSDragOperation = []
-        var folderDrop: ReviewFolderDrop?
-        if containsFolder, command, !anchor.opensFolders {
-            guard mask.contains(.move) || mask.contains(.generic),
-                  let drop = self.folderDrop(for: urls, sender: sender, anchor: anchor) else { return nil }
-            folderDrop = drop
-            // AppKit can filter an external source's Command mask to .generic.
-            operation = mask.contains(.move) ? .move : .generic
-        } else if !containsFolder, !anchor.opensFolders, files, !promises, command, mask.contains(.move) {
-            operation = .move
-        } else if mask.contains(.copy) {
-            operation = .copy
-        } else if containsFolder, mask.contains(.generic) {
-            operation = .generic
-        }
-        guard !operation.isEmpty else { return nil }
-        return Proposal(anchor: anchor, sequence: sender.draggingSequenceNumber,
-                        pasteboardChange: sender.draggingPasteboard.changeCount, operation: operation,
-                        destination: anchor.destination, isOpeningTarget: anchor.opensFolders,
-                        opensFolders: anchor.opensFolders || (containsFolder && folderDrop == nil), folderDrop: folderDrop)
+        let items = urls.map { url in (url: url, info: Self.fileInfo(at: url)) }
+        let firstDevice = items.first?.info?.device
+        let sameDevice = items.allSatisfy { $0.info?.device == firstDevice } ? firstDevice : nil
+        let folderCount = items.count { $0.info?.isDirectory ?? $0.url.hasDirectoryPath }
+        let hasOriginals = !urls.isEmpty && urls.count >= (sender.draggingPasteboard.pasteboardItems?.count ?? 0)
+        let parents = Set(urls.map { $0.deletingLastPathComponent() })
+        let payload = Payload(sequence: sequence, pasteboardChange: change, urls: urls,
+                              sourceParents: Set(parents.map { $0.resolvingSymlinksInPath().path }), folderCount: folderCount,
+                              sourceDevice: sameDevice, hasOriginals: hasOriginals, canImport: files || promises || images)
+        cachedPayload = payload
+        return payload
+    }
+
+    private static func fileInfo(at url: URL) -> (device: Int32, isDirectory: Bool)? {
+        var state = stat()
+        guard url.isFileURL, stat(url.path, &state) == 0 else { return nil }
+        return (state.st_dev, state.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR))
     }
 
     private func folderDrop(for urls: [URL], sender: any NSDraggingInfo,
-                            anchor: ReviewPhotoDropAnchor) -> ReviewFolderDrop? {
+                            anchor: ReviewPhotoDropAnchor, action: FileTransferAction) -> ReviewFolderDrop? {
         guard let destination = anchor.destination, let workspace = anchor.workspace,
-              workspace.canAcceptFolderMove else { return nil }
+              workspace.canAcceptFolderTransfer else { return nil }
         if let cached = cachedFolderDrop, cached.sequence == sender.draggingSequenceNumber,
            cached.pasteboardChange == sender.draggingPasteboard.changeCount, cached.destination == destination,
-           cached.workspace == ObjectIdentifier(workspace), cached.drop.moves.allSatisfy(\.isCurrent),
-           workspace.folderMoveBlock(cached.drop.moves) == nil {
+           cached.workspace == ObjectIdentifier(workspace), cached.drop.action == action, cached.drop.transfers.allSatisfy(\.isCurrent),
+           action == .copy || workspace.folderMoveBlock(cached.drop.transfers) == nil {
             return cached.drop
         }
         cachedFolderDrop = nil
-        guard let drop = workspace.previewFolderDrop(urls, into: destination) else { return nil }
+        guard let drop = workspace.previewFolderDrop(urls, into: destination, action: action) else { return nil }
         cachedFolderDrop = (sender.draggingSequenceNumber, sender.draggingPasteboard.changeCount,
                             destination, ObjectIdentifier(workspace), drop)
         return drop
+    }
+
+    private func clearDrag() {
+        proposal = nil
+        cachedPayload = nil
+        cachedDestination = nil
+        cachedFolderDrop = nil
+        setHighlight(nil)
     }
 
     private func target(at point: NSPoint) -> ReviewPhotoDropAnchor? {

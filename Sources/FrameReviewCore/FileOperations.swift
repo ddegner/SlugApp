@@ -76,6 +76,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     fileprivate var copyImageMetadata: PreparedCopyImageMetadata?
     public fileprivate(set) var metadataIssue: CopyMetadataIssue?
     fileprivate var reviewedCopyOutput: ReviewedCopyOutput?
+    fileprivate var reviewedReplacement: FileVersion?
     fileprivate var expectedNoSidecar: URL?
     fileprivate var verifiedOutputByteCount: Int64?
     fileprivate var manualPhotoCopy: Bool?
@@ -107,6 +108,11 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
 
     fileprivate func matchesPublishedRename(_ version: FileVersion) -> Bool {
         reviewHistoryReplay == true ? version == publishedRenameVersion : version.matchesAfterRename(sourceVersion)
+    }
+
+    fileprivate func matchesPublishedCopy(_ version: FileVersion) -> Bool {
+        stageVerified != false && verifiedSHA256 != nil && version.identity == stageIdentity
+            && version.byteCount == (verifiedOutputByteCount ?? sourceVersion.byteCount) && version.modified == sourceVersion.modified
     }
 
     fileprivate func checkPhotoCopySourceVersion() throws {
@@ -147,8 +153,10 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
         return IngestSourceProof(digest: digest, revalidate: { try checkPhotoCopySourceVersion() }, metadataIssue: rendered.issue)
     }
 
-    func ingestReceiptProof() throws -> IngestFileProof? {
-        guard status == .complete, stageVerified != false, let digest = verifiedSHA256, let stageIdentity else { return nil }
+    func completedCopyProof(includingReviewedOutput: Bool = true) throws -> IngestFileProof? {
+        let reviewed = includingReviewedOutput ? reviewedCopyOutput : nil
+        guard status == .complete, stageVerified != false, let digest = verifiedSHA256,
+              reviewed != nil || stageIdentity != nil else { return nil }
         let parent = destination.deletingLastPathComponent()
         let name = destination.lastPathComponent
         let folder = try JobDirectory(url: parent, writable: false)
@@ -157,8 +165,13 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
         }
         let output = try ReadFile(folder: folder, name: name)
         let version = output.version
-        guard version.identity == stageIdentity, version.byteCount == (verifiedOutputByteCount ?? sourceVersion.byteCount),
-              try output.consume(overlapHashing: true) == digest, try folder.version(name) == version else { return nil }
+        if let reviewed {
+            guard version == reviewed.version, digest == reviewed.digest else { return nil }
+        } else {
+            guard version.identity == stageIdentity,
+                  version.byteCount == (verifiedOutputByteCount ?? sourceVersion.byteCount) else { return nil }
+        }
+        guard try output.consume(overlapHashing: true) == digest, try folder.version(name) == version else { return nil }
         try folder.checkPathIdentity()
         return IngestFileProof(digest: digest, revalidate: {
             let folder = try JobDirectory(url: parent, writable: false)
@@ -401,10 +414,17 @@ public struct ReviewFileHistoryReceipt: Sendable {
         public var moved: PhotoFile
         fileprivate let originalFolder: FolderScanRootIdentity
         fileprivate let movedFolder: FolderScanRootIdentity
+        fileprivate let destinationAlreadyExisted: Bool
     }
 
     public fileprivate(set) var members: [Member]
     fileprivate let isRename: Bool
+
+    /// A capture already at the destination keeps its own local marks and review position.
+    public var relocatedCaptureGroups: Set<Int> {
+        let existing = members.lazy.filter { $0.destinationAlreadyExisted && $0.moved.kind.isImage }.map(\.group)
+        return Set(members.map(\.group)).subtracting(existing)
+    }
 
     public mutating func rebind(_ expected: PhotoFile, to actual: PhotoFile) {
         guard expected.url == actual.url else { return }
@@ -640,6 +660,26 @@ public enum PhotoCopyFinishAction: String, Codable, Sendable {
 
 public enum PhotoCopyCollisionPolicy: Sendable {
     case fail, skip, unique, review
+}
+
+public enum PhotoTransferConflictChoice: Equatable, Sendable {
+    case keepBoth, replace, skip
+}
+
+public struct PhotoTransferConflict: Identifiable, Sendable {
+    public let id: Int
+    public let filename: String
+    public let replacementBlock: FileOperationError?
+}
+
+public struct PhotoTransferPreview: Sendable {
+    public let destination: URL
+    public let conflicts: [PhotoTransferConflict]
+
+    fileprivate let job: FileJob
+    fileprivate let destinationIdentity: FileIdentity
+    fileprivate let volumeUUID: String?
+    fileprivate let reviewedCaptures: [Int: PhotoCapture]
 }
 
 public struct PhotoCopyItem: Identifiable, Sendable {
@@ -945,21 +985,25 @@ public actor FileOperations {
         }
         guard output.url.path == preview.destination.path,
               output.volumeUUID == preview.volumeUUID else { throw FileOperationError.changed(preview.destination) }
-        for index in job.items.indices {
-            let item = job.items[index]
+        try checkPhotoCopyTargets(&job.items, in: output)
+        return job
+    }
+
+    private func checkPhotoCopyTargets(_ items: inout [FileJobItem], in output: JobDirectory) throws {
+        for index in items.indices {
+            let item = items[index]
             let name = item.destination.lastPathComponent
-            if let reviewed = item.reviewedCopyOutput {
-                guard try output.version(name) == reviewed.version else { throw FileOperationError.changed(item.destination) }
+            if let reviewed = item.reviewedCopyOutput?.version ?? item.reviewedReplacement {
+                guard try output.version(name) == reviewed else { throw FileOperationError.changed(item.destination) }
             } else if try output.contains(name) {
                 throw FileOperationError.duplicateDestination(item.destination)
             }
-            job.items[index].folderIdentity = output.identity
-            job.items[index].volumeUUID = output.volumeUUID
+            items[index].folderIdentity = output.identity
+            items[index].volumeUUID = output.volumeUUID
         }
-        var captures = DestinationCaptureIndex(items: job.items)
-        try captures.checkPlan(in: output, kind: .copy, items: job.items)
+        var captures = DestinationCaptureIndex(items: items)
+        try captures.checkPlan(in: output, kind: .copy, items: items)
         try output.checkPathIdentity()
-        return job
     }
 
     public func confirmPhotoCopy(
@@ -972,6 +1016,115 @@ public actor FileOperations {
         var job = try materializePhotoCopy(preview)
         job.items[0].manualPhotoCopy = true
         job.items[0].copyFinishAction = finish
+        try persist(job)
+        return job
+    }
+
+    public func previewPhotoTransfer(groups: [PhotoCopyGroup], destination: URL) throws -> PhotoTransferPreview {
+        let captures = Dictionary(uniqueKeysWithValues: groups.enumerated().compactMap { index, group in
+            group.reviewedCapture.map { (index, $0) }
+        })
+        if let changed = try PhotoLibrary.firstChangedReviewedCapture(Array(captures.values)) {
+            throw FileOperationError.changed(changed.primary.url)
+        }
+        let output = try JobDirectory(url: destination, writable: true)
+        let date = copyTemplateDate()
+        var names = try PhotoCopyNameIndex(output: output, destination: output.url, caseSensitive: output.caseSensitive)
+        var conflicts: [PhotoTransferConflict] = []
+        var seen = Set<URL>()
+        var items: [FileJobItem] = []
+        for (index, group) in groups.enumerated() {
+            try Task.checkCancellation()
+            guard group.metadata == nil, !group.embedSavedJPEG, group.expectedNoSidecar == nil else {
+                throw FileOperationError.invalidRecipe
+            }
+            let reviewedInput: CopyCaptureInput?
+            do {
+                reviewedInput = try prepareCopyCapture(group, seen: &seen, templateDate: date)
+            } catch FileOperationError.changedRenameSelection(let url) {
+                throw FileOperationError.changed(url)
+            }
+            guard let input = reviewedInput else { continue }
+            let leaves = try Self.copyNames(for: input.members, stem: input.stem(for: group.outputStem, caseSensitive: output.caseSensitive))
+            var planned: [FileJobItem] = []
+            appendCopyFiles(input, names: leaves, group: index, role: .primary, at: output.url,
+                            identity: output.identity, volumeUUID: output.volumeUUID, metadata: nil, items: &planned)
+            var replacementBlock = try names.conflict(leaves, allowsMatchingLeaves: true)
+            var hasMatch = false
+            for offset in planned.indices {
+                let item = planned[offset]
+                guard let state = try output.state(item.destination.lastPathComponent) else { continue }
+                hasMatch = true
+                guard state.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                    replacementBlock = .duplicateDestination(item.destination)
+                    continue
+                }
+                let version = try FileVersion(state: state, url: item.destination)
+                if version.identity == item.sourceVersion.identity {
+                    var source = stat()
+                    guard lstat(item.source.path, &source) == 0 else { throw ioError(item.source) }
+                    if source.st_dev == output.device { replacementBlock = .duplicateDestination(item.destination) }
+                }
+                planned[offset].reviewedReplacement = version
+            }
+            if hasMatch || replacementBlock != nil {
+                conflicts.append(PhotoTransferConflict(id: index, filename: input.members.first(where: {
+                    PhotoFile.Kind.from(extension: $0.pathExtension)?.isImage == true
+                })?.lastPathComponent ?? leaves[0], replacementBlock: replacementBlock))
+            }
+            names.reserve(leaves)
+            items.append(contentsOf: planned)
+        }
+        guard !items.isEmpty else { throw FileOperationError.noFiles }
+        let job = FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items)
+        return PhotoTransferPreview(destination: output.url, conflicts: conflicts, job: job,
+                                destinationIdentity: output.identity, volumeUUID: output.volumeUUID, reviewedCaptures: captures)
+    }
+
+    public func confirmPhotoTransfer(_ preview: PhotoTransferPreview, choices: [Int: PhotoTransferConflictChoice]) throws -> FileJob? {
+        try Task.checkCancellation()
+        let conflicts = Set(preview.conflicts.map(\.id))
+        guard Set(choices.keys) == conflicts else { throw FileOperationError.invalidRecipe }
+        for conflict in preview.conflicts where choices[conflict.id] == .replace {
+            if let block = conflict.replacementBlock { throw block }
+        }
+        let active = preview.job.items.filter { choices[$0.group] != .skip }
+        guard !active.isEmpty else { return nil }
+        let output = try JobDirectory(url: preview.destination, writable: true)
+        guard output.url.path == preview.destination.path, output.identity == preview.destinationIdentity,
+              output.volumeUUID == preview.volumeUUID else { throw FileOperationError.changed(preview.destination) }
+        let groups = Dictionary(grouping: active, by: \.group)
+        if let changed = try PhotoLibrary.firstChangedReviewedCapture(groups.keys.compactMap { preview.reviewedCaptures[$0] }) {
+            throw FileOperationError.changed(changed.primary.url)
+        }
+        try checkReviewedSourceVersions(active)
+        if active.contains(where: { choices[$0.group] == .replace }) { try output.checkCaptureOne() }
+        var names = try PhotoCopyNameIndex(output: output, destination: output.url, caseSensitive: output.caseSensitive)
+        for item in active where choices[item.group] != .keepBoth {
+            names.reserve([item.destination.lastPathComponent])
+            if item.reviewedReplacement != nil {
+                try checkCaptureOneSource(item.destination, in: output)
+            }
+        }
+        var job = preview.job
+        job.items.removeAll(keepingCapacity: true)
+        for group in groups.keys.sorted() {
+            let items = groups[group, default: []]
+            guard choices[group] == .keepBoth else {
+                job.items.append(contentsOf: items)
+                continue
+            }
+            let destinations = items.map(\.destination)
+            let renamed = try finderCopyNames(for: destinations, checking: names)
+            names.reserve(renamed)
+            for (item, leaf) in zip(items, renamed) {
+                job.items.append(FileJobItem(id: item.id, group: group, source: item.source,
+                                             destination: output.url.appendingPathComponent(leaf), role: item.role,
+                                             sourceVersion: item.sourceVersion, folderIdentity: output.identity, volumeUUID: output.volumeUUID))
+            }
+        }
+        try checkPhotoCopyTargets(&job.items, in: output)
+        job.items[0].manualPhotoCopy = true
         try persist(job)
         return job
     }
@@ -1395,46 +1548,58 @@ public actor FileOperations {
         }
     }
 
-    /// Folder drags use an atomic rename on one writable APFS volume; they never merge or overwrite.
-    public nonisolated static func previewReviewFolderMove(_ source: URL, into folder: URL) throws -> ReviewFolderMove {
-        try checkedReviewFolderMove(source, into: folder).plan
+    /// A folder move uses an exclusive rename within a writable volume.
+    public nonisolated static func previewReviewFolderMove(_ source: URL, into folder: URL) throws -> ReviewFolderTransfer {
+        try previewReviewFolderTransfer(source, into: folder, action: .move)
     }
 
-    private nonisolated static func checkedReviewFolderMove(
-        _ source: URL, into folder: URL
-    ) throws -> (plan: ReviewFolderMove, parent: JobDirectory, output: JobDirectory, state: stat) {
+    public nonisolated static func previewReviewFolderTransfer(
+        _ source: URL, into folder: URL, action: FileTransferAction
+    ) throws -> ReviewFolderTransfer {
+        try checkedReviewFolderTransfer(source, into: folder, action: action).plan
+    }
+
+    private nonisolated static func checkedReviewFolderTransfer(
+        _ source: URL, into folder: URL, action: FileTransferAction
+    ) throws -> (plan: ReviewFolderTransfer, parent: JobDirectory?, output: JobDirectory, state: stat) {
         guard source.isFileURL, folder.isFileURL else { throw FileOperationError.invalidRecipe }
-        let parent = try JobDirectory(url: source.standardizedFileURL.deletingLastPathComponent(), writable: true)
+        let moving = action == .move
+        let sourceParent = source.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        let parent = moving ? try JobDirectory(url: sourceParent, writable: true) : nil
         let output = try JobDirectory(url: folder, writable: true)
         let leaf = source.lastPathComponent
-        let source = parent.url.appendingPathComponent(leaf, isDirectory: true)
+        let source = sourceParent.appendingPathComponent(leaf, isDirectory: true)
         let destination = output.url.appendingPathComponent(leaf, isDirectory: true)
         let values = try source.resourceValues(forKeys: [.isPackageKey, .isSymbolicLinkKey])
         let outputValues = try output.url.resourceValues(forKeys: [.isPackageKey])
+        var state = stat()
         guard !leaf.isEmpty, leaf != "/", leaf != ".", leaf != "..",
               values.isPackage != true, values.isSymbolicLink != true, outputValues.isPackage != true,
-              let state = try parent.state(leaf), state.st_mode & S_IFMT == S_IFDIR,
-              state.st_dev == parent.device, parent.device == output.device,
-              parent.identity != output.identity,
+              lstat(source.path, &state) == 0, state.st_mode & S_IFMT == S_IFDIR,
               !output.url.pathComponents.starts(with: source.pathComponents),
-              access(parent.url.path, W_OK | X_OK) == 0, access(output.url.path, W_OK | X_OK) == 0,
+              access(output.url.path, W_OK | X_OK) == 0,
               let sourceIdentity = FolderScanRootIdentity.identity(at: source),
-              let parentIdentity = FolderScanRootIdentity.identity(at: parent.url),
-              let outputIdentity = FolderScanRootIdentity.identity(at: output.url) else {
+              let parentIdentity = FolderScanRootIdentity.identity(at: sourceParent),
+              let outputIdentity = FolderScanRootIdentity.identity(at: output.url), parentIdentity != outputIdentity else {
             throw FileOperationError.invalidRecipe
         }
         guard try output.state(leaf) == nil else { throw FileOperationError.duplicateDestination(destination) }
-        try parent.checkCaptureOne()
-        try output.checkCaptureOne()
-        try JobDirectory(url: source, writable: true).checkCaptureOne()
-        return (ReviewFolderMove(source: source, destination: destination, sourceIdentity: sourceIdentity,
-                                 sourceParentIdentity: parentIdentity, destinationParentIdentity: outputIdentity),
+        if let parent {
+            guard state.st_dev == parent.device, parent.device == output.device, access(parent.url.path, W_OK | X_OK) == 0 else {
+                throw FileOperationError.invalidRecipe
+            }
+            try parent.checkCaptureOne()
+            try output.checkCaptureOne()
+            try JobDirectory(url: source, writable: true).checkCaptureOne()
+        }
+        return (ReviewFolderTransfer(source: source, destination: destination, action: action, sourceIdentity: sourceIdentity,
+                                     sourceParentIdentity: parentIdentity, destinationParentIdentity: outputIdentity),
                 parent, output, state)
     }
 
-    public func moveReviewFolder(_ plan: ReviewFolderMove) throws {
-        let checked = try Self.checkedReviewFolderMove(plan.source, into: plan.destination.deletingLastPathComponent())
-        guard checked.plan == plan else { throw FileOperationError.changed(plan.source) }
+    public func moveReviewFolder(_ plan: ReviewFolderTransfer) throws {
+        let checked = try Self.checkedReviewFolderTransfer(plan.source, into: plan.destination.deletingLastPathComponent(), action: .move)
+        guard checked.plan == plan, let parent = checked.parent else { throw FileOperationError.changed(plan.source) }
         // An unopened folder can still contain sources or outputs reserved by an interrupted job.
         for job in try journal.unfinished(kind: nil) {
             if job.items.contains(where: {
@@ -1445,18 +1610,18 @@ public actor FileOperations {
             }
         }
         try checkCaptureOneProtectionAvailable()
-        try checked.parent.checkCaptureOne()
+        try parent.checkCaptureOne()
         try checked.output.checkCaptureOne()
         let sourcePath = PhotoLibrary.identifierComponent(plan.source.path, caseSensitive: false)
         if let reference = captureOneProtectedPaths?.folded.first(where: { $0.hasPrefix(sourcePath + "/") }) {
             throw FileOperationError.captureOneReferencedOriginal(URL(fileURLWithPath: reference))
         }
         try Task.checkCancellation()
-        try checked.parent.checkPathIdentity()
+        try parent.checkPathIdentity()
         try checked.output.checkPathIdentity()
-        guard let current = try checked.parent.state(plan.source.lastPathComponent),
+        guard let current = try parent.state(plan.source.lastPathComponent),
               FileIdentity(current) == FileIdentity(checked.state) else { throw FileOperationError.changed(plan.source) }
-        guard renameatx_np(checked.parent.descriptor, plan.source.lastPathComponent,
+        guard renameatx_np(parent.descriptor, plan.source.lastPathComponent,
                            checked.output.descriptor, plan.destination.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
             let code = errno
             if code == EEXIST { throw FileOperationError.duplicateDestination(plan.destination) }
@@ -1465,6 +1630,29 @@ public actor FileOperations {
         guard FolderScanRootIdentity.identity(at: plan.destination) == plan.sourceIdentity else {
             throw FileOperationError.changed(plan.destination)
         }
+    }
+
+    public func copyReviewFolder(_ plan: ReviewFolderTransfer) throws {
+        let outputURL = plan.destination.deletingLastPathComponent()
+        let checked = try Self.checkedReviewFolderTransfer(plan.source, into: outputURL, action: .copy)
+        guard checked.plan == plan else { throw FileOperationError.changed(plan.source) }
+        try Task.checkCancellation()
+        let output = checked.output
+        let temporaryName = ".frame-review-folder-copy-\(UUID().uuidString)"
+        let staging = try output.createSubfolder(temporaryName)
+        let leaf = plan.destination.lastPathComponent
+        let staged = staging.url.appendingPathComponent(leaf, isDirectory: true)
+        defer {
+            if (try? staging.checkPathIdentity()) != nil { try? FileManager.default.removeItem(at: staged) }
+            output.removeEmptySubfolder(temporaryName, identity: staging.identity)
+        }
+        try FileManager.default.copyItem(at: plan.source, to: staged)
+        try Task.checkCancellation()
+        guard plan.isCurrent, let copied = try staging.state(leaf), copied.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else {
+            throw FileOperationError.changed(plan.destination)
+        }
+        try staging.move(leaf, to: leaf, expectedSource: FileIdentity(copied), in: output)
+        try output.sync()
     }
 
     /// Capture the original file identities before a rename changes their revisions.
@@ -1503,15 +1691,18 @@ public actor FileOperations {
                 }
                 original = source
             } else {
-                guard try item.ingestReceiptProof() != nil,
-                      let file = PhotoFile(url: item.source, kind: kind),
+                guard try item.completedCopyProof() != nil, moved.isCurrent() else {
+                    throw FileOperationError.changed(item.destination)
+                }
+                guard let file = PhotoFile(url: item.source, kind: kind),
                       try FileVersion.read(item.source, matching: file) == item.sourceVersion else {
                     throw FileOperationError.changed(item.source)
                 }
                 original = file
             }
             return .init(group: item.group, original: original, moved: moved,
-                         originalFolder: originalFolder, movedFolder: movedFolder)
+                         originalFolder: originalFolder, movedFolder: movedFolder,
+                         destinationAlreadyExisted: item.reviewedCopyOutput != nil)
         }
         return ReviewFileHistoryReceipt(members: members, isRename: isRename)
     }
@@ -1576,13 +1767,25 @@ public actor FileOperations {
             try output.checkCaptureOne()
             try checkCaptureOneSource(source.url, in: input)
             let version = try FileVersion.read(source.url, matching: source)
-            guard try output.state(destination.url.lastPathComponent) == nil else {
+            var item = FileJobItem(id: UUID(), group: member.group, source: source.url, destination: destination.url,
+                                   role: receipt.isRename ? .rename : .primary, sourceVersion: version,
+                                   folderIdentity: output.identity, volumeUUID: output.volumeUUID,
+                                   manualPhotoCopy: !receipt.isRename, reviewHistoryReplay: true)
+            if direction == .redo, member.destinationAlreadyExisted {
+                let expected = try FileVersion.read(destination.url, matching: destination)
+                var candidates = [item]
+                var sourceProofs: [Int: IngestSourceProof] = [:]
+                if let conflict = try matchExistingCopyOutputs(&candidates, in: output, sourceProofs: &sourceProofs) {
+                    throw conflict
+                }
+                guard candidates[0].reviewedCopyOutput?.version == expected else {
+                    throw FileOperationError.changed(destination.url)
+                }
+                item = candidates[0]
+            } else if try output.state(destination.url.lastPathComponent) != nil {
                 throw FileOperationError.duplicateDestination(destination.url)
             }
-            items.append(FileJobItem(id: UUID(), group: member.group, source: source.url, destination: destination.url,
-                                     role: receipt.isRename ? .rename : .primary, sourceVersion: version,
-                                     folderIdentity: output.identity, volumeUUID: output.volumeUUID,
-                                     manualPhotoCopy: !receipt.isRename, reviewHistoryReplay: true))
+            items.append(item)
         }
         let plan = FileJob(id: jobID, kind: kind, createdAt: Date(), items: items)
         if receipt.isRename {
@@ -1616,7 +1819,7 @@ public actor FileOperations {
             let destination = try FileVersion.readIfPresent(item.destination)
             if source == item.sourceVersion, destination == nil { return .unchanged }
             if kind == .rename, source == nil, let destination, item.matchesPublishedRename(destination) { return .moved }
-            if kind == .copy, try item.ingestReceiptProof() != nil {
+            if kind == .copy, try item.completedCopyProof() != nil {
                 if source == item.sourceVersion { return .copied }
                 if source == nil { return .copiedWithSourceAbsent }
             }
@@ -1634,6 +1837,7 @@ public actor FileOperations {
             throw FileOperationError.invalidRecipe
         }
         var copies: [UUID: IngestFileProof] = [:]
+        var preservedSources = Set<UUID>()
         for (item, member) in zip(job.items, receipt.members) {
             try Task.checkCancellation()
             let source = direction == .undo ? member.moved : member.original
@@ -1644,9 +1848,10 @@ public actor FileOperations {
             }
             let version = try FileVersion.readIfPresent(item.source)
             if job.kind == .copy {
-                guard let copy = try item.ingestReceiptProof() else { throw FileOperationError.changed(item.destination) }
+                guard let copy = try item.completedCopyProof() else { throw FileOperationError.changed(item.destination) }
                 guard version == item.sourceVersion else { throw FileOperationError.changed(item.source) }
                 copies[item.id] = copy
+                if direction == .undo, member.destinationAlreadyExisted { preservedSources.insert(item.id) }
             } else {
                 guard version == nil, try item.matchesPublishedRename(FileVersion.read(item.destination)) else {
                     throw FileOperationError.changed(item.destination)
@@ -1654,7 +1859,7 @@ public actor FileOperations {
             }
         }
         if job.kind == .copy {
-            try retirePhotoCopySources(job, groups: nil, skipping: [], copies: copies, didRetire: didRetire)
+            try retirePhotoCopySources(job, groups: nil, skipping: preservedSources, copies: copies, didRetire: didRetire)
         }
         var result = receipt
         for (index, item) in job.items.enumerated() {
@@ -1704,7 +1909,7 @@ public actor FileOperations {
             if let indices = groupsByIndex[item.group], verifiedStems.insert(CopyDestinations.captureID(for: item.source)).inserted {
                 try checkRenameSource(item, indexes: indices, in: completed, folder: folder)
             }
-            guard let copy = try copies[item.id] ?? item.ingestReceiptProof() else {
+            guard let copy = try copies[item.id] ?? item.completedCopyProof() else {
                 throw FileOperationError.changed(item.destination)
             }
             outputs.append(copy)
@@ -2547,6 +2752,23 @@ public actor FileOperations {
         return try Self.copyNames(for: members, stem: prefix + "_" + digits)
     }
 
+    private func finderCopyNames(for destinations: [URL], checking names: PhotoCopyNameIndex) throws -> [String] {
+        guard let anchor = destinations.first(where: { PhotoFile.Kind.from(extension: $0.pathExtension)?.isImage == true }) else {
+            throw FileOperationError.invalidRecipe
+        }
+        let stem = anchor.deletingPathExtension().lastPathComponent
+        let extensionBytes = destinations.map { $0.pathExtension.utf8.count }.max() ?? 0
+        var number = 1
+        while true {
+            try Task.checkCancellation()
+            let suffix = number == 1 ? " copy" : " copy \(number)"
+            let prefix = copyStemPrefix(stem, extensionBytes: extensionBytes, suffixBytes: suffix.utf8.count)
+            let leaves = try Self.copyNames(for: destinations, stem: prefix + suffix)
+            if try names.conflict(leaves) == nil { return leaves }
+            number += 1
+        }
+    }
+
     private static func validCopyLeaf(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":")
             && !name.utf8.contains(0) && name.utf8.count <= Int(NAME_MAX)
@@ -2786,7 +3008,12 @@ public actor FileOperations {
             try markComplete(index, in: &job, reporter: &reporter)
             return true
         }
-        if try folder.contains(outputName) {
+        let existing = try folder.state(outputName)
+        let replacement = try item.reviewedReplacement.map { expected in
+            guard let existing else { throw FileOperationError.changed(item.destination) }
+            return try FileVersion(state: existing, url: item.destination) == expected
+        } ?? false
+        if existing != nil, !replacement {
             guard item.stageVerified != false, let digest = item.verifiedSHA256, let identity = item.stageIdentity else {
                 throw FileOperationError.duplicateDestination(item.destination)
             }
@@ -2799,6 +3026,7 @@ public actor FileOperations {
             guard try folder.version(outputName) == output.version else {
                 throw FileOperationError.duplicateDestination(item.destination)
             }
+            try trashReplacedCopy(item, in: folder)
             try markComplete(index, in: &job, reporter: &reporter)
             return true
         }
@@ -2880,12 +3108,50 @@ public actor FileOperations {
             }
         }
         try item.checkExpectedSidecarAbsence()
-        try folder.move(item.stageName, to: outputName, expectedSource: verifiedVersion.identity)
+        if let replaced = item.reviewedReplacement {
+            try item.checkPhotoCopySourceVersion()
+            try folder.checkCaptureOne()
+            try checkCaptureOneSource(item.destination, in: folder)
+            try folder.exchange(item.stageName, verifiedVersion, with: outputName, replaced)
+        } else {
+            try folder.move(item.stageName, to: outputName, expectedSource: verifiedVersion.identity)
+        }
         try folder.sync()
         try fault(item, .afterPublish)
         try captures.check(index, in: folder, job: job)
         guard try folder.version(outputName)?.matchesAfterRename(verifiedVersion) == true else {
             throw FileOperationError.unverified(item.destination)
+        }
+        try trashReplacedCopy(item, in: folder)
+    }
+
+    private func trashReplacedCopy(_ item: FileJobItem, in folder: JobDirectory) throws {
+        guard let replaced = item.reviewedReplacement else { return }
+        let archiveName = ".frame-review-replaced-\(item.id.uuidString)"
+        let leaf = item.destination.lastPathComponent
+        let stage = try folder.version(item.stageName)
+        let priorArchive = try folder.openSubfolderIfPresent(archiveName)
+        guard stage != nil || priorArchive != nil else { return }
+        var previousFile = folder.url.appendingPathComponent(item.stageName)
+        do {
+            let archive = try priorArchive ?? folder.createSubfolder(archiveName)
+            if let stage {
+                guard stage.matchesAfterRename(replaced) else { throw FileOperationError.changed(previousFile) }
+                try folder.move(item.stageName, to: leaf, expectedSource: replaced.identity, in: archive)
+                previousFile = archive.url.appendingPathComponent(leaf)
+                try folder.sync()
+                try archive.sync()
+            } else {
+                previousFile = archive.url.appendingPathComponent(leaf)
+            }
+            if let archived = try archive.version(leaf) {
+                guard archived.matchesAfterRename(replaced) else { throw FileOperationError.changed(previousFile) }
+                try archive.checkPathIdentity()
+                try FileManager.default.trashItem(at: previousFile, resultingItemURL: nil)
+            }
+            folder.removeEmptySubfolder(archiveName, identity: archive.identity)
+        } catch {
+            throw FileOperationError.unavailable(item.destination, "The earlier version may be at \(previousFile.path). \(error.localizedDescription)")
         }
     }
 
@@ -3238,8 +3504,11 @@ private struct CreatedIngestFolder {
 }
 
 private func numberedCopyPrefix(_ stem: String, extensionBytes: Int, digitCount: Int) -> String {
-    // Leave room for the underscore, suffix number, dot, and longest extension in this group.
-    let available = Int(NAME_MAX) - extensionBytes - 2 - digitCount
+    copyStemPrefix(stem, extensionBytes: extensionBytes, suffixBytes: 1 + digitCount)
+}
+
+private func copyStemPrefix(_ stem: String, extensionBytes: Int, suffixBytes: Int) -> String {
+    let available = Int(NAME_MAX) - extensionBytes - 1 - suffixBytes
     var prefix = stem
     while prefix.utf8.count > available, !prefix.isEmpty { prefix.removeLast() }
     return prefix
@@ -3383,8 +3652,8 @@ private struct DestinationCaptureIndex {
                 return item.source.path == item.destination.path && folder.matches(leaf, item.destination.lastPathComponent)
             }) { return }
             if kind == .copy, let owner = group.first(where: { folder.matches(leaf, items[$0].destination.lastPathComponent) }),
-               let reviewed = items[owner].reviewedCopyOutput,
-               try folder.version(leaf) == reviewed.version { return }
+               let reviewed = items[owner].reviewedCopyOutput?.version ?? items[owner].reviewedReplacement,
+               try folder.version(leaf) == reviewed { return }
             throw FileOperationError.companionDestinationConflict(
                 destination: items[first].destination, existing: folder.url.appendingPathComponent(leaf)
             )
@@ -3426,22 +3695,23 @@ private struct DestinationCaptureIndex {
                 guard try folder.version(member.destination.lastPathComponent) == reviewed.version else {
                     throw FileOperationError.changed(member.destination)
                 }
+            } else if let replaced = member.reviewedReplacement {
+                guard let current = try folder.version(member.destination.lastPathComponent),
+                      member.matchesPublishedCopy(current) || (member.status != .complete && current == replaced) else {
+                    throw FileOperationError.changed(member.destination)
+                }
             }
         }
         func checkCandidate(_ candidate: String) throws {
             guard let state = try folder.regularState(candidate) else { return }
             if let owner = group.first(where: { folder.matches(candidate, job.items[$0].destination.lastPathComponent) }) {
                 let expected = job.items[owner]
+                let version = try FileVersion(state: state, url: expected.destination)
                 if job.kind == .rename {
-                    let version = try FileVersion(state: state, url: expected.destination)
                     if version.matchesAfterRename(expected.sourceVersion) { return }
                 } else if let reviewed = expected.reviewedCopyOutput {
-                    let version = try FileVersion(state: state, url: expected.destination)
                     if version == reviewed.version { return }
-                } else if expected.stageVerified != false, expected.verifiedSHA256 != nil,
-                          FileIdentity(state) == expected.stageIdentity,
-                          state.st_size == (expected.verifiedOutputByteCount ?? expected.sourceVersion.byteCount),
-                          FileTimestamp(state.st_mtimespec) == expected.sourceVersion.modified {
+                } else if expected.matchesPublishedCopy(version) || (expected.status != .complete && version == expected.reviewedReplacement) {
                     return
                 }
             }
@@ -4013,18 +4283,36 @@ private final class JobDirectory {
         throw ioError(url.appendingPathComponent(name), code)
     }
 
-    func move(_ source: String, to destination: String, expectedSource: FileIdentity? = nil) throws {
+    func move(_ source: String, to destination: String, expectedSource: FileIdentity? = nil, in target: JobDirectory? = nil) throws {
         try checkPathIdentity()
+        try target?.checkPathIdentity()
         if let expectedSource {
             guard let sourceState = try state(source), FileIdentity(sourceState) == expectedSource else {
                 throw FileOperationError.changed(url.appendingPathComponent(source))
             }
         }
-        guard renameatx_np(descriptor, source, descriptor, destination, UInt32(RENAME_EXCL)) == 0 else {
+        let output = target ?? self
+        guard renameatx_np(descriptor, source, output.descriptor, destination, UInt32(RENAME_EXCL)) == 0 else {
             let code = errno
-            let target = url.appendingPathComponent(destination)
-            if code == EEXIST { throw FileOperationError.duplicateDestination(target) }
-            throw ioError(target, code)
+            let path = output.url.appendingPathComponent(destination)
+            if code == EEXIST { throw FileOperationError.duplicateDestination(path) }
+            throw ioError(path, code)
+        }
+    }
+
+    func exchange(_ source: String, _ incoming: FileVersion, with destination: String, _ replaced: FileVersion) throws {
+        let path = url.appendingPathComponent(destination)
+        try checkPathIdentity()
+        guard try version(source) == incoming else { throw FileOperationError.unverified(path) }
+        guard try version(destination) == replaced else { throw FileOperationError.changed(path) }
+        guard renameatx_np(descriptor, source, descriptor, destination, UInt32(RENAME_SWAP)) == 0 else { throw ioError(path) }
+        guard try version(source)?.matchesAfterRename(replaced) == true else {
+            // Give an unexpected file back its original name while the incoming inode is still ours.
+            if try version(destination)?.matchesAfterRename(incoming) == true {
+                _ = renameatx_np(descriptor, source, descriptor, destination, UInt32(RENAME_SWAP))
+                try? sync()
+            }
+            throw FileOperationError.changed(path)
         }
     }
 

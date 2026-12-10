@@ -111,7 +111,7 @@ final class GridSurface: NSCollectionView {
             monitorArrangementPointer()
             return
         }
-        if event.clickCount == 1, event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+        if event.clickCount == 1, event.modifierFlags.intersection([.shift, .control]).isEmpty {
             let alreadySelected = owner.tab.selection.contains(capture.id)
             let defers = alreadySelected || event.modifierFlags.contains(.command)
             if !defers { owner.choose(at: index, modifiers: event.modifierFlags) }
@@ -144,7 +144,7 @@ final class GridSurface: NSCollectionView {
 
     private func beginPhotoDrag(_ capture: PhotoCapture, event: NSEvent, owner: GridController) {
         guard owner.workspace.activeTab === owner.tab, !owner.workspace.hasReviewModal else { return }
-        fileDrag.begin(from: self, event: event, captures: owner.workspace.capturesForDragging(capture),
+        fileDrag.begin(from: self, event: event, grabbed: capture, captures: owner.workspace.capturesForDragging(capture),
                        lease: owner.tab.lease, image: owner.dragImage(for: capture))
     }
 

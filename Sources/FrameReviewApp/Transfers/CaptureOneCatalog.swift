@@ -28,9 +28,15 @@ enum CaptureOneCatalog {
 
     static func create(name: String, in folder: URL, originals: [URL]) async throws -> URL {
         let application = try installedApplication()
+        let (destination, sourcePaths) = try await onScriptQueue { _ in
+            let catalog = try newCatalogURL(in: folder, name: name)
+            try ensureAvailableCatalogPath(catalog)
+            return (catalog, try originalPaths(originals, requireAvailable: true))
+        }
+        let processIdentifier = try await launchApplication(at: application)
         let catalog = try await onScriptQueue { cancellation in
-            try createCatalog(in: folder, name: name, originals: originals, application: application,
-                              cancellation: cancellation)
+            try createCatalog(destination, sourcePaths: sourcePaths, application: application,
+                              processIdentifier: processIdentifier, cancellation: cancellation)
         }
         try Task.checkCancellation()
         do {
@@ -44,24 +50,73 @@ enum CaptureOneCatalog {
         return catalog
     }
 
-    static func check(catalog: URL, originals: [URL]) async throws -> URL {
-        let application = try installedApplication()
-        return try await onScriptQueue { cancellation in
-            guard catalog.isFileURL, catalog.pathExtension.caseInsensitiveCompare("cocatalog") == .orderedSame else {
-                throw CatalogError.invalidFolder
+    static func add(to catalog: URL, originals: [URL]) async throws -> URL {
+        let application: URL
+        let destination: URL
+        let sourcePaths: [String]
+        let processIdentifier: pid_t
+        do {
+            application = try installedApplication()
+            (destination, sourcePaths) = try await onScriptQueue { _ in
+                (try existingCatalogURL(catalog), try originalPaths(originals, requireAvailable: true))
             }
-            let catalog = catalog.standardizedFileURL.resolvingSymlinksInPath()
-            guard catalogDatabaseExists(at: catalog) else {
-                throw CaptureOneVerificationPending(message: "Frame Review could not find \(catalog.path) to verify the import.")
-            }
-            let sourcePaths = try originalPaths(originals, requireAvailable: false)
-            let script = try makeScript(application: application)
-            try checkAutomationPermission(script: script, application: application, cancellation: cancellation)
-            try verifyCatalog(catalog, sourcePaths: sourcePaths, script: script,
-                              collectionNames: allImagesNames(in: application), mayOpen: true,
-                              cancellation: cancellation)
-            return catalog
+            processIdentifier = try await launchApplication(at: application)
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            throw CaptureOneImportNotSubmitted(detail: error.localizedDescription)
         }
+        return try await onScriptQueue { cancellation in
+            try addToCatalog(destination, sourcePaths: sourcePaths, application: application,
+                             processIdentifier: processIdentifier, cancellation: cancellation)
+        }
+    }
+
+    static func check(catalog: URL, originals: [URL], allowOtherImages: Bool = false) async throws -> URL {
+        let application = try installedApplication()
+        let destination = try await onScriptQueue { _ in
+            do { return try existingCatalogURL(catalog) }
+            catch CatalogError.catalogUnavailable {
+                throw pendingCatalog(catalog, detail: "Frame Review could not locate the catalog database on disk.")
+            }
+        }
+        let processIdentifier = try await launchApplication(at: application)
+        return try await onScriptQueue { cancellation in
+            let sourcePaths = try originalPaths(originals, requireAvailable: false)
+            let script = try authorizedScript(application: application, processIdentifier: processIdentifier,
+                                              cancellation: cancellation)
+            do {
+                let documentID = try findCatalog(destination, script: script, cancellation: cancellation)
+                let target = try allImagesTarget(documentID, application: application, catalog: destination,
+                                                 script: script, cancellation: cancellation)
+                let observed = try catalogImagePaths(destination, target: target, script: script, cancellation: cancellation)
+                try verifyCatalog(destination, sourcePaths: sourcePaths, observed: observed, allowOtherImages: allowOtherImages)
+            } catch let failure as ScriptFailure {
+                throw pendingCatalog(destination, detail: failure.preparationError().localizedDescription)
+            } catch CatalogError.catalogIdentityMismatch {
+                throw pendingCatalog(destination, detail: "Capture One did not identify the requested catalog.")
+            }
+            return destination
+        }
+    }
+
+    private static func launchApplication(at application: URL) async throws -> pid_t {
+        try Task.checkCancellation()
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.allowsRunningApplicationSubstitution = false
+        let running: NSRunningApplication
+        do {
+            running = try await NSWorkspace.shared.openApplication(at: application, configuration: configuration)
+        } catch {
+            throw CatalogError.couldNotLaunch(error.localizedDescription)
+        }
+        try Task.checkCancellation()
+        guard running.bundleIdentifier == bundleIdentifier, running.processIdentifier > 0, !running.isTerminated,
+              running.bundleURL?.resolvingSymlinksInPath().path == application.path else {
+            throw CatalogError.captureOneNotReady
+        }
+        return running.processIdentifier
     }
 
     private static func onScriptQueue<T: Sendable>(
@@ -101,9 +156,7 @@ enum CaptureOneCatalog {
         return application.resolvingSymlinksInPath()
     }
 
-    private nonisolated static func createCatalog(in folder: URL, name: String, originals: [URL],
-                                                   application: URL,
-                                                   cancellation: CaptureOneScriptCancellation) throws -> URL {
+    private nonisolated static func newCatalogURL(in folder: URL, name: String) throws -> URL {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != ".", name != "..", name.rangeOfCharacter(from: CharacterSet(charactersIn: "/:\0")) == nil
         else { throw CatalogError.invalidName }
@@ -112,91 +165,130 @@ enum CaptureOneCatalog {
         guard folder.isFileURL, (try? baseFolder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
             throw CatalogError.invalidFolder
         }
-        let sourcePaths = try originalPaths(originals, requireAvailable: true)
+        return baseFolder.appendingPathComponent(name + ".cocatalog", isDirectory: true)
+    }
 
-        let catalogURL = baseFolder.appendingPathComponent(name + ".cocatalog", isDirectory: true)
-        try ensureAvailableCatalogPath(catalogURL)
+    private nonisolated static func existingCatalogURL(_ catalog: URL) throws -> URL {
+        guard catalog.isFileURL, catalog.pathExtension.caseInsensitiveCompare("cocatalog") == .orderedSame else {
+            throw CatalogError.invalidFolder
+        }
+        guard catalogDatabaseExists(at: catalog) else { throw CatalogError.catalogUnavailable(catalog.path) }
+        return catalog.standardizedFileURL.resolvingSymlinksInPath()
+    }
 
-        let script = try makeScript(application: application)
-        let collectionNames = allImagesNames(in: application)
-        try checkAutomationPermission(script: script, application: application, cancellation: cancellation)
-        try ensureAvailableCatalogPath(catalogURL)
-
+    private nonisolated static func createCatalog(_ catalog: URL, sourcePaths: [String], application: URL,
+                                                   processIdentifier: pid_t,
+                                                   cancellation: CaptureOneScriptCancellation) throws -> URL {
+        let script = try authorizedScript(application: application, processIdentifier: processIdentifier,
+                                          cancellation: cancellation)
+        try ensureAvailableCatalogPath(catalog)
         let documentID: String
         do {
             let created = try execute(script, handler: "makecatalog", with: [
-                NSAppleEventDescriptor(string: baseFolder.path),
-                NSAppleEventDescriptor(string: name)
+                NSAppleEventDescriptor(string: catalog.deletingLastPathComponent().path),
+                NSAppleEventDescriptor(string: catalog.deletingPathExtension().lastPathComponent)
             ], cancellation: cancellation)
             guard let id = created.stringValue, !id.isEmpty else {
-                throw pendingCreation(catalogURL, detail: "Capture One did not identify the new catalog.")
+                throw pendingCreation(catalog, detail: "Capture One did not identify the new catalog.")
             }
             documentID = id
         } catch let failure as ScriptFailure {
-            if failure.code == -1712 || failure.code == nil {
-                throw pendingCreation(catalogURL, detail: failure.message)
-            }
-            throw failure.preparationError(catalog: existingCatalogPath(catalogURL))
+            if failure.outcomeUnknown { throw pendingCreation(catalog, detail: failure.message) }
+            throw failure.preparationError(createdCatalog: existingCatalogPath(catalog))
         }
 
+        let target: [NSAppleEventDescriptor]
         do {
-            _ = try execute(script, handler: "configurecatalogimport", with: [
-                NSAppleEventDescriptor(string: documentID),
-                NSAppleEventDescriptor(string: catalogURL.path),
-                list(collectionNames)
-            ], cancellation: cancellation)
+            try confirmCatalog(catalog, documentID: documentID, script: script, cancellation: cancellation)
+            target = try allImagesTarget(documentID, application: application, catalog: catalog, script: script,
+                                         cancellation: cancellation)
+            let count = try execute(script, handler: "catalogimagecount", with: target, cancellation: cancellation)
+            guard count.int32Value == 0 else { throw CatalogError.newCatalogNotEmpty(catalog.path) }
+            try configureImport(documentID, allowDuplicateCandidates: true, script: script, cancellation: cancellation)
         } catch let failure as ScriptFailure {
-            throw failure.preparationError(catalog: existingCatalogPath(catalogURL))
+            let detail = failure.preparationError(createdCatalog: existingCatalogPath(catalog)).localizedDescription
+            throw CaptureOneImportNotSubmitted(detail: detail)
+        } catch let error as CatalogError {
+            throw CaptureOneImportNotSubmitted(detail: error.localizedDescription)
         }
-
-        // The import Apple event may succeed even if we lose its reply.
-        do {
-            _ = try execute(script, handler: "submitcatalogimport", with: [
-                NSAppleEventDescriptor(string: documentID),
-                list(sourcePaths)
-            ], cancellation: cancellation)
-        } catch let failure as ScriptFailure {
-            if failure.isAutomationDenied { throw CatalogError.automationDenied }
-            if failure.code == -1712 || failure.code == nil { throw pendingCatalog(catalogURL) }
-            throw CatalogError.script(failure.message, createdCatalog: existingCatalogPath(catalogURL))
-        }
-
-        try verifyCatalog(catalogURL, sourcePaths: sourcePaths, script: script,
-                          collectionNames: collectionNames, mayOpen: false, cancellation: cancellation)
-        return catalogURL
+        try submitImport(documentID, sourcePaths: sourcePaths, catalog: catalog, script: script,
+                         createdCatalog: existingCatalogPath(catalog), cancellation: cancellation)
+        try verifyAfterImport(catalog, sourcePaths: sourcePaths, allowOtherImages: false, minimumCount: sourcePaths.count,
+                              target: target, script: script, cancellation: cancellation)
+        return catalog
     }
 
-    private nonisolated static func checkAutomationPermission(
-        script: NSAppleScript, application: URL, cancellation: CaptureOneScriptCancellation
-    ) throws {
+    private nonisolated static func addToCatalog(_ catalog: URL, sourcePaths: [String], application: URL,
+                                                 processIdentifier: pid_t,
+                                                 cancellation: CaptureOneScriptCancellation) throws -> URL {
+        let script: NSAppleScript
+        let documentID: String
+        let target: [NSAppleEventDescriptor]
+        let observed: [String]
+        let missing: [String]
         do {
-            _ = try execute(script, handler: "checkcaptureone", with: [], cancellation: cancellation)
+            script = try authorizedScript(application: application, processIdentifier: processIdentifier,
+                                          cancellation: cancellation)
+            documentID = try findCatalog(catalog, script: script, cancellation: cancellation)
+            target = try allImagesTarget(documentID, application: application, catalog: catalog, script: script,
+                                         cancellation: cancellation)
+            observed = try catalogImagePaths(catalog, target: target, script: script, cancellation: cancellation)
+            let alreadyReferenced = Set(observed)
+            missing = sourcePaths.filter { !alreadyReferenced.contains($0) }
+            if missing.isEmpty {
+                try verifyCatalog(catalog, sourcePaths: sourcePaths, observed: observed, allowOtherImages: true)
+                return catalog
+            }
+            try confirmCatalog(catalog, documentID: documentID, script: script, cancellation: cancellation)
+            try configureImport(documentID, allowDuplicateCandidates: false, script: script, cancellation: cancellation)
+        } catch let error as CancellationError {
+            throw error
         } catch let failure as ScriptFailure {
-            throw failure.preparationError(catalog: nil)
+            throw CaptureOneImportNotSubmitted(detail: failure.preparationError().localizedDescription)
+        } catch {
+            throw CaptureOneImportNotSubmitted(detail: error.localizedDescription)
         }
-        try cancellation.check()
+        try submitImport(documentID, sourcePaths: missing, catalog: catalog, script: script, createdCatalog: nil,
+                         cancellation: cancellation)
+        try verifyAfterImport(catalog, sourcePaths: sourcePaths, allowOtherImages: true,
+                              minimumCount: observed.count + missing.count,
+                              target: target, script: script, cancellation: cancellation)
+        return catalog
+    }
 
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first { candidate in
-            candidate.processIdentifier > 0 && !candidate.isTerminated &&
-                candidate.bundleURL?.resolvingSymlinksInPath().path == application.path
-        }
-        guard let running else { throw CatalogError.automationPreflightFailed(OSStatus(procNotFound)) }
-        let target = NSAppleEventDescriptor(processIdentifier: running.processIdentifier)
+    private nonisolated static func authorizedScript(application: URL, processIdentifier: pid_t,
+                                                     cancellation: CaptureOneScriptCancellation) throws -> NSAppleScript {
+        try checkAutomationPermission(processIdentifier: processIdentifier, cancellation: cancellation)
+        return try makeScript(application: application)
+    }
+
+    private nonisolated static func checkAutomationPermission(processIdentifier: pid_t,
+                                                               cancellation: CaptureOneScriptCancellation) throws {
+        try cancellation.check()
+        let target = NSAppleEventDescriptor(processIdentifier: processIdentifier)
         guard let address = target.aeDesc else {
             throw CatalogError.automationPreflightFailed(OSStatus(errAEWrongDataType))
         }
 
-        // A version probe can succeed without authorizing the other commands used here.
-        try cancellation.check()
-        let status = withExtendedLifetime(target) {
-            AEDeterminePermissionToAutomateTarget(address, typeWildCard, typeWildCard, true)
-        }
+        // Capture One can take a moment to register for Apple events after launch.
+        let deadline = ContinuousClock.now + .seconds(5)
+        var status: OSStatus
+        repeat {
+            try cancellation.check()
+            status = withExtendedLifetime(target) {
+                AEDeterminePermissionToAutomateTarget(address, typeWildCard, typeWildCard, true)
+            }
+            if status != OSStatus(procNotFound) || ContinuousClock.now >= deadline { break }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while true
         try cancellation.check()
         switch status {
         case noErr:
             return
         case OSStatus(errAEEventNotPermitted), OSStatus(errAEEventWouldRequireUserConsent):
             throw CatalogError.automationDenied
+        case OSStatus(procNotFound):
+            throw CatalogError.captureOneNotReady
         default:
             throw CatalogError.automationPreflightFailed(status)
         }
@@ -211,7 +303,7 @@ enum CaptureOneCatalog {
     private nonisolated static func originalPaths(_ originals: [URL], requireAvailable: Bool) throws -> [String] {
         guard !originals.isEmpty else { throw CatalogError.emptySelection }
         let sourcePaths = try originals.map { original in
-            let source = original.standardizedFileURL.resolvingSymlinksInPath()
+            let source = URL(filePath: canonicalPath(original))
             guard original.isFileURL, !requireAvailable ||
                     (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
                 throw CatalogError.invalidOriginal(original.lastPathComponent)
@@ -275,59 +367,130 @@ enum CaptureOneCatalog {
         return result
     }
 
-    private nonisolated static func verifyCatalog(_ catalog: URL, sourcePaths: [String], script: NSAppleScript,
-                                                  collectionNames: [String], mayOpen: Bool,
-                                                  cancellation: CaptureOneScriptCancellation) throws {
-        let result: NSAppleEventDescriptor
-        do {
-            let path = NSAppleEventDescriptor(string: catalog.path)
-            var document = try execute(script, handler: "findcatalog", with: [path], cancellation: cancellation)
-            if (document.stringValue ?? "").isEmpty, mayOpen {
-                _ = try execute(script, handler: "opencatalog", with: [path], cancellation: cancellation)
-                document = try execute(script, handler: "findcatalog", with: [path], cancellation: cancellation)
-            }
-            guard let documentID = document.stringValue, !documentID.isEmpty else {
-                throw pendingCatalog(catalog, detail: "The requested catalog is not open in Capture One.")
-            }
-            let id = NSAppleEventDescriptor(string: documentID)
-            let collection = try execute(script, handler: "resolveallimages", with: [id, list(collectionNames)],
-                                         cancellation: cancellation)
-            guard let collectionID = collection.stringValue, !collectionID.isEmpty else {
-                throw pendingCatalog(catalog, detail: "Capture One did not identify the catalog’s All Images collection.")
-            }
-            let target = [id, NSAppleEventDescriptor(string: collectionID)]
-            if !mayOpen {
-                let deadline = ContinuousClock.now + .seconds(20)
-                while ContinuousClock.now < deadline {
-                    let count = try execute(script, handler: "catalogimagecount", with: target,
-                                            cancellation: cancellation)
-                    if count.int32Value >= sourcePaths.count { break }
-                    Thread.sleep(forTimeInterval: 0.75)
+    private nonisolated static func confirmCatalog(_ catalog: URL, documentID: String, script: NSAppleScript,
+                                                   cancellation: CaptureOneScriptCancellation) throws {
+        let record = try execute(script, handler: "catalogidentity", with: [NSAppleEventDescriptor(string: documentID)],
+                                 cancellation: cancellation)
+        guard matchingDocumentID(record, catalog: catalog) == documentID else {
+            throw CatalogError.catalogIdentityMismatch(catalog.path)
+        }
+    }
+
+    private nonisolated static func findCatalog(_ catalog: URL, script: NSAppleScript,
+                                                cancellation: CaptureOneScriptCancellation) throws -> String {
+        func openDocumentID() throws -> String? {
+            let documents = try execute(script, handler: "catalogdocuments", with: [], cancellation: cancellation)
+            guard documents.descriptorType == typeAEList else { throw CatalogError.catalogIdentityMismatch(catalog.path) }
+            for index in 0..<documents.numberOfItems {
+                if let record = documents.atIndex(index + 1), let id = matchingDocumentID(record, catalog: catalog) {
+                    return id
                 }
             }
-            result = try execute(script, handler: "catalogimagepaths", with: target, cancellation: cancellation)
-        } catch let failure as ScriptFailure {
-            throw pendingCatalog(catalog, detail: failure.isAutomationDenied ?
-                CatalogError.automationDenied.localizedDescription : failure.message)
+            return nil
         }
+
+        if let id = try openDocumentID() { return id }
+        _ = try execute(script, handler: "opencatalog", with: [NSAppleEventDescriptor(string: catalog.path)],
+                        cancellation: cancellation)
+        guard let id = try openDocumentID() else { throw CatalogError.catalogIdentityMismatch(catalog.path) }
+        return id
+    }
+
+    private nonisolated static func matchingDocumentID(_ record: NSAppleEventDescriptor, catalog: URL) -> String? {
+        guard record.descriptorType == typeAEList, let id = record.atIndex(1)?.stringValue, !id.isEmpty else { return nil }
+        let location = id.hasPrefix("/") ? id : record.atIndex(2)?.stringValue
+        guard let location, matchesCatalogLocation(location, catalog: catalog) else { return nil }
+        return id
+    }
+
+    nonisolated static func matchesCatalogLocation(_ location: String, catalog: URL) -> Bool {
+        guard location.hasPrefix("/") else { return false }
+        let reported = canonicalPath(URL(filePath: location))
+        return reported == canonicalPath(catalog) || reported == catalogDatabaseURL(in: catalog).map(canonicalPath)
+    }
+
+    nonisolated static func canonicalPath(_ file: URL) -> String {
+        if let resolved = realpath(file.path, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        return file.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    private nonisolated static func allImagesTarget(_ documentID: String, application: URL, catalog: URL,
+                                                     script: NSAppleScript, cancellation: CaptureOneScriptCancellation) throws
+        -> [NSAppleEventDescriptor] {
+        let id = NSAppleEventDescriptor(string: documentID)
+        let collection = try execute(script, handler: "resolveallimages", with: [id, list(allImagesNames(in: application))],
+                                     cancellation: cancellation)
+        guard let collectionID = collection.stringValue, !collectionID.isEmpty else {
+            throw CatalogError.script("Capture One did not identify the All Images collection in \(catalog.path).")
+        }
+        return [id, NSAppleEventDescriptor(string: collectionID)]
+    }
+
+    private nonisolated static func configureImport(_ documentID: String, allowDuplicateCandidates: Bool, script: NSAppleScript,
+                                                    cancellation: CaptureOneScriptCancellation) throws {
+        _ = try execute(script, handler: "configurecatalogimport", with: [
+            NSAppleEventDescriptor(string: documentID), NSAppleEventDescriptor(boolean: allowDuplicateCandidates)
+        ], cancellation: cancellation)
+    }
+
+    private nonisolated static func submitImport(_ documentID: String, sourcePaths: [String], catalog: URL,
+                                                 script: NSAppleScript, createdCatalog: String?,
+                                                 cancellation: CaptureOneScriptCancellation) throws {
+        do {
+            _ = try execute(script, handler: "submitcatalogimport", with: [
+                NSAppleEventDescriptor(string: documentID), list(sourcePaths)
+            ], cancellation: cancellation)
+        } catch let failure as ScriptFailure {
+            // Capture One can start the import even if its Apple event reply is lost.
+            if failure.outcomeUnknown { throw pendingCatalog(catalog) }
+            throw failure.preparationError(createdCatalog: createdCatalog)
+        }
+    }
+
+    private nonisolated static func catalogImagePaths(_ catalog: URL, target: [NSAppleEventDescriptor], script: NSAppleScript,
+                                                      cancellation: CaptureOneScriptCancellation) throws -> [String] {
+        let result = try execute(script, handler: "catalogimagepaths", with: target, cancellation: cancellation)
 
         guard result.descriptorType == typeAEList else {
             throw pendingCatalog(catalog, detail: "Capture One returned no list of originals.")
         }
-        let observedPaths = try (0..<result.numberOfItems).map { index in
+        return try (0..<result.numberOfItems).map { index in
             guard let path = result.atIndex(index + 1)?.stringValue, path.hasPrefix("/") else {
                 throw pendingCatalog(catalog, detail: "Capture One returned an unreadable original path.")
             }
-            return URL(filePath: path).standardizedFileURL.resolvingSymlinksInPath().path
+            return canonicalPath(URL(filePath: path))
         }
-        let expected = Set(sourcePaths)
-        let observed = Set(observedPaths)
-        let unexpected = observedPaths.count - expected.intersection(observed).count
-        if unexpected > 0 {
-            throw CatalogError.importMismatch(unexpected: unexpected, catalog: catalog.path)
+    }
+
+    private nonisolated static func verifyAfterImport(_ catalog: URL, sourcePaths: [String], allowOtherImages: Bool,
+                                                      minimumCount: Int, target: [NSAppleEventDescriptor],
+                                                      script: NSAppleScript,
+                                                      cancellation: CaptureOneScriptCancellation) throws {
+        do {
+            let deadline = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < deadline {
+                let count = try execute(script, handler: "catalogimagecount", with: target, cancellation: cancellation)
+                if count.int32Value >= minimumCount { break }
+                Thread.sleep(forTimeInterval: 0.75)
+            }
+            let observed = try catalogImagePaths(catalog, target: target, script: script, cancellation: cancellation)
+            try verifyCatalog(catalog, sourcePaths: sourcePaths, observed: observed, allowOtherImages: allowOtherImages)
+        } catch let failure as ScriptFailure {
+            throw pendingCatalog(catalog, detail: failure.preparationError().localizedDescription)
         }
-        if observed != expected {
-            throw pendingCatalog(catalog, detail: "Capture One lists \(observed.count) of \(sourcePaths.count) requested originals so far.")
+    }
+
+    nonisolated static func verifyCatalog(_ catalog: URL, sourcePaths: [String], observed: [String],
+                                          allowOtherImages: Bool) throws {
+        let matches = Set(sourcePaths).intersection(observed)
+        if !allowOtherImages, observed.count > matches.count {
+            throw CatalogError.importMismatch(unexpected: observed.count - matches.count, catalog: catalog.path)
+        }
+        if matches.count != sourcePaths.count {
+            throw pendingCatalog(catalog, detail: "Capture One lists \(matches.count) of \(sourcePaths.count) requested originals so far.")
         }
         guard catalogDatabaseExists(at: catalog) else {
             throw pendingCatalog(catalog, detail: "Frame Review could not locate the catalog database on disk.")
@@ -347,21 +510,34 @@ enum CaptureOneCatalog {
         catalogDatabaseExists(at: catalog) ? catalog.path : nil
     }
 
-    private nonisolated static func catalogDatabaseExists(at catalog: URL) -> Bool {
-        let database = catalog.appendingPathComponent(catalog.deletingPathExtension().lastPathComponent + ".cocatalogdb")
-        return (try? database.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+    nonisolated static func catalogDatabaseExists(at catalog: URL) -> Bool {
+        catalogDatabaseURL(in: catalog) != nil
+    }
+
+    private nonisolated static func catalogDatabaseURL(in catalog: URL) -> URL? {
+        guard catalog.isFileURL, catalog.pathExtension.caseInsensitiveCompare("cocatalog") == .orderedSame,
+              let package = try? catalog.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              package.isDirectory == true, package.isSymbolicLink == false else { return nil }
+        let preferred = catalog.appendingPathComponent(catalog.deletingPathExtension().lastPathComponent + ".cocatalogdb")
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        if let file = try? preferred.resourceValues(forKeys: keys) {
+            return file.isRegularFile == true && file.isSymbolicLink == false ? preferred : nil
+        }
+
+        // Capture One can reopen an outer package that was renamed in Finder.
+        guard let contents = try? FileManager.default.contentsOfDirectory(at: catalog,
+            includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]) else { return nil }
+        let databases = contents.filter { $0.pathExtension.caseInsensitiveCompare("cocatalogdb") == .orderedSame }
+        guard databases.count == 1, let database = databases.first,
+              let file = try? database.resourceValues(forKeys: keys), file.isRegularFile == true,
+              file.isSymbolicLink == false else { return nil }
+        return database
     }
 
     private nonisolated static func scriptSource(application: URL) -> String {
         let appPath = application.path.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         return """
-        on checkCaptureOne()
-            with timeout of 20 seconds
-                tell application "\(appPath)" to return version
-            end timeout
-        end checkCaptureOne
-
         on makeCatalog(parentPath, catalogName)
             with timeout of 30 seconds
                 tell application "\(appPath)"
@@ -371,27 +547,24 @@ enum CaptureOneCatalog {
             end timeout
         end makeCatalog
 
-        on configureCatalogImport(catalogID, expectedPath, collectionNames)
+        on configureCatalogImport(catalogID, allowDuplicateCandidates)
             with timeout of 30 seconds
                 tell application "\(appPath)"
                     set targetCatalog to document id catalogID
-                    if (kind of targetCatalog) is not catalog then error "Capture One did not create a catalog."
-                    if not my matchesPath(targetCatalog, expectedPath) then error "Capture One created the catalog at a different location."
-                    set allImages to my catalogWideCollection(targetCatalog, collectionNames)
-                    if (count images of allImages) is not 0 then error "The new catalog is not empty."
                     tell import settings of targetCatalog
-                        try
-                            if exclude duplicates then set exclude duplicates to false
-                        end try
+                        if allowDuplicateCandidates then
+                            try
+                                if exclude duplicates then set exclude duplicates to false
+                            end try
+                        end if
                         try
                             if destination type is not current location then set destination type to current location
                             if backup then set backup to false
                             if eject card then set eject card to false
                             if erase after copy then set erase after copy to false
                         end try
-                        if destination type is not current location or backup or eject card or erase after copy then ¬
-                            error "Capture One could not confirm an in-place import. Choose Add to Catalog and disable backup in Capture One’s importer."
                     end tell
+                    my verifyInPlace(targetCatalog)
                 end tell
             end timeout
             return true
@@ -399,10 +572,23 @@ enum CaptureOneCatalog {
 
         on submitCatalogImport(catalogID, sourcePaths)
             with timeout of 30 seconds
-                tell application "\(appPath)" to import document id catalogID source sourcePaths
+                tell application "\(appPath)"
+                    set targetCatalog to document id catalogID
+                    my verifyInPlace(targetCatalog)
+                    import targetCatalog source sourcePaths
+                end tell
             end timeout
             return true
         end submitCatalogImport
+
+        on verifyInPlace(targetCatalog)
+            tell application "\(appPath)"
+                tell import settings of targetCatalog
+                    if destination type is not current location or backup or eject card or erase after copy then ¬
+                        error "Capture One could not confirm an in-place import. Choose Add to Catalog and disable backup in Capture One’s importer."
+                end tell
+            end tell
+        end verifyInPlace
 
         on openCatalog(expectedPath)
             with timeout of 15 seconds
@@ -432,26 +618,41 @@ enum CaptureOneCatalog {
             end timeout
         end catalogImagePaths
 
-        on findCatalog(expectedPath)
+        on catalogDocuments()
             with timeout of 5 seconds
                 tell application "\(appPath)"
+                    set catalogRecords to {}
                     repeat with candidate in documents
-                        if kind of candidate is catalog and my matchesPath(candidate, expectedPath) then return id of candidate
+                        if kind of candidate is catalog then set end of catalogRecords to my catalogRecord(contents of candidate)
                     end repeat
+                    return catalogRecords
                 end tell
             end timeout
-            return ""
-        end findCatalog
+        end catalogDocuments
 
-        on matchesPath(targetCatalog, expectedPath)
+        on catalogIdentity(catalogID)
             with timeout of 5 seconds
-                tell application "\(appPath)" to set actualPath to path of targetCatalog
+                tell application "\(appPath)"
+                    set targetCatalog to document id catalogID
+                    if kind of targetCatalog is not catalog then return {}
+                    return my catalogRecord(targetCatalog)
+                end tell
             end timeout
-            if class of actualPath is not text then set actualPath to POSIX path of actualPath
-            considering case
-                return actualPath is expectedPath or actualPath is (expectedPath & "/")
-            end considering
-        end matchesPath
+        end catalogIdentity
+
+        on catalogRecord(targetCatalog)
+            tell application "\(appPath)" to set documentID to id of targetCatalog
+            if documentID begins with "/" then return {documentID, ""}
+            try
+                with timeout of 5 seconds
+                    tell application "\(appPath)" to set actualPath to path of targetCatalog
+                end timeout
+                if class of actualPath is not text then set actualPath to POSIX path of actualPath
+                return {documentID, actualPath}
+            on error
+                return {documentID, ""}
+            end try
+        end catalogRecord
 
         on catalogWideCollection(targetCatalog, collectionNames)
             with timeout of 5 seconds
@@ -475,25 +676,32 @@ enum CaptureOneCatalog {
         let message: String
 
         var isAutomationDenied: Bool { code == -1743 || code == -1744 }
+        var outcomeUnknown: Bool { code == -1712 || code == -600 || code == -609 || code == nil }
 
-        func preparationError(catalog: String?) -> CatalogError {
+        func preparationError(createdCatalog: String? = nil) -> CatalogError {
             if isAutomationDenied { return .automationDenied }
-            if code == -1712 { return .timedOut(catalog) }
-            return .script(message, createdCatalog: catalog)
+            if code == -1712 { return .timedOut(createdCatalog) }
+            return .script(message, createdCatalog: createdCatalog)
         }
     }
 
     private enum CatalogError: LocalizedError {
         case captureOneUnavailable, invalidName, invalidFolder, emptySelection, duplicateOriginal, automationDenied
+        case captureOneNotReady, couldNotLaunch(String)
         case automationPreflightFailed(OSStatus)
         case invalidOriginal(String), catalogExists(String), timedOut(String?)
+        case catalogUnavailable(String), catalogIdentityMismatch(String), newCatalogNotEmpty(String)
         case script(String, createdCatalog: String? = nil), couldNotOpen(String, String)
         case importMismatch(unexpected: Int, catalog: String)
 
         var errorDescription: String? {
             switch self {
             case .captureOneUnavailable:
-                "Capture One 16 or later is required to create a catalog."
+                "Capture One 16 or later is required for catalog handoffs."
+            case .captureOneNotReady:
+                "Capture One did not become ready for Automation. Open Capture One and respond to any dialogs before trying again."
+            case .couldNotLaunch(let message):
+                "Frame Review could not open Capture One. \(message)"
             case .invalidName:
                 "Enter a catalog name without slashes or colons."
             case .invalidFolder:
@@ -510,6 +718,12 @@ enum CaptureOneCatalog {
                 "The original photo \(name) is unavailable."
             case .catalogExists(let name):
                 "\(name) already exists. Choose a different catalog name."
+            case .catalogUnavailable(let path):
+                "Frame Review could not find a Capture One catalog database at \(path)."
+            case .catalogIdentityMismatch(let path):
+                "Capture One could not confirm that it opened the catalog at \(path)."
+            case .newCatalogNotEmpty(let path):
+                "The new catalog at \(path) already contains images."
             case .timedOut(let catalog):
                 if let catalog {
                     "Capture One stopped responding. Check \(catalog) before trying again."

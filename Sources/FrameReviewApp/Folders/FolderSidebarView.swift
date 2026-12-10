@@ -77,13 +77,6 @@ struct FolderSidebarView: View {
             case .favorites: "Add Favorite…"
             }
         }
-
-        var emptyTitle: String {
-            switch self {
-            case .open: "No folders added"
-            case .favorites: "No favorites"
-            }
-        }
     }
 
     enum RowID: Hashable {
@@ -318,7 +311,7 @@ struct FolderSidebarView: View {
                         sectionContent(section, rows: rows, favoritePaths: favoritePaths)
                     }
                 }
-                .listSectionSeparator(.visible, edges: .bottom)
+                .listSectionSeparator(.hidden)
             }
         }
         .listStyle(.sidebar)
@@ -382,61 +375,53 @@ struct FolderSidebarView: View {
     ) -> some View {
         switch section {
         case .open:
-            if rows.open.isEmpty {
-                sectionPlaceholder(section)
-            } else {
-                ForEach(rows.open) { folder in
-                    if let node = folder.node {
-                        let source = AnyHashable(FavoriteListingSource(bookmark: folder.root.reference.bookmark,
-                                                                      revision: workspace.browseFolderRevision))
-                        FolderSidebarBranch(node: node, source: source,
-                                            observesListings: isPaneVisible && openExpanded && !workspace.isQuitting,
-                                            selected: selection, listFocused: listFocused, rowID: folder.rowID(for:),
-                                            expand: { node, expanded in
-                            setFolderExpanded(expanded, node: node, row: folder.rowID(for: node.reference))
-                        }, observe: { child in
-                            await observeRootFolder(child, within: folder.root.reference, rootNode: node,
-                                                    rootID: .open(folder.root.id), source: source)
-                        }) { child in
-                            Group {
-                                if child.id == folder.root.path { openRow(folder, favoritePaths: favoritePaths) }
-                                else { openChildRow(child.reference, of: folder.root, problem: child.problem) }
-                            }
-                            .paneSectionMember(.open, id: folder.rowID(for: child.reference), drag: sectionDrag)
+            ForEach(rows.open) { folder in
+                if let node = folder.node {
+                    let source = AnyHashable(FavoriteListingSource(bookmark: folder.root.reference.bookmark,
+                                                                  revision: workspace.browseFolderRevision))
+                    FolderSidebarBranch(node: node, source: source,
+                                        observesListings: isPaneVisible && openExpanded && !workspace.isQuitting,
+                                        selected: selection, listFocused: listFocused, rowID: folder.rowID(for:),
+                                        expand: { node, expanded in
+                        setFolderExpanded(expanded, node: node, row: folder.rowID(for: node.reference))
+                    }, observe: { child in
+                        await observeRootFolder(child, within: folder.root.reference, rootNode: node,
+                                                rootID: .open(folder.root.id), source: source)
+                    }) { child in
+                        Group {
+                            if child.id == folder.root.path { openRow(folder, favoritePaths: favoritePaths) }
+                            else { openChildRow(child.reference, of: folder.root, problem: child.problem) }
                         }
-                    } else {
-                        selectableRow(.open(folder.id)) { openRow(folder, favoritePaths: favoritePaths) }
+                        .paneSectionMember(.open, id: folder.rowID(for: child.reference), drag: sectionDrag)
                     }
+                } else {
+                    selectableRow(.open(folder.id)) { openRow(folder, favoritePaths: favoritePaths) }
                 }
-                .onMove(perform: moveOpenFolders)
             }
+            .onMove(perform: moveOpenFolders)
         case .favorites:
-            if rows.favorites.isEmpty {
-                sectionPlaceholder(section)
-            } else {
-                ForEach(rows.favorites) { reference in
-                    if let rootNode = rows.favoriteNodes[reference.path] {
-                        let source = AnyHashable(FavoriteListingSource(bookmark: reference.bookmark, revision: workspace.browseFolderRevision))
-                        FolderSidebarBranch(node: rootNode, source: source,
-                                            observesListings: isPaneVisible && favoritesExpanded && !workspace.isQuitting,
-                                            selected: selection, listFocused: listFocused,
-                                            rowID: { favoriteRowID($0, within: reference) }, expand: { node, expanded in
-                            setFolderExpanded(expanded, node: node, row: favoriteRowID(node.reference, within: reference))
-                        }, observe: { node in
-                            await observeRootFolder(node, within: reference, rootNode: rootNode, rootID: .favorite(reference.path), source: source)
-                        }) { node in
-                            Group {
-                                if node.id == reference.path { favoriteRow(reference, listingProblem: node.problem) }
-                                else { favoriteChildRow(node.reference, within: reference, problem: node.problem) }
-                            }
-                            .paneSectionMember(.favorites, id: favoriteRowID(node.reference, within: reference), drag: sectionDrag)
+            ForEach(rows.favorites) { reference in
+                if let rootNode = rows.favoriteNodes[reference.path] {
+                    let source = AnyHashable(FavoriteListingSource(bookmark: reference.bookmark, revision: workspace.browseFolderRevision))
+                    FolderSidebarBranch(node: rootNode, source: source,
+                                        observesListings: isPaneVisible && favoritesExpanded && !workspace.isQuitting,
+                                        selected: selection, listFocused: listFocused,
+                                        rowID: { favoriteRowID($0, within: reference) }, expand: { node, expanded in
+                        setFolderExpanded(expanded, node: node, row: favoriteRowID(node.reference, within: reference))
+                    }, observe: { node in
+                        await observeRootFolder(node, within: reference, rootNode: rootNode, rootID: .favorite(reference.path), source: source)
+                    }) { node in
+                        Group {
+                            if node.id == reference.path { favoriteRow(reference, listingProblem: node.problem) }
+                            else { favoriteChildRow(node.reference, within: reference, problem: node.problem) }
                         }
-                    } else {
-                        selectableRow(.favorite(reference.path)) { favoriteRow(reference) }
+                        .paneSectionMember(.favorites, id: favoriteRowID(node.reference, within: reference), drag: sectionDrag)
                     }
+                } else {
+                    selectableRow(.favorite(reference.path)) { favoriteRow(reference) }
                 }
-                .onMove(perform: moveFavorites)
             }
+            .onMove(perform: moveFavorites)
         }
     }
 
@@ -843,14 +828,6 @@ struct FolderSidebarView: View {
         .fixedSize()
         .frame(width: SidebarRowIconButton.size, height: SidebarRowIconButton.size)
         .help("Actions for \(name)")
-    }
-
-    private func sectionPlaceholder(_ section: FolderSection) -> some View {
-        Text(section.emptyTitle)
-            .font(SidebarTypography.item)
-            .foregroundStyle(.secondary)
-            .paneSectionMember(section, id: "placeholder", drag: sectionDrag)
-            .selectionDisabled()
     }
 
     private func savedProblem(at path: String) -> String? {
