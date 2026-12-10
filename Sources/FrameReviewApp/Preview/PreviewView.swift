@@ -351,20 +351,23 @@ private struct PreviewPaneContents: View {
         } else if let tab {
             ReviewFolderUnavailableView(workspace: workspace, tab: tab)
         } else {
-            ContentUnavailableView("No Folder Open", systemImage: "photo.on.rectangle.angled")
+            ContentUnavailableView {
+                Label {
+                    EmptyView()
+                } icon: {
+                    Image(systemName: "photo.on.rectangle.angled")
+                }
+                .accessibilityHidden(true)
+            }
         }
     }
 
     private func previewDetails(_ content: PreviewContent?) -> some View {
         ReviewDetailsPane {
-            if splitPresentation.visible.contains(.details), workspace.windowRouter.isPresented(.preview) {
-                if let content {
-                    MetadataInspector(
-                        workspace: workspace, tab: content.tab, surfaceMode: content.mode
-                    ).id(content.tab.id)
-                } else {
-                    ReviewDetailsPlaceholder()
-                }
+            if splitPresentation.visible.contains(.details), workspace.windowRouter.isPresented(.preview), let content {
+                MetadataInspector(
+                    workspace: workspace, tab: content.tab, surfaceMode: content.mode
+                ).id(content.tab.id)
             }
         }
     }
@@ -1077,10 +1080,10 @@ private struct PreviewPane: View {
                     }
                 )
                 if display == nil {
-                    if request == nil {
-                        Text(emptyMessage ?? (acceptsKeys ? "Choose a candidate frame" : "Choose a reference frame"))
+                    if request == nil, let emptyMessage {
+                        Text(emptyMessage)
                             .foregroundStyle(.white.opacity(0.55))
-                    } else if let error {
+                    } else if request != nil, let error {
                         Text(error).font(.callout).foregroundStyle(.white.opacity(0.7))
                             .padding(24)
                     }

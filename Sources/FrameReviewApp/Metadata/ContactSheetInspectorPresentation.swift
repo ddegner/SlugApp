@@ -9,6 +9,7 @@ struct InspectorPresentationSnapshot: Equatable {
     let rating: Int
     let pending: Bool
     let reviewMarkWritePending: Bool
+    private let ratingWritePending: Bool
     let draft: MetadataDraft?
     let availableDraft: MetadataDraft?
     let isLoadingDraft: Bool
@@ -28,7 +29,9 @@ struct InspectorPresentationSnapshot: Equatable {
         #endif
         mark = id.flatMap { workspace.marksStore.entry(for: $0).localMark } ?? LocalMark()
         label = id.flatMap { workspace.marksStore.entry(for: $0).portableLabel } ?? (mark.label == .none ? "" : mark.label.title)
-        reviewMarkWritePending = id.map { workspace.requestedMarks[$0] != nil } ?? false
+        let activeMarkWrite = id.flatMap { workspace.requestedMarks[$0] }
+        reviewMarkWritePending = activeMarkWrite != nil
+        ratingWritePending = activeMarkWrite?.value.rating != nil
         rating = id.flatMap { workspace.requestedRating(for: $0) ?? workspace.marksStore.entry(for: $0).rating } ?? 0
         pending = id.map { workspace.marksStore.entry(for: $0).isPending } ?? false
         draft = id.flatMap { workspace.draftStore.session(for: $0).draft }
@@ -39,6 +42,11 @@ struct InspectorPresentationSnapshot: Equatable {
         sidecarWriteProblem = capture.flatMap { workspace.sidecarWriteProblem(for: $0) }
         checkpointError = draft?.isDirty == true ? workspace.draftCheckpointError : nil
         transferBlock = capture.flatMap { workspace.transferBlock(for: $0) }
+    }
+
+    func hasEditableDraft(autosaving: Bool) -> Bool {
+        // Rating writes touch a separate field, and draft autosave waits for them to finish.
+        availableDraft != nil && (!pending || ratingWritePending || autosaving)
     }
 }
 

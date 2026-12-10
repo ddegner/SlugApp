@@ -132,11 +132,6 @@ struct MetadataInspector: View {
                 }
             } else if let capture = snapshot.capture {
                 content(capture, snapshot: snapshot, displayedInfo: currentPhotoInfo ?? previousPhotoInfo)
-            } else {
-                Text("Select a frame to see its metadata.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .padding(Self.chromeInset)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .background {
@@ -451,8 +446,8 @@ struct MetadataInspector: View {
                                                         reviewMarkWritePending: snapshot.reviewMarkWritePending)
                                     case .metadata:
                                         metadataFields(capture, camera: camera,
-                                                       editable: writable && (!pending || autosaving)
-                                                           && availableDraft != nil && paste == nil,
+                                                       editable: writable && paste == nil
+                                                           && snapshot.hasEditableDraft(autosaving: autosaving),
                                                        readOnlyValue: writeProblem == nil ? nil : availableDraft?.value)
                                     case .histogram:
                                         InspectorHistogramGraph(state: histogram, compact: false)

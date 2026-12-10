@@ -837,6 +837,57 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test(arguments: [MetadataWritePolicy.sidecar, .sidecarAndJPEG, .jpeg])
+    func inspectorEditsWaitForAnInFlightRatingWrite(_ policy: MetadataWritePolicy) async throws {
+        let gate = HistoryPublishGate()
+        let writer = XMPStore(beforePublish: gate.pause)
+        try await withShortlist(mode: .grid, writeMode: policy,
+                                metadataWriter: policy == .sidecar ? writer : XMPStore(),
+                                embeddingMetadataWriter: policy.embedsJPEG ? writer : XMPStore(qos: .utility)) { workspace, tab, captures in
+            defer { gate.resume() }
+            let photo = captures[0]
+            tab.selection = [photo.id]
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.inspectorDraft(for: photo) != nil)
+
+            gate.arm()
+            let ratingWrite = try #require(workspace.rate(4, surfaceMode: .grid))
+            try await waitUntil { gate.entered }
+            let inspector = InspectorPresentationSnapshot(workspace: workspace, tab: tab)
+            let current = try #require(inspector.capture)
+            #expect(inspector.pending)
+            #expect(!workspace.hasScheduledMetadataAutosave(for: current))
+            #expect(inspector.hasEditableDraft(autosaving: false))
+
+            workspace.updateInspectorMetadata(current, in: tab, surfaceMode: .grid) {
+                $0.caption = "Caption typed during the rating save"
+                $0.headline = "New headline"
+                $0.label = "Blue"
+                $0.iptc[.city] = .text("Cambridge")
+            }
+            workspace.updateInspectorKeywords(#""Cambridge, MA", portrait"#, in: current, tab: tab, surfaceMode: .grid)
+            try #require(workspace.hasScheduledMetadataAutosave(for: current))
+            workspace.finishMetadataAutosave(for: photo.id)
+            let before = try await XMPStore().readReviewMetadata(for: current).values
+            #expect(before.caption == nil)
+            #expect(before.keywords.isEmpty)
+
+            gate.resume()
+            await ratingWrite.value
+            await workspace.focusedMetadataWrites[photo.id]?.value
+            let savedCapture = try #require(tab.byID[photo.id])
+            let saved = try await workspace.metadata.readReviewMetadata(for: savedCapture).values
+            #expect(saved.rating == 4)
+            #expect(saved.caption == "Caption typed during the rating save")
+            #expect(saved.headline == "New headline")
+            #expect(saved.label == "Blue")
+            #expect(saved.keywords == ["Cambridge, MA", "portrait"])
+            #expect(saved.iptc[.city] == .text("Cambridge"))
+            #expect(workspace.inspectorDraft(for: savedCapture)?.isDirty == false)
+        }
+    }
+
     @Test(arguments: [false, true])
     func autosaveUndoFollowsTheRatingThatWroteFirst(_ undoWhileRatingIsPending: Bool) async throws {
         let gate = HistoryPublishGate()
@@ -1353,6 +1404,7 @@ struct CaptionAdvanceTests {
         mode: ReviewMode, writeMode: MetadataWritePolicy = .default,
         transferFault: @escaping FileOperations.FaultInjection = { _, _ in },
         metadataWriter: XMPStore = XMPStore(),
+        embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility),
         _ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
         let manager = FileManager.default
@@ -1367,7 +1419,7 @@ struct CaptionAdvanceTests {
 
         let workspace = testWorkspace(
             supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
-            transferFault: transferFault, metadataWriter: metadataWriter
+            transferFault: transferFault, metadataWriter: metadataWriter, embeddingMetadataWriter: embeddingMetadataWriter
         )
         workspace.preferences.autoAdvance = false
         workspace.preferences.metadataWriteMode = writeMode

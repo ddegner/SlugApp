@@ -293,7 +293,12 @@ private struct ContactSheetPaneContents: View {
 
     private var landing: some View {
         ContentUnavailableView {
-            Label("Drop a photo folder here", systemImage: "folder")
+            Label {
+                EmptyView()
+            } icon: {
+                Image(systemName: "folder")
+            }
+            .accessibilityHidden(true)
         } actions: {
             if !input.presentation.visible.contains(.folders) {
                 Button("Open Folder…", action: workspace.openFolder)
@@ -308,8 +313,6 @@ private struct ContactSheetPaneContents: View {
                let tab = workspace.activeTab, tab.canReviewPhotos {
                 MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
                                   coalescesBackgroundPresentation: input.fastContactInspector)
-            } else {
-                ReviewDetailsPlaceholder()
             }
         }
     }
@@ -390,8 +393,7 @@ private struct ContactSheetGridHost: View {
                     } else {
                         ContentUnavailableView(
                             tab.captures.isEmpty ? "No supported photos" : "No frames match",
-                            systemImage: "photo.on.rectangle.angled",
-                            description: Text(tab.captures.isEmpty ? "Choose a folder containing images." : "Change or clear the filters to see more frames.")
+                            systemImage: "photo.on.rectangle.angled"
                         )
                     }
                 }
@@ -970,9 +972,6 @@ private struct ReviewActivityDetails: View {
                         Text(verbatim: "Focused photo · \(capture.filename) · \(state)")
                             .font(.callout)
                             .textSelection(.enabled)
-                    }
-                    if statuses.isEmpty {
-                        Text("No activity in progress.").foregroundStyle(.secondary)
                     }
                     jobDetails(statuses.filter { $0.phase.active })
                     if issues.hasIssue { issueDetails(issues) }

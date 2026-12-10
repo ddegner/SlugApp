@@ -301,7 +301,6 @@ struct FrameReviewHelpView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Frame Review Help").font(.title2.bold())
                 Text("Choose File → Open Folder to browse a shoot, or File → Ingest to copy a card to a work drive.")
                 Text("Use Compare in the Contact Sheet or Preview toolbar to view two frames side by side or stacked.")
                 Text("Choose View → Filter Photos to narrow the results. Use Review to tag, rate, or label photos.")
