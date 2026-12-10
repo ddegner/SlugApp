@@ -20,6 +20,9 @@ struct IngestNamingSection: View {
 
     var body: some View {
         let current = draft.ingestOptions
+        let variables = workspace.ingestMetadataVariables(for: draft)
+        let needsSlug = current.needsSlug(for: variables)
+        let usesSequence = current.usesSequence(for: variables)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 IngestHeading("Naming")
@@ -30,18 +33,24 @@ struct IngestNamingSection: View {
                 }
                 .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
             }
-            if current.usesSlug || current.usesFilenameSequence {
+            if needsSlug || usesSequence {
                 HStack(spacing: 8) {
-                    if current.usesSlug {
+                    if needsSlug {
                         TextField("Slug", text: options.slug, prompt: Text(""))
                             .textFieldStyle(.roundedBorder)
                             .reviewInputOutline()
                             .focused(focus, equals: .slug)
-                            .help("Names the folder and files of this ingest.")
+                            .help("Fills {slug} in folder names, filenames, and metadata.")
                             .ingestStartTarget(.slug, highlighted: highlightedField)
                             .ingestTabStop(.name)
                     }
-                    if current.usesFilenameSequence {
+                    if usesSequence && current.resetsSequenceDaily {
+                        TimelineView(.everyMinute) { context in
+                            Text(verbatim: current.dailySequenceValue(on: context.date))
+                                .font(.body.monospacedDigit())
+                                .accessibilityLabel("Today’s next sequence number")
+                        }
+                    } else if usesSequence {
                         IngestSequenceField(value: current.filenameSequenceValue, focus: focus) { start, digits in
                             var updated = draft.ingestOptions
                             updated.sequenceStart = start
@@ -58,7 +67,8 @@ struct IngestNamingSection: View {
                 IngestWarningLabel(message: warning.message)
             }
             if isExpanded {
-                namingOptions.padding(.top, 4)
+                namingOptions(usesSequence: usesSequence, usesIngestNumber: current.usesIngestNumber(for: variables))
+                    .padding(.top, 4)
             }
         }
     }
@@ -100,6 +110,7 @@ struct IngestNamingSection: View {
     static func example(
         for draft: TransferDraft, on date: Date = .now, timeZone: TimeZone = .current
     ) -> Result<String, any Error> {
+        if let sample = draft.ingestSample { return .success(sample.relativeName) }
         var options = draft.ingestOptions
         if options.slug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { options.slug = "Slug" }
         let sample = draft.incomingIngestSources.lazy.compactMap { source -> (source: IngestSourceEntry, capture: PhotoCapture)? in
@@ -108,10 +119,10 @@ struct IngestNamingSection: View {
         let captureDay = sample.flatMap { $0.source.preparedCaptureDay(for: $0.capture, on: date, timeZone: timeZone) }
         let patternDay = captureDay ?? (options.usesCaptureDate ? "YYYY-MM-DD" : nil)
         var numbers = IngestSequenceNumbers(options)
-        let sequence = numbers.take(on: captureDay)
         return Result {
             let folder = try options.folderComponents(on: date, timeZone: timeZone, captureDay: patternDay)
             let original = sample?.capture.storageStem ?? "IMG_0001"
+            let sequence = options.usesFilenameSequence ? try numbers.take(on: captureDay ?? IngestOptions.day(date, in: timeZone)) : options.sequenceStart
             let stem = try options.outputStem(original: original, on: date, sequence: sequence,
                                               timeZone: timeZone, captureDay: patternDay)
             var name = stem ?? original
@@ -120,7 +131,7 @@ struct IngestNamingSection: View {
         }
     }
 
-    private var namingOptions: some View {
+    private func namingOptions(usesSequence: Bool, usesIngestNumber: Bool) -> some View {
         let current = draft.ingestOptions
         return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
@@ -151,17 +162,22 @@ struct IngestNamingSection: View {
                 }
                 .ingestStartTarget(.fileNames, highlighted: highlightedField)
             }
-            if current.usesFilenameSequence {
-                Toggle("Reset Sequence Number daily", isOn: Binding(get: { draft.ingestOptions.resetsSequenceDaily }, set: {
+            if usesSequence {
+                Toggle("Number by capture date", isOn: Binding(get: { draft.ingestOptions.resetsSequenceDaily }, set: {
                     workspace.rememberIngestSetting(\.resetsSequenceDaily, $0, in: draft)
                 }))
                 .toggleStyle(.checkbox)
                 .tint(Color(nsColor: .systemGray))
                 .help(current.resetsSequenceDaily
-                      ? "Each capture date starts at this number. A date an earlier ingest used continues from its last number."
-                      : "Numbers continue from the last ingest. Turn on to start each capture date at this number.")
+                      ? "Each capture date has its own counter. The number beside Slug is today’s next number."
+                      : "One counter continues across ingests and starts again at one when it reaches the digit limit.")
+                if current.resetsSequenceDaily {
+                    Stepper("Digits \(current.sequenceDigits)", value: options.sequenceDigits, in: 1...12)
+                        .accessibilityLabel("Sequence digits")
+                        .ingestStartTarget(.sequence, highlighted: highlightedField)
+                }
             }
-            if current.usesIngestNumber {
+            if usesIngestNumber {
                 VStack(alignment: .leading, spacing: 4) {
                     fieldLabel("Ingest Number")
                     HStack(spacing: 8) {

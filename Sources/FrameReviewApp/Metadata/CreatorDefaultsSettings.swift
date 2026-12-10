@@ -49,17 +49,48 @@ enum IngestMetadataPresets {
 
 struct CreatorDefaultsSettings: View {
     @Bindable var workspace: Workspace
+    var presentedAsSheet = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
     @State private var template = CaptionTemplate()
+    @State private var fields: [MetadataTemplateField] = []
+    @State private var editingFields = false
+    @State private var arrangementID = UUID()
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack {
+                Text("Creator Defaults").font(.headline)
+                Spacer()
+                Button(editingFields ? "Finish Editing Fields" : "Edit Fields", systemImage: "pencil") {
+                    editingFields.toggle()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(editingFields ? "Finish Editing Fields" : "Edit Fields")
+            }
+            .padding([.horizontal, .top], 16)
             Form {
                 Section {
-                    Text("These values apply to every ingest. Values you type under Creator Defaults in Ingest apply to that ingest only.")
+                    Text("These values apply when the assignment leaves the field to Creator Defaults.")
                         .foregroundStyle(.secondary)
-                    MetadataTemplateRows(template: $template, fields: IngestMetadataPresets.defaultsFields, twoColumns: true)
-                        .padding(.horizontal, 4)
+                    MetadataFieldsGrid(fields) { field in
+                        if editingFields {
+                            MetadataFieldArrangementRow(field: field, fields: fields, scope: arrangementID, remove: {
+                                template.removeIngestField(field)
+                                fields.removeAll { $0 == field }
+                            }, reorder: { fields = $0 }) {
+                                MetadataTemplateFieldRow(template: $template, field: field)
+                            }
+                        } else {
+                            MetadataTemplateFieldRow(template: $template, field: field)
+                        }
+                    }
+                    if editingFields {
+                        MetadataAddFieldButton(available: MetadataTemplateField.allCases.filter {
+                            $0 != .iptc(.locationAttribution) && !fields.contains($0)
+                        }) { fields.append($0) }
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -70,49 +101,41 @@ struct CreatorDefaultsSettings: View {
                     Text(error.localizedDescription).foregroundStyle(.red)
                 }
                 Spacer()
+                if presentedAsSheet { Button("Cancel", role: .cancel) { dismiss() } }
                 Button("Save Defaults", action: save)
                     .buttonStyle(.borderedProminent)
-                    .disabled(template.validationError != nil || template == savedTemplate)
+                    .disabled(template.validationError != nil || (template == workspace.ingestCreatorDefaults
+                        && fields == workspace.ingestCreatorDefaultsOrder))
             }
             .padding(12)
         }
-        .onAppear { template = savedTemplate }
+        .onAppear {
+            template = workspace.ingestCreatorDefaults
+            fields = workspace.ingestCreatorDefaultsOrder
+        }
     }
 
-    private var savedTemplate: CaptionTemplate { workspace.saved.creatorDefaults ?? CaptionTemplate() }
-
     private func save() {
-        workspace.saved.creatorDefaults = template
-        workspace.saveWorkspace()
+        workspace.saveIngestCreatorDefaults(template, fields: fields)
+        if presentedAsSheet { dismiss() }
     }
 }
 
-extension XMPPatch {
-    /// Replace creator, credit, copyright and IPTC values with the ones the overrides set.
-    func overriding(with overrides: XMPPatch) -> XMPPatch {
-        var patch = self
-        if overrides.creator != .unchanged { patch.creator = overrides.creator }
-        if overrides.credit != .unchanged { patch.credit = overrides.credit }
-        if overrides.copyright != .unchanged { patch.copyright = overrides.copyright }
-        for (field, value) in overrides.iptc {
-            patch.iptc[field] = value
-            patch.iptcAppends[field] = nil
-        }
-        for (field, value) in overrides.iptcAppends {
-            patch.iptcAppends[field] = value
-            patch.iptc[field] = nil
-        }
-        return patch
+extension Workspace {
+    var ingestCreatorDefaultsOrder: [MetadataTemplateField] {
+        var seen = Set<MetadataTemplateField>()
+        return ((saved.creatorDefaultsOrder ?? IngestMetadataPresets.defaultsFields) + ingestCreatorDefaults.appliedFields)
+            .filter { seen.insert($0).inserted }
     }
 
-    func addingIngestDefaults(_ defaults: XMPPatch) -> XMPPatch {
-        var patch = self
-        if patch.creator == .unchanged { patch.creator = defaults.creator }
-        if patch.credit == .unchanged { patch.credit = defaults.credit }
-        if patch.copyright == .unchanged { patch.copyright = defaults.copyright }
-        for (field, value) in defaults.iptc where patch.iptc[field] == nil && patch.iptcAppends[field] == nil {
-            patch.iptc[field] = value
+    func saveIngestCreatorDefaults(_ template: CaptionTemplate, fields: [MetadataTemplateField]) {
+        saved.creatorDefaults = template
+        saved.creatorDefaultsOrder = fields
+        saveWorkspace()
+        if let draft = dialog, draft.purpose == .ingest, canEditTransferDraft(draft) {
+            draft.invalidatePlan()
+            prepareIngestSources(draft)
+            refreshIngestGPSLocations(draft)
         }
-        return patch
     }
 }

@@ -138,6 +138,8 @@ final class TransferDraft: Identifiable {
     var copyPreview: PhotoCopyPreview?
     var reviewedCopyCaptures: [PhotoCapture]?
     var reviewedCopyWritePolicy: MetadataWritePolicy?
+    var copyTemplateGPSFields: Set<IPTCField> = []
+    var copyTemplateLocationWarning: String?
     var waitingForCopyMetadata = false
     @ObservationIgnored var copyMetadataWait: Task<Void, Never>?
     var previewCaptionTemplateName: String?
@@ -150,6 +152,7 @@ final class TransferDraft: Identifiable {
     /// A listed card the app can't read yet. One grant of /Volumes covers every card.
     var ingestCardsNeedAccess = false
     var ingestPreview: IngestPreview?
+    var ingestSample: IngestSample?
     var ingestPreparationProgress: JobStatus.Count?
     var ingestNotice: String?
     var ingestStartFeedback: IngestStartFeedback?
@@ -158,8 +161,6 @@ final class TransferDraft: Identifiable {
     var ingestGPSOverride: Bool?
     var ingestLocationOverrides = IngestLocationOverrides()
     var ingestLocationExamples = IngestLocationExamples()
-    /// Creator Defaults typed for this ingest only. They are never saved.
-    var ingestCreatorOverrides = CaptionTemplate()
     /// The numbers the current plan hands out, kept so the next ingest can continue from them.
     var ingestSequenceNumbers: IngestSequenceNumbers?
     /// The card whose insertion opened Ingest.
@@ -167,10 +168,10 @@ final class TransferDraft: Identifiable {
     /// Changes when a template load or undo replaces the metadata fields, so they redraw.
     var ingestTemplateRevision = 0
     var reverseGeocodesGPS: Bool {
-        get { ingestGPSOverride ?? (ingestGPSAvailability == .available) }
+        get { ingestGPSOverride ?? (ingestGPSAvailability == .available || !ingestLocationOverrides.requestedGPS.isEmpty) }
         set { ingestGPSOverride = newValue }
     }
-    @ObservationIgnored var ingestGPSResult: IngestPlaceResults?
+    var ingestGPSResult: IngestPlaceResults?
     var ingestLocationSummary = IngestLocationSummary()
     @ObservationIgnored var ingestGPSLookup: Task<Void, Never>?
     @ObservationIgnored var ingestScans: [UUID: Task<Void, Never>] = [:]
@@ -219,10 +220,10 @@ final class TransferDraft: Identifiable {
         if purpose == .ingest, !ingestSources.isEmpty {
             let needsNewMetadata = !ingestOptions.incremental || (!checkingIngestHistory
                 && incomingIngestSources.contains { !$0.captures.isEmpty }
-                && !ingestSources.contains { $0.history?.canRetry == true })
+                && !ingestSources.contains { $0.history?.problem != nil })
             return primary != nil
                 && (ingestOptions.backupPath == nil || backup != nil)
-                && (!needsNewMetadata || (ingestOptions.metadata.validationError == nil && ingestCreatorOverrides.validationError == nil))
+                && (!needsNewMetadata || ingestOptions.metadata.validationError == nil)
                 && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
                 && ingestSources.contains { !$0.captures.isEmpty }
         }
@@ -294,7 +295,10 @@ final class TransferDraft: Identifiable {
         copyPreview = nil
         reviewedCopyCaptures = nil
         reviewedCopyWritePolicy = nil
+        copyTemplateGPSFields = []
+        copyTemplateLocationWarning = nil
         ingestPreview = nil
+        ingestSample = nil
         ingestNotice = nil
         ingestStartFeedback = nil
         ingestLocationSummary = IngestLocationSummary()

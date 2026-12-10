@@ -24,6 +24,7 @@ public enum IngestSourceHistoryMatch: Equatable, Sendable {
 public struct IngestSourceHistoryEntry: Sendable {
     public let receipt: IngestSourceCaptureReceipt?
     public let match: IngestSourceHistoryMatch
+    public var incompleteJobs: Set<UUID> = []
 }
 
 struct IngestSourceRoute: Codable, Sendable {

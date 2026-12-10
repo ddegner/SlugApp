@@ -1,9 +1,12 @@
 import FrameReviewCore
 import SwiftUI
 
-/// The template menu only loads fields and values. Editing a field never changes the menu,
-/// and the ingest writes the fields as shown.
 struct IngestMetadataSection: View {
+    private enum TemplateMenuChoice: Hashable {
+        case template(IngestTemplateChoice)
+        case save, delete
+    }
+
     let workspace: Workspace
     let draft: TransferDraft
     var focus: FocusState<IngestFocus?>.Binding
@@ -13,94 +16,71 @@ struct IngestMetadataSection: View {
     @Environment(\.undoManager) private var undoManager
     @MetadataTemplateLayoutPreference private var defaultLayout
     @State private var creatorExpanded = false
-    @State private var customizingFields = false
+    @State private var editingFields = false
+    @State private var arrangementID = UUID()
+    @State private var editingDefaults = false
+    @State private var deletingTemplate = false
+    @State private var deletionID: UUID?
     @State private var namingTemplate = false
     @State private var templateName = ""
     @State private var templateError: String?
 
-    private static let locationFields: [MetadataTemplateField] = [.iptc(.city), .iptc(.stateOrProvince), .iptc(.country)]
     private let checkboxTint = Color(nsColor: .systemGray)
 
     var body: some View {
         let options = draft.ingestOptions
-        let layout = options.metadataLayout
-        let assignment = layout.fields(in: .assignment).filter { !Self.locationFields.contains($0) }
-        let creator = layout.fields(in: .savedDefaults).filter { !Self.locationFields.contains($0) }
-        let tabFields = assignment + Self.locationFields + creator
-        let hidden = options.metadata.appliedFields.filter { layout.section(for: $0) == nil && !Self.locationFields.contains($0) }
+        let rules = workspace.ingestMetadataRules(for: draft)
+        let assignment = rules.assignmentRows(in: options.metadataLayout)
+        let creator = rules.creatorRows(in: workspace.ingestCreatorDefaultsOrder)
         let examples = workspace.ingestLocationExamples(for: draft)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 IngestHeading("Metadata")
                 templateMenu
                 Spacer(minLength: 4)
-                editMenu
+                geocodingButton
+                editFieldsButton
             }
             .ingestStartTarget(.metadata, highlighted: highlightedField)
-            if let invalid = options.metadata.validationError ?? draft.ingestCreatorOverrides.validationError {
+            if let invalid = options.metadata.validationError {
                 Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
             }
             if let templateError {
                 Text(templateError).font(.caption).foregroundStyle(.red)
             }
-            if !hidden.isEmpty {
-                Label("Hidden fields that will apply: \(hidden.map(\.title).joined(separator: ", ")).", systemImage: "eye.slash")
-                    .font(.caption)
-                    .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if assignment.isEmpty {
-                Text("Use Customize Fields to show fields.")
+            if let sample = draft.ingestSample, sample.patch != nil, !assignment.isEmpty {
+                Text("Sample from \(sample.sourceName)")
                     .font(.caption)
                     .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
             }
-            MetadataFieldsGrid(assignment + Self.locationFields) { field in
+            MetadataFieldsGrid(assignment) { field in
                 Group {
-                    switch field {
-                    case .iptc(.city):
-                        locationField("City", field: .city, value: \.city, examples: examples.city, focus: .city)
-                    case .iptc(.stateOrProvince):
-                        locationField("State/Province", field: .stateOrProvince, value: \.stateOrProvince,
-                                      examples: examples.stateOrProvince, focus: .state)
-                    case .iptc(.country):
-                        locationField("Country", field: .country, value: \.country, examples: examples.country, focus: .country)
-                    default:
-                        MetadataTemplateFieldRow(template: metadata, field: field, checkboxTint: checkboxTint,
-                                                 showsKeywordAppend: false)
+                    if editingFields {
+                        MetadataFieldArrangementRow(field: field, fields: assignment, scope: arrangementID, remove: {
+                            workspace.removeIngestAssignmentField(field, in: draft)
+                        }, reorder: reorderFields) {
+                            assignmentField(field, examples: examples)
+                        }
+                    } else {
+                        assignmentField(field, examples: examples)
                     }
                 }
-                .environment(\.ingestMetadataTabIndex, tabFields.firstIndex(of: field))
+                .environment(\.ingestMetadataTabIndex, assignment.firstIndex(of: field))
             }
             .id(draft.ingestTemplateRevision)
-            if !creator.isEmpty {
-                DisclosureGroup(isExpanded: $creatorExpanded) {
-                    MetadataFieldsGrid(creator) { field in
-                        MetadataTemplateFieldRow(template: creatorOverrides, field: field,
-                                                 placeholder: creatorPlaceholder(field), checkboxTint: checkboxTint,
-                                                 showsKeywordAppend: false)
-                            .environment(\.ingestMetadataTabIndex, tabFields.firstIndex(of: field))
-                    }
-                    .id(draft.ingestTemplateRevision)
-                } label: {
-                    HStack(spacing: 8) {
-                        ReviewSubsectionHeading("Creator Defaults")
-                        if !creatorExpanded, let summary = creatorSummary(creator) {
-                            Text(verbatim: summary)
-                                .font(.caption)
-                                .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }
-                    .help("From Creator Defaults in Settings. Values you type here apply to this ingest only.")
-                }
-                .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
+            if editingFields {
+                MetadataAddFieldButton(available: MetadataTemplateField.allCases.filter {
+                    $0 != .iptc(.locationAttribution) && !assignment.contains($0)
+                }) { workspace.addIngestAssignmentField($0, in: draft) }
             }
+            creatorSection(creator)
         }
-        .sheet(isPresented: $customizingFields) {
-            MetadataTemplateFieldChooser(layout: layoutBinding, allowsReordering: true)
+        .sheet(isPresented: $editingDefaults) {
+            CreatorDefaultsSettings(workspace: workspace, presentedAsSheet: true)
+                .frame(width: 660, height: 515)
                 .modifier(ReviewWindowSurface())
         }
+        .sheet(isPresented: $deletingTemplate) { deleteTemplateSheet }
         .alert("Save as Template", isPresented: $namingTemplate) {
             TextField("Template Name", text: $templateName)
             Button("Cancel", role: .cancel) {}
@@ -110,7 +90,7 @@ struct IngestMetadataSection: View {
             if replacesNamedTemplate {
                 Text("Replace the fields and values in \(trimmedTemplateName)?")
             } else {
-                Text("Save these fields and values, including City, State and Country.")
+                Text("Save the assignment’s fields, order, values, and automatic rules.")
             }
         }
     }
@@ -118,57 +98,86 @@ struct IngestMetadataSection: View {
     // MARK: Template menu
 
     private var templateMenu: some View {
-        let name = workspace.ingestTemplateName(draft.ingestOptions.template) ?? "Choose Template…"
+        let builtIn = IngestMetadataPresets.templates
         let named = workspace.templateLibrary.namedPresets
-        return Menu {
-            ForEach(IngestMetadataPresets.templates) { preset in
-                Button(preset.name) { load(.named(preset.id)) }
+        let presets: [(TemplateMenuChoice?, String)] = (builtIn + named).map { (.template(.named($0.id)), $0.name) }
+        let list = presets + [(.template(.current), "Current Template"), (.save, "Save as Template…")]
+        let commands = named.isEmpty ? list : list + [(.delete, "Delete Template…")]
+        let selection = Binding<TemplateMenuChoice?>(get: {
+            draft.ingestOptions.template.map(TemplateMenuChoice.template)
+        }, set: { choice in
+            switch choice {
+            case .template(let preset): load(preset)
+            case .save: beginSaveTemplate()
+            case .delete:
+                deletionID = selectedNamedTemplate?.id ?? named.first?.id
+                deletingTemplate = true
+            case nil: break
             }
-            if !named.isEmpty {
-                Divider()
-                ForEach(named) { preset in
-                    Button(preset.name) { load(.named(preset.id)) }
-                }
-            }
-            Divider()
-            Button("Current Template") { load(.current) }
-        } label: {
-            Text(verbatim: name)
-                .lineLimit(1)
-                .frame(maxWidth: 170, alignment: .leading)
-        }
+        })
+        return IngestTabPopUp(title: "Template", selection: selection,
+                              choices: commands,
+                              order: [IngestTabSection.template.rawValue],
+                              separatorsBefore: named.isEmpty ? [presets.count, presets.count + 1]
+                                  : [builtIn.count, presets.count, presets.count + 1],
+                              placeholder: "Choose Template…")
+        .frame(maxWidth: 192, alignment: .leading)
         .fixedSize()
-        .accessibilityLabel("Template")
-        .accessibilityValue(name)
         .help("Show a template’s fields and fill them with its values")
-        .ingestTabStop(.template, includesTextEditors: false)
     }
 
-    private var editMenu: some View {
-        Menu {
-            Button("Customize Fields…") { customizingFields = true }
-            Button("Save as Template…") {
-                if case .named(let id) = draft.ingestOptions.template,
-                   let preset = workspace.templateLibrary.namedPresets.first(where: { $0.id == id }) {
-                    templateName = preset.name
-                } else {
-                    templateName = ""
-                }
-                templateError = nil
-                namingTemplate = true
-            }
-            .disabled(draft.ingestOptions.metadata.validationError != nil)
-        } label: {
-            Image(systemName: "pencil")
-                .foregroundStyle(.secondary)
+    private var editFieldsButton: some View {
+        Button(editingFields ? "Finish Editing Fields" : "Edit Metadata Fields", systemImage: "pencil") {
+            editingFields.toggle()
         }
-        .menuStyle(.button)
+        .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
-        .menuIndicator(.hidden)
         .fixedSize()
         .focusable(false)
-        .accessibilityLabel("Edit Metadata Template")
-        .help("Customize fields or save these values as a template")
+        .foregroundStyle(editingFields ? Color.accentColor : .secondary)
+        .accessibilityValue(editingFields ? "Editing" : "Ready")
+        .help(editingFields ? "Finish Editing Fields" : "Edit Metadata Fields")
+    }
+
+    private var selectedNamedTemplate: CaptionTemplatePreset? {
+        guard case .named(let id) = draft.ingestOptions.template else { return nil }
+        return workspace.templateLibrary.namedPresets.first { $0.id == id }
+    }
+
+    private func beginSaveTemplate() {
+        if let invalid = draft.ingestOptions.metadata.validationError {
+            templateError = invalid.localizedDescription
+            return
+        }
+        templateName = selectedNamedTemplate?.name ?? ""
+        templateError = nil
+        namingTemplate = true
+    }
+
+    private var deleteTemplateSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Delete Template").font(.headline)
+            Picker("Saved Template", selection: $deletionID) {
+                ForEach(workspace.templateLibrary.namedPresets) { preset in
+                    Text(verbatim: preset.name).tag(preset.id as UUID?)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { deletingTemplate = false }
+                Button("Delete Template", role: .destructive) {
+                    guard let preset = workspace.templateLibrary.namedPresets.first(where: { $0.id == deletionID }) else { return }
+                    do {
+                        try workspace.deleteIngestTemplate(preset, from: draft)
+                        templateError = nil
+                    } catch { templateError = error.localizedDescription }
+                    deletingTemplate = false
+                }
+                .disabled(deletionID == nil)
+            }
+        }
+        .padding(16)
+        .frame(width: 360)
     }
 
     private func load(_ choice: IngestTemplateChoice) {
@@ -221,47 +230,124 @@ struct IngestMetadataSection: View {
         })
     }
 
-    private var creatorOverrides: Binding<CaptionTemplate> {
-        Binding(get: { draft.ingestCreatorOverrides }, set: { workspace.setIngestCreatorOverrides($0, in: draft) })
+    private func reorderFields(_ fields: [MetadataTemplateField]) {
+        var options = draft.ingestOptions
+        options.metadataLayout = .init(assignment: fields, savedDefaults: options.metadataLayout.fields(in: .savedDefaults))
+        workspace.setIngestOptions(options, in: draft)
     }
 
-    private var layoutBinding: Binding<MetadataTemplateLayout> {
-        Binding(get: { draft.ingestOptions.metadataLayout }, set: { layout in
-            guard layout != draft.ingestOptions.metadataLayout else { return }
-            var options = draft.ingestOptions
-            options.metadataLayout = layout
-            workspace.setIngestOptions(options, in: draft)
-        })
-    }
-
-    /// What applies while a Creator Defaults field stays empty: the template's value, then Settings.
-    private func creatorPlaceholder(_ field: MetadataTemplateField) -> String? {
-        Self.text(of: field, in: draft.ingestOptions.metadata)
-            ?? workspace.saved.creatorDefaults.flatMap { Self.text(of: field, in: $0) }
-    }
-
-    private func creatorSummary(_ fields: [MetadataTemplateField]) -> String? {
-        let values = fields.prefix(3).compactMap { field in
-            Self.text(of: field, in: draft.ingestCreatorOverrides) ?? creatorPlaceholder(field)
-        }
-        return values.isEmpty ? nil : values.joined(separator: " · ")
-    }
-
-    private static func text(of field: MetadataTemplateField, in template: CaptionTemplate) -> String? {
-        guard template.isApplied(field) else { return nil }
-        let text: String? = switch field {
-        case .common(.keywords): template.keywords.joined(separator: ", ")
-        case .common(let common): template[keyPath: common.text]
-        case .iptc(let iptc):
-            switch template.iptcValue(for: iptc) {
-            case .text(let text): text
-            case .list(let entries): entries.joined(separator: ", ")
-            default: nil
+    @ViewBuilder
+    private func creatorSection(_ fields: [MetadataTemplateField]) -> some View {
+        if fields.isEmpty {
+            Button("Edit Creator Defaults…") { editingDefaults = true }
+                .buttonStyle(.borderless)
+        } else {
+            DisclosureGroup(isExpanded: $creatorExpanded) {
+                MetadataFieldsGrid(fields) { field in
+                    VStack(alignment: .leading, spacing: 3) {
+                        MetadataTemplateFieldRow(template: .constant(workspace.ingestCreatorDefaults), field: field,
+                                                 checkboxTint: checkboxTint, showsKeywordAppend: false)
+                            .disabled(true)
+                        ruleNote(for: field, template: workspace.ingestCreatorDefaults)
+                    }
+                    .contextMenu {
+                        Button("Set for Assignment") { workspace.addIngestAssignmentField(field, in: draft) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    ReviewSubsectionHeading("Creator Defaults")
+                    if !creatorExpanded {
+                        Text(fields.map(\.title).joined(separator: ", "))
+                            .font(.caption)
+                            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Edit Creator Defaults…", systemImage: "pencil") { editingDefaults = true }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Edit Creator Defaults…")
+                }
             }
-        default: nil
+            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
         }
-        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-        return text
+    }
+
+    private func assignmentField(_ field: MetadataTemplateField, examples: IngestLocationExamples) -> some View {
+        let keepsIncoming = draft.ingestOptions.metadata.ingestPreservedFields?.contains(field) == true
+        return VStack(alignment: .leading, spacing: 3) {
+            if keepsIncoming {
+                Text(field.title).font(.caption.weight(.semibold))
+                Text("Keep Incoming").font(.caption).foregroundStyle(.secondary)
+            } else {
+                switch field {
+                case .iptc(.city):
+                    locationField("City", field: .city, value: \.city, examples: examples.city, focus: .city)
+                case .iptc(.stateOrProvince):
+                    locationField("State/Province", field: .stateOrProvince, value: \.stateOrProvince,
+                                  examples: examples.stateOrProvince, focus: .state)
+                case .iptc(.country):
+                    locationField("Country", field: .country, value: \.country, examples: examples.country, focus: .country)
+                default:
+                    MetadataTemplateFieldRow(template: metadata, field: field, checkboxTint: checkboxTint, showsKeywordAppend: false)
+                }
+                ruleNote(for: field, template: draft.ingestOptions.metadata)
+            }
+        }
+        .contextMenu {
+            if keepsIncoming {
+                Button("Use Assignment Value") { changeRule(for: field, keepingIncoming: false) }
+            } else {
+                Button("Keep Incoming") { changeRule(for: field, keepingIncoming: true) }
+            }
+            Button("Clear") { changeRule(for: field, keepingIncoming: false, clear: true) }
+            if case .iptc(let iptc) = field, IngestLocationOverrides.fields.contains(where: { $0.0 == iptc }) {
+                Button("Use GPS") { changeRule(for: field, keepingIncoming: false, useGPS: true) }
+            }
+        }
+    }
+
+    private func changeRule(for field: MetadataTemplateField, keepingIncoming: Bool, clear: Bool = false, useGPS: Bool = false) {
+        var state = draft.ingestTemplateState
+        state.metadata.keepIncomingInIngest(keepingIncoming, for: field)
+        state.layout.setSection(.assignment, for: field)
+        if case .iptc(let iptc) = field, IngestLocationOverrides.fields.contains(where: { $0.0 == iptc }) {
+            if clear {
+                state.locations.remove(iptc)
+                state.locations.setApplied(true, for: iptc)
+            } else if useGPS {
+                state.locations.useGPS(for: iptc)
+            } else if keepingIncoming {
+                state.locations.remove(iptc)
+            } else {
+                state.locations.enableAutomatic(for: iptc)
+            }
+        } else if clear {
+            state.metadata.clearIngestField(field)
+        } else if !keepingIncoming {
+            state.metadata.setApplied(true, for: field)
+        }
+        _ = workspace.setIngestTemplateState(state, in: draft)
+        if useGPS, workspace.preferences.automaticLocationLookupEnabled {
+            workspace.setIngestReverseGeocoding(true, in: draft)
+        }
+    }
+
+    @ViewBuilder
+    private func ruleNote(for field: MetadataTemplateField, template: CaptionTemplate) -> some View {
+        if template.isApplied(field) && template.isExplicitClear(field) {
+            Text("Clear").font(.caption).foregroundStyle(.secondary)
+        } else if template.isApplied(field) && template.templateKeywordAppends(field) {
+            Text("Append").font(.caption).foregroundStyle(.secondary)
+        }
+        if let sample = draft.ingestSample?.value(for: field),
+           sample != template.xmpPatch.ingestDisplayValue(for: field) {
+            Text(verbatim: sample.isEmpty ? "Empty in sample" : sample)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
     }
 
     // MARK: Location
@@ -278,8 +364,9 @@ struct IngestMetadataSection: View {
         let applied = location.isApplied(field, reverseGeocodes: reverseGeocodes)
         let clears = location.change(for: field) == .clear
         let suggestions = reverseGeocodes && applied && !clears ? examples : []
-        let prompt = clears ? "Clear field" :
-            suggestions.prefix(3).joined(separator: ", ") + (suggestions.count > 3 ? ", …" : "")
+        let prompt = if clears { "Clear field" }
+            else if draft.ingestSample != nil { "" }
+            else { suggestions.prefix(3).joined(separator: ", ") + (suggestions.count > 3 ? ", …" : "") }
         let applyHelp = if clears {
             "Clear this field on every photo. Uncheck to keep existing values."
         } else if reverseGeocodes {
@@ -306,7 +393,11 @@ struct IngestMetadataSection: View {
         ) {
             HStack(spacing: 5) {
                 Text(title).font(.caption.weight(.semibold))
-                if field == .city { geocodingButton }
+                if applied && !clears && location.change(for: field) == .unchanged {
+                    let unavailable = draft.ingestGPSAvailability == .unavailable
+                        || (draft.ingestSample != nil && examples.isEmpty)
+                    Text(unavailable ? "GPS location unavailable" : "Use GPS").font(.caption).foregroundStyle(.secondary)
+                }
             }
         } input: {
             TextField(title, text: Binding(get: { draft.ingestLocationOverrides[keyPath: value] }, set: { text in

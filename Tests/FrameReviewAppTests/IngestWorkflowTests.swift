@@ -10,6 +10,193 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct IngestWorkflowTests {
+    @Test func importedCaptureDateKeepsItsMeaningAlongsideNativeCreatorDefaults() throws {
+        let imported = try CaptionTemplate(importing: XMPPatch(caption: .set("{date}"), templateVariableStyle: .photoMechanic))
+        var defaults = CaptionTemplate()
+        defaults.editTemplateIPTC(.text("{date}"), for: .instructions)
+        let rules = IngestMetadataRules(assignment: imported, defaults: defaults, locations: .init())
+        #expect(rules.preparation.patch.caption == .set("{shot}"))
+        #expect(rules.preparation.patch.iptc[.instructions] == .set(.text("{date}")))
+        #expect(rules.preparation.requiredVariables == ["date"])
+        #expect(imported.xmpPatch.caption == .set("{date}"))
+    }
+
+    @Test func oneSavedTemplateUsesTheSameCaptureFactsInEveryWorkflow() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let copies = try fixture.folder("Copies")
+        try writeDatedJPEG(to: fixture.review.appending(path: "Structured.JPG"))
+        try writeDatedJPEG(to: fixture.review.appending(path: "Legacy.JPG"), capturedAt: "2023:03:01 01:02:03")
+        let cleared = fixture.review.appending(path: "Cleared.JPG")
+        try writeDatedJPEG(to: cleared)
+        _ = try fixture.write("Structured.CR2", under: fixture.review, contents: "RAW without a camera clock")
+
+        let store = XMPStore()
+        let clearedImage = try #require(PhotoFile(url: cleared, kind: .raster))
+        let clearedVersion = try await store.readJPEG(clearedImage).version
+        _ = try await store.embedJPEG(XMPPatch(iptc: [.city: .set(.text("Earlier embedded city"))]), in: clearedImage,
+                                      expected: clearedVersion)
+        let shown = IPTCValue.records([IPTCRecord(fields: [.locationCity: .text("City shown")])])
+        let structured = IPTCValue.records([IPTCRecord(fields: [.locationCity: .text("Cambridge"), .locationCountry: .text("US")])])
+        for (name, values) in [
+            ("Structured", [IPTCField.locationCreated: XMPChange.set(structured), .city: .set(.text("Old legacy city"))]),
+            ("Legacy", [.city: .set(.text("Providence")), .country: .set(.text("US"))]),
+            ("Cleared", [.city: .set(.text(""))]),
+        ] {
+            let sidecar = fixture.review.appending(path: name + ".xmp")
+            let snapshot = try await store.read(sidecar)
+            var fields = values
+            fields[.locationsShown] = .set(shown)
+            _ = try await store.apply(XMPPatch(iptc: fields), to: sidecar, expected: snapshot.version)
+        }
+
+        let (workspace, originals) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.automaticLocationLookupEnabled = false
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+        var template = CaptionTemplate(caption: "{city}|{state}|{country}|{capturedate}")
+        template.editTemplateText("Desk", for: .credit)
+        template.editTemplateIPTC(.text("{credit}"), for: .stateOrProvince)
+        template.clearIngestField(.iptc(.country))
+        template.keepIncomingInIngest(true, for: .iptc(.city))
+        let preset = try workspace.saveNamedCaptionTemplate(template, named: "Shared assignment")
+
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let copy = try #require(workspace.dialog)
+        workspace.setCopyPhotoOptions(.init(destination: .chooseEachTime, applyTemplate: true, captionTemplateID: preset.id), for: copy)
+        copy.primary = FolderLease(copies)
+        await (try #require(workspace.previewTransfer(copy))).value
+        await (try #require(workspace.commitTransfer(copy), Comment(rawValue: copy.error ?? "Copy review unavailable"))).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+
+        workspace.beginIngest()
+        let ingest = try #require(workspace.dialog)
+        ingest.primary = FolderLease(fixture.destination)
+        #expect(workspace.loadIngestTemplate(.named(preset.id), defaultLayout: .standard, in: ingest))
+        workspace.addIngestFolders([FolderLease(fixture.review)], to: ingest)
+        for scan in ingest.ingestScans.values { await scan.value }
+        await (try #require(workspace.startIngest(ingest))).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+
+        workspace.folderTabs.activate(originals.id)
+        workspace.selectAll()
+        let batch = try await workspace.startBatchTemplate(preset.template)
+        if let writing = workspace.focusedMetadataWrites[batch.jobID.uuidString] { await writing.value }
+        #expect(batch.result?.isSuccessful == true)
+
+        for folder in [copies, fixture.destination, fixture.review] {
+            for (stem, city, day) in [("Structured", "Cambridge", "2024-02-29"), ("Legacy", "Providence", "2023-03-01"),
+                                      ("Cleared", "", "2024-02-29")] {
+                let sidecar = try await store.read(folder.appending(path: stem + ".xmp")).metadata
+                let jpeg = try await store.readEmbedded(folder.appending(path: stem + ".JPG"))
+                for metadata in [sidecar, jpeg] {
+                    #expect(metadata.caption == "\(city)|Desk||\(day)")
+                    #expect(metadata.iptc[.stateOrProvince] == .text("Desk"))
+                    #expect(metadata.iptc[.locationCreated]?.capturePlaceText(.locationCountry) == nil)
+                }
+                #expect(sidecar.iptc[.locationsShown] == shown)
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func savedGPSRulesRunOnlyWhenLocationSettingsPermit(lookupAllowed: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let copies = try fixture.folder("Copies")
+        let coordinate = try #require(GPSCoordinate(latitude: 42.375, longitude: -71.125))
+        try writeDatedJPEG(to: fixture.review.appending(path: "GPS.JPG"), gps: coordinate)
+        try writeDatedJPEG(to: fixture.review.appending(path: "NoGPS.JPG"))
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.setAutomaticLocationLookup(lookupAllowed)
+
+        var template = CaptionTemplate()
+        template.setTemplateGPS(true, for: .country)
+        let preset = try workspace.saveNamedCaptionTemplate(template, named: "Country from GPS")
+        #expect(preset.template.hasStoredValues)
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.dialog)
+        workspace.setCopyPhotoOptions(.init(destination: .chooseEachTime, applyTemplate: true, captionTemplateID: preset.id), for: draft)
+        draft.primary = FolderLease(copies)
+        await (try #require(workspace.previewTransfer(draft))).value
+        #expect(draft.copyTemplateGPSFields == [.country])
+        #expect(draft.copyTemplateLocationWarning?.contains(lookupAllowed ? "Country (1)" : "Country (2)") == true)
+        await (try #require(workspace.commitTransfer(draft), Comment(rawValue: draft.error ?? "Copy review unavailable"))).value
+        await workspace.transferTask?.value
+        let copied = try await workspace.metadata.read(copies.appending(path: "GPS.xmp")).metadata
+        #expect(copied.iptc[.locationCreated]?.capturePlaceText(.locationCountry) == (lookupAllowed ? "United States of America" : nil))
+        #expect(copied.iptc[.locationCreated]?.capturePlaceText(.locationStateOrProvince) == nil)
+
+        template.editTemplateText("Country: {country}", for: .caption)
+        let batch = try await workspace.startBatchTemplate(template)
+        if let writing = workspace.focusedMetadataWrites[batch.jobID.uuidString] { await writing.value }
+        #expect(batch.result?.isSuccessful == true)
+        let metadata = try await workspace.metadata.read(fixture.review.appending(path: "GPS.xmp")).metadata
+        #expect(metadata.caption == (lookupAllowed ? "Country: United States of America" : "Country: "))
+        #expect(metadata.iptc[.locationCreated] == copied.iptc[.locationCreated])
+    }
+
+    @Test(arguments: [true, false])
+    func ingestUsesOneSlugForTitleAndNaming(usesSlugInNames: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let photo = card.appending(path: "Frame.JPG")
+        try writeDatedJPEG(to: photo)
+        let sourceBytes = try Data(contentsOf: photo)
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.automaticLocationLookupEnabled = false
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+
+        var template = CaptionTemplate()
+        template.editTemplateIPTC(.text("{slug}"), for: .objectTitle)
+        template.editTemplateIPTC(.text("{original} {capturedate} {sequence} {ingestsequence}"), for: .instructions)
+        let preset = try workspace.saveNamedCaptionTemplate(template, named: "Assignment")
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(
+            folderPattern: usesSlugInNames ? "{slug}" : "Delivery",
+            ingestNumber: 12, filenamePattern: usesSlugInNames ? "{slug}_{sequence}" : "",
+            sequenceStart: 42
+        )
+        #expect(workspace.loadIngestTemplate(.named(preset.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.ingestMetadataRules(for: draft).assignmentRows(in: draft.ingestOptions.metadataLayout)
+            .contains(.iptc(.instructions)))
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+
+        #expect(workspace.startIngest(draft) == nil)
+        #expect(draft.ingestStartFeedback?.field == .slug)
+        var options = draft.ingestOptions
+        options.slug = "  Editorial-Story  "
+        workspace.setIngestOptions(options, in: draft)
+        await (try #require(workspace.startIngest(draft))).value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+
+        let folder = usesSlugInNames ? "Editorial-Story" : "Delivery"
+        let stem = usesSlugInNames ? "Editorial-Story_0042" : "Frame"
+        let output = fixture.destination.appending(path: folder).appending(path: stem)
+        let sidecar = try await workspace.metadata.read(output.appendingPathExtension("xmp"))
+        let jpeg = try await workspace.metadata.readEmbedded(output.appendingPathExtension("JPG"))
+        for metadata in [sidecar.metadata, jpeg] {
+            #expect(metadata.iptc[.objectTitle] == .text("Editorial-Story"))
+            #expect(metadata.iptc[.instructions] == .text("Frame 2024-02-29 0042 012"))
+        }
+        #expect(workspace.saved.ingestOptions?.sequenceStart == 43)
+        #expect(workspace.saved.ingestOptions?.ingestNumber == 13)
+        #expect(try Data(contentsOf: photo) == sourceBytes)
+        #expect(workspace.templateLibrary.namedPresets.first?.template.iptcValue(for: .objectTitle) == .text("{slug}"))
+    }
+
     @Test func destinationWarningTracksTheCurrentNameAndStartChecksAgain() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -145,19 +332,28 @@ struct IngestWorkflowTests {
         defer { fixture.remove() }
         let workspace = testWorkspace(supportDirectory: fixture.root)
         workspace.saved.creatorDefaults = CaptionTemplate(
-            creator: "Creator", credit: "Usual Credit", copyright: "Usual Copyright",
+            caption: "Default caption", headline: "Default headline", keywordText: "default keyword",
+            appendKeywords: false, creator: "Creator", credit: "Usual Credit", copyright: "Usual Copyright", rating: 3,
             iptc: [.contactEmail: .set(.list(["mail@example.test"])), .source: .set(.text("Usual Source"))]
         )
 
-        let defaults = try #require(workspace.ingestCaptionTemplate(for: IngestOptions()).patch)
+        workspace.beginIngest()
+        let draft = try #require(workspace.dialog)
+        draft.ingestOptions = IngestOptions()
+        let defaults = try #require(workspace.ingestMetadataRules(for: draft).patch)
         #expect(defaults.creator == .set("Creator"))
         #expect(defaults.credit == .set("Usual Credit"))
+        #expect(defaults.caption == .set("Default caption"))
+        #expect(defaults.keywords == .replace(["default keyword"]))
+        #expect(defaults.rating == .set(3))
 
         let options = IngestOptions(metadata: CaptionTemplate(
             caption: "Assignment caption", credit: "Assignment Credit",
             iptc: [.source: .set(.text("Assignment Source"))]
         ))
-        let patch = try #require(workspace.ingestCaptionTemplate(for: options).patch)
+        draft.ingestOptions = options
+        let rules = workspace.ingestMetadataRules(for: draft)
+        let patch = try #require(rules.patch)
         #expect(patch.creator == .set("Creator"))
         #expect(patch.credit == .set("Assignment Credit"))
         #expect(patch.caption == .set("Assignment caption"))
@@ -165,11 +361,19 @@ struct IngestWorkflowTests {
         #expect(patch.iptc[.source] == .set(.text("Assignment Source")))
         #expect(patch.iptc[.contactEmail] == .set(.list(["mail@example.test"])))
 
-        // Creator Defaults typed in Ingest win over the template and Settings for this ingest.
-        let overrides = CaptionTemplate(credit: "Pool Credit", iptc: [.source: .set(.text("Pool"))])
-        let overridden = try #require(workspace.ingestCaptionTemplate(for: options, creatorOverrides: overrides).patch)
+        let creatorOrder = workspace.ingestCreatorDefaultsOrder
+        #expect(rules.assignmentRows(in: options.metadataLayout).contains(.common(.credit)))
+        #expect(!rules.creatorRows(in: creatorOrder).contains(.common(.credit)))
+        workspace.removeIngestAssignmentField(.common(.credit), in: draft)
+        #expect(workspace.ingestMetadataRules(for: draft).creatorRows(in: creatorOrder).contains(.common(.credit)))
+        workspace.addIngestAssignmentField(.common(.credit), in: draft)
+        draft.ingestOptions.metadata.editTemplateText("Pool Credit", for: .credit)
+        draft.ingestOptions.metadata.keepIncomingInIngest(true, for: .iptc(.source))
+        draft.ingestOptions.metadata.clearIngestField(.common(.keywords))
+        let overridden = try #require(workspace.ingestMetadataRules(for: draft).patch)
         #expect(overridden.credit == .set("Pool Credit"))
-        #expect(overridden.iptc[.source] == .set(.text("Pool")))
+        #expect(overridden.iptc[.source] == nil)
+        #expect(overridden.keywords == .replace([]))
         #expect(overridden.creator == .set("Creator"))
         #expect(overridden.caption == .set("Assignment caption"))
     }
@@ -246,9 +450,7 @@ struct IngestWorkflowTests {
         let maxPadding = try #require(IngestOptions.parseFilenameSequence("000000000001"))
         #expect(maxPadding.start == 1)
         #expect(maxPadding.digits == 12)
-        let maxStart = try #require(IngestOptions.parseFilenameSequence(String(Int.max)))
-        #expect(maxStart.start == Int.max)
-        #expect((1...12).contains(maxStart.digits))
+        #expect(IngestOptions.parseFilenameSequence(String(Int.max)) == nil)
     }
 
     @Test func editedSlugReplansIngestNamesAndKeepsCompanionsTogether() async throws {
@@ -587,7 +789,7 @@ struct IngestWorkflowTests {
         #expect(workspace.loadIngestTemplate(.named(lyon.id), defaultLayout: .standard, in: draft))
         #expect(draft.ingestLocationOverrides == IngestLocationOverrides(city: "Lyon", country: "France"))
         #expect(!draft.ingestOptions.metadata.isApplied(.iptc(.city)))
-        let patch = try #require(workspace.ingestCaptionTemplate(for: draft.ingestOptions).patch)
+        let patch = try #require(workspace.ingestMetadataRules(for: draft).patch)
         #expect(patch.iptc[.city] == nil)
         #expect(patch.caption == .set("On location"))
 
@@ -598,6 +800,14 @@ struct IngestWorkflowTests {
         #expect(draft.ingestOptions.template == .named(paris.id))
         #expect(paris.template.iptcValue(for: .city) == .text("Paris"))
         #expect(paris.template.caption == "On location")
+        draft.ingestOptions.metadata.editTemplateText("A new assignment", for: .caption)
+        try workspace.saveIngestTemplate(named: "PARIS", from: draft)
+        let replacement = try #require(workspace.templateLibrary.namedPresets.first { $0.id == paris.id })
+        #expect(replacement.template.caption == "A new assignment")
+        try workspace.deleteIngestTemplate(replacement, from: draft)
+        #expect(!workspace.templateLibrary.namedPresets.contains { $0.id == paris.id })
+        #expect(draft.ingestOptions.metadata.caption == "A new assignment")
+        #expect(draft.ingestLocationOverrides.city == "Paris")
     }
 
     @Test(arguments: [false, true])
@@ -676,7 +886,7 @@ struct IngestWorkflowTests {
         workspace.setIngestOptions(IngestOptions(), in: draft)
         let choice: IngestTemplateChoice = named.map { .named($0.id) } ?? .current
         #expect(workspace.loadIngestTemplate(choice, defaultLayout: .standard, in: draft))
-        #expect(try workspace.ingestCaptionTemplate(for: draft.ingestOptions).patch == nil)
+        #expect(workspace.ingestMetadataRules(for: draft).patch == nil)
 
         let planning = try #require(workspace.previewTransfer(draft))
         await planning.value
@@ -1251,26 +1461,45 @@ struct IngestWorkflowTests {
         #expect(restored.creatorDefaults == saved.creatorDefaults)
     }
 
-    @Test func sequenceNumbersCarryOverAndResetEachCaptureDate() {
+    @Test func sequenceNumbersCarryOverAndResetEachCaptureDate() throws {
         var options = IngestOptions(filenamePattern: "{sequence}", sequenceStart: 5)
         var numbers = IngestSequenceNumbers(options)
-        #expect(numbers.take(on: "2024-02-29") == 5)
-        #expect(numbers.take(on: "2024-03-01") == 6)
+        #expect(try numbers.take(on: "2024-02-29") == 5)
+        #expect(try numbers.take(on: "2024-03-01") == 6)
         options = numbers.recorded(in: options)
         #expect(options.sequenceStart == 7)
         #expect(options.dailySequences.isEmpty)
 
         options.resetsSequenceDaily = true
-        options.sequenceStart = 1
         options.dailySequences = ["2024-02-29": 4]
         numbers = IngestSequenceNumbers(options)
-        #expect(numbers.take(on: "2024-02-29") == 4)
-        #expect(numbers.take(on: "2024-03-01") == 1)
-        #expect(numbers.take(on: "2024-03-01") == 2)
+        #expect(try numbers.take(on: "2024-02-29") == 4)
+        #expect(try numbers.take(on: "2024-03-01") == 1)
+        #expect(try numbers.take(on: "2024-03-01") == 2)
         options = numbers.recorded(in: options)
-        #expect(options.sequenceStart == 1)
+        #expect(options.sequenceStart == 7)
         #expect(options.dailySequences == ["2024-02-29": 5, "2024-03-01": 3])
         #expect(options.usesCaptureDate)
+    }
+
+    @Test func continuousSequenceWrapsAndDailySequenceKeepsItsDate() throws {
+        let zone = TimeZone(identifier: "UTC")!
+        let date = try Date.ISO8601FormatStyle().parse("2026-12-09T17:15:00Z")
+        var options = IngestOptions(sequenceStart: 99_999, sequenceDigits: 5, dailySequences: ["2026-12-09": 37])
+        #expect(options.filenameSequenceValue == "99999")
+        #expect(options.dailySequenceValue(on: date, timeZone: zone) == "00037")
+        var numbers = IngestSequenceNumbers(options)
+        #expect(try numbers.take(on: nil) == 99_999)
+        #expect(try numbers.take(on: nil) == 1)
+        options = numbers.recorded(in: options)
+        options.resetsSequenceDaily = true
+        options.dailySequences["2026-12-08"] = 100_000
+        numbers = IngestSequenceNumbers(options)
+        #expect(throws: IngestSequenceError.self) { try numbers.take(on: "2026-12-08") }
+        #expect(try numbers.take(on: "2026-12-09") == 37)
+        options = numbers.recorded(in: options)
+        #expect(options.filenameSequenceValue == "00002")
+        #expect(options.dailySequenceValue(on: date, timeZone: zone) == "00038")
     }
 
     @Test func resetDailyNumbersEachCaptureDateAndContinuesInTheNextIngest() async throws {
@@ -1285,9 +1514,11 @@ struct IngestWorkflowTests {
         try writeDatedJPEG(to: second.appending(path: "E.JPG"), capturedAt: "2024:03:02 09:00:00")
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
+        workspace.saved.creatorDefaults = CaptionTemplate(credit: "Office Credit")
         workspace.saved.ingestOptions = IngestOptions(
             primaryPath: fixture.destination.path, filenamePattern: "{datesort}_{sequence}",
-            sequenceStart: 1, sequenceDigits: 3, resetsSequenceDaily: true
+            sequenceStart: 1, sequenceDigits: 3, resetsSequenceDaily: true,
+            metadata: CaptionTemplate(credit: "Pool Credit")
         )
 
         func ingest(_ card: URL) async throws -> Set<String> {
@@ -1303,6 +1534,8 @@ struct IngestWorkflowTests {
             await (try #require(workspace.commitTransfer(draft))).value
             await workspace.transferTask?.value
             #expect(workspace.currentJob?.isComplete == true)
+            let readback = try await workspace.metadata.read(firstImage.destination.deletingPathExtension().appendingPathExtension("xmp"))
+            #expect(readback.metadata.credit == "Pool Credit")
             return Set(preview.items.map(\.destination.lastPathComponent).filter { $0.hasSuffix(".JPG") })
         }
 
@@ -1472,14 +1705,17 @@ struct IngestWorkflowTests {
         #expect(try Data(contentsOf: secondOccupied) == Data(Self.sourceXMP.utf8))
     }
 
-    @Test func incrementalIngestDirectsAnInterruptedCaptureToItsExistingJob() async throws {
+    @Test func incrementalIngestStartsAFreshJobAfterFailure() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
-        _ = try fixture.write("Frame.ARW", under: card, contents: "raw data")
-        _ = try fixture.write("Frame.xmp", under: card, contents: Self.sourceXMP)
+        _ = try fixture.write("A.JPG", under: card, contents: "verified photo")
+        _ = try fixture.write("B.ARW", under: card, contents: "raw data")
+        _ = try fixture.write("B.xmp", under: card, contents: Self.sourceXMP)
+        _ = try fixture.write("C.JPG", under: card, contents: "later photo")
         let (workspace, _) = try await fixture.open(transferFault: { item, checkpoint in
-            guard item.source.pathExtension == "xmp", case .beforePublish = checkpoint else { return }
+            guard item.source.pathExtension == "xmp", case .beforePublish = checkpoint,
+                  item.destination.deletingLastPathComponent().lastPathComponent == "Original" else { return }
             throw FileOperationError.changed(item.source)
         })
         defer { workspace.tabs.forEach(workspace.close) }
@@ -1487,7 +1723,7 @@ struct IngestWorkflowTests {
         workspace.beginIngest()
         let first = try #require(workspace.dialog)
         first.primary = FolderLease(fixture.destination)
-        first.ingestOptions = IngestOptions(incremental: true)
+        first.ingestOptions = IngestOptions(folderPattern: "Original", incremental: true)
         workspace.addIngestFolders([FolderLease(card)], to: first)
         for task in first.ingestScans.values { await task.value }
         await (try #require(workspace.startIngest(first))).value
@@ -1495,13 +1731,13 @@ struct IngestWorkflowTests {
         await workspace.historyTask?.value
         let interrupted = try #require(workspace.currentJob)
         #expect(!interrupted.isComplete)
-        #expect(interrupted.completedCount == 1)
+        #expect(interrupted.completedCount == 2)
         #expect(interrupted.failedCount == 1)
 
         workspace.beginIngest()
         let repeated = try #require(workspace.dialog)
         repeated.primary = FolderLease(fixture.destination)
-        repeated.ingestOptions = IngestOptions(filenamePattern: "{original}_Revised", incremental: true)
+        repeated.ingestOptions = IngestOptions(folderPattern: "Original", filenamePattern: "{original}_Revised", incremental: true)
         workspace.addIngestFolders([FolderLease(card)], to: repeated)
         for task in repeated.ingestScans.values { await task.value }
         await (try #require(workspace.startIngest(repeated))).value
@@ -1509,14 +1745,23 @@ struct IngestWorkflowTests {
 
         #expect(workspace.dialog === repeated)
         #expect(repeated.ingestNotice == nil)
-        #expect(repeated.error?.localizedCaseInsensitiveContains("unfinished") == true)
-        #expect(repeated.error?.contains("Log") == true)
+        #expect(repeated.error?.contains("Choose a fresh job folder") == true)
         let operations = try #require(workspace.operations)
         #expect(try await operations.jobs().map(\.id) == [interrupted.id])
-        let raw = fixture.destination.appending(path: "Frame.ARW")
+        let original = fixture.destination.appending(path: "Original")
+        let raw = original.appending(path: "B.ARW")
         #expect(try Data(contentsOf: raw) == Data("raw data".utf8))
-        let names = try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path)
-        #expect(names.filter { !$0.hasPrefix(".") } == ["Frame.ARW"])
+        #expect(!FileManager.default.fileExists(atPath: original.appending(path: "C.JPG").path))
+
+        var options = repeated.ingestOptions
+        options.folderPattern = "Fresh"
+        workspace.setIngestOptions(options, in: repeated)
+        await (try #require(workspace.startIngest(repeated))).value
+        await workspace.transferTask?.value
+        let fresh = try #require(workspace.currentJob)
+        #expect(fresh.id != interrupted.id && fresh.isComplete)
+        #expect(Set(fresh.items.map(\.destination.lastPathComponent)) == ["B_Revised.ARW", "B_Revised.xmp", "C_Revised.JPG"])
+        #expect(try Data(contentsOf: raw) == Data("raw data".utf8))
     }
 
     @Test func sourcesWithEqualNamesShareOneSequenceAndApplyTheFields() async throws {
@@ -1797,7 +2042,7 @@ struct IngestWorkflowTests {
 
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
-        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
         let namedSidecar = card.appending(path: "Named.xmp")
         let original = try await workspace.metadata.read(namedSidecar)
         _ = try await workspace.metadata.apply(XMPPatch(iptc: [.city: .set(.text("Editorial city"))]),
@@ -1806,6 +2051,7 @@ struct IngestWorkflowTests {
         workspace.beginIngest()
         let draft = try #require(workspace.dialog)
         draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions.metadata.editTemplateText("Portrait in {city}, {state}", for: .caption)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
         draft.reverseGeocodesGPS = true
@@ -1835,11 +2081,22 @@ struct IngestWorkflowTests {
         #expect(suggestions["OutsideRadius.JPG"]?.anchorDistanceMeters == 0)
         #expect(suggestions["Named.JPG"] == nil)
 
+        let sample = try #require(await workspace.previewIngestSample(draft))
+        #expect(sample.relativeName == "Anchor.JPG")
+        #expect(sample.value(for: .common(.caption)) == "Portrait in Cambridge, Massachusetts")
+        #expect(sample.value(for: .iptc(.city)) == "Cambridge")
+        draft.ingestOptions.metadataLayout = .init(assignment: [.iptc(.city), .common(.caption)], savedDefaults: [])
+        #expect(try await workspace.previewIngestSample(draft)?.patch == sample.patch)
+
         await (try #require(workspace.startIngest(draft))).value
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
         #expect(requests.withLock { $0 } == 2)
         let written = try await workspace.metadata.read(fixture.destination.appending(path: "Anchor.xmp"))
+        let embedded = try await workspace.metadata.readEmbedded(fixture.destination.appending(path: "Anchor.JPG"))
+        #expect(written.metadata.caption == "Portrait in Cambridge, Massachusetts")
+        #expect(embedded.caption == written.metadata.caption)
+        #expect(embedded.iptc[.locationCreated] == written.metadata.iptc[.locationCreated])
         #expect(written.metadata.iptc[.locationCreated] == .records([IPTCRecord(fields: [
             .locationCity: .text("Cambridge"),
             .locationCountry: .text("United States of America"), .locationCountryCode: .text("US"),
@@ -2116,7 +2373,7 @@ struct IngestWorkflowTests {
     }
 
     @Test(arguments: [false, true])
-    func typedLocationWorksWithAutomaticLookupOffAndStartsFreshNextTime(existingPlace: Bool) async throws {
+    func typedLocationWorksWithAutomaticLookupOffAndCarriesForward(existingPlace: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Untagged Card")
@@ -2183,9 +2440,9 @@ struct IngestWorkflowTests {
 
         workspace.beginIngest()
         let next = try #require(workspace.dialog)
-        #expect(next.ingestLocationOverrides.city.isEmpty)
-        #expect(next.ingestLocationOverrides.stateOrProvince.isEmpty)
-        #expect(next.ingestLocationOverrides.country.isEmpty)
+        #expect(next.ingestLocationOverrides.city == "Montréal")
+        #expect(next.ingestLocationOverrides.stateOrProvince == "Quebec")
+        #expect(next.ingestLocationOverrides.country == "Canada")
     }
 
     @Test func disablingAutomaticLookupCancelsQueuedGPSReads() async throws {

@@ -95,7 +95,7 @@ public enum XMPChange<Value: Equatable & Sendable>: Equatable, Sendable {
         return after.map(Self.set) ?? .clear
     }
 
-    fileprivate func apply(to value: Value?) -> Value? {
+    func apply(to value: Value?) -> Value? {
         switch self {
         case .unchanged: value
         case .set(let replacement): replacement
@@ -120,6 +120,11 @@ public enum XMPCaptionPlacement: String, Codable, Sendable {
 
 public enum XMPTemplateVariableStyle: String, Codable, Sendable {
     case photoMechanic
+    /// Adds Frame Review variables and fields while retaining Photo Mechanic's date meaning.
+    case photoMechanicExtended
+    case frameReview
+
+    public var expandsAllMetadataFields: Bool { self != .photoMechanic }
 }
 
 public enum XMPDateCreatedSource: Codable, Equatable, Sendable {
@@ -205,13 +210,13 @@ private extension PhotoMechanicTemplateVariables.Variable {
         case .event: .event
         case .sublocation: .sublocation
         case .state: .stateOrProvince
-        case .credit, .captureDay, .captureMonth, .captureYear, .captureShortDate, .editorialDate, .filenameBase: nil
+        default: nil
         }
     }
 
     var usesCalendarDay: Bool {
         switch self {
-        case .captureDay, .captureMonth, .captureYear, .captureShortDate, .editorialDate: true
+        case .captureDay, .captureMonth, .captureYear, .captureShortDate, .captureDate, .dateSort, .editorialDate: true
         default: false
         }
     }
@@ -219,6 +224,21 @@ private extension PhotoMechanicTemplateVariables.Variable {
     var usesEditorialDate: Bool {
         if case .editorialDate = self { return true }
         return false
+    }
+}
+
+private extension IPTCValue {
+    func mappingTemplateStrings(_ transform: (String) throws -> String) rethrows -> Self {
+        switch self {
+        case .text(let text):
+            .text(try transform(text))
+        case .list(let entries):
+            .list(try entries.map(transform))
+        case .records(let records):
+            .records(try records.map { record in
+                IPTCRecord(fields: try record.fields.mapValues { try $0.mappingTemplateStrings(transform) })
+            })
+        }
     }
 }
 
@@ -243,8 +263,13 @@ public struct XMPPatch: Codable, Equatable, Sendable {
     public var copyright: XMPChange<String>
     /// Derive Date Created for each photo. A template cannot also set or clear the same field.
     public var dateCreatedSource: XMPDateCreatedSource?
-    /// Interpret the active caption, headline, and copyright as imported template text.
+    /// Interpret metadata expressions using the template's variable rules.
     public var templateVariableStyle: XMPTemplateVariableStyle?
+    /// Values from the accepted operation for this capture, keyed by canonical variable name.
+    public var templateVariableValues: [String: String]?
+    /// Resolve location variables from the same capture place that Ingest writes.
+    public var usesCaptureLocationForVariables: Bool?
+    var captureTemplateContext: CaptureTemplateContext?
     private var storedIPTC: [IPTCField: XMPChange<IPTCValue>]?
     private var storedIPTCAppends: [IPTCField: IPTCValue]?
     private var storedSupplementalCategoryEdits: [SupplementalCategorySlot: XMPChange<String>]?
@@ -285,7 +310,8 @@ public struct XMPPatch: Codable, Equatable, Sendable {
         iptc: [IPTCField: XMPChange<IPTCValue>] = [:],
         iptcAppends: [IPTCField: IPTCValue] = [:],
         supplementalCategoryEdits: [SupplementalCategorySlot: XMPChange<String>] = [:],
-        dateCreatedSource: XMPDateCreatedSource? = nil, templateVariableStyle: XMPTemplateVariableStyle? = nil
+        dateCreatedSource: XMPDateCreatedSource? = nil, templateVariableStyle: XMPTemplateVariableStyle? = nil,
+        templateVariableValues: [String: String]? = nil
     ) {
         self.rating = rating
         self.label = label
@@ -298,6 +324,7 @@ public struct XMPPatch: Codable, Equatable, Sendable {
         self.copyright = copyright
         self.dateCreatedSource = dateCreatedSource
         self.templateVariableStyle = templateVariableStyle
+        self.templateVariableValues = templateVariableValues
         self.iptc = iptc
         self.iptcAppends = iptcAppends
         self.supplementalCategoryEdits = supplementalCategoryEdits
@@ -315,8 +342,57 @@ public struct XMPPatch: Codable, Equatable, Sendable {
         (try? templateVariableReferences().isEmpty) == false
     }
 
+    public static func containsTemplateVariable(_ text: String) -> Bool {
+        PhotoMechanicTemplateVariables.containsFrameReviewVariable(in: text)
+    }
+
+    public static func containsTemplateVariable(_ value: IPTCValue) -> Bool {
+        var found = false
+        _ = value.mappingTemplateStrings { text in
+            found = found || containsTemplateVariable(text)
+            return text
+        }
+        return found
+    }
+
+    /// Canonical names the operation can provide. Photo-derived variables can fall back to the source image.
+    public var referencedTemplateVariables: Set<String> {
+        guard templateVariableStyle?.expandsAllMetadataFields == true,
+              let references = try? templateVariableReferences() else { return [] }
+        return Set(references.compactMap(\.contextName))
+    }
+
+    public var requiredTemplateVariables: Set<String> {
+        guard let references = try? templateVariableReferences() else { return [] }
+        return Set(references.compactMap(\.requiredContextName))
+    }
+
+    public func referencesTemplateVariable(_ name: String) -> Bool {
+        guard let style = templateVariableStyle, let references = try? templateVariableReferences(),
+              let variable = PhotoMechanicTemplateVariables.Variable(spelling: name[...], style: style) else { return false }
+        return references.contains(variable)
+    }
+
     public func validateTemplateVariables() throws {
         _ = try templateVariableReferences()
+    }
+
+    /// A composed native template uses {date} for the operation day. Retain imported capture dates as {shot}.
+    public func convertingPhotoMechanicDateAlias() -> Self {
+        guard let style = templateVariableStyle, style != .frameReview else { return self }
+        var converted = self
+        try? converted.mapTemplateText(style: style, version: .current) { text, _ in
+            text.replacing(/\{date(?=[:}])/, with: "{shot")
+        }
+        converted.templateVariableStyle = .frameReview
+        return converted
+    }
+
+    public var needsTemplateCaptureDate: Bool { dateCreatedSource != nil || templateVariableDateNeeds.fallbackDay }
+
+    public var needsTemplateCapturePlace: Bool {
+        iptc.keys.contains { $0.capturePlaceMember != nil } ||
+        ((try? templateVariableReferences()) ?? []).contains { $0.iptcField?.capturePlaceMember != nil }
     }
 
     var templateVariableDateNeeds: (fallbackDay: Bool, shortDate: Bool) {
@@ -331,14 +407,12 @@ public struct XMPPatch: Codable, Equatable, Sendable {
     fileprivate func templateVariableReferences(
         version: ImageMetadataReaderVersion = .current
     ) throws -> Set<PhotoMechanicTemplateVariables.Variable> {
-        guard templateVariableStyle == .photoMechanic else { return [] }
+        guard let style = templateVariableStyle else { return [] }
         var references = Set<PhotoMechanicTemplateVariables.Variable>()
-        for (field, key) in Self.templateTextFields {
-            guard case .set(let text) = self[keyPath: key] else { continue }
-            references.formUnion(try PhotoMechanicTemplateVariables.references(in: text, field: field))
-        }
-        if version.expandsInstructionsVariables, case .set(.text(let text)) = iptc[.instructions] {
-            references.formUnion(try PhotoMechanicTemplateVariables.references(in: text, field: IPTCField.instructions.title))
+        var copy = self
+        try copy.mapTemplateText(style: style, version: version) { text, field in
+            references.formUnion(try PhotoMechanicTemplateVariables.references(in: text, field: field, style: style))
+            return text
         }
         return references
     }
@@ -346,17 +420,55 @@ public struct XMPPatch: Codable, Equatable, Sendable {
     fileprivate mutating func expandTemplateVariables(
         _ values: [PhotoMechanicTemplateVariables.Variable: String], version: ImageMetadataReaderVersion
     ) throws {
-        guard templateVariableStyle == .photoMechanic else { return }
-        for (field, key) in Self.templateTextFields {
-            guard case .set(let text) = self[keyPath: key] else { continue }
-            let resolved = try PhotoMechanicTemplateVariables.expand(text, values: values, field: field)
-            self[keyPath: key] = .set(resolved)
-        }
-        if version.expandsInstructionsVariables, case .set(.text(let text)) = iptc[.instructions] {
-            let resolved = try PhotoMechanicTemplateVariables.expand(text, values: values, field: IPTCField.instructions.title)
-            iptc[.instructions] = .set(.text(resolved))
+        guard let style = templateVariableStyle else { return }
+        try mapTemplateText(style: style, version: version) { text, field in
+            try PhotoMechanicTemplateVariables.expand(text, values: values, field: field, style: style)
         }
         templateVariableStyle = nil
+        templateVariableValues = nil
+    }
+
+    private mutating func mapTemplateText(
+        style: XMPTemplateVariableStyle, version: ImageMetadataReaderVersion,
+        transform: (String, String) throws -> String
+    ) throws {
+        let expandsAllFields = style.expandsAllMetadataFields
+        if expandsAllFields, !version.expandsFrameReviewTemplateVariables {
+            throw XMPStoreError.unsupportedProperty("Frame Review template variables")
+        }
+        let textFields = expandsAllFields ? Self.templateTextFields + [
+            ("Label", \.label), ("Creator", \.creator), ("Credit", \.credit)
+        ] : Self.templateTextFields
+        for (field, key) in textFields {
+            guard case .set(let text) = self[keyPath: key] else { continue }
+            self[keyPath: key] = .set(try transform(text, field))
+        }
+        guard expandsAllFields else {
+            if version.expandsInstructionsVariables, case .set(.text(let text)) = iptc[.instructions] {
+                iptc[.instructions] = .set(.text(try transform(text, IPTCField.instructions.title)))
+            }
+            return
+        }
+        switch keywords {
+        case .replace(let entries): keywords = .replace(try entries.map { try transform($0, "Keywords") })
+        case .append(let entries): keywords = .append(try entries.map { try transform($0, "Keywords") })
+        case .unchanged, .clear: break
+        }
+        var replacements = iptc
+        for (field, change) in replacements {
+            guard case .set(let value) = change else { continue }
+            replacements[field] = .set(try value.mappingTemplateStrings { try transform($0, field.title) })
+        }
+        iptc = replacements
+        var additions = iptcAppends
+        for (field, value) in additions {
+            additions[field] = try value.mappingTemplateStrings { try transform($0, field.title) }
+        }
+        iptcAppends = additions
+        supplementalCategoryEdits = try supplementalCategoryEdits.mapValues { change in
+            guard case .set(let text) = change else { return change }
+            return .set(try transform(text, IPTCField.supplementalCategories.title))
+        }
     }
 
     public static func iptcChanges(from before: XMPMetadata, to after: XMPMetadata) -> [IPTCField: XMPChange<IPTCValue>] {
@@ -480,6 +592,9 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
     case embeddedPacketTooLarge
     case invalidPacket
     case unsupportedProperty(String)
+    case missingTemplateVariable(String)
+    case recursiveTemplateVariable
+    case circularIngestFields([String])
     case invalidRating
     case invalidText
     case conflict
@@ -599,6 +714,12 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
             "The file does not contain a supported XMP packet."
         case .unsupportedProperty(let field):
             "The XMP representation for \(field) could not be edited safely."
+        case .missingTemplateVariable(let name):
+            "Provide a value for “{\(name)}” to apply this metadata template."
+        case .recursiveTemplateVariable:
+            "Metadata fields in the template refer to each other in a loop."
+        case .circularIngestFields(let fields):
+            "These metadata fields refer to each other: \(fields.joined(separator: ", ")). Change one of the expressions."
         case .invalidRating:
             "An XMP rating must be between −1 and 5."
         case .invalidText:
@@ -656,11 +777,11 @@ public struct XMPSidecarWriteFailure: LocalizedError, Sendable {
 
 /// An edit resolved against the capture once, suitable for replay against an accepted image revision.
 public struct MetadataProjectionRecipe: Codable, Equatable, Sendable {
-    fileprivate let patch: XMPPatch
-    fileprivate let creatorSequence: [String]?
+    public let patch: XMPPatch
+    public let creatorSequence: [String]?
     fileprivate let readerVersion: ImageMetadataReaderVersion
-    fileprivate let fractionalRating: String?
-    fileprivate let localized: [SavedLanguageProperty]?
+    public let fractionalRating: String?
+    public let localized: [SavedLanguageProperty]?
 
     fileprivate init(
         patch: XMPPatch, creatorSequence: [String]?, readerVersion: ImageMetadataReaderVersion,
@@ -1930,7 +2051,7 @@ public actor XMPStore {
         variableCaptureDayFallback: String? = nil, variableCaptureShortDate: String? = nil,
         metadataReaderVersion: ImageMetadataReaderVersion = .current, includingUnchangedEmptyPacket: Bool = false,
         projectsImages: Bool = true, requiresAuthoritativeEmbedding: Bool = false
-    ) throws -> (sidecar: Data?, projection: MetadataProjectionRecipe) {
+    ) throws -> (sidecar: Data?, projection: MetadataProjectionRecipe, rewritesSidecar: Bool) {
         let current = try MetadataFileDirectory(sourceSidecar).read()
         let packet = try XMPPacket(current.data, metadataReaderVersion: metadataReaderVersion)
         let before = try packet.snapshot(version: current.version)
@@ -1954,7 +2075,7 @@ public actor XMPStore {
         if requiresAuthoritativeEmbedding {
             try validateEmbeddedAuthority(projection, sidecar: XMPPacket(current.data, metadataReaderVersion: metadataReaderVersion))
         }
-        return (sidecar, projection)
+        return (sidecar, projection, replacement != nil)
     }
 
     private static func validateEmbeddedAuthority(_ recipe: MetadataProjectionRecipe, sidecar: XMPPacket) throws {
@@ -2027,7 +2148,15 @@ public actor XMPStore {
         var output = patch
         output.captionPlacement = nil
         let replacements = patch.iptc
+        let captureContext = metadataReaderVersion.usesSharedCaptureTemplates ? patch.captureTemplateContext : nil
         let variables = try patch.templateVariableReferences(version: metadataReaderVersion)
+        let usesNativeVariables = patch.templateVariableStyle?.expandsAllMetadataFields == true
+        let context = usesNativeVariables ? patch.templateVariableValues ?? [:] : [:]
+        for name in variables.compactMap(\.requiredContextName).sorted() {
+            guard let value = context[name], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw XMPStoreError.missingTemplateVariable(name)
+            }
+        }
         let usesSidecarOwnership = metadataReaderVersion.usesAuthoritativeSidecarFields
             || (metadataReaderVersion.usesAuthoritativeJPEGFields && sourceImage.map {
                 JPEGXMPLayout.hasJPEGExtension($0)
@@ -2038,13 +2167,14 @@ public actor XMPStore {
         // A template can ask for both date modes and capture variables. Read the clock at most once.
         var cachedCaptureTime: String??
         func captureTime() -> String? {
+            if let clock = captureContext?.clock { return clock.captureTime }
             if let cachedCaptureTime { return cachedCaptureTime }
             let value = sourceImage.flatMap { PhotoLibrary.captureDateCreatedText(for: $0, version: metadataReaderVersion) }
             cachedCaptureTime = .some(value)
             return value
         }
         func photoDay() -> String? {
-            captureTime().map { String($0.prefix(10)) } ?? variableCaptureDayFallback()
+            captureContext?.clock?.captureDay ?? captureTime().map { String($0.prefix(10)) } ?? variableCaptureDayFallback()
         }
         if let dateSource = patch.dateCreatedSource {
             let field = IPTCField.dateCreated
@@ -2064,32 +2194,42 @@ public actor XMPStore {
                     Self.embeddedEditorialDate(in: $0, metadataReaderVersion: metadataReaderVersion)
                 } : nil)
                 let editorialText: String? = if case .text(let text)? = editorial { text } else { nil }
+                let fallbackClock = if let clock = captureContext?.clock { clock.birthClock } else { fixedDateBirthClock() }
                 let clock = XMPDateCreatedSource.clock(in: editorialText)
                     ?? XMPDateCreatedSource.clock(in: captureTime())
-                    ?? fixedDateBirthClock()
+                    ?? fallbackClock
                 output.iptc[field] = .set(.text(clock.map { day + "T" + $0 } ?? day))
             case .today:
                 // An accepted transfer must carry a calendar day, so replay never depends on the current clock.
                 throw XMPProperty(field.descriptor.property).unsupported
             }
         }
-        for (field, value) in patch.iptcAppends {
-            let key = XMPProperty(field.descriptor.property)
-            guard replacements[field] == nil else { throw key.unsupported }
-            let previous = try before.iptc[field] ?? packet.editorialValue(field)
-            let next = try XMPPacket.mergedEditorialAppend(value, field: field, after: previous, metadataReaderVersion: metadataReaderVersion)
-            output.iptcAppends[field] = next == previous ? nil : value
+        func discardUnchangedAppends(_ template: inout XMPPatch) throws {
+            var appends = template.iptcAppends
+            for (field, value) in appends {
+                let key = XMPProperty(field.descriptor.property)
+                guard replacements[field] == nil else { throw key.unsupported }
+                let previous = try before.iptc[field] ?? packet.editorialValue(field)
+                let next = try XMPPacket.mergedEditorialAppend(
+                    value, field: field, after: previous, metadataReaderVersion: metadataReaderVersion
+                )
+                if next == previous { appends[field] = nil }
+            }
+            template.iptcAppends = appends
+        }
+        if !usesNativeVariables {
+            try discardUnchangedAppends(&output)
         }
         let addsCaption: Bool = if case .set(let text) = patch.caption { patch.captionPlacement != nil && !text.isEmpty }
                                else { false }
         let inheritsCaption = addsCaption && before.caption == nil && (!usesSidecarOwnership || !packet.owns(.caption))
         let inheritsNikonReviewCaption = inheritsCaption && prefersNikonReviewCaption &&
             sourceImage?.pathExtension.caseInsensitiveCompare("nef") == .orderedSame
-        let appendedKeywords: [String]?
-        if case .append(let keywords) = patch.keywords, sourceImage != nil, try !packet.hasExplicitKeywords() {
-            appendedKeywords = keywords
+        let inheritsKeywords: Bool
+        if case .append = patch.keywords, sourceImage != nil {
+            inheritsKeywords = try !packet.hasExplicitKeywords()
         } else {
-            appendedKeywords = nil
+            inheritsKeywords = false
         }
         let supplementalField = IPTCField.supplementalCategories
         let supplementalEdits = patch.supplementalCategoryEdits
@@ -2107,13 +2247,31 @@ public actor XMPStore {
         var inheritedIPTC = Set(output.iptcAppends.keys.filter {
             before.iptc[$0] == nil && canInheritEditorial($0)
         })
+        let usesCapturePlace = captureContext == nil && patch.usesCaptureLocationForVariables == true && variables.contains {
+            $0.iptcField?.capturePlaceMember != nil
+        }
+        if usesCapturePlace, before.iptc[.locationCreated] == nil, canInheritEditorial(.locationCreated) {
+            inheritedIPTC.insert(.locationCreated)
+            for field in variables.compactMap(\.iptcField) where before.iptc[field] == nil && canInheritEditorial(field) {
+                inheritedIPTC.insert(field)
+            }
+        }
         if inheritsSupplemental { inheritedIPTC.insert(supplementalField) }
         let needsEmbeddedVariableIPTC = variables.compactMap(\.iptcField).contains {
-            replacements[$0] == nil && before.iptc[$0] == nil && canInheritEditorial($0)
+            if captureContext?.place != nil, $0.capturePlaceMember != nil { return false }
+            guard before.iptc[$0] == nil, canInheritEditorial($0) else { return false }
+            if replacements[$0] == nil { return true }
+            if usesNativeVariables, case .set(.text(let text)) = replacements[$0] {
+                return XMPPatch.containsTemplateVariable(text)
+            }
+            return false
         }
-        let inheritsCredit = variables.contains(.credit) && patch.credit == .unchanged && before.credit == nil
+        let usesExistingCredit = if usesNativeVariables, case .set(let credit) = patch.credit {
+            XMPPatch.containsTemplateVariable(credit)
+        } else { patch.credit == .unchanged }
+        let inheritsCredit = variables.contains(.credit) && usesExistingCredit && before.credit == nil
             && (!usesSidecarOwnership || !packet.owns(.credit))
-        if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || appendedKeywords != nil || !inheritedIPTC.isEmpty {
+        if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || inheritsKeywords || !inheritedIPTC.isEmpty {
             let protectsCreatorIdentity = metadataReaderVersion.protectsInheritedCreatorIdentityAppend
             // Accepted plans using readers 11–13 keep their original Creator Identity lookup.
             let creatorIdentityAppend = metadataReaderVersion.deduplicatesCreatorIdentityAppend &&
@@ -2122,7 +2280,7 @@ public actor XMPStore {
                 ? output.iptcAppends.filter { inheritedIPTC.contains($0.key) && (protectsCreatorIdentity || $0.key != .creatorIdentity) }
                 : [:]
             let inheritance = EmbeddedTemplateInheritance(
-                caption: inheritsCaption, keywords: appendedKeywords != nil, editorial: inheritedIPTC,
+                caption: inheritsCaption, keywords: inheritsKeywords, editorial: inheritedIPTC,
                 creatorIdentityAppend: creatorIdentityAppend, supplementalCategoryPositions: inheritsSupplemental,
                 protectedAppends: protectedAppends
             )
@@ -2132,26 +2290,21 @@ public actor XMPStore {
         } else {
             embedded = nil
         }
-        if !supplementalEdits.isEmpty {
-            let existing = currentSupplemental ?? (inheritsSupplemental ? embedded?.iptc[supplementalField] : nil)
-            output.supplementalCategoryEdits = [:]
-            output.iptc[supplementalField] = try supplementalCategoryChanges(supplementalEdits, after: existing)
-        }
-        if output.templateVariableStyle == .photoMechanic {
+        if output.templateVariableStyle != nil {
             let needsCaptureDay = variables.contains {
                 switch $0 {
-                case .captureDay, .captureMonth, .captureYear: true
+                case .captureDay, .captureMonth, .captureYear, .captureDate, .dateSort: true
                 case .captureShortDate: variableCaptureShortDate == nil
                 default: false
                 }
             }
-            let day = needsCaptureDay ? photoDay() : nil
-            let shortDate = variableCaptureShortDate
+            let day = needsCaptureDay ? context["capturedate"] ?? photoDay() : nil
+            let shortDate = captureContext?.clock?.shortCaptureDay ?? variableCaptureShortDate
                 ?? (variables.contains(.captureShortDate) ? XMPDateCreatedSource.shortCaptureDay(day, locale: locale, calendar: calendar) : nil)
             let editorialDate: String?
             if variables.contains(where: \.usesEditorialDate) {
                 let field = IPTCField.dateCreated
-                let change = output.iptc[field] ?? .unchanged
+                let change = usesNativeVariables ? .unchanged : output.iptc[field] ?? .unchanged
                 switch change {
                 case .set(.text(let date)): editorialDate = date
                 case .unchanged:
@@ -2165,13 +2318,48 @@ public actor XMPStore {
             } else {
                 editorialDate = nil
             }
-            let values = templateVariableValues(
-                variables, replacements: replacements, sidecar: before, embedded: embedded,
+            let inheritedCredit = before.credit ?? (inheritsCredit ? embedded?.credit : nil)
+            let existingPlace = usesCapturePlace ? before.iptc[.locationCreated] ?? (canInheritEditorial(.locationCreated)
+                ? embedded?.iptc[.locationCreated] : nil) : nil
+            let authoredPlace = usesCapturePlace || captureContext != nil ? output.iptc[.locationCreated] : nil
+            var values = templateVariableValues(
+                variables, replacements: usesNativeVariables ? [:] : replacements, sidecar: before, embedded: embedded,
                 canInheritEditorial: canInheritEditorial, captureDay: day, shortCaptureDate: shortDate, editorialDate: editorialDate,
-                filenameBase: sourceImage?.deletingPathExtension().lastPathComponent,
-                credit: patch.credit.apply(to: before.credit ?? (inheritsCredit ? embedded?.credit : nil))
+                filenameBase: captureContext?.filenameBase ?? sourceImage?.deletingPathExtension().lastPathComponent,
+                credit: usesNativeVariables ? inheritedCredit : patch.credit.apply(to: inheritedCredit)
             )
-            try output.expandTemplateVariables(values, version: metadataReaderVersion)
+            for variable in variables {
+                guard let field = variable.iptcField, let member = field.capturePlaceMember else { continue }
+                if let captureContext, captureContext.place != nil {
+                    values[variable] = captureContext.locationValue(for: field, replacement: usesNativeVariables ? nil : replacements[field],
+                                                                    replacementPlace: usesNativeVariables ? nil : authoredPlace)
+                } else if usesNativeVariables {
+                    if let text = existingPlace?.capturePlaceText(member) { values[variable] = text }
+                } else if usesCapturePlace, replacements[field] == nil {
+                    let place = (authoredPlace ?? .unchanged).apply(to: existingPlace)
+                    if let text = place?.capturePlaceText(member) { values[variable] = text }
+                    else if authoredPlace == .clear { values[variable] = nil }
+                }
+            }
+            if usesNativeVariables {
+                for variable in variables {
+                    if let name = variable.contextName, let value = context[name] { values[variable] = value }
+                }
+                try expandFrameReviewTemplateVariables(
+                    in: &output, variables: variables, inherited: values, capturePlace: authoredPlace,
+                    capturePlaceFallback: captureContext.map { $0.place?.legacy ?? [:] }, version: metadataReaderVersion
+                )
+            } else {
+                try output.expandTemplateVariables(values, version: metadataReaderVersion)
+            }
+        }
+        if usesNativeVariables {
+            try discardUnchangedAppends(&output)
+        }
+        if !supplementalEdits.isEmpty {
+            let existing = currentSupplemental ?? (inheritsSupplemental ? embedded?.iptc[supplementalField] : nil)
+            output.iptc[supplementalField] = try supplementalCategoryChanges(output.supplementalCategoryEdits, after: existing)
+            output.supplementalCategoryEdits = [:]
         }
         if let placement = patch.captionPlacement, case .set(let text) = output.caption {
             if text.isEmpty {
@@ -2189,7 +2377,7 @@ public actor XMPStore {
                 output.caption = .set(placement == .prefix ? text + oldCaption : oldCaption + text)
             }
         }
-        if let appendedKeywords, let embedded {
+        if inheritsKeywords, let embedded, case .append(let appendedKeywords) = output.keywords {
             output.keywords = .replace(embedded.keywords + appendedKeywords)
         }
         if let embedded, !inheritedIPTC.isEmpty {
@@ -2202,6 +2390,12 @@ public actor XMPStore {
                 else { output.iptcAppends[field] = nil }
             }
         }
+        if let captureContext {
+            let withGPS = output.iptc.merging(captureContext.gps) { authored, _ in authored }
+            output.iptc = CaptureTemplatePlace.projecting(withGPS, authored: Set(replacements.keys), in: captureContext)
+        }
+        output.captureTemplateContext = nil
+        output.usesCaptureLocationForVariables = nil
         return output
     }
 
@@ -2264,11 +2458,106 @@ public actor XMPStore {
             case .captureMonth where dayParts.count == 3: values[variable] = String(dayParts[1])
             case .captureDay where dayParts.count == 3: values[variable] = String(dayParts[2])
             case .captureShortDate: values[variable] = shortCaptureDate
+            case .captureDate: values[variable] = captureDay
+            case .dateSort: values[variable] = captureDay?.replacingOccurrences(of: "-", with: "")
             case .editorialDate(let part): values[variable] = editorialComponent(part, in: editorialDate)
             case .filenameBase: values[variable] = filenameBase
             default: break
             }
         }
+    }
+
+    private static func expandFrameReviewTemplateVariables(
+        in patch: inout XMPPatch, variables: Set<PhotoMechanicTemplateVariables.Variable>,
+        inherited: [PhotoMechanicTemplateVariables.Variable: String], capturePlace: XMPChange<IPTCValue>? = nil,
+        capturePlaceFallback: [IPTCField: String]? = nil,
+        version: ImageMetadataReaderVersion
+    ) throws {
+        typealias Variable = PhotoMechanicTemplateVariables.Variable
+        guard let style = patch.templateVariableStyle else { return }
+        let authored = patch
+        var resolved: [Variable: String?] = [:]
+        var visiting: [Variable] = []
+        var resolvedEditorialFields: [IPTCField: String] = [:]
+        var resolvedCredit: String?
+
+        func resolve(_ variable: Variable) throws -> String? {
+            if let value = resolved[variable] { return value }
+            if let cycle = visiting.firstIndex(of: variable) {
+                if authored.usesCaptureLocationForVariables == true || capturePlaceFallback != nil {
+                    let fields = visiting[cycle...].compactMap { member -> String? in
+                        if member == .credit { return "Credit" }
+                        if member.usesEditorialDate { return IPTCField.dateCreated.title }
+                        return member.iptcField?.title
+                    }
+                    throw XMPStoreError.circularIngestFields(Array(Set(fields)).sorted())
+                }
+                throw XMPStoreError.recursiveTemplateVariable
+            }
+            visiting.append(variable)
+            defer { visiting.removeLast() }
+
+            func expand(_ text: String, field: String) throws -> String {
+                try PhotoMechanicTemplateVariables.expand(text, field: field, style: style) { dependency in
+                    // A field referring to itself uses its original value, including other parts of the same date.
+                    if dependency == variable || (variable.usesEditorialDate && dependency.usesEditorialDate) {
+                        return inherited[dependency]
+                    }
+                    return try resolve(dependency)
+                }
+            }
+
+            var value = inherited[variable]
+            if let field = variable.iptcField, let change = authored.iptc[field] {
+                switch change {
+                case .set(.text(let text)):
+                    value = try expand(text, field: field.title)
+                    resolvedEditorialFields[field] = value
+                case .clear: value = nil
+                default: break
+                }
+            } else if let member = variable.iptcField?.capturePlaceMember, let capturePlace {
+                switch capturePlace {
+                case .set(let place):
+                    if let text = place.capturePlaceText(member) {
+                        value = try expand(text, field: IPTCField.locationCreated.title)
+                    } else if let capturePlaceFallback, let field = variable.iptcField {
+                        value = capturePlaceFallback[field]
+                    }
+                case .clear: value = nil
+                case .unchanged: break
+                }
+            } else if variable == .credit {
+                switch authored.credit {
+                case .set(let text):
+                    value = try expand(text, field: "Credit")
+                    resolvedCredit = value
+                case .clear: value = nil
+                case .unchanged: break
+                }
+            } else if case .editorialDate(let part) = variable, let change = authored.iptc[.dateCreated] {
+                switch change {
+                case .set(.text(let text)):
+                    let date = try resolvedEditorialFields[.dateCreated] ?? expand(text, field: IPTCField.dateCreated.title)
+                    resolvedEditorialFields[.dateCreated] = date
+                    value = editorialComponent(part, in: date)
+                case .clear: value = nil
+                default: break
+                }
+            }
+            resolved.updateValue(value, forKey: variable)
+            return value
+        }
+
+        for variable in variables { _ = try resolve(variable) }
+        try patch.expandTemplateVariables(resolved.compactMapValues { $0 }, version: version)
+        // Keep the exact values used by other fields, without reinterpreting their substitutions.
+        if let resolvedCredit { patch.credit = .set(resolvedCredit) }
+        var replacements = patch.iptc
+        for (field, value) in resolvedEditorialFields {
+            replacements[field] = .set(.text(value))
+        }
+        patch.iptc = replacements
     }
 
     private static func editorialComponent(
@@ -2901,6 +3190,7 @@ public actor XMPStore {
         if case .append = patch.keywords { return false }
         return patch.creator == .unchanged && patch.captionPlacement == nil && patch.dateCreatedSource == nil
             && patch.templateVariableStyle == nil && patch.iptcAppends.isEmpty && patch.supplementalCategoryEdits.isEmpty
+            && patch.captureTemplateContext == nil
     }
 
     private static func sidecarSources(_ files: [PhotoFile], including image: PhotoFile?) -> [PhotoFile] {
@@ -3087,20 +3377,31 @@ public actor XMPStore {
     static func renderSavedJPEGMetadata(
         from sidecar: URL, in image: PhotoFile, readerVersion: ImageMetadataReaderVersion = .current
     ) throws -> Data? {
+        try planSavedJPEGMetadata(from: sidecar, in: image, readerVersion: readerVersion).bytes
+    }
+
+    static func planSavedJPEGMetadata(
+        from sidecar: URL, in image: PhotoFile, readerVersion: ImageMetadataReaderVersion
+    ) throws -> (bytes: Data?, projection: MetadataProjectionRecipe?) {
         let directory = try MetadataFileDirectory(sidecar)
         let contents = try directory.read()
-        let output = try renderSavedJPEGMetadata(packet: contents.data, in: image, readerVersion: readerVersion)
+        let output = try planSavedJPEGMetadata(packet: contents.data, in: image, readerVersion: readerVersion)
         _ = try directory.checked(contents.version, keepingData: false)
         return output
     }
 
     /// The packet may also be the already-reviewed output of a transfer template.
-    static func renderSavedJPEGMetadata(
-        packet bytes: Data?, in image: PhotoFile, readerVersion: ImageMetadataReaderVersion = .current
-    ) throws -> Data? {
+    static func planSavedJPEGMetadata(
+        packet bytes: Data?, in image: PhotoFile, readerVersion: ImageMetadataReaderVersion
+    ) throws -> (bytes: Data?, projection: MetadataProjectionRecipe?) {
         guard MetadataEmbeddingFormat(image: image) == .jpeg else { throw XMPStoreError.invalidLocation }
-        guard let (patch, fields) = try savedEmbedding(bytes, readerVersion: readerVersion) else { return nil }
-        return try renderMetadataProjection(patch, in: image, fields: fields, readerVersion: readerVersion)
+        guard let (patch, fields) = try savedEmbedding(bytes, readerVersion: readerVersion),
+              let output = try renderMetadataProjection(patch, in: image, fields: fields, readerVersion: readerVersion) else {
+            return (nil, nil)
+        }
+        let projection = MetadataProjectionRecipe(patch: patch, creatorSequence: fields.creatorSequence, readerVersion: readerVersion,
+                                                  fractionalRating: fields.fractionalRating, localized: fields.localized)
+        return (output, projection)
     }
 
     private static func savedEmbedding(
@@ -3866,8 +4167,8 @@ extension XMPProperty {
     }
 }
 
-fileprivate struct SavedLanguageProperty: Codable, Equatable, Sendable {
-    enum Field: Codable, Equatable, Sendable {
+public struct SavedLanguageProperty: Codable, Equatable, Sendable {
+    public enum Field: Codable, Equatable, Sendable {
         case caption
         case copyright
         case editorial(IPTCField)
@@ -3881,15 +4182,15 @@ fileprivate struct SavedLanguageProperty: Codable, Equatable, Sendable {
         }
     }
 
-    struct Text: Codable, Equatable, Sendable {
-        let language: String
-        let value: String
+    public struct Text: Codable, Equatable, Sendable {
+        public let language: String
+        public let value: String
 
         var identifier: String { language.lowercased() }
     }
 
-    let field: Field
-    let entries: [Text]
+    public let field: Field
+    public let entries: [Text]
     let preservesDefault: Bool?
 
     var defaultText: String? { entries.first { $0.identifier == "x-default" }?.value }

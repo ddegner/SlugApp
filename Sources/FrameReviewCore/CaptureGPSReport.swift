@@ -32,6 +32,7 @@ public struct CaptureGPSReport: Sendable, Equatable {
     public let hasExistingCity: Bool
     /// The sidecar's record takes precedence over the primary and paired image records.
     public let existingLocationCreated: [IPTCRecord]?
+    public let existingLegacyLocation: [IPTCField: String]
     public let hasConflictingLocations: Bool
     /// False when enrichment could overwrite metadata we could not inspect reliably.
     public let canReadExistingLocation: Bool
@@ -42,6 +43,18 @@ public struct CaptureGPSReport: Sendable, Equatable {
         return existingLocationCreated ?? []
     }
 
+    var templatePlace: CaptureTemplatePlace {
+        CaptureTemplatePlace(records: existingLocationCreated, legacy: existingLegacyLocation,
+                             isEditable: editableLocationCreated != nil)
+    }
+
+    public func savedPlaceValue(for field: IPTCField) -> String? { templatePlace.value(field) }
+
+    public func preservesLocationClear(for field: IPTCField) -> Bool {
+        existingLocationCreated?.isEmpty == true ||
+            existingLegacyLocation[field]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+    }
+
     /// Reads the editable IPTC Location Created records without extracting GPS coordinates.
     public static func readEditableLocationCreated(for capture: PhotoCapture) throws -> [IPTCRecord]? {
         let (primary, paired, sidecar) = try readMetadata(for: capture, includesGPS: false)
@@ -50,8 +63,10 @@ public struct CaptureGPSReport: Sendable, Equatable {
         return place.records ?? []
     }
 
-    public static func read(for capture: PhotoCapture) throws -> Self {
-        let (primary, paired, sidecar) = try readMetadata(for: capture, includesGPS: true)
+    public static func read(for capture: PhotoCapture) throws -> Self { try read(for: capture, includesGPS: true) }
+
+    public static func read(for capture: PhotoCapture, includesGPS: Bool) throws -> Self {
+        let (primary, paired, sidecar) = try readMetadata(for: capture, includesGPS: includesGPS)
         let images = [primary, paired].compactMap { $0 }
         let readings = images.map(\.gps) + [sidecar?.gps ?? .missing]
         let embedded = images.compactMap { $0.gps.coordinate }.first
@@ -70,8 +85,11 @@ public struct CaptureGPSReport: Sendable, Equatable {
         }
 
         let place = existingPlace(in: capture, images: images, sidecar: sidecar)
-        var legacy = paired?.legacyLocation ?? [:]
-        legacy.merge(primary.legacyLocation) { _, primary in primary }
+        var legacy: [IPTCField: String] = [:]
+        if sidecar?.locationCreated?.isEmpty != true {
+            if primary.locationCreated?.isEmpty != true { legacy = paired?.legacyLocation ?? [:] }
+            legacy.merge(primary.legacyLocation) { _, primary in primary }
+        }
         legacy.merge(sidecar?.legacyLocation ?? [:]) { _, sidecar in sidecar }
         let hasExistingPlace = IPTCValue.records(place.records ?? []).removingBlankTemplateEntries() != .records([])
             || legacy.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -83,7 +101,7 @@ public struct CaptureGPSReport: Sendable, Equatable {
 
         return Self(availability: availability, coordinate: availability == .conflict ? nil : coordinate,
                     hasExistingLocation: hasExistingPlace, hasExistingCity: hasLegacyCity || hasStructuredCity,
-                    existingLocationCreated: place.conflicting ? nil : place.records,
+                    existingLocationCreated: place.conflicting ? nil : place.records, existingLegacyLocation: legacy,
                     hasConflictingLocations: place.conflicting, canReadExistingLocation: place.readable)
     }
 
@@ -148,14 +166,14 @@ private struct GPSMetadata {
         let imageOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         let source = CGImageSourceCreateWithURL(file.url as CFURL, imageOptions)
         let index = source.map(CGImageSourceGetPrimaryImageIndex) ?? 0
-        let properties = includesGPS ? source.flatMap {
+        let properties = source.flatMap {
             CGImageSourceCopyPropertiesAtIndex($0, index, imageOptions) as? [CFString: Any]
-        } : nil
-        let nativeGPS = properties.map(imageGPS)
+        }
+        let nativeGPS = includesGPS ? properties.map(imageGPS) : nil
         let readable = includesGPS ? properties != nil : source.map {
             CGImageSourceGetStatusAtIndex($0, index) == .statusComplete
         } ?? false
-        var result = Self(gps: nativeGPS ?? .unavailable, locationReadable: readable)
+        var result = Self(gps: nativeGPS ?? (includesGPS ? .unavailable : .missing), locationReadable: readable)
         let iptc = properties?[kCGImagePropertyIPTCDictionary] as? [String: Any] ?? [:]
         for field in locationFields {
             if let key = field.descriptor.imageIOKey, let value = iptc[key] as? String {
@@ -219,12 +237,17 @@ private struct GPSMetadata {
 
     private mutating func apply(_ packet: XMPPacket, includesGPS: Bool) {
         do { locationCreated = try packet.templateRecords(.locationCreated) }
-        catch { locationReadable = false }
-        guard includesGPS else { return }
-        gps = gps.combined(with: Self.packetGPS(packet))
+        catch {
+            locationCreated = []
+            locationReadable = false
+        }
+        if includesGPS { gps = gps.combined(with: Self.packetGPS(packet)) }
         for field in Self.locationFields {
-            if let text = try? packet.templateFieldValues(field, array: nil)?.first {
-                legacyLocation[field] = text
+            do {
+                if let text = try packet.templateFieldValues(field, array: nil)?.first { legacyLocation[field] = text }
+            } catch {
+                legacyLocation[field] = ""
+                locationReadable = false
             }
         }
     }

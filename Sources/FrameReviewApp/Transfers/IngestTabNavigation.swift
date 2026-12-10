@@ -125,9 +125,9 @@ struct IngestMetadataPicker<Selection: Hashable>: View {
 
     var body: some View {
         if let fieldIndex {
-            IngestMetadataPopUp(title: title, selection: $selection, choices: choices,
-                                order: [IngestTabSection.metadata.rawValue, fieldIndex] + position,
-                                separatesLastChoice: separatesLastChoice)
+            IngestTabPopUp(title: title, selection: $selection, choices: choices,
+                           order: [IngestTabSection.metadata.rawValue, fieldIndex] + position,
+                           separatorsBefore: separatesLastChoice ? [choices.count - 1] : [])
         } else {
             Picker(title, selection: $selection) {
                 ForEach(choices.indices, id: \.self) { index in
@@ -141,12 +141,13 @@ struct IngestMetadataPicker<Selection: Hashable>: View {
 }
 
 /// Register the actual popup so it participates even with system keyboard navigation off.
-private struct IngestMetadataPopUp<Selection: Hashable>: NSViewRepresentable {
+struct IngestTabPopUp<Selection: Hashable>: NSViewRepresentable {
     let title: String
     @Binding var selection: Selection
     let choices: [(value: Selection, label: String)]
     let order: [Int]
-    let separatesLastChoice: Bool
+    let separatorsBefore: Set<Int>
+    var placeholder: String?
     @Environment(\.ingestTabNavigation) private var navigation
     @Environment(\.isEnabled) private var enabled
 
@@ -167,19 +168,32 @@ private struct IngestMetadataPopUp<Selection: Hashable>: NSViewRepresentable {
         coordinator.values = choices.map(\.value)
         coordinator.navigation = navigation
         let labels = choices.map(\.label)
-        if labels != coordinator.labels, let menu = button.menu {
+        if (labels != coordinator.labels || separatorsBefore != coordinator.separatorsBefore
+            || placeholder != coordinator.placeholder), let menu = button.menu {
             coordinator.labels = labels
+            coordinator.separatorsBefore = separatorsBefore
+            coordinator.placeholder = placeholder
             menu.removeAllItems()
+            if let placeholder {
+                let prompt = NSMenuItem(title: placeholder, action: nil, keyEquivalent: "")
+                prompt.isEnabled = false
+                menu.autoenablesItems = false
+                menu.addItem(prompt)
+            }
             for (index, label) in labels.enumerated() {
-                if separatesLastChoice, index == labels.count - 1 { menu.addItem(.separator()) }
+                if separatorsBefore.contains(index) { menu.addItem(.separator()) }
                 let item = NSMenuItem(title: label, action: nil, keyEquivalent: "")
                 item.tag = index + 1
                 menu.addItem(item)
             }
             button.invalidateIntrinsicContentSize()
         }
-        if let index = coordinator.values.firstIndex(of: selection) {
+        let selectionIndex = coordinator.values.firstIndex(of: selection)
+        if placeholder != nil { button.item(at: 0)?.isHidden = selectionIndex != nil }
+        if let index = selectionIndex {
             button.selectItem(withTag: index + 1)
+        } else if placeholder != nil {
+            button.selectItem(withTag: 0)
         } else {
             button.select(nil)
         }
@@ -208,6 +222,8 @@ private struct IngestMetadataPopUp<Selection: Hashable>: NSViewRepresentable {
         var selection: Binding<Selection>
         var values: [Selection] = []
         var labels: [String] = []
+        var separatorsBefore: Set<Int> = []
+        var placeholder: String?
 
         init(selection: Binding<Selection>) { self.selection = selection }
 

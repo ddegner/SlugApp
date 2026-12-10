@@ -15,6 +15,7 @@ struct SavedWorkspace: Codable {
     var copyPhotoPresets: [CopyPhotoPreset]?
     var ingestOptions: IngestOptions?
     var creatorDefaults: CaptionTemplate?
+    var creatorDefaultsOrder: [MetadataTemplateField]?
     var lastIngestDestinations: [FolderReference]?
     var defaultIngestDestination: FolderReference?
     var externalEditorPath: String?
@@ -57,6 +58,7 @@ extension SavedWorkspace {
         copyPhotoPresets = try? container.decodeIfPresent([CopyPhotoPreset].self, forKey: .copyPhotoPresets)
         ingestOptions = try? container.decodeIfPresent(IngestOptions.self, forKey: .ingestOptions)
         creatorDefaults = try container.decodeIfPresent(CaptionTemplate.self, forKey: .creatorDefaults)
+        creatorDefaultsOrder = try? container.decodeIfPresent([MetadataTemplateField].self, forKey: .creatorDefaultsOrder)
         lastIngestDestinations = try container.decodeIfPresent([FolderReference].self, forKey: .lastIngestDestinations)
         defaultIngestDestination = try container.decodeIfPresent(FolderReference.self, forKey: .defaultIngestDestination)
         externalEditorPath = try container.decodeIfPresent(String.self, forKey: .externalEditorPath)

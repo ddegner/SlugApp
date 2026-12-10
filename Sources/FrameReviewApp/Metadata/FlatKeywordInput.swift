@@ -6,8 +6,15 @@ import Observation
 import OSLog
 
 enum FlatKeywordInput {
-    static func split(_ text: String) -> [String] {
-        text.split(separator: ",")
+    static func split(_ text: String, preservingVariables: Bool = false) -> [String] {
+        var inVariable = false
+        return text.split { character in
+            if preservingVariables {
+                if character == "{" { inVariable = true }
+                if character == "}" { inVariable = false }
+            }
+            return character == "," && !inVariable
+        }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }

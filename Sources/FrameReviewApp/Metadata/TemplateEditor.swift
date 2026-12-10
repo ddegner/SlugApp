@@ -58,6 +58,8 @@ struct TemplateEditor: View {
     @State private var editing: CaptionTemplateEditSession
     @State private var draftOrigin = DraftOrigin.current
     @State private var templateName = ""
+    @State private var slug = ""
+    @State private var sequence = "00001"
     @State private var preparation: Task<Void, Never>?
     @State private var execution: BatchTemplateExecution?
     @State private var applyError: String?
@@ -93,7 +95,7 @@ struct TemplateEditor: View {
                 fileReadTask = nil
             }
             .onChange(of: result?.isSuccessful) { _, successful in
-                if successful == true { dismiss() }
+                if successful == true, result?.review.locationWarning == nil { dismiss() }
             }
             .alert(prompt?.title ?? "", isPresented: Binding(
                 get: { prompt != nil },
@@ -133,23 +135,49 @@ struct TemplateEditor: View {
     private var editor: some View {
         let selected = workspace.currentSelection.count
         let hidden = (workspace.activeTab?.selection.count ?? selected) - selected
-        let patch = editing.draft.xmpPatch
+        let preparation = MetadataTemplatePreparation(editing.draft)
+        let fields = BatchTemplateFields(layout: fieldLayout, template: editing.draft, preparation: preparation,
+                                         lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
+        let usesSlug = preparation.requiredVariables.contains("slug")
+        let usesSequence = preparation.requiredVariables.contains("sequence")
         let validationError = editing.draft.validationError
         return VStack(alignment: .leading, spacing: 12) {
-            MetadataTemplateHeader(title: "Batch Template", layout: $fieldLayout)
+            MetadataTemplateHeader(title: "Batch Template", layout: $fieldLayout, requiredFields: fields.required)
                 .disabled(!canEdit)
             if hidden > 0 {
                 Text("\(hidden) selected outside view")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            MetadataTemplateForm(template: $editing.draft, layout: fieldLayout)
+            MetadataTemplateForm(template: $editing.draft, fields: fields)
                 .id(templateFieldsID)
                 .disabled(!canEdit)
-            if let message = validationError?.localizedDescription ?? applyError {
+            if usesSlug {
+                LabeledContent("Slug") {
+                    TextField("Slug", text: $slug)
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .help("Fills {slug} in the template fields.")
+                }
+                .disabled(!canEdit)
+            }
+            if usesSequence {
+                LabeledContent("Starting Sequence") {
+                    TextField("Starting Sequence", text: $sequence)
+                        .labelsHidden()
+                        .monospacedDigit()
+                        .textFieldStyle(.roundedBorder)
+                        .help("Numbers the selected frames in Contact Sheet order for {sequence}.")
+                }
+                .disabled(!canEdit)
+            }
+            if let message = validationError?.localizedDescription ?? preparation.compatibilityIssue ?? applyError {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.red)
+            }
+            if let warning = result?.review.locationWarning {
+                Text(warning).font(.caption).foregroundStyle(.orange)
             }
             if let result, !isApplying, !result.isSuccessful {
                 BatchTemplateIssuesView(result: result)
@@ -158,7 +186,7 @@ struct TemplateEditor: View {
             HStack {
                 savedTemplatesMenu
                     .disabled(!canEdit)
-                MetadataTemplateApplySummary(template: editing.draft, layout: fieldLayout)
+                MetadataTemplateApplySummary(template: editing.draft, fields: fields)
                     .disabled(isApplying)
                 Spacer(minLength: 0)
                 if isFileOperationActive {
@@ -187,7 +215,8 @@ struct TemplateEditor: View {
                     Button(selected == 0 ? "Apply" : frameAction("Apply to", count: selected)) { startApply() }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
-                        .disabled(isApplying || validationError != nil || patch == XMPPatch() || selected == 0)
+                        .disabled(isApplying || validationError != nil || !preparation.hasWork || selected == 0
+                                  || preparation.inputIssue(slug: slug) != nil || (usesSequence && sequenceStart == nil))
                 }
             }
         }
@@ -356,16 +385,22 @@ struct TemplateEditor: View {
         guard !isApplying else { return }
         applyError = nil
         let template = prior?.review.template ?? editing.draft
+        let start = sequenceStart ?? 1
         preparation = Task {
             defer { preparation = nil }
             do {
-                execution = try await workspace.startBatchTemplate(template, retrying: prior)
+                execution = try await workspace.startBatchTemplate(template, slug: slug, sequenceStart: start, retrying: prior)
             } catch is CancellationError {
                 // Dismissing the editor cancels checks before any write is accepted.
             } catch {
                 applyError = error.localizedDescription
             }
         }
+    }
+
+    private var sequenceStart: Int? {
+        guard !sequence.isEmpty, sequence.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return Int(sequence)
     }
 
     private func openTemplateFile() {

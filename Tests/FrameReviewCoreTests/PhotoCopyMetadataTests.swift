@@ -9,6 +9,46 @@ import UniformTypeIdentifiers
 @testable import FrameReviewCore
 
 struct PhotoCopyMetadataTests {
+    @Test(arguments: [true, false])
+    func reviewedMetadataTracksACompanionExcludedFromTheCopy(companionChanged: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewTemplateCompanion-\(UUID())")
+        let source = root.appending(path: "Source")
+        let destination = root.appending(path: "Destination")
+        for folder in [source, destination] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let raw = source.appending(path: "Frame.dng")
+        let jpeg = source.appending(path: "Frame.jpg")
+        try writeImage(raw, format: .tiff, date: nil, offset: nil, subsecond: nil)
+        try writeJPEG(jpeg, date: "2024:02:29 23:40:01", offset: "+05:45")
+        let capture = PhotoCapture(id: raw.path, files: [try #require(PhotoFile(url: raw, kind: .raw)),
+                                                       try #require(PhotoFile(url: jpeg, kind: .raster))],
+                                   directory: source, storageStem: "Frame", hasAmbiguousCompanions: false)
+        let instant = try Date.ISO8601FormatStyle().parse("2025-01-01T01:10:00Z")
+        var patch = XMPPatch(caption: .set("{capturedate} {date}"), dateCreatedSource: .captureTime,
+                             templateVariableStyle: .frameReview, templateVariableValues: ["date": "2025-01-01"])
+        patch.prepareCaptureTemplate(filenameBase: capture.storageStem, date: CaptureTemplateDate(capture), on: instant,
+                                     timeZone: .gmt, locale: .current, calendar: .current, place: nil, gps: [:], preservedFields: [])
+        let metadata = PhotoCopyMetadata(image: raw, sidecar: capture.sidecar, patch: patch)
+        let group = PhotoCopyGroup(files: [raw], metadata: metadata, reviewedCapture: capture)
+        let journal = root.appending(path: "jobs.sqlite")
+        let operations = try FileOperations(journalURL: journal)
+        let preview = try await operations.previewPhotoCopy(groups: [group], destination: destination, conflicts: .fail)
+
+        if companionChanged {
+            try writeJPEG(jpeg, date: "2024:03:01 01:02:03")
+            await #expect(throws: FileOperationError.self) { try await operations.confirmPhotoCopy(preview, after: nil) }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+        } else {
+            let job = try await operations.confirmPhotoCopy(preview, after: nil)
+            let reopened = try FileOperations(journalURL: journal, templateClock: { (instant.addingTimeInterval(86400), .gmt) })
+            #expect(try await reopened.run(jobID: job.id).isComplete)
+            let written = try await XMPStore().read(destination.appending(path: "Frame.xmp")).metadata
+            #expect(written.caption == "2024-02-29 2025-01-01")
+            #expect(written.iptc[.dateCreated] == .text("2024-02-29T23:40:01+05:45"))
+            #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Frame.jpg").path))
+        }
+    }
+
     @Test(arguments: [false, true])
     func jpegDeliveryEmbedsAllSavedFieldsAndHonorsClears(applyTemplate: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewJPEGDelivery-\(UUID())")
@@ -46,6 +86,11 @@ struct PhotoCopyMetadataTests {
         let group = PhotoCopyGroup(files: [jpeg, sidecar], metadata: template, reviewedCapture: capture, embedSavedJPEG: true)
         let preview = try await operations.previewPhotoCopy(groups: [group], destination: destination, conflicts: .fail)
         #expect(preview.items.first?.embedsMetadata == true)
+        let reviewedJPEG = try #require(preview.items.first?.metadataWrite)
+        #expect(reviewedJPEG.patch.caption == .set(applyTemplate ? "Delivery caption" : ""))
+        #expect(reviewedJPEG.patch.rating == .set(4))
+        #expect(reviewedJPEG.patch.keywords == .replace([]))
+        #expect(reviewedJPEG.patch.iptc[.city] == .set(.text("")))
         let approved = try await operations.confirmPhotoCopy(preview, after: nil)
         let reopened = try FileOperations(journalURL: journal)
         #expect(try await reopened.run(jobID: approved.id).isComplete)
@@ -63,6 +108,7 @@ struct PhotoCopyMetadataTests {
         #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Frame.dng").path))
         let repeated = try await reopened.previewPhotoCopy(groups: [group], destination: destination, conflicts: .fail)
         #expect(repeated.alreadyPresentFileCount == 2)
+        #expect(repeated.items.allSatisfy { $0.metadataWrite == nil })
     }
 
     @Test(arguments: [false, true])
@@ -356,6 +402,38 @@ struct PhotoCopyMetadataTests {
         #expect(copied.isComplete && copied.items.first?.metadataIssue?.isSkipped == true)
         #expect(try Data(contentsOf: destination.appending(path: raw.lastPathComponent)) == original)
         #expect(try await XMPStore().read(destination.appending(path: "Frame.xmp")).metadata.caption == "Assigned")
+    }
+
+    @Test func copyReviewShowsTheSidecarWriteWhenAnOtherwiseSupportedImageCannotEmbed() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCopyReviewFallback-\(UUID())")
+        let source = root.appending(path: "Source")
+        let destination = root.appending(path: "Destination")
+        for folder in [source, destination] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let raw = source.appending(path: "Frame.dng")
+        let sidecar = source.appending(path: "Frame.xmp")
+        let original = Data("Unsupported DNG layout".utf8)
+        try original.write(to: raw)
+        let template = PhotoCopyMetadata(image: raw, sidecar: sidecar, patch: XMPPatch(caption: .set("For the desk")),
+                                         writePolicy: .sidecarAndRAW)
+        let operations = try FileOperations(journalURL: root.appending(path: "jobs.sqlite"))
+        let preview = try await operations.previewPhotoCopy(groups: [PhotoCopyGroup(files: [raw], metadata: template)],
+                                                            destination: destination, conflicts: .fail)
+        let rawItem = try #require(preview.items.first { $0.destination.pathExtension == "dng" })
+        let xmpItem = try #require(preview.items.first { $0.destination.pathExtension == "xmp" })
+        #expect(rawItem.metadataIssue?.isSkipped == true)
+        #expect(!rawItem.embedsMetadata && rawItem.metadataWrite == nil)
+        #expect(xmpItem.metadataWrite?.patch.caption == .set("For the desk"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+
+        let job = try await operations.confirmPhotoCopy(preview, after: nil)
+        let output = try await operations.run(jobID: job.id)
+        #expect(output.isComplete)
+        #expect(output.items.first { $0.id == rawItem.id }?.metadataIssue?.reason == rawItem.metadataIssue?.reason)
+        #expect(try Data(contentsOf: rawItem.destination) == original)
+        #expect(try await XMPStore().read(xmpItem.destination).metadata.caption == "For the desk")
     }
 
     @Test(arguments: [false, true])
