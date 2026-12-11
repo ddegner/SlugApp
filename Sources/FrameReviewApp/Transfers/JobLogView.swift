@@ -19,10 +19,14 @@ extension Workspace {
         presentJobLogWindow?()
     }
 
+    @discardableResult
     func recordJobLog(jobID: UUID, workflow: JobLogWorkflow, severity: JobLogSeverity = .info,
-                      step: String, message: String, affectedPath: String? = nil) {
-        jobLog.record(.init(jobID: jobID, workflow: workflow, severity: severity,
-                            step: step, message: message, affectedPath: affectedPath))
+                      step: String, message: String, affectedPath: String? = nil,
+                      attention: JobLogAttention? = nil) -> JobLogEvent {
+        let event = JobLogEvent(jobID: jobID, workflow: workflow, severity: severity,
+                                step: step, message: message, affectedPath: affectedPath, attention: attention)
+        jobLog.record(event)
+        return event
     }
 }
 

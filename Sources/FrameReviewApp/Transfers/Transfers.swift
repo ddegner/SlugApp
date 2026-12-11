@@ -914,7 +914,8 @@ extension Workspace {
                             if let issue = item.stageCleanupIssue {
                                 self.recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .warning,
                                                   step: "Temporary copy cleanup", message: issue,
-                                                  affectedPath: (item.residualStage ?? item.destination).path)
+                                                  affectedPath: (item.residualStage ?? item.destination).path,
+                                                  attention: .untilAcknowledged)
                             }
                             guard let error = item.error, reportedErrors[item.id] != error else { continue }
                             reportedErrors[item.id] = error
@@ -990,7 +991,7 @@ extension Workspace {
                     embeddingSummary = summary
                     recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .warning,
                                  step: "Embedded metadata skipped", message: "\(summary) \(reason)",
-                                 affectedPath: first.destination.path)
+                                 affectedPath: first.destination.path, attention: .untilAcknowledged)
                 }
                 showJobOutcome(.transfer(currentJobSummary ?? latest.summary, progress: liveTransferProgress,
                                          phase: latest.isComplete ? .done : .failed,

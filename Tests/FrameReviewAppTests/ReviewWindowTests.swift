@@ -626,9 +626,9 @@ struct ReviewWindowTests {
             workspace.moveFocus(by: 1, surfaceMode: .compare)
             #expect(tab.focused == candidate)
             #expect(tab.selection == batch)
-            workspace.activityDetailsWindow = .preview
+            workspace.presentActivityDetails(in: .preview, pane: .progress)
             #expect(workspace.handleReviewShortcut(escape, surfaceMode: .compare))
-            #expect(workspace.activityDetailsWindow == nil)
+            #expect(workspace.activityPresentation == nil)
             #expect(tab.mode == .compare)
             #expect(tab.focused == candidate)
             #expect(workspace.handleReviewShortcut(escape, surfaceMode: .compare))
@@ -636,6 +636,22 @@ struct ReviewWindowTests {
             #expect(tab.focused == candidate)
             #expect(tab.selection == batch)
             #expect(tab.contactSheetReveal?.captureID == candidate.id)
+        }
+    }
+
+    @Test func staleActivityDismissalKeepsTheReplacementPopoverOpen() async throws {
+        try await withReview { workspace, _, _ in
+            workspace.presentActivityDetails(in: .preview, pane: .progress)
+            let progress = try #require(workspace.activityPresentation)
+            workspace.presentActivityDetails(in: .preview, pane: .issues)
+            let issues = try #require(workspace.activityPresentation)
+
+            workspace.dismissActivityDetails(progress)
+            #expect(workspace.activityPresentation == issues)
+            workspace.dismissActivityDetailsFromKeyboard(in: .contactSheet)
+            #expect(workspace.activityPresentation == issues)
+            workspace.dismissActivityDetailsFromKeyboard(in: .preview)
+            #expect(workspace.activityPresentation == nil)
         }
     }
 
