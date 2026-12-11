@@ -342,9 +342,11 @@ extension Workspace {
         if marksStore.entry(for: id).portableLabel != value { marksStore.setPortableLabel(value, for: id) }
         if retireLocalLabel(for: id) { saveWorkspace() }
         if var draft = draftStore.session(for: id).draft, draft.source == capture.primary {
+            let labelWasDirty = draft.value.label != draft.baseline.label
+            let verifiedLabel = value.isEmpty ? nil : value
             draft.snapshot = snapshot
-            draft.baseline.label = value.isEmpty ? nil : value
-            draft.value.label = draft.baseline.label
+            draft.baseline.label = verifiedLabel
+            if !labelWasDirty { draft.value.label = verifiedLabel }
             draftStore.recoveredIDs.remove(id)
             setMetadataDraft(draft, for: id)
         }
@@ -830,7 +832,9 @@ extension Workspace {
         _ value: ReviewMarkValue, for capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode?, isSelection: Bool,
         history: ReviewHistoryAction? = nil, after previousWrite: Task<Void, Never>? = nil
     ) -> Task<Void, Never>? {
-        guard !reviewHistoryBlocksWrites(to: capture.id) else { return nil }
+        guard !reviewHistoryBlocksWrites(to: capture.id),
+              !pendingTrashCaptureIDs.contains(capture.id),
+              !trashingPhotoIDs.contains(capture.id) else { return nil }
         if metadataRecoveryTabIDs.contains(tab.id) {
             notice = Self.metadataInspectionMessage
             return nil

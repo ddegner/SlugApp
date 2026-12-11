@@ -2,6 +2,12 @@ import Foundation
 import FrameReviewCore
 import Observation
 
+enum CaptureOneSubmissionStage: Sendable {
+    case preflight
+    case creatingCatalog
+    case importSubmitted
+}
+
 /// Owns catalog admission, progress, and durable receipts independently of review selection.
 @MainActor @Observable
 final class CaptureOneDelivery {
@@ -11,7 +17,8 @@ final class CaptureOneDelivery {
     @ObservationIgnored let store: CaptureOneCatalogReceiptStore
     @ObservationIgnored let readError: String?
     @ObservationIgnored var task: Task<Void, Never>?
-    @ObservationIgnored var submitted = false
+    @ObservationIgnored var stage: CaptureOneSubmissionStage = .preflight
+    var submitted: Bool { stage == .importSubmitted }
 
     init(url: URL) {
         let store = CaptureOneCatalogReceiptStore(url: url)

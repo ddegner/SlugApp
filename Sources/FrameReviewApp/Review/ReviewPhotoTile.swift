@@ -45,40 +45,6 @@ final class AccessiblePhotoTile: NSView {
     }
 }
 
-@MainActor
-private final class InlinePhotoNameField: NSTextField, NSTextFieldDelegate {
-    var onCommit: ((String) -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        delegate = self
-        focusRingType = .none
-        setAccessibilityLabel("Filename")
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        if selector == #selector(NSResponder.insertNewline(_:)) {
-            let name = textView.string
-            window?.makeFirstResponder(superview?.enclosingScrollView?.documentView)
-            onCommit?(name)
-            removeFromSuperview()
-            return true
-        }
-        if selector == #selector(NSResponder.cancelOperation(_:)) {
-            window?.makeFirstResponder(superview?.enclosingScrollView?.documentView)
-            removeFromSuperview()
-            return true
-        }
-        return false
-    }
-
-    func controlTextDidEndEditing(_ notification: Notification) {
-        removeFromSuperview()
-    }
-}
-
 @objc(FrameReviewPhotoTile)
 final class PhotoTile: NSCollectionViewItem {
     enum ImageState {
@@ -113,22 +79,35 @@ final class PhotoTile: NSCollectionViewItem {
     #endif
     private(set) var captureID: String?
     private(set) var pendingIngestFilename: String?
+    private weak var activeNameField: InlineNameField?
 
     func beginFilenameEditing(with event: NSEvent, filename: String, onCommit: @escaping (String) -> Void) -> Bool {
         guard pendingIngestFilename == nil else { return false }
         let point = overlay.convert(event.locationInWindow, from: nil)
         guard let hit = overlay.filenameHitFrame, hit.contains(point), let window = surface.window else { return false }
-        let field = InlinePhotoNameField(frame: NSRect(x: hit.minX, y: hit.minY,
-                                                      width: max(90, overlay.bounds.width - hit.minX - 3),
-                                                      height: max(19, hit.height)))
-        field.stringValue = filename
-        field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        field.onCommit = onCommit
-        surface.addSubview(field, positioned: .above, relativeTo: nil)
-        window.makeFirstResponder(field)
-        if let editor = field.currentEditor() {
-            editor.selectedRange = NSRange(location: 0, length: ((filename as NSString).deletingPathExtension as NSString).length)
+        activeNameField?.cancelEditing()
+        let field = InlineNameField(
+            frame: NSRect(x: hit.minX, y: hit.minY,
+                          width: max(90, overlay.bounds.width - hit.minX - 3),
+                          height: max(19, hit.height)),
+            title: filename, label: "Filename", selectionMode: .stem, style: .contactSheet
+        )
+        let scrollDocument = surface.enclosingScrollView?.documentView
+        field.restoreFocus = { [weak window, weak scrollDocument] in
+            window?.makeFirstResponder(scrollDocument)
         }
+        field.onCommit = { [weak self, weak field] name in
+            if self?.activeNameField === field { self?.activeNameField = nil }
+            field?.removeFromSuperview()
+            onCommit(name)
+        }
+        field.onCancel = { [weak self, weak field] in
+            if self?.activeNameField === field { self?.activeNameField = nil }
+            field?.removeFromSuperview()
+        }
+        activeNameField = field
+        surface.addSubview(field, positioned: .above, relativeTo: nil)
+        field.focusImmediately()
         return true
     }
 
@@ -355,6 +334,8 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     private func clearPresentation() {
+        activeNameField?.cancelEditing()
+        activeNameField = nil
         cancelVisible()
         captureID = nil
         pendingIngestFilename = nil

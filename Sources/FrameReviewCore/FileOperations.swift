@@ -1541,15 +1541,28 @@ public actor FileOperations {
               FolderScanRootIdentity.identity(at: source) == identity else {
             throw FileOperationError.invalidRecipe
         }
+        let sourceFolder = parent.url.appendingPathComponent(oldLeaf, isDirectory: true)
+        try checkUnfinishedJobs(affecting: sourceFolder,
+                                message: "Finish the interrupted transfer in Log before renaming this folder.")
         try checkCaptureOneProtectionAvailable()
-        let sourcePath = PhotoLibrary.identifierComponent(parent.url.appendingPathComponent(oldLeaf).path,
-                                                         caseSensitive: false)
+        let sourcePath = PhotoLibrary.identifierComponent(sourceFolder.path, caseSensitive: false)
         if let reference = captureOneProtectedPaths?.folded.first(where: { $0.hasPrefix(sourcePath + "/") }) {
             throw FileOperationError.captureOneReferencedOriginal(URL(fileURLWithPath: reference))
         }
         try parent.move(oldLeaf, to: newLeaf, expectedSource: FileIdentity(state))
         guard FolderScanRootIdentity.identity(at: destination) == identity else {
             throw FileOperationError.changed(destination)
+        }
+    }
+
+    private func checkUnfinishedJobs(affecting folder: URL, message: String) throws {
+        for job in try journal.unfinished(kind: nil) {
+            if job.items.contains(where: {
+                PhotoLibrary.fileURL($0.source, isWithin: folder)
+                    || PhotoLibrary.fileURL($0.destination, isWithin: folder)
+            }) {
+                throw FileOperationError.unavailable(folder, message)
+            }
         }
     }
 
@@ -1606,14 +1619,8 @@ public actor FileOperations {
         let checked = try Self.checkedReviewFolderTransfer(plan.source, into: plan.destination.deletingLastPathComponent(), action: .move)
         guard checked.plan == plan, let parent = checked.parent else { throw FileOperationError.changed(plan.source) }
         // An unopened folder can still contain sources or outputs reserved by an interrupted job.
-        for job in try journal.unfinished(kind: nil) {
-            if job.items.contains(where: {
-                $0.source.resolvingSymlinksInPath().pathComponents.starts(with: plan.source.pathComponents)
-                    || $0.destination.resolvingSymlinksInPath().pathComponents.starts(with: plan.source.pathComponents)
-            }) {
-                throw FileOperationError.unavailable(plan.source, "Finish the interrupted transfer in Log before moving this folder.")
-            }
-        }
+        try checkUnfinishedJobs(affecting: plan.source,
+                                message: "Finish the interrupted transfer in Log before moving this folder.")
         try checkCaptureOneProtectionAvailable()
         try parent.checkCaptureOne()
         try checked.output.checkCaptureOne()

@@ -378,6 +378,270 @@ struct CaptureOneCatalogWorkflowTests {
         #expect(workspace.displayedJobStatus?.phase == .awaitingVerification)
     }
 
+    @Test func duplicateCatalogCreateFailsPreflightWithoutStrandingOriginalsAndAllowsReopenAdd() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let existingCatalog = try fixture.createCatalog("Shoot Files")
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        request.name = "Shoot Files"
+
+        let task = try #require(workspace.createCaptureOneCatalog(request))
+        await task.value
+        let failure = try #require(workspace.displayedJobStatus)
+        #expect(failure.phase == .needsAttention)
+        #expect(failure.message?.contains("already exists") == true)
+        #expect(workspace.captureOneCatalogReceipts.isEmpty)
+        #expect(workspace.catalogDelivery.protectedSources == [])
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
+
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        #expect(reopened.captureOneCatalogReceipts.isEmpty)
+        #expect(reopened.catalogDelivery.protectedSources == [])
+        reopened.selectAll()
+        reopened.beginCaptureOneCatalog()
+        let retry = try #require(reopened.captureOneCatalogRequest)
+        let addTask = try #require(reopened.addToCaptureOneCatalog(retry, catalog: existingCatalog) { actualCatalog, originals in
+            #expect(actualCatalog == existingCatalog)
+            #expect(originals.map(\.lastPathComponent) == ["Selected.NEF"])
+            return actualCatalog
+        })
+        await addTask.value
+        #expect(reopened.displayedJobStatus?.phase == .done)
+        #expect(reopened.captureOneCatalogReceipts.count == 1)
+    }
+
+    @Test func catalogCreatedBeforeImportPrepFailureKeepsProtectionAndRetriesAdd() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let detail = "Capture One created the catalog before import preparation failed."
+
+        let handoff = workspace.createCaptureOneCatalog(request, usingStaged: { _, folder, _, beforeStage in
+            try await beforeStage(.creatingCatalog)
+            _ = try fixture.createCatalog("Shoot Files", in: folder)
+            throw CaptureOneImportNotSubmitted(detail: detail)
+        })
+        let task = try #require(handoff)
+        await task.value
+        let outcome = try #require(workspace.displayedJobStatus)
+        #expect(outcome.phase == .needsAttention)
+        #expect(outcome.message?.contains(detail) == true)
+        let receipt = try #require(workspace.captureOneCatalogReceipts[outcome.id])
+        #expect(receipt.canRetryImport)
+        let original = try #require(tab.visible.first?.primary.url)
+        #expect(workspace.catalogDelivery.protectedSources == [original])
+
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        #expect(reopened.catalogDelivery.protectedSources == [original])
+        reopened.selectAll()
+        reopened.beginCaptureOneCatalog()
+        let retry = try #require(reopened.captureOneCatalogRequest)
+        let catalog = try #require(retry.defaultExistingCatalog)
+        let addTask = try #require(reopened.addToCaptureOneCatalog(retry, catalog: catalog) { actualCatalog, originals in
+            #expect(actualCatalog == catalog)
+            #expect(originals.map(\.lastPathComponent) == ["Selected.NEF"])
+            return actualCatalog
+        })
+        await addTask.value
+        #expect(reopened.displayedJobStatus?.id == outcome.id)
+        #expect(reopened.displayedJobStatus?.phase == .done)
+        #expect(reopened.captureOneCatalogReceipts[outcome.id]?.phase == .verified)
+    }
+
+    @Test func addAlreadyReferencedOriginalsRecordsVerifiedProtectionAcrossRestart() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let catalog = try fixture.createCatalog("Selects")
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let original = try #require(tab.visible.first?.primary.url)
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+
+        let handoff = workspace.addToCaptureOneCatalog(request, catalog: catalog, usingStaged: { catalog, originals, _ in
+            #expect(originals == [original])
+            let paths = originals.map(CaptureOneCatalog.canonicalPath)
+            try CaptureOneCatalog.verifyCatalog(catalog, sourcePaths: paths, observed: paths, allowOtherImages: true)
+            return catalog
+        })
+        let task = try #require(handoff)
+        await task.value
+        let outcome = try #require(workspace.displayedJobStatus)
+        #expect(outcome.phase == .done)
+        #expect(workspace.captureOneCatalogReceipts[outcome.id]?.phase == .verified)
+
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        #expect(reopened.captureOneCatalogReceipts[outcome.id]?.originals == [original])
+        #expect(reopened.catalogDelivery.protectedSources == [original])
+        // Test receipt-based protection independently of the folder-level catalog guard.
+        try FileManager.default.moveItem(at: catalog, to: fixture.root.appending(path: catalog.lastPathComponent))
+        let operations = try #require(reopened.operations)
+        do {
+            _ = try await operations.previewRename(groups: [[original]], recipe: RenameRecipe(prefix: "Renamed-"))
+            Issue.record("The verified original must remain protected against rename after restart.")
+        } catch FileOperationError.captureOneReferencedOriginal(let blocked) {
+            #expect(CaptureOneCatalog.canonicalPath(blocked) == CaptureOneCatalog.canonicalPath(original))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func dispatchedRetryRequiresVerificationAfterQuitOrUnknownResult(quits: Bool) async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let catalog = try fixture.createCatalog("Selects")
+        let original = fixture.photos.appending(path: "Selected.NEF")
+        let previous = CaptureOneCatalogReceipt(
+            id: UUID(), catalog: catalog, originals: [original], folderBookmark: nil, startedAt: .now,
+            phase: .needsAttention, detail: "Import was not submitted.", allowOtherImages: true, importNotSubmitted: true
+        )
+        let store = CaptureOneCatalogReceiptStore(url: fixture.support.appending(path: "CaptureOneCatalogs.json"))
+        try store.save([previous.id: previous])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let gate = NativeGate()
+        defer { gate.release() }
+        let handoff = workspace.addToCaptureOneCatalog(request, catalog: catalog, usingStaged: { _, _, beforeStage in
+            try await beforeStage(.importSubmitted)
+            await gate.wait()
+            throw CaptureOneVerificationPending(message: "Capture One may still be importing.")
+        })
+        let task = try #require(handoff)
+        for _ in 0..<200 where !gate.entered { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(gate.entered)
+
+        let dispatched = try #require(try store.load()[previous.id])
+        #expect(dispatched.phase == .awaitingVerification)
+        #expect(!dispatched.canRetryImport)
+        if quits {
+            let quit = await workspace.prepareToQuit(confirmCaptureOne: { true }, confirmStop: { true }).value
+            #expect(quit)
+        }
+        gate.release()
+        await task.value
+
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        #expect(reopened.captureOneCatalogReceipts[previous.id]?.phase == .awaitingVerification)
+        #expect(reopened.captureOneCatalogReceipts[previous.id]?.canRetryImport == false)
+        reopened.selectAll()
+        reopened.beginCaptureOneCatalog()
+        let repeated = try #require(reopened.captureOneCatalogRequest)
+        let retry = reopened.addToCaptureOneCatalog(repeated, catalog: catalog) { destination, _ in
+            Issue.record("Add started again before the dispatched retry was verified.")
+            return destination
+        }
+        #expect(retry == nil)
+        await retry?.value
+    }
+
+    @Test func addPreflightWithoutAReceiptReportsFailureInsteadOfPendingVerification() async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let catalog = try fixture.createCatalog("Selects")
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let detail = "Capture One returned an unreadable original path."
+        let handoff = workspace.addToCaptureOneCatalog(request, catalog: catalog, usingStaged: { _, _, _ in
+            throw CaptureOneVerificationPending(message: detail)
+        })
+        let task = try #require(handoff)
+        await task.value
+        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+        #expect(workspace.displayedJobStatus?.message == detail)
+        #expect(workspace.captureOneCatalogReceipts.isEmpty)
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
+    }
+
+    @Test(arguments: [
+        CaptureOneSubmissionStage.preflight,
+        CaptureOneSubmissionStage.creatingCatalog,
+        CaptureOneSubmissionStage.importSubmitted,
+    ])
+    func gatedQuitDistinguishesPreflightCreationAndImportDispatchBoundaries(stage: CaptureOneSubmissionStage) async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCaptureOneCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let gate = NativeGate()
+
+        let handoff = workspace.createCaptureOneCatalog(request, usingStaged: { _, folder, _, beforeStage in
+            switch stage {
+            case .preflight:
+                await gate.wait()
+            case .creatingCatalog:
+                try await beforeStage(.creatingCatalog)
+                await gate.wait()
+            case .importSubmitted:
+                try await beforeStage(.creatingCatalog)
+                try await beforeStage(.importSubmitted)
+                await gate.wait()
+            }
+            return folder.appending(path: "Shoot Files.cocatalog", directoryHint: .isDirectory)
+        })
+        let task = try #require(handoff)
+        defer { gate.release() }
+        for _ in 0..<200 where !gate.entered { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(gate.entered)
+
+        let active = try #require(workspace.displayedJobStatus)
+        let quit = await workspace.prepareToQuit(confirmCaptureOne: { true }, confirmStop: { true }).value
+        #expect(quit)
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
+
+        let operations = try #require(workspace.operations)
+        let original = try #require(tab.visible.first?.primary.url)
+
+        switch stage {
+        case .preflight:
+            #expect(workspace.displayedJobStatus?.phase == .stopped)
+            #expect(workspace.displayedJobStatus?.message?.contains("before Frame Review contacted Capture One") == true)
+            #expect(workspace.displayedJobStatus?.message?.contains("awaiting verification") != true)
+            #expect(workspace.captureOneCatalogReceipts.isEmpty)
+            _ = try await operations.previewRename(groups: [[original]], recipe: RenameRecipe(prefix: "Renamed-"))
+        case .creatingCatalog:
+            #expect(workspace.displayedJobStatus?.phase == .awaitingVerification)
+            #expect(workspace.displayedJobStatus?.message?.contains("may have been creating") == true)
+            #expect(workspace.displayedJobStatus?.message?.contains("may continue importing") != true)
+            #expect(workspace.captureOneCatalogReceipts[active.id]?.phase == .awaitingVerification)
+            do {
+                _ = try await operations.previewRename(groups: [[original]], recipe: RenameRecipe(prefix: "Renamed-"))
+                Issue.record("Quit after creation dispatch must keep originals protected.")
+            } catch FileOperationError.captureOneReferencedOriginal {}
+        case .importSubmitted:
+            #expect(workspace.displayedJobStatus?.phase == .awaitingVerification)
+            #expect(workspace.displayedJobStatus?.message?.contains("may continue importing") == true)
+            #expect(workspace.captureOneCatalogReceipts[active.id]?.phase == .awaitingVerification)
+            do {
+                _ = try await operations.previewRename(groups: [[original]], recipe: RenameRecipe(prefix: "Renamed-"))
+                Issue.record("Quit after import dispatch must keep originals protected.")
+            } catch FileOperationError.captureOneReferencedOriginal {}
+        }
+
+        gate.release()
+        await task.value
+    }
+
     @MainActor private final class NativeGate {
         private var continuation: CheckedContinuation<Void, Never>?
         var entered: Bool { continuation != nil }

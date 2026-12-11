@@ -6,6 +6,12 @@ struct CaptureOneImportNotSubmitted: LocalizedError {
     var errorDescription: String? { detail }
 }
 
+struct CaptureOneHandoffNotStarted: LocalizedError {
+    let detail: String
+
+    var errorDescription: String? { detail }
+}
+
 struct CaptureOneCatalogReceipt: Codable, Equatable, Identifiable, Sendable {
     enum Phase: String, Codable, Sendable {
         case awaitingVerification, verified, needsAttention

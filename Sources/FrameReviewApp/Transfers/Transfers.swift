@@ -382,18 +382,38 @@ extension Workspace {
         return renamePhotoInline(capture, stem: stem, in: tab)
     }
 
+    var canStartInlinePhotoRename: Bool {
+        !hasReviewModal && !isQuitting && !runningTransfer && !exports.isWorking && dialog == nil
+    }
+
+    private func inlinePhotoRenameDraftBlock() -> String? {
+        if let draft = dialog {
+            return "Finish or close \(draft.purpose.rawValue) before renaming a photo."
+        }
+        if runningTransfer || exports.isWorking {
+            return "Wait for the current transfer or export to finish before renaming a photo."
+        }
+        return nil
+    }
+
     @discardableResult
     func renamePhotoInline(_ capture: PhotoCapture, stem: String, in tab: ReviewTab) -> Task<Void, Never>? {
         guard !hasReviewModal, activeTab === tab, tab.byID[capture.id] == capture,
               tab.canWrite else { return nil }
         let stem = stem.trimmingCharacters(in: .whitespacesAndNewlines)
         guard stem != capture.storageStem else { return nil }
+        if let block = inlinePhotoRenameDraftBlock() {
+            showJobOutcome(JobStatus(id: UUID(), workflow: .rename, phase: .failed,
+                                     destination: capture.primary.url.path, message: block))
+            return nil
+        }
         let lease = tab.lease
         return Task {
             do {
                 try await awaitMetadataForDelivery([capture])
-                guard !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking, activeTab === tab,
+                guard !hasReviewModal, !isQuitting, activeTab === tab,
                       tab.lease === lease, let current = tab.byID[capture.id] else { return }
+                if let block = inlinePhotoRenameDraftBlock() { throw HandoffAdmissionError(reason: block) }
                 if let block = renameDraftBlock(for: current) { throw HandoffAdmissionError(reason: block) }
                 let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix, renameCaptures: [current])
                 draft.inlineRenameStem = stem

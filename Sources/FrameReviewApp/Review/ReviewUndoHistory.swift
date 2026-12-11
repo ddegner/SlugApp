@@ -197,23 +197,14 @@ final class ReviewUndoHistory {
     }
 
     private func invalidate(_ action: ReviewHistoryAction, olderOnly: Bool, effect: ReviewHistoryEffect?) {
-        func folders(_ entry: ReviewHistoryAction, effect: ReviewHistoryEffect?) -> [String] {
-            let urls: [URL]
+        func folders(_ entry: ReviewHistoryAction, effect: ReviewHistoryEffect?) -> [URL] {
             if case .folders(let changes) = effect {
-                urls = changes.flatMap { [$0.original, $0.moved] }
-            } else if entry.targets.isEmpty {
-                urls = entry.leases.map(\.url)
-            } else {
-                return []
+                return changes.flatMap { [$0.original, $0.moved] }
             }
-            return urls.map { url in
-                let path = url.resolvingSymlinksInPath().path.precomposedStringWithCanonicalMapping
-                if PhotoLibrary.caseSensitiveNames(at: url.deletingLastPathComponent()) { return path }
-                return path.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+            if entry.targets.isEmpty {
+                return entry.leases.map(\.url)
             }
-        }
-        func contains(_ folder: String, _ path: String) -> Bool {
-            folder == path || path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/")
+            return []
         }
         let roots = folders(action, effect: effect)
         func shouldDiscard(_ other: ReviewHistoryAction) -> Bool {
@@ -222,9 +213,14 @@ final class ReviewUndoHistory {
             if !other.targets.isDisjoint(with: action.targets) { return true }
             let otherRoots = folders(other, effect: other.effect)
             return roots.contains { root in
-                other.targets.contains { contains(root, $0) }
-                    || otherRoots.contains { contains(root, $0) || contains($0, root) }
-            } || otherRoots.contains { root in action.targets.contains { contains(root, $0) } }
+                other.targets.contains { PhotoLibrary.captureID($0, isWithin: root) }
+                    || otherRoots.contains {
+                        PhotoLibrary.fileURL($0, isWithin: root, allowsEqual: true)
+                            || PhotoLibrary.fileURL(root, isWithin: $0, allowsEqual: true)
+                    }
+            } || otherRoots.contains { root in
+                action.targets.contains { PhotoLibrary.captureID($0, isWithin: root) }
+            }
         }
         let discarded = retainedActions.filter(shouldDiscard)
         let discardedIDs = Set(discarded.map(\.id))

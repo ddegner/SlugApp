@@ -957,11 +957,69 @@ public enum PhotoLibrary {
         (try? url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? true
     }
 
+    public static func canonicalPath(for url: URL) -> String {
+        let standardized = url.standardizedFileURL
+        var current = standardized
+        var tail: [String] = []
+        while true {
+            if let resolved = realpath(current.path, nil) {
+                defer { free(resolved) }
+                var result = URL(fileURLWithPath: String(cString: resolved), isDirectory: standardized.hasDirectoryPath)
+                for component in tail.reversed() {
+                    result.appendPathComponent(component, isDirectory: false)
+                }
+                return result.path
+            }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { break }
+            tail.append(current.lastPathComponent)
+            current = parent
+        }
+        return standardized.resolvingSymlinksInPath().path
+    }
+
+    private static func existingAncestor(for url: URL) -> URL {
+        var candidate = url.standardizedFileURL
+        while !FileManager.default.fileExists(atPath: candidate.path) {
+            let parent = candidate.deletingLastPathComponent()
+            if parent.path == candidate.path { break }
+            candidate = parent
+        }
+        return candidate
+    }
+
+    public static func captureID(_ id: String, isWithin folder: URL, caseSensitive: Bool? = nil) -> Bool {
+        let rawPath = id.hasPrefix("ambiguous-file:") ? String(id.dropFirst("ambiguous-file:".count)) : id
+        let target = URL(fileURLWithPath: rawPath, isDirectory: false)
+        return path(rawPath, targetURL: target, isWithin: folder, allowsEqual: false, caseSensitive: caseSensitive)
+    }
+
+    public static func fileURL(_ file: URL, isWithin folder: URL, allowsEqual: Bool = false, caseSensitive: Bool? = nil) -> Bool {
+        path(file.path, targetURL: file, isWithin: folder, allowsEqual: allowsEqual, caseSensitive: caseSensitive)
+    }
+
+    private static func path(
+        _ rawPath: String, targetURL: URL, isWithin folder: URL, allowsEqual: Bool, caseSensitive: Bool?
+    ) -> Bool {
+        let sensitive = caseSensitive ?? caseSensitiveNames(at: existingAncestor(for: folder))
+        let folderPath = caseSensitive == nil
+            ? canonicalPath(for: folder)
+            : folder.standardizedFileURL.path
+        let candidatePath = caseSensitive == nil
+            ? canonicalPath(for: targetURL)
+            : targetURL.standardizedFileURL.path
+        let normalizedCandidate = identifierComponent(candidatePath, caseSensitive: sensitive)
+        if allowsEqual, normalizedCandidate == identifierComponent(folderPath, caseSensitive: sensitive) {
+            return true
+        }
+        return normalizedCandidate.hasPrefix(flatCapturePrefix(folderPath, caseSensitive: sensitive))
+    }
+
     public static func captureID(for file: URL, caseSensitive: Bool) -> String {
         identifierComponent(file.deletingPathExtension().path, caseSensitive: caseSensitive)
     }
 
-    static func identifierComponent(_ value: String, caseSensitive: Bool) -> String {
+    public static func identifierComponent(_ value: String, caseSensitive: Bool) -> String {
         if value.utf8.allSatisfy({ $0 < 128 }) {
             return caseSensitive ? value : value.lowercased()
         }

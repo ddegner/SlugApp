@@ -338,8 +338,12 @@ private enum StoredGPS {
         }
         guard TIFFCaptureMetadata.mayContainClassicTIFF(image) else { return nil }
         return try CaptureMetadataFile.withFile(image) { file in
-            try readTIFF(file.length, reading: file.read, isGPSDirectory: false,
-                         allowsOlympusMagic: TIFFCaptureMetadata.allowsOlympusMagic(for: image))
+            guard let header = TIFFCaptureMetadata.physicalHeader(
+                for: image, size: Int(file.length),
+                reading: { try? file.read(UInt64($0.lowerBound)..<UInt64($0.upperBound)) }
+            ) else { return nil }
+            return try readTIFF(file.length, reading: file.read, isGPSDirectory: false,
+                                knownHeader: (header.order, UInt64(header.offset)))
         }
     }
 
@@ -373,19 +377,27 @@ private enum StoredGPS {
     }
 
     private static func readTIFF(
-        _ length: UInt64, reading read: Read, isGPSDirectory: Bool, allowsOlympusMagic: Bool = false
+        _ length: UInt64, reading read: Read, isGPSDirectory: Bool,
+        allowsOlympusMagic: Bool = false,
+        knownHeader: (order: TIFFByteOrder, root: UInt64)? = nil
     ) throws -> GPSReading? {
-        guard length >= 8 else { return nil }
-        let header = try read(0..<8)
         let order: TIFFByteOrder
-        switch Array(header.prefix(2)) {
-        case [0x49, 0x49]: order = .little
-        case [0x4d, 0x4d]: order = .big
-        default: return nil
+        let root: UInt64
+        if let knownHeader {
+            order = knownHeader.order
+            root = knownHeader.root
+        } else {
+            guard length >= 8 else { return nil }
+            let header = try read(0..<8)
+            switch Array(header.prefix(2)) {
+            case [0x49, 0x49]: order = .little
+            case [0x4d, 0x4d]: order = .big
+            default: return nil
+            }
+            let magic = header.withUnsafeBytes { order.uint16($0, at: 2) }
+            guard TIFFCaptureMetadata.acceptsDirectoryMagic(magic, allowsOlympusMagic: allowsOlympusMagic) else { return nil }
+            root = UInt64(header.withUnsafeBytes { order.uint32($0, at: 4) })
         }
-        let magic = header.withUnsafeBytes { order.uint16($0, at: 2) }
-        guard TIFFCaptureMetadata.acceptsDirectoryMagic(magic, allowsOlympusMagic: allowsOlympusMagic) else { return nil }
-        let root = UInt64(header.withUnsafeBytes { order.uint32($0, at: 4) })
         var gpsOffset = root
         if !isGPSDirectory {
             guard let entries = try directory(at: root, length: length, order: order, tags: [34853], reading: read) else {

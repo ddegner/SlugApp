@@ -197,6 +197,14 @@ struct MetadataApplyField<Heading: View, Input: View>: View {
     }
 }
 
+extension View {
+    func metadataTemplateTextFieldStyle(tabStop: [Int] = [1]) -> some View {
+        textFieldStyle(.roundedBorder)
+            .reviewInputOutline()
+            .ingestMetadataTabStop(tabStop)
+    }
+}
+
 struct MetadataTemplateFieldRow: View {
     @Binding var template: CaptionTemplate
     let field: MetadataTemplateField
@@ -314,9 +322,7 @@ struct MetadataTemplateFieldRow: View {
                 }
             ), prompt: Text(verbatim: placeholder ?? "Separate keywords with commas"), axis: .vertical)
                 .lineLimit(1...3)
-                .textFieldStyle(.roundedBorder)
-                .reviewInputOutline()
-                .ingestMetadataTabStop()
+                .metadataTemplateTextFieldStyle()
         case .common(let common):
             TextField(field.title, text: Binding(
                 get: { textInput ?? (template.isExplicitClear(field) ? "" : template[keyPath: common.text]) },
@@ -325,10 +331,8 @@ struct MetadataTemplateFieldRow: View {
                     template.editTemplateText($0, for: common)
                 }
             ), prompt: Text(verbatim: placeholder ?? ""), axis: common == .caption ? .vertical : .horizontal)
-                .lineLimit(common == .caption ? 2...4 : 1...1)
-                .textFieldStyle(.roundedBorder)
-                .reviewInputOutline()
-                .ingestMetadataTabStop()
+                .lineLimit(common == .caption ? (2...) : (1...))
+                .metadataTemplateTextFieldStyle()
         case .iptc(.hierarchicalKeywords):
             IPTCListRows(entryName: "Keyword Path", prompt: "Parent|Child", values: Binding(get: {
                 if case .list(let paths) = template.iptcValue(for: .hierarchicalKeywords) { return paths }
@@ -360,9 +364,7 @@ struct MetadataTemplateFieldRow: View {
                 textInput = $0
                 template.editTemplateXMPLabel($0)
             }), prompt: Text(""))
-                .textFieldStyle(.roundedBorder)
-                .reviewInputOutline()
-                .ingestMetadataTabStop()
+                .metadataTemplateTextFieldStyle()
         }
     }
 
@@ -390,9 +392,7 @@ struct MetadataTemplateFieldRow: View {
                         },
                         set: { template.editSupplementalCategorySlot(slot, value: $0) }
                     ), prompt: Text(""))
-                    .textFieldStyle(.roundedBorder)
-                    .reviewInputOutline()
-                    .ingestMetadataTabStop([1, slot.rawValue])
+                    .metadataTemplateTextFieldStyle(tabStop: [1, slot.rawValue])
                 }
             }
         }
@@ -520,15 +520,8 @@ struct MetadataTemplateFieldChooser: View {
                     if allowsReordering {
                         orderedSections(matching: Set(fields), canReorder: search.isEmpty)
                     }
-                    ForEach(IPTCFieldGroup.allCases, id: \.self) { group in
-                        let grouped = catalogFields.filter { $0.catalogGroup == group }
-                        if !grouped.isEmpty {
-                            Section(group.title) {
-                                ForEach(grouped) { field in
-                                    visibilityPicker(field)
-                                }
-                            }
-                        }
+                    MetadataFieldCatalogSections(fields: catalogFields, search: "") { field in
+                        visibilityPicker(field)
                     }
                 }
                 .listStyle(.inset)

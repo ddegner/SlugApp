@@ -51,7 +51,8 @@ struct PreviewWindowView: View {
                         title: tab?.focused?.storageStem ?? "Preview", label: "Filename",
                         representedURL: tab?.focused?.primary.url,
                         rename: tab.flatMap { tab in
-                            guard tab.canWrite, let capture = tab.focused else { return nil }
+                            guard tab.canWrite, workspace.canStartInlinePhotoRename,
+                                  let capture = tab.focused else { return nil }
                             return { name in workspace.renamePhotoInline(capture, stem: name, in: tab) }
                         }
                     )

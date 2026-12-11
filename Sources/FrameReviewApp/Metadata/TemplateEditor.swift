@@ -327,9 +327,7 @@ struct TemplateEditor: View {
     private var trimmedTemplateName: String { templateName.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var existingTemplateName: Bool {
-        workspace.templateLibrary.namedPresets.contains {
-            $0.name.caseInsensitiveCompare(trimmedTemplateName) == .orderedSame
-        }
+        workspace.templateLibrary.containsNamedPreset(named: trimmedTemplateName)
     }
 
     private func close() {

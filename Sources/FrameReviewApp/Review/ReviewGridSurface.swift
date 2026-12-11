@@ -98,7 +98,7 @@ final class GridSurface: NSCollectionView {
         }
         guard let capture = owner.capture(at: index) else { return }
         let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
-        if event.clickCount == 1, event.modifierFlags.intersection(modifiers).isEmpty,
+        if event.clickCount == 2, event.modifierFlags.intersection(modifiers).isEmpty,
            owner.beginFilenameEditing(at: index, event: event) { return }
         if event.clickCount < 2, event.modifierFlags.intersection(modifiers).isEmpty,
            window != nil, let id = owner.arrangementItem(at: index) {

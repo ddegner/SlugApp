@@ -507,6 +507,138 @@ struct MetadataBackgroundWritesTests {
         }
     }
 
+    @Test func colorClassCompletionPreservesDirtyDetailsLabelAndAdoptsCleanLabel() async throws {
+        // 1. Dirty custom label while Color Class write is in flight.
+        let customGate = EmbeddingGate(pauses: 1)
+        try await withSidecarFrames(count: 1, writer: XMPStore(beforePublish: customGate.pause)) { workspace, tab, frames in
+            defer { customGate.resumeAll() }
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+
+            let colorWrite = try #require(workspace.setLabel(.red, surfaceMode: .grid))
+            try await waitUntil { customGate.calls == 1 }
+
+            workspace.updateInspectorMetadata(frame, in: tab, surfaceMode: .grid) { $0.label = "Custom" }
+            #expect(workspace.hasScheduledMetadataAutosave(for: frame))
+
+            customGate.resume()
+            await colorWrite.value
+            #expect(workspace.drafts[frame.id]?.value.label == "Custom")
+            #expect(workspace.drafts[frame.id]?.baseline.label == "Red")
+            #expect(workspace.hasScheduledMetadataAutosave(for: frame))
+
+            try await workspace.flushMetadataAutosaves(for: [frame])
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.label == "Custom")
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.label == "Red")
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
+        }
+
+        // 2. Clean label adopts Color Class while another dirty field stays dirty.
+        let cleanGate = EmbeddingGate(pauses: 1)
+        try await withSidecarFrames(count: 1, writer: XMPStore(beforePublish: cleanGate.pause)) { workspace, tab, frames in
+            defer { cleanGate.resumeAll() }
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+
+            let colorWrite = try #require(workspace.setLabel(.red, surfaceMode: .grid))
+            try await waitUntil { cleanGate.calls == 1 }
+
+            workspace.updateInspectorMetadata(frame, in: tab, surfaceMode: .grid) { $0.caption = "Edited caption" }
+            cleanGate.resume()
+            await colorWrite.value
+
+            #expect(workspace.drafts[frame.id]?.value.label == "Red")
+            #expect(workspace.drafts[frame.id]?.baseline.label == "Red")
+            #expect(workspace.drafts[frame.id]?.value.caption == "Edited caption")
+
+            try await workspace.flushMetadataAutosaves(for: [frame])
+            let saved = try await workspace.metadata.read(frame.sidecar).metadata
+            #expect(saved.label == "Red")
+            #expect(saved.caption == "Edited caption")
+        }
+
+        // 3. Explicit clear made while Color Class write is in flight stays dirty and clears via autosave.
+        let clearGate = EmbeddingGate(pauses: 1)
+        try await withSidecarFrames(count: 1, initialLabel: "Blue",
+                                    writer: XMPStore(beforePublish: clearGate.pause)) { workspace, tab, frames in
+            defer { clearGate.resumeAll() }
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            #expect(workspace.drafts[frame.id]?.value.label == "Blue")
+
+            let colorWrite = try #require(workspace.setLabel(.red, surfaceMode: .grid))
+            try await waitUntil { clearGate.calls == 1 }
+
+            workspace.updateInspectorMetadata(frame, in: tab, surfaceMode: .grid) { $0.label = nil }
+            #expect(workspace.drafts[frame.id]?.isDirty == true)
+            #expect(workspace.hasScheduledMetadataAutosave(for: frame))
+
+            clearGate.resume()
+            await colorWrite.value
+            #expect(workspace.drafts[frame.id]?.value.label == nil)
+            #expect(workspace.drafts[frame.id]?.baseline.label == "Red")
+            #expect(workspace.drafts[frame.id]?.isDirty == true)
+            #expect(workspace.hasScheduledMetadataAutosave(for: frame))
+
+            try await workspace.flushMetadataAutosaves(for: [frame])
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.label == nil)
+        }
+    }
+
+    private func withSidecarFrames(
+        count: Int, initialLabel: String? = nil, writer: XMPStore,
+        _ test: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
+    ) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let data = NSMutableData()
+        let encoder = try #require(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        let context = try #require(CGContext(
+            data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        CGImageDestinationAddImage(encoder, try #require(context.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(encoder))
+        for index in 0..<count {
+            let photo = photos.appending(path: String(format: "%02d.jpg", index))
+            try (data as Data).write(to: photo)
+            if let initialLabel {
+                let seeder = XMPStore()
+                let sidecar = photo.deletingPathExtension().appendingPathExtension("xmp")
+                let expected = try await seeder.read(sidecar).version
+                _ = try await seeder.apply(XMPPatch(label: .set(initialLabel)), to: sidecar, expected: expected)
+            }
+        }
+
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), metadataWriter: writer)
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.transferWorkflow.reservations = [:]
+        let tab = ReviewTab(lease: FolderLease(photos))
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
+        tab.isLoading = false
+        for try await scan in PhotoLibrary.scan(photos) where scan.isComplete {
+            tab.replaceCaptures(scan.captures, complete: true, marks: [:], ratings: [:])
+        }
+        let frames = tab.visible
+        try #require(frames.count == count)
+        try await test(workspace, tab, frames)
+    }
+
     private func withFrames(
         count: Int, writer: XMPStore,
         _ test: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void

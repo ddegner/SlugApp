@@ -62,34 +62,25 @@ struct CreatorDefaultsSettings: View {
             HStack {
                 Text("Creator Defaults").font(.headline)
                 Spacer()
-                Button(editingFields ? "Finish Editing Fields" : "Edit Fields", systemImage: "pencil") {
-                    editingFields.toggle()
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help(editingFields ? "Finish Editing Fields" : "Edit Fields")
+                MetadataFieldEditButton(isEditing: $editingFields, title: "Edit Fields")
             }
             .padding([.horizontal, .top], 16)
             Form {
                 Section {
                     Text("These values apply when the assignment leaves the field to Creator Defaults.")
                         .foregroundStyle(.secondary)
-                    MetadataFieldsGrid(fields) { field in
-                        if editingFields {
-                            MetadataFieldArrangementRow(field: field, fields: fields, scope: arrangementID, remove: {
-                                template.removeIngestField(field)
-                                fields.removeAll { $0 == field }
-                            }, reorder: { fields = $0 }) {
-                                MetadataTemplateFieldRow(template: $template, field: field)
-                            }
-                        } else {
-                            MetadataTemplateFieldRow(template: $template, field: field)
-                        }
-                    }
-                    if editingFields {
-                        MetadataAddFieldButton(available: MetadataTemplateField.allCases.filter {
-                            $0 != .iptc(.locationAttribution) && !fields.contains($0)
-                        }) { fields.append($0) }
+                    MetadataEditableFieldsGrid(
+                        fields: fields,
+                        isEditing: editingFields,
+                        scope: arrangementID,
+                        remove: { field in
+                            template.removeIngestField(field)
+                            fields.removeAll { $0 == field }
+                        },
+                        reorder: { fields = $0 },
+                        add: { fields.append($0) }
+                    ) { field in
+                        MetadataTemplateFieldRow(template: $template, field: field)
                     }
                 }
             }

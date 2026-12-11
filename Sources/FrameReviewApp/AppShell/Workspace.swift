@@ -270,6 +270,7 @@ final class Workspace {
     var photoTransferConflictAlert: NSAlert?
     var photoTrashRequest: PhotoTrashRequest?
     var trashingPhotoIDs: Set<PhotoCapture.ID> = []
+    var pendingTrashCaptureIDs: Set<PhotoCapture.ID> = []
     @ObservationIgnored var dropTransferTask: Task<Void, Never>?
     @ObservationIgnored private var folderRenameTask: Task<Void, Never>?
     var folderRenameInProgress = false
@@ -1042,8 +1043,9 @@ final class Workspace {
         guard let operations, !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking,
               dropJobStatus == nil, folderRenameTask == nil, reviewFileReplayID == nil,
               tab.lease.url == source, activeTab === tab else { return }
-        let sourcePrefix = source.path + "/"
-        let affected = tabs.filter { $0.lease.url.path == source.path || $0.lease.url.path.hasPrefix(sourcePrefix) }
+        let affected = tabs.filter {
+            PhotoLibrary.fileURL($0.lease.url, isWithin: source, allowsEqual: true)
+        }
         let captures = affected.flatMap(\.captures)
         let originalLease = tab.lease
         for capture in captures { finishMetadataAutosave(for: capture.id) }
@@ -1058,7 +1060,7 @@ final class Workspace {
                 guard !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking, dropJobStatus == nil,
                       tab.lease === originalLease, activeTab === tab,
                       affected.allSatisfy({ candidate in tabs.contains(where: { $0 === candidate }) }) else { return }
-                if let block = affected.lazy.flatMap(\.captures).compactMap({ self.renameDraftBlock(for: $0) }).first {
+                if let block = folderMutationBlock(for: [source]) {
                     throw HandoffAdmissionError(reason: block)
                 }
                 let canonicalSource = reviewDirectory(for: source)
@@ -1100,8 +1102,31 @@ final class Workspace {
         let newIDRoot = PhotoLibrary.captureID(for: canonicalDestination.appendingPathComponent("identifier-placeholder.jpg"),
                                                caseSensitive: oldCase)
             .dropLast("/identifier-placeholder".count)
+        let ambiguousPrefix = "ambiguous-file:"
+        func relocatedAmbiguousFile(_ filePath: String) -> String? {
+            let fileComponents = URL(fileURLWithPath: filePath).standardizedFileURL.pathComponents
+            for (oldRootURL, newRootURL) in [(canonicalSource, canonicalDestination), (source, destination)] {
+                let oldComponents = oldRootURL.standardizedFileURL.pathComponents
+                guard fileComponents.count > oldComponents.count else { continue }
+                let matches = zip(fileComponents, oldComponents).allSatisfy { lhs, rhs in
+                    PhotoLibrary.identifierComponent(lhs, caseSensitive: oldCase)
+                        == PhotoLibrary.identifierComponent(rhs, caseSensitive: oldCase)
+                }
+                guard matches else { continue }
+                var moved = newRootURL
+                for component in fileComponents.dropFirst(oldComponents.count) {
+                    moved.appendPathComponent(component, isDirectory: false)
+                }
+                return ambiguousPrefix + moved.path
+            }
+            return nil
+        }
         func relocatedID(_ id: String) -> String {
-            relocatedPath(id, from: String(oldIDRoot), to: String(newIDRoot)) ?? id
+            if id.hasPrefix(ambiguousPrefix) {
+                let filePath = String(id.dropFirst(ambiguousPrefix.count))
+                return relocatedAmbiguousFile(filePath) ?? id
+            }
+            return relocatedPath(id, from: String(oldIDRoot), to: String(newIDRoot)) ?? id
         }
         let markKeys = marksStore.localSnapshot.keys.filter { relocatedID($0) != $0 }
         for id in markKeys { marksStore.setLocalMark(marksStore.removeLocalMark(for: id), for: relocatedID(id)) }
@@ -2129,6 +2154,7 @@ final class Workspace {
     private func setFocusedPicked(_ picked: Bool, surfaceMode: ReviewMode?) {
         guard tagSaveIssue == nil, let tab = activeTab, let capture = tab.focused,
               !reviewHistoryBlocksWrites(to: capture.id),
+              !pendingTrashCaptureIDs.contains(capture.id), !trashingPhotoIDs.contains(capture.id),
               (marksStore.entry(for: capture.id).localMark?.picked == true) != picked else { return }
         if tab.scope.filtersByTag, hasUncommittedSelectionMetadata(in: tab.id) {
             var marks = marksStore.localSnapshot
@@ -2173,7 +2199,9 @@ final class Workspace {
     }
 
     private func setPicked(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab, surfaceMode: ReviewMode?) {
-        guard tagSaveIssue == nil, !captures.contains(where: { reviewHistoryBlocksWrites(to: $0.id) }) else { return }
+        guard tagSaveIssue == nil, !captures.contains(where: {
+            reviewHistoryBlocksWrites(to: $0.id) || pendingTrashCaptureIDs.contains($0.id) || trashingPhotoIDs.contains($0.id)
+        }) else { return }
         var marks = marksStore.localSnapshot
         var changes: [ReviewTagChange] = []
         for capture in captures {

@@ -55,7 +55,9 @@ extension Workspace {
 
     func editableInspectorCapture(_ capture: PhotoCapture, in tab: ReviewTab) -> PhotoCapture? {
         guard !isQuitting, activeTab === tab, let current = tab.focused, MetadataAutosave.matches(capture, current),
-              editorialPastes[capture.id] == nil, canWriteMetadata(for: current, in: tab) else { return nil }
+              editorialPastes[capture.id] == nil,
+              !pendingTrashCaptureIDs.contains(current.id), !trashingPhotoIDs.contains(current.id),
+              canWriteMetadata(for: current, in: tab) else { return nil }
         return current
     }
 

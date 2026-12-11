@@ -80,15 +80,47 @@ struct ReviewFolderMoveTests {
         #expect(!FileManager.default.fileExists(atPath: plan.destination.path))
     }
 
-    @Test func anUnopenedFolderWithAnInterruptedTransferCannotMove() async throws {
+    @Test func anUnopenedFolderWithAnInterruptedTransferCannotMoveOrRename() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let operations = try FileOperations(journalURL: fixture.root.appending(path: "Transfers.sqlite"))
         _ = try await operations.planCopy(groups: [[fixture.source.appending(path: "Keep.JPG")]], primary: fixture.output)
         let plan = try FileOperations.previewReviewFolderMove(fixture.source, into: fixture.output)
         await #expect(throws: (any Error).self) { try await operations.moveReviewFolder(plan) }
+        let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
+        let renamed = fixture.source.deletingLastPathComponent().appending(path: "Renamed", directoryHint: .isDirectory)
+        await #expect(throws: (any Error).self) {
+            try await operations.renameReviewFolder(fixture.source, to: renamed, identity: identity)
+        }
         #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
         #expect(!FileManager.default.fileExists(atPath: plan.destination.path))
+        #expect(!FileManager.default.fileExists(atPath: renamed.path))
+    }
+
+    @Test func folderContainmentHandlesAliasesSimilarPrefixesAndCaseSensitivity() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let mixed = fixture.root.appending(path: "Input/Shoot", directoryHint: .isDirectory)
+        let sibling = fixture.root.appending(path: "Input/Shoot 2", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: mixed, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        let alias = fixture.root.appending(path: "InputAlias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.root.appending(path: "Input"))
+        let aliasedMixed = alias.appending(path: "Shoot", directoryHint: .isDirectory)
+
+        let idInMixed = PhotoLibrary.captureID(for: mixed.appending(path: "Frame.JPG"), caseSensitive: false)
+        let idInSibling = PhotoLibrary.captureID(for: sibling.appending(path: "Frame.JPG"), caseSensitive: false)
+        let ambiguousID = "ambiguous-file:" + mixed.appending(path: "Pair.JPEG").path
+
+        #expect(PhotoLibrary.captureID(idInMixed, isWithin: aliasedMixed))
+        #expect(PhotoLibrary.captureID(ambiguousID, isWithin: aliasedMixed))
+        #expect(!PhotoLibrary.captureID(idInSibling, isWithin: mixed))
+        #expect(!PhotoLibrary.captureID(idInMixed, isWithin: sibling))
+
+        let caseSensitiveID = PhotoLibrary.captureID(for: mixed.appending(path: "Frame.JPG"), caseSensitive: true)
+        let wrongCaseFolder = fixture.root.appending(path: "Input/shoot", directoryHint: .isDirectory)
+        #expect(PhotoLibrary.captureID(caseSensitiveID, isWithin: mixed, caseSensitive: true))
+        #expect(!PhotoLibrary.captureID(caseSensitiveID, isWithin: wrongCaseFolder, caseSensitive: true))
     }
 
     private struct Fixture {
