@@ -32,6 +32,8 @@ final class Workspace {
     @ObservationIgnored let media: MediaPipeline
     @ObservationIgnored private var memoryPressureObserver: ReviewMemoryPressureObserver?
     @ObservationIgnored let metadata: XMPStore
+    // An unrelated sidecar publication can block the writer on slow storage.
+    @ObservationIgnored let focusedMetadataReader = XMPStore()
     @ObservationIgnored let ratingReader: XMPStore
     @ObservationIgnored let readReviewMarkBatch: ReviewMarkBatchReader
     @ObservationIgnored let embeddingMetadataWriter: XMPStore

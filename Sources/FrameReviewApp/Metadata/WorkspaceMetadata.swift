@@ -75,7 +75,8 @@ extension Workspace {
         let request = FocusedMetadataRequest(captureID: capture.id, revision: version)
         focusedMetadataRequest = request
         let writeGeneration = metadataWriteGeneration[capture.id, default: 0]
-        focusedMetadataTask = Task { [weak self] in
+        // Submit the read before SwiftUI lays out the destination's loading state.
+        focusedMetadataTask = Task.immediate { [weak self] in
             guard let self else { return }
             defer {
                 withExtendedLifetime(lease) {}
@@ -92,7 +93,7 @@ extension Workspace {
                 return current
             }
             do {
-                let review = try await metadata.readReviewMetadata(for: capture)
+                let review = try await focusedMetadataReader.readReviewMetadata(for: capture)
                 guard let current = currentCapture() else { return }
                 ReviewTrace.record("metadata_read_resumed")
                 let snapshot = review.snapshot
@@ -646,6 +647,7 @@ extension Workspace {
         metadataWriteGeneration[id, default: 0] += 1
         marksStore.removeError(for: id)
         ReviewTrace.record("metadata_save_queued")
+        // Keep the advance asynchronous so a newer edit in this turn stays on its photo.
         focusedMetadataWrites[id] = Task {
             ReviewTrace.record("metadata_save_started")
             var succeeded = false

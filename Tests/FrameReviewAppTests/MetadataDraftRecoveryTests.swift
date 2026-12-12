@@ -354,7 +354,9 @@ struct MetadataDraftRecoveryTests {
         workspace.saveMetadata(capture, advance: true)
         #expect(workspace.displayedJobStatus == nil)
         try await waitUntil { sidecarStarted.withLock { $0 } }
+        try await waitUntil { workspace.inspectorDraft(for: next)?.isDirty == false }
         #expect(workspace.focusedCapture?.id == next.id)
+        #expect(workspace.editableInspectorCapture(next, in: tab) == next)
         #expect(workspace.drafts[capture.id]?.isDirty == true)
         #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
         let activityID = try #require(workspace.reviewMetadataActivity)
@@ -624,10 +626,19 @@ struct MetadataDraftRecoveryTests {
 
         #expect(destination == next.id)
         #expect(workspace.focusedCapture?.id == next.id)
-        release.signal()
-        try await workspace.flushMetadataAutosaves(for: [capture])
-        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Latest revision")
+        try await waitUntil { workspace.inspectorDraft(for: next)?.isDirty == false }
+        #expect(workspace.inspectorDraft(for: next)?.value.caption == nil)
+        workspace.updateInspectorMetadata(next, in: tab, surfaceMode: .preview) { $0.caption = "Second photo" }
+        #expect(workspace.inspectorDraft(for: next)?.value.caption == "Second photo")
+        #expect(workspace.drafts[capture.id]?.value.caption == "Latest revision")
+        #expect(workspace.metadataPending.contains(capture.id))
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
         #expect(!FileManager.default.fileExists(atPath: next.sidecar.path))
+
+        release.signal()
+        try await workspace.flushMetadataAutosaves(for: [capture, next])
+        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Latest revision")
+        #expect(try await workspace.metadata.read(next.sidecar).metadata.caption == "Second photo")
         #expect(workspace.focusedCapture?.id == next.id)
     }
 
