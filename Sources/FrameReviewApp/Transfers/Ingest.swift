@@ -1174,7 +1174,8 @@ extension Workspace {
                     let first = job.items.first { $0.role == .primary && $0.source.path == locationSummary.firstUnresolvedPath }
                     recordJobLog(jobID: job.id, workflow: .ingest, severity: .warning, step: "Location needed",
                                  message: "\(count) selected \(count == 1 ? "capture needs" : "captures need") location details entered manually.",
-                                 affectedPath: first?.destination.path ?? locationSummary.firstUnresolvedPath)
+                                 affectedPath: first?.destination.path ?? locationSummary.firstUnresolvedPath,
+                                 attention: .untilAcknowledged)
                 }
                 var next = sequenceNumbers?.recorded(in: options) ?? options
                 next.metadata = draft.ingestLocationOverrides.storing(in: next.metadata)

@@ -55,7 +55,7 @@ extension Workspace {
         let context = ReviewKeyContext(
             surface: surface, canReview: activeTab?.canReviewPhotos == true,
             blocked: isQuitting || hasReviewModal, composing: composing, completing: completing,
-            activityIsOpen: activityDetailsWindow == role,
+            activityIsOpen: activityPresentation?.window == role,
             findIsOpen: activeTab?.showsFilenameFind == true,
             singleSelection: currentSelection.count == 1, verticalGridStep: verticalGridStep,
             bindings: shortcutLibrary.activePreset.bindings)

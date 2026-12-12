@@ -111,6 +111,63 @@ struct JobLogTests {
         }
     }
 
+    @Test func acknowledgementKeepsHistoryAndOnlyCoversShownOccurrences() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path)
+            let start = Date(timeIntervalSince1970: 10_000)
+            let job = UUID()
+            func warning(id: UUID = UUID(), time: TimeInterval) -> JobLogEvent {
+                JobLogEvent(jobID: job, workflow: .ingest, severity: .warning, step: "Temporary copy cleanup",
+                            message: "Review the temporary copy.", affectedPath: "/Fixtures/Épreuve.jpg",
+                            timestamp: start.addingTimeInterval(time), id: id, attention: .untilAcknowledged)
+            }
+            let first = warning(time: 2)
+            let second = warning(time: 3)
+            log.record(first)
+            log.record(second)
+            log.record(.init(jobID: job, workflow: .ingest, severity: .warning, step: "Stopped",
+                             message: "Verified copies kept.", timestamp: start.addingTimeInterval(4)))
+            log.record(.init(jobID: job, workflow: .ingest, step: "Done", message: "Verified",
+                             timestamp: start.addingTimeInterval(5)))
+            await log.flush()
+
+            let shown = JobLogSnapshot.groupIssues(await log.footerSummary(since: start).occurrences)
+            let row = try #require(shown.first)
+            #expect(shown.count == 1)
+            #expect(row.event == second)
+            #expect(row.occurrenceIDs == [second.id, first.id])
+
+            // This occurrence arrived after the click's snapshot, with an earlier timestamp.
+            let later = warning(time: 1)
+            log.record(later)
+            await log.flush()
+            let current = await log.footerSummary(since: start).occurrences
+            let visible = JobLogSnapshot.groupIssues(current, excluding: Set(row.occurrenceIDs))
+            #expect(visible.map(\.event) == [later])
+            let saved = await JobLog(fileURL: path).snapshot()
+            #expect(Set(saved.entries.map(\.id)).isSuperset(of: [first.id, second.id, later.id]))
+            #expect(saved.entries.count == 5)
+        }
+    }
+
+    @Test func pendingResultWarningResolvesOnCompletion() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path)
+            let job = UUID()
+            let start = Date(timeIntervalSince1970: 10_000)
+            let pending = JobLogEvent(jobID: job, workflow: .export, severity: .warning, step: "Awaiting result",
+                                      message: "Check result in Log.", timestamp: start, attention: .untilJobCompletes)
+            log.record(pending)
+            await log.flush()
+            #expect(await log.footerSummary(since: start).occurrences == [pending])
+            log.record(.init(jobID: job, workflow: .export, step: "Done", message: "Verified",
+                             timestamp: start.addingTimeInterval(1)))
+            await log.flush()
+            #expect(await log.footerSummary(since: start).occurrences.isEmpty)
+            #expect(await log.snapshot().entries.count == 2)
+        }
+    }
+
     @MainActor @Test func activityClockDelaysCopyAndExportButShowsIngestAndMetadataImmediately() {
         let clock = ReviewJobActivityClock()
         let copy = JobStatus(id: UUID(), workflow: .copyPhotos, phase: .running)

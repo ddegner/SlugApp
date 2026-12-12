@@ -143,7 +143,13 @@ final class Workspace {
     var metadataEmbeddingIssues: [String: [URL: MetadataEmbeddingIssue]] = [:]
     var interruptedMetadataEmbeddings: [UUID: InterruptedMetadataEmbedding] = [:]
     var interruptedSidecarWrites: [String: InterruptedSidecarWrite] = [:]
-    private(set) var tagSaveIssue: String?
+    private(set) var tagSaveIssue: String? {
+        didSet {
+            footerTagIssue = tagSaveIssue.map {
+                JobLogEvent(jobID: nil, workflow: .application, severity: .error, step: "Save Tags", message: $0)
+            }
+        }
+    }
     private(set) var handoffAdmissionCaptureIDs: Set<String> = []
     var sidecarWriteProblems: [String: (revision: String, message: String)] = [:]
     var draftCheckpointError: String? { draftStore.checkpointError }
@@ -186,12 +192,16 @@ final class Workspace {
     var operationMessage: String?
     var transferStopRequested: Bool { transferWorkflow.stopRequested }
     var jobOutcomes: [JobStatus] = []
+    var footerOutcomeIssues: [UUID: JobLogEvent] = [:]
     private let reviewOpenedAt = Date()
-    var activityDetailsWindow: ReviewWindow?
+    private(set) var activityPresentation: ReviewActivityPresentation?
     @ObservationIgnored private weak var activityReturnResponder: NSView?
-    @ObservationIgnored private var activityKeyboardDismissal: ReviewWindow?
-    private(set) var footerErrors: [JobLogEvent] = []
-    private(set) var footerLogStorageError: String?
+    @ObservationIgnored private var activityKeyboardDismissal: ReviewActivityPresentation?
+    private var footerLogOccurrences: [JobLogEvent] = []
+    private var footerLogStorageIssue: JobLogEvent?
+    private var footerTagIssue: JobLogEvent?
+    private var footerMarkIssue: JobLogEvent?
+    private var acknowledgedFooterIssues = Set<UUID>()
     @ObservationIgnored private var footerIssuesTask: Task<Void, Never>?
     let jobActivityClock = ReviewJobActivityClock()
     var readingFolderListings: [UUID: String] = [:]
@@ -250,7 +260,14 @@ final class Workspace {
         }
     }
     @ObservationIgnored var lastPresentedPreviewTarget: PreviewMarkTarget?
-    var previewMarkNotice: UUID?
+    var previewMarkNotice: UUID? {
+        didSet {
+            footerMarkIssue = previewMarkNotice.map {
+                JobLogEvent(jobID: nil, workflow: .application, severity: .warning, step: "Mark Skipped",
+                            message: "Wait for the photo, then try again.", id: $0)
+            }
+        }
+    }
     @ObservationIgnored weak var jobLogWindow: NSWindow?
     private(set) var transferReconnectKeyRevision = 0
     var transferReconnectRequest: TransferReconnectRequest?
@@ -1463,45 +1480,83 @@ final class Workspace {
         }
     }
 
-    func presentActivityDetails(in role: ReviewWindow) {
-        if activityDetailsWindow != role {
-            let window = role == .preview ? previewWindow : contactSheetWindow
+    func presentActivityDetails(in role: ReviewWindow, pane: ReviewActivityPane, returnsToAnchor: Bool = false) {
+        if activityPresentation?.window != role {
+            let window = reviewWindow(for: role)
             activityReturnResponder = window?.firstResponder as? NSView
-            if activityReturnResponder == nil, let tab = activeTab {
-                activityReturnResponder = role == .preview ? nil : GridSurface.find(in: window?.contentView, for: tab)
+            if activityReturnResponder == nil, let tab = activeTab, role == .contactSheet {
+                activityReturnResponder = GridSurface.find(in: window?.contentView, for: tab)
             }
-            activityKeyboardDismissal = nil
         }
-        activityDetailsWindow = role
+        activityKeyboardDismissal = nil
+        activityPresentation = ReviewActivityPresentation(window: role, pane: pane, returnsToAnchor: returnsToAnchor)
     }
 
-    func restoreActivityFocusAfterClose(in role: ReviewWindow) {
-        guard activityKeyboardDismissal == role else { return }
+    func dismissActivityDetails(_ presentation: ReviewActivityPresentation, fromKeyboard: Bool = false) {
+        guard activityPresentation == presentation else { return }
+        activityKeyboardDismissal = fromKeyboard ? presentation : nil
+        activityPresentation = nil
+    }
+
+    func restoreActivityFocusAfterClose(_ presentation: ReviewActivityPresentation, focusAnchor: @escaping () -> Void) {
+        guard activityKeyboardDismissal == presentation else { return }
         activityKeyboardDismissal = nil
-        if role == .preview, !(activityReturnResponder is NSTextView), !(activityReturnResponder is NSControl) {
-            previewSession?.restoreFocus()
-            return
-        }
-        let owner = role == .preview ? previewWindow : contactSheetWindow
-        // Let AppKit finish its default key-view selection before restoring the caller.
+        let owner = reviewWindow(for: presentation.window)
+        // Wait for AppKit to hand key focus back from the popover.
         DispatchQueue.main.async { [weak self, weak owner, weak responder = activityReturnResponder] in
-            guard let self, activityDetailsWindow == nil, let owner, owner.isKeyWindow,
-                  let responder, responder.window === owner else { return }
-            owner.makeFirstResponder(responder)
+            guard let self, activityPresentation == nil, let owner, owner.isKeyWindow else { return }
+            if presentation.returnsToAnchor {
+                focusAnchor()
+            } else if presentation.window == .preview, !(responder is NSTextView), !(responder is NSControl) {
+                previewSession?.restoreFocus()
+            } else if let responder, responder.window === owner {
+                owner.makeFirstResponder(responder)
+            }
         }
     }
 
     func dismissActivityDetailsFromKeyboard(in role: ReviewWindow) {
-        activityKeyboardDismissal = role
-        activityDetailsWindow = nil
+        guard let presentation = activityPresentation, presentation.window == role else { return }
+        dismissActivityDetails(presentation, fromKeyboard: true)
+    }
+
+    func reviewWindow(for role: ReviewWindow) -> NSWindow? {
+        role == .preview ? previewWindow : contactSheetWindow
+    }
+
+    var currentFooterIssues: [JobLogIssueGroup] {
+        var occurrences = footerLogOccurrences
+        let loggedJobs = Set(occurrences.compactMap(\.jobID))
+        for status in jobOutcomes where !loggedJobs.contains(status.id) {
+            if let pending = footerOutcomeIssues[status.id] {
+                occurrences.append(pending)
+            } else if status.phase == .awaitingVerification || status.phase == .awaitingResult {
+                // A pending result restored from a receipt may predate this review session.
+                occurrences.append(JobLogEvent(jobID: status.id, workflow: status.workflow, severity: .warning,
+                                                step: status.phase.title, message: status.message ?? status.headline,
+                                                affectedPath: status.destination, timestamp: reviewOpenedAt, id: status.id))
+            }
+        }
+        occurrences += [footerLogStorageIssue, footerTagIssue, footerMarkIssue].compactMap { $0 }
+        return JobLogSnapshot.groupIssues(occurrences, excluding: acknowledgedFooterIssues)
+    }
+
+    func acknowledgeFooterIssues(_ groups: [JobLogIssueGroup]) {
+        acknowledgedFooterIssues.formUnion(groups.flatMap(\.occurrenceIDs))
     }
 
     private func monitorFooterIssues() {
         footerIssuesTask = Task { [weak self, jobLog, reviewOpenedAt] in
+            var lastStorageError: String?
             for await summary in jobLog.footerSummaries(since: reviewOpenedAt) {
                 guard !Task.isCancelled, let self else { return }
-                if summary.errors != footerErrors { footerErrors = summary.errors }
-                if summary.storageError != footerLogStorageError { footerLogStorageError = summary.storageError }
+                if summary.occurrences != footerLogOccurrences { footerLogOccurrences = summary.occurrences }
+                if summary.storageError != lastStorageError {
+                    lastStorageError = summary.storageError
+                    footerLogStorageIssue = summary.storageError.map {
+                        JobLogEvent(jobID: nil, workflow: .application, severity: .error, step: "Log Storage", message: $0)
+                    }
+                }
             }
         }
     }

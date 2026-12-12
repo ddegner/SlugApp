@@ -22,6 +22,10 @@ enum JobLogSeverity: String, Codable, CaseIterable, Sendable {
     case error = "Error"
 }
 
+enum JobLogAttention: String, Codable, Sendable {
+    case untilJobCompletes, untilAcknowledged
+}
+
 struct JobLogEvent: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let timestamp: Date
@@ -31,10 +35,17 @@ struct JobLogEvent: Codable, Equatable, Identifiable, Sendable {
     let step: String
     let message: String
     let affectedPath: String?
+    let attention: JobLogAttention?
+
+    var footerAttention: JobLogAttention? {
+        attention ?? (severity == .error ? .untilJobCompletes : nil)
+    }
+
+    fileprivate var resolvesJobIssues: Bool { jobID != nil && severity == .info && step == "Done" }
 
     init(jobID: UUID?, workflow: JobLogWorkflow, severity: JobLogSeverity = .info,
          step: String, message: String, affectedPath: String? = nil,
-         timestamp: Date = .now, id: UUID = UUID()) {
+         timestamp: Date = .now, id: UUID = UUID(), attention: JobLogAttention? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.jobID = jobID
@@ -43,6 +54,7 @@ struct JobLogEvent: Codable, Equatable, Identifiable, Sendable {
         self.step = Self.bounded(step, limit: 256)
         self.message = Self.bounded(message, limit: 4_096)
         self.affectedPath = affectedPath.map { Self.bounded($0, limit: 4_096) }
+        self.attention = attention
     }
 
     private static func bounded(_ value: String, limit: Int) -> String {
@@ -76,9 +88,19 @@ struct JobLogQuery: Equatable, Sendable {
     }
 }
 
+struct JobLogIssueGroup: Identifiable {
+    let event: JobLogEvent
+    var occurrenceIDs: [UUID]
+    var id: UUID { event.id }
+}
+
 struct JobLogFooterSummary: Equatable, Sendable {
-    let errors: [JobLogEvent]
+    let occurrences: [JobLogEvent]
     let storageError: String?
+
+    var errors: [JobLogEvent] {
+        JobLogSnapshot.groupIssues(occurrences.filter { $0.severity == .error }).map(\.event)
+    }
 }
 
 struct JobLogSnapshot: Sendable {
@@ -98,25 +120,40 @@ struct JobLogSnapshot: Sendable {
     }
 
     static func currentErrors(in newestFirst: [JobLogEvent], since sessionStart: Date) -> [JobLogEvent] {
+        groupIssues(currentIssueOccurrences(in: newestFirst, since: sessionStart).filter { $0.severity == .error })
+            .map(\.event)
+    }
+
+    static func currentIssueOccurrences(in newestFirst: [JobLogEvent], since sessionStart: Date) -> [JobLogEvent] {
+        var resolved = Set<UUID>()
+        return newestFirst.filter { event in
+            if event.resolvesJobIssues, let jobID = event.jobID { resolved.insert(jobID) }
+            guard event.timestamp >= sessionStart, let attention = event.footerAttention else { return false }
+            return attention == .untilAcknowledged || (event.jobID.map { !resolved.contains($0) } ?? true)
+        }
+    }
+
+    static func groupIssues(_ occurrences: [JobLogEvent], excluding acknowledged: Set<UUID> = []) -> [JobLogIssueGroup] {
         struct Key: Hashable {
             let workflow: JobLogWorkflow
+            let severity: JobLogSeverity
             let path: String?
             let step: String
             let message: String
         }
-        var seen = Set<Key>()
-        var resolved = Set<UUID>()
-        var errors: [JobLogEvent] = []
-        for row in newestFirst {
-            if let job = row.jobID, row.severity == .info, row.step == "Done" {
-                resolved.insert(job)
+        var groups: [JobLogIssueGroup] = []
+        var indexByIssue: [Key: Int] = [:]
+        for event in occurrences where !acknowledged.contains(event.id) {
+            let key = Key(workflow: event.workflow, severity: event.severity, path: event.affectedPath,
+                          step: event.step, message: event.message)
+            if let index = indexByIssue[key] {
+                groups[index].occurrenceIDs.append(event.id)
+            } else {
+                indexByIssue[key] = groups.count
+                groups.append(JobLogIssueGroup(event: event, occurrenceIDs: [event.id]))
             }
-            guard row.timestamp >= sessionStart, row.severity == .error,
-                  row.jobID.map({ !resolved.contains($0) }) ?? true else { continue }
-            let key = Key(workflow: row.workflow, path: row.affectedPath, step: row.step, message: row.message)
-            if seen.insert(key).inserted { errors.append(row) }
         }
-        return errors
+        return groups
     }
 }
 
@@ -215,7 +252,7 @@ final class JobLog: @unchecked Sendable {
                 do { try self.file.loadIfNeeded() }
                 catch let failure { error = failure.localizedDescription }
                 continuation.resume(returning: JobLogFooterSummary(
-                    errors: self.file.currentErrors(since: start), storageError: error
+                    occurrences: self.file.currentIssueOccurrences(since: start), storageError: error
                 ))
             }
         }
@@ -330,16 +367,15 @@ final class JobLog: @unchecked Sendable {
         private var needsRewrite = false
         private var loaded = false
 
-        // Only errors and successful resolutions can change the footer. An ordinary
-        // append reuses the previous summary without traversing retained diagnostics.
-        private var footerCache: (start: Date, errors: [JobLogEvent])?
+        // Ordinary diagnostics reuse the previous footer projection.
+        private var footerCache: (start: Date, occurrences: [JobLogEvent])?
 
         private static func affectsFooter(_ event: JobLogEvent) -> Bool {
-            event.severity == .error || (event.jobID != nil && event.severity == .info && event.step == "Done")
+            event.footerAttention != nil || event.resolvesJobIssues
         }
 
-        mutating func currentErrors(since start: Date) -> [JobLogEvent] {
-            if let footerCache, footerCache.start == start { return footerCache.errors }
+        mutating func currentIssueOccurrences(since start: Date) -> [JobLogEvent] {
+            if let footerCache, footerCache.start == start { return footerCache.occurrences }
             // Equal timestamps use reverse insertion order, just like the newest-first log.
             let relevant = entries.lazy.map(\.event).enumerated()
                 .filter { $0.element.timestamp >= start && Self.affectsFooter($0.element) }
@@ -347,9 +383,9 @@ final class JobLog: @unchecked Sendable {
                     if first.element.timestamp == second.element.timestamp { return first.offset > second.offset }
                     return first.element.timestamp > second.element.timestamp
                 }
-            let errors = JobLogSnapshot.currentErrors(in: relevant.map(\.element), since: start)
-            footerCache = (start, errors)
-            return errors
+            let occurrences = JobLogSnapshot.currentIssueOccurrences(in: relevant.map(\.element), since: start)
+            footerCache = (start, occurrences)
+            return occurrences
         }
 
         init(url: URL, limits: Limits) {
