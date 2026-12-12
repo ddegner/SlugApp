@@ -27,7 +27,9 @@ Compile each Swift tool with `swiftc -O -parse-as-library`, then run its executa
 
 The UI host records delivered input as newline-delimited JSON when `FRAME_REVIEW_UI_INPUT_LOG` points inside an authorized disposable folder. Readers also accept older array receipts. Receipt recording is disabled during performance runs. Tracing is enabled only for separate diagnostic runs by setting `FRAME_REVIEW_TRACE=YES`.
 
-Use a fresh disposable copy per caption run. The caption benchmark selects the first tile through Accessibility, requests sidecar mode from the UI host, and sends keys to its PID. It measures until the next title, empty focused editor and exact caption on disk all agree.
+Use a fresh disposable copy per caption run. The caption benchmark selects the first tile through Accessibility, requests sidecar mode from the UI host, and sends keys to its PID. It measures until the next title, empty focused text area and exact caption on disk all agree. A second read verifies all three after the timer stops. This measures observed readiness, including Accessibility response time.
+
+For diagnosis, set `FRAME_REVIEW_TRACE=YES` on the caption benchmark and capture the `ReviewTrace` category in the `com.degner.framereview` subsystem. Match each row's `issuedNS` to the following `metadata_save_shortcut` and group events by interaction ID. Compare the start and end of each metadata read, write plan and sidecar application with navigation, resumption on the main actor, the focus request and history completion. A focus request can precede native focus. Draft checkpoints run independently. Use untraced pairs for the actual speed comparison.
 
 The presentation and repeat tools send held arrows through the foreground event stream because direct PID delivery can lose autorepeats. Keep the isolated host frontmost. A foreground change during a hold cancels the trial.
 

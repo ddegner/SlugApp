@@ -77,6 +77,7 @@ struct MetadataInspector: View {
     }
 
     private struct FocusRestoration {
+        let interaction = ReviewTrace.interaction
         let token = UUID()
         let source: FieldFocus
         var target: FieldFocus
@@ -267,6 +268,7 @@ struct MetadataInspector: View {
             guard !Task.isCancelled, readyFocusRestoration?.token == request.token else { return }
             focusRestoration = nil
             guard canRestoreFocus(request) else { return }
+            ReviewTrace.record("metadata_focus_requested", id: request.interaction)
             switch request.target.field {
             case .iptc(let target):
                 focusedIPTC = target
@@ -963,6 +965,7 @@ struct MetadataInspector: View {
     private func saveAndNext(_ capture: PhotoCapture, direction: Int = 1) {
         guard permitsEditing(capture),
               !hasInvalidKeywords(capture, draft: workspace.inspectorDraft(for: capture)) else { return }
+        ReviewTrace.record("metadata_save_shortcut")
         let request = restorationRequest(for: capture)
         focusRestoration = request
         workspace.saveMetadata(capture, advance: true, surfaceMode: surfaceMode, direction: direction) { destination in

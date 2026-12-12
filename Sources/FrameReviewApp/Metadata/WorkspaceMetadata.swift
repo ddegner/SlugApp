@@ -94,6 +94,7 @@ extension Workspace {
             do {
                 let review = try await metadata.readReviewMetadata(for: capture)
                 guard let current = currentCapture() else { return }
+                ReviewTrace.record("metadata_read_resumed")
                 let snapshot = review.snapshot
                 let values = review.values
                 let id = capture.id
@@ -644,10 +645,13 @@ extension Workspace {
         beginReviewMetadataWrite()
         metadataWriteGeneration[id, default: 0] += 1
         marksStore.removeError(for: id)
+        ReviewTrace.record("metadata_save_queued")
         focusedMetadataWrites[id] = Task {
+            ReviewTrace.record("metadata_save_started")
             var succeeded = false
             defer {
                 finishMetadataReviewAction(history, succeeded: succeeded)
+                ReviewTrace.record("metadata_history_finished")
                 submittedInspectorMetadata.removeValue(forKey: id)
                 focusedMetadataWrites.removeValue(forKey: id)
                 finishFocusedMetadataWrite(id, in: tab)

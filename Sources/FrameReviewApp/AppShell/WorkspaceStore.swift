@@ -43,6 +43,8 @@ actor WorkspaceStore {
     }
 
     func saveMetadataDrafts(_ drafts: [String: MetadataDraft]) throws {
+        ReviewTrace.record("draft_checkpoint_begin")
+        defer { ReviewTrace.record("draft_checkpoint_end") }
         try JSONEncoder().encode(drafts).write(to: draftsURL, options: .atomic)
     }
 }

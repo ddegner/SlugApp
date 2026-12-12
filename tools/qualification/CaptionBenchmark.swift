@@ -40,6 +40,9 @@ func type(_ pid: Int32, _ value: String) {
   guard a.count==4,AXIsProcessTrusted(),CGPreflightPostEventAccess() else{fatalError("Usage: caption-benchmark APP DISPOSABLE_FIXTURES OUTPUT; trusted input required")}
   let cfg=NSWorkspace.OpenConfiguration();cfg.createsNewApplicationInstance=true;cfg.arguments=["-ApplePersistenceIgnoreState","YES"]
   cfg.environment = ["FRAME_REVIEW_UI_SIDECAR": "YES"]
+  if ProcessInfo.processInfo.environment["FRAME_REVIEW_TRACE"] == "YES" {
+   cfg.environment["FRAME_REVIEW_TRACE"] = "YES"
+  }
   let app=try await NSWorkspace.shared.open([URL(filePath:a[2])],withApplicationAt:URL(filePath:a[1]),configuration:cfg)
   defer{app.terminate()};app.activate();let pid=app.processIdentifier,ui=AXUIElementCreateApplication(app.processIdentifier)
   var rows:[[String:Any]]=[]
@@ -75,7 +78,18 @@ func type(_ pid: Int32, _ value: String) {
    try await wait("Save & Next with independent readback"){
     title()==wanted && focusValue()=="AXTextArea:" && caption(index)==value
    }
-   let row:[String:Any]=["index":index,"savedCaption":value,"readbackCaption":caption(index) ?? "","nextTitle":title(),"focus":focusValue(),"correct":true,"saveAndNextMS":Double(DispatchTime.now().uptimeNanoseconds-start)/1e6]
+   let confirmed = DispatchTime.now().uptimeNanoseconds
+   // Recheck stability independently, outside the first successful observation.
+   let saved = caption(index), next = title(), focus = focusValue()
+   guard saved == value, next == wanted, focus == "AXTextArea:" else {
+    throw NSError(domain: "CaptionBenchmark", code: 2,
+                  userInfo: [NSLocalizedDescriptionKey: "Caption, photo or focus changed after save \(index)"])
+   }
+   let row: [String: Any] = [
+    "index": index, "savedCaption": value, "readbackCaption": saved ?? "",
+    "nextTitle": next, "focus": focus, "correct": true, "issuedNS": start,
+    "saveAndNextMS": Double(confirmed - start) / 1e6
+   ]
    rows.append(row);print(row)
    try JSONSerialization.data(withJSONObject:rows,options:[.prettyPrinted,.sortedKeys]).write(to:URL(filePath:a[3]))
   }

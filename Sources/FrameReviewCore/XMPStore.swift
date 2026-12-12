@@ -1002,7 +1002,9 @@ public actor XMPStore {
     public func readReviewMetadata(
         for capture: PhotoCapture, requiresExistingSidecar: Bool = true
     ) throws -> XMPReviewMetadata {
-        try readReviewMetadata(for: capture, requiresExistingSidecar: requiresExistingSidecar, metadataReaderVersion: .current)
+        ReviewTrace.record("metadata_read_begin")
+        defer { ReviewTrace.record("metadata_read_end") }
+        return try readReviewMetadata(for: capture, requiresExistingSidecar: requiresExistingSidecar, metadataReaderVersion: .current)
     }
 
     private func readReviewMetadata(
@@ -2953,6 +2955,8 @@ public actor XMPStore {
         fixedDateTimeZone: TimeZone, locale: Locale, calendar: Calendar, creatorSequence: [String]?,
         expectedSidecarVersion: XMPVersion?
     ) throws -> CaptureMetadataWritePlan {
+        ReviewTrace.record("metadata_plan_begin")
+        defer { ReviewTrace.record("metadata_plan_end") }
         let targets = policy.projectionTargets(in: capture)
         let plan = try planSidecarWrite(
             Self.captureClears(in: patch), to: capture.sidecar, sourceFiles: capture.files.filter { $0.kind.isImage },
@@ -3001,6 +3005,8 @@ public actor XMPStore {
         _ plan: CaptureMetadataWritePlan, recordingChanges: MetadataChangeRecorder? = nil,
         beforeSidecarPublish: (@Sendable ([CaptureMetadataProjection]) throws -> Void)? = nil
     ) throws -> CaptureMetadataSidecarResult {
+        ReviewTrace.record("sidecar_apply_begin")
+        defer { ReviewTrace.record("sidecar_apply_end") }
         guard case .sidecar(let targets) = plan.mode else {
             throw XMPStoreError.requiresAuthoritativeEmbedding(plan.sidecarWrite.image?.url.pathExtension ?? "")
         }

@@ -14,6 +14,11 @@ public enum ReviewTrace {
         return sequence.withLock { $0 &+= 1; return $0 }
     }
 
+    public static func record(_ event: String) {
+        guard isEnabled else { return }
+        record(event, id: interaction)
+    }
+
     public static func record(_ event: String, id: UInt64, capture: String = "", generation: UInt64 = 0) {
         guard isEnabled else { return }
         let time = DispatchTime.now().uptimeNanoseconds
