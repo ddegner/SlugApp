@@ -244,41 +244,19 @@ extension Workspace {
         in lease: FolderLease, at version: XMPVersion, requiresReceipt: Bool
     ) async throws -> Bool {
         guard try await metadata.read(capture.sidecar).version == version else { return false }
-        let journal = metadataEmbeddingJournal
-        let receipts = try await journal.records(in: lease.url).filter {
-            $0.captureID == capture.id && $0.remaining.contains { $0.image.url == original.url }
-        }
-        guard !receipts.isEmpty else { return !requiresReceipt }
-        let result = try await Task.detached(priority: .utility) {
-            var retainedUnverifiedReceipt = false
-            var retired: [UUID] = []
-            for var receipt in receipts {
-                if receipt.imageOnly == true {
-                    retainedUnverifiedReceipt = true
-                    continue
-                }
-                guard let target = receipt.remaining.first(where: { $0.image.url == original.url }),
-                      target.sidecarVersion == version || (receipt.uncertain.isEmpty
-                          && receipt.expectedImages == capture.files.filter { $0.kind.isImage }) else {
-                    retainedUnverifiedReceipt = true
-                    continue
-                }
-                receipt.remaining.removeAll { $0.image.url == original.url }
-                receipt.uncertain.remove(original.url)
-                if let index = receipt.expectedImages.firstIndex(of: original) {
-                    receipt.expectedImages[index] = updated
-                }
-                try journal.save(receipt)
-                if receipt.remaining.isEmpty { retired.append(receipt.id) }
-            }
-            return (retainedUnverifiedReceipt, retired)
-        }.value
-        for id in result.1 {
+        let result = try await metadataEmbeddingJournal.retireVerifiedProjections(
+            for: capture, from: original, to: updated, in: lease.url, at: version, requiresReceipt: requiresReceipt
+        )
+        completeMetadataReceipts(result.retired, destination: updated.url, message: "Current saved metadata embedded and verified.")
+        return result.canResolve
+    }
+
+    private func completeMetadataReceipts(_ ids: some Sequence<UUID>, destination: URL?, message: String) {
+        for id in ids {
             interruptedMetadataEmbeddings.removeValue(forKey: id)
             showMetadataJobOutcome(JobStatus(id: id, workflow: .saveMetadata, phase: .done,
-                                             destination: updated.url.path, message: "Current saved metadata embedded and verified."))
+                                             destination: destination?.path, message: message))
         }
-        return !result.0
     }
 
     private func performMetadataImageWrite(
@@ -323,7 +301,7 @@ extension Workspace {
         let images = capture.files.filter { $0.kind.isImage }
         let journal = metadataEmbeddingJournal
         let previousVersion = plan.expectedVersion
-        let superseded = old.map { ($0.supersededReceipts ?? []).union([$0.id]) }
+        let superseded = old?.receiptIDs
         switch plan.mode {
         case .verifyImageOnly:
             let verified = try await metadata.readVerifiedImageOnlySave(plan, capture: capture, original: capture)
@@ -334,7 +312,7 @@ extension Workspace {
                                                   expectedImages: images, remaining: projections,
                                                   supersededReceipts: superseded, imageOnly: true,
                                                   editorialDraft: writtenDraftValue.map { .init(source: capture.primary, writtenValue: $0) })
-            try await Task.detached(priority: .utility) { try journal.save(record) }.value
+            try await journal.checkpoint(record)
             let outcome = await embedAcceptedMetadata(record, for: capture, in: tab, lease: lease,
                                                       jobID: id, workflow: .saveMetadata, recordingChanges: recordingChanges)
             if let problem = outcome.problem {
@@ -374,7 +352,7 @@ extension Workspace {
         } catch {
             let failure = error as? XMPSidecarWriteFailure
             if failure?.publication == .notPublished {
-                _ = await Task.detached(priority: .utility) { try? journal.discard(id) }.value
+                try? await journal.retire([id])
             } else if let intended = failure?.intendedVersion {
                 interruptedSidecarWrites[capture.id] = InterruptedSidecarWrite(id: id, folder: folder, capture: capture,
                                                                               intendedVersion: intended, writtenDraftValue: writtenDraftValue)
@@ -428,20 +406,14 @@ extension Workspace {
         var usedSidecarFallback = false
         let imageOnly = record.imageOnly == true
         do {
-            let journal = metadataEmbeddingJournal
-            let superseded = original.supersededReceipts ?? []
-            if !superseded.isEmpty {
-                try await Task.detached(priority: .utility) {
-                    for id in superseded { try journal.discard(id) }
-                }.value
+            if let superseded = original.supersededReceipts, !superseded.isEmpty {
+                try await metadataEmbeddingJournal.retire(superseded)
             }
         } catch {
             var message = "Could not retire a replaced embedding receipt. \(error.localizedDescription)"
             record.lastFailure = message
-            let checkpoint = record
-            let journal = metadataEmbeddingJournal
             do {
-                try await Task.detached(priority: .utility) { try journal.save(checkpoint) }.value
+                try await metadataEmbeddingJournal.checkpoint(record)
             } catch {
                 message += " Could not record this failure. \(error.localizedDescription)"
             }
@@ -521,10 +493,8 @@ extension Workspace {
                 }
             }
             do {
-                let journal = metadataEmbeddingJournal
-                let checkpoint = record
                 if record.editorialDraft == nil || !record.remaining.isEmpty {
-                    try await Task.detached(priority: .utility) { try journal.save(checkpoint) }.value
+                    try await metadataEmbeddingJournal.checkpoint(record)
                 }
             } catch {
                 let message = "Could not record the embedding result. \(error.localizedDescription)"
@@ -622,9 +592,7 @@ extension Workspace {
                         // older intent can yield to that save. Persist the link before hiding it,
                         // so retry retires the obsolete receipt without replaying its old metadata.
                         latest.supersededReceipts = (latest.supersededReceipts ?? []).union([record.id])
-                        let checkpoint = latest
-                        let journal = metadataEmbeddingJournal
-                        try await Task.detached(priority: .utility) { try journal.save(checkpoint) }.value
+                        try await metadataEmbeddingJournal.checkpoint(latest)
                         byCapture[record.captureID] = byCapture[record.captureID]?.map {
                             $0.id == latest.id ? latest : $0
                         }
@@ -692,17 +660,10 @@ extension Workspace {
                           let record = byCapture.values.joined().first(where: { $0.id == id }) else { continue }
                     // Finish after inspection so links discovered later in the pass are
                     // retired with the verified receipt, regardless of directory order.
-                    let completed = (record.supersededReceipts ?? []).union([id])
-                    let journal = metadataEmbeddingJournal
-                    try await Task.detached(priority: .utility) {
-                        for receipt in completed { try journal.discard(receipt) }
-                    }.value
-                    for receipt in completed {
-                        interruptedMetadataEmbeddings.removeValue(forKey: receipt)
-                        showMetadataJobOutcome(JobStatus(id: receipt, workflow: .saveMetadata, phase: .done,
-                                                         destination: record.remaining.first?.image.url.path,
-                                                         message: "Saved metadata was already embedded and has been verified."))
-                    }
+                    let completed = record.receiptIDs
+                    try await metadataEmbeddingJournal.retire(completed)
+                    completeMetadataReceipts(completed, destination: record.remaining.first?.image.url,
+                                             message: "Saved metadata was already embedded and has been verified.")
                     for projection in record.remaining {
                         setMetadataEmbeddingIssue(nil, for: record.captureID, file: projection.image.url)
                     }
@@ -739,7 +700,7 @@ extension Workspace {
             }
             let siblings = try await metadataEmbeddingJournal.records(in: lease.url).filter { $0.captureID == id }
             guard siblings.contains(where: { $0.id == jobID }) else { return }
-            let related = (record.supersededReceipts ?? []).union([jobID])
+            let related = record.receiptIDs
             guard siblings.allSatisfy({ related.contains($0.id) }) else {
                 reportInterruptedMetadataEmbedding(record, message: "XMP sidecar saved. Review the other pending saves before retrying embedding.",
                                                    canRetry: true)
@@ -769,11 +730,7 @@ extension Workspace {
                 let message = outcome.usedSidecarFallback
                     ? "Metadata saved in the XMP sidecar. This image cannot be embedded safely."
                     : "Interrupted metadata save completed and verified."
-                for receipt in (record.supersededReceipts ?? []).union([jobID]) {
-                    interruptedMetadataEmbeddings.removeValue(forKey: receipt)
-                    showMetadataJobOutcome(JobStatus(id: receipt, workflow: .saveMetadata, phase: .done,
-                                                     destination: target.image.url.path, message: message))
-                }
+                completeMetadataReceipts(related, destination: target.image.url, message: message)
             }
         } catch {
             reportMetadataSaveIssue("Could not resume the interrupted metadata save. \(error.localizedDescription)",
@@ -809,10 +766,11 @@ extension Workspace {
                 throw XMPStoreError.conflict
             }
             record.intendedImageVersions = nil
-            let journal = metadataEmbeddingJournal
-            let checkpoint = record
-            if record.remaining.isEmpty { try await finishImageOnlyDraftReceipt(record, for: capture) }
-            try await Task.detached(priority: .utility) { try journal.save(checkpoint) }.value
+            if record.remaining.isEmpty, record.editorialDraft != nil {
+                try await finishImageOnlyDraftReceipt(record, for: capture)
+            } else {
+                try await metadataEmbeddingJournal.checkpoint(record)
+            }
             if record.remaining.isEmpty {
                 interruptedMetadataEmbeddings.removeValue(forKey: record.id)
                 for target in original.remaining {
@@ -843,8 +801,7 @@ extension Workspace {
         if let checkpoint = flushMetadataDrafts(), !(await checkpoint.value) {
             throw CocoaError(.fileWriteUnknown)
         }
-        let journal = metadataEmbeddingJournal
-        try await Task.detached(priority: .utility) { try journal.discard(record.id) }.value
+        try await metadataEmbeddingJournal.retire([record.id])
     }
 
     func canRetryMetadataEmbedding(_ jobID: UUID) -> Bool {

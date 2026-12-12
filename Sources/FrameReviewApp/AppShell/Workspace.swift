@@ -45,21 +45,19 @@ final class Workspace {
     @ObservationIgnored var reviewFileReplayID: UUID?
     var submittedInspectorMetadata: [String: XMPMetadata] = [:]
     @ObservationIgnored var nativeMetadataRedo: [ReviewWindow: MetadataEditorIdentity] = [:]
-    @ObservationIgnored var queuedMarkEmbeddings: [String: UUID] = [:]
     @ObservationIgnored var manualMetadataImageWriteID: UUID?
     @ObservationIgnored var metadataBatchSidecarsReady: Set<String> = []
     @ObservationIgnored var metadataRecoveryTabs: Set<UUID> = []
-    @ObservationIgnored private var metadataRecoveryTaskStorage: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private(set) var metadataRecoveryTasks: [UUID: Task<Void, Never>] = [:]
     private(set) var metadataRecoveryTabIDs: Set<UUID> = []
-    var metadataRecoveryTasks: [UUID: Task<Void, Never>] { metadataRecoveryTaskStorage }
 
     func beginMetadataRecovery(_ task: Task<Void, Never>, in tabID: UUID) {
-        metadataRecoveryTaskStorage[tabID] = task
+        metadataRecoveryTasks[tabID] = task
         metadataRecoveryTabIDs.insert(tabID)
     }
 
     func endMetadataRecovery(in tabID: UUID) {
-        metadataRecoveryTaskStorage.removeValue(forKey: tabID)
+        metadataRecoveryTasks.removeValue(forKey: tabID)
         metadataRecoveryTabIDs.remove(tabID)
     }
     @ObservationIgnored let store: WorkspaceStore
@@ -120,7 +118,6 @@ final class Workspace {
     // An empty value is an explicit XMP clear. Missing values may use legacy local labels.
     var portableLabels: [String: String] { marksStore.labelSnapshot }
     var drafts: [String: MetadataDraft] { draftStore.draftSnapshot }
-    var metadataAutosaves: [String: MetadataAutosave] { draftStore.autosaves }
     var editorialClipboard: EditorialClipboard?
     var editorialPastes: [String: SingleEditorialPaste] = [:]
     private(set) var editorialDiscardRequest: EditorialDiscardRequest?
@@ -212,8 +209,7 @@ final class Workspace {
     @ObservationIgnored var metadataWriteGeneration: [String: Int] = [:]
     @ObservationIgnored var focusedMetadataWrites: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var metadataEmbeddingRefresh: MetadataEmbeddingRefresh?
-    var requestedMarks: [String: ReviewMarkRequest] = [:]
-    var followingMarks: [String: ReviewMarkRequest] = [:]
+    var requestedMarks: [String: ReviewMarkWrite] = [:]
     @ObservationIgnored var presentReviewWindow: ((ReviewWindow) -> Void)?
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
     @ObservationIgnored var presentBatchTemplateWindow: (() -> Void)?
@@ -335,7 +331,6 @@ final class Workspace {
         self.defaults = defaults
         sidebarRoots = SidebarRootStore(defaults: defaults)
         browser = FolderBrowserState(defaults: defaults)
-        draftStore = MetadataDraftStore(clock: metadataClock)
         self.folderScanner = folderScanner ?? { PhotoLibrary.scan($0, previousCaptures: $1, observe: $2) }
         usesTargetedFolderRefresh = folderScanner == nil
         metadata = metadataWriter
@@ -372,6 +367,7 @@ final class Workspace {
             workspaceFile: stateFile, reviewSessionsFile: sessionsFile, draftsURL: draftsURL,
             workspaceWriteBlock: restoredState.writeBlock, reviewSessionsWriteBlock: restoredSessions.writeBlock
         )
+        draftStore = MetadataDraftStore(clock: metadataClock, persistence: store)
         reviewSessions = ReviewSessionStore(restored: restoredSessions.value, folderTabs: folderTabs, persistence: store)
         shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"))
         arrangementStore = ReviewArrangementStore(support: support)
@@ -398,18 +394,7 @@ final class Workspace {
             operations = nil
             operationsError = error.localizedDescription
         }
-        do {
-            let restored = try JSONDecoder().decode([String: MetadataDraft].self, from: Data(contentsOf: draftsURL))
-            draftStore.restore(restored.filter { $0.value.isDirty })
-            draftStore.configurePersistence(store)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            draftStore.configurePersistence(store)
-            // A new workspace has no local drafts yet.
-        } catch {
-            let message = "Local caption drafts could not be opened. \(error.localizedDescription)"
-            draftStore.configurePersistence(store, readError: message)
-            notice = message
-        }
+        if let message = draftStore.recoveryReadError { notice = message }
         memoryPressureObserver = ReviewMemoryPressureObserver(media: media)
         templateLibrary.changed = { [weak self] in self?.saveWorkspace() }
         transferWorkflow.presentDraft = { [weak self] current in
@@ -581,7 +566,7 @@ final class Workspace {
         let transferCommit = transferCommitTask
         guard sessions != nil || workspace != nil || transferCommit != nil || !focusedMetadataWrites.isEmpty
                 || !metadataRecoveryTasks.isEmpty || draftStore.hasUncheckpointedChanges
-                || draftStore.pendingCheckpoint != nil || !pendingArrangements.isEmpty || tagSaveIssue != nil else { return nil }
+                || !pendingArrangements.isEmpty || tagSaveIssue != nil else { return nil }
         return Task {
             await sessions?.value
             await workspace?.value

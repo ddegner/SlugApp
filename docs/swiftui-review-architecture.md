@@ -26,7 +26,9 @@ The display observer hosts a Core Animation sublayer for the candidate at Fit. A
 
 `ReviewMarksStore.entry(for:)` returns a stable observable object. Unknown ratings remain distinct from a verified zero, and unknown labels remain distinct from an explicit clear. Reads and writes have separate state. Overlapping reads retain loading state until all their owners finish.
 
-`MetadataDraftStore.session(for:)` returns a stable edit session shared by inspectors for the same capture. Individual field objects provide narrow observation. The store owns autosave scheduling, draft versions, recovery, and checkpointing. Scheduling handles and canonical draft snapshots are outside Observation. Persistence snapshots are assembled at the saving boundary.
+`MetadataDraftStore.session(for:)` returns a stable edit session shared by inspectors for the same capture. Focus changes examine only active autosaves. A checkpoint writes dirty drafts through `WorkspaceStore` and includes edits that arrive during a write before it finishes. An unreadable recovery file stays intact. The embedding journal records intent before file exchange and serializes recovery updates and receipt retirement.
+
+Each capture has one active mark writer. Corrections replace the requested value for their field and keep its undo owner. The other field can wait behind it with its own owner. A later label failure leaves a verified group rating available to Undo.
 
 `FolderTabsStore`, `TransferCoordinator`, `CaptionTemplateLibrary`, `CaptureOneDelivery`, and `ExportWorkflow` own feature state. `Workspace` composes these services and coordinates operations that cross selection, metadata, and delivery boundaries. Read-only snapshot forwarding supports the remaining projection and persistence callers.
 

@@ -38,6 +38,74 @@ struct MetadataBackgroundWritesTests {
         }
     }
 
+    @Test func correctingOneRatingKeepsTheSelectionUndoOpenUntilEveryPhotoIsSaved() async throws {
+        try await withSidecarFrames(count: 2, writer: XMPStore()) { workspace, tab, frames in
+            let first = frames[0]
+            tab.choose(first.id, extending: false, toggling: false)
+            tab.selection = Set(frames.map(\.id))
+            let batch = try #require(workspace.rate(2, surfaceMode: .grid))
+            let selection = try #require(workspace.reviewUndoHistory.next(.undo))
+
+            // Submit both corrections on this actor turn, before the first writer can start.
+            tab.selection = [first.id]
+            _ = try #require(workspace.rate(5, surfaceMode: .grid))
+            #expect(workspace.reviewUndoHistory.next(.undo) === selection)
+            _ = try #require(workspace.setLabel(.red, surfaceMode: .grid))
+            _ = try #require(workspace.setLabel(.blue, surfaceMode: .grid))
+            await batch.value
+            #expect(workspace.requestedMarks.isEmpty)
+            #expect(try await workspace.metadata.read(first.sidecar).metadata.label == "Blue")
+            #expect(try await workspace.metadata.read(first.sidecar).metadata.rating == 5)
+            #expect(try await workspace.metadata.read(frames[1].sidecar).metadata.rating == 2)
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewUndoHistory.next(.undo) === selection)
+            #expect(try await workspace.metadata.read(first.sidecar).metadata.label == nil)
+            #expect(try await workspace.metadata.read(first.sidecar).metadata.rating == 5)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(frames.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+        }
+    }
+
+    @Test func failedQueuedLabelKeepsTheSelectionRatingAndItsUndoReceipt() async throws {
+        // The first rating publishes, the next write (its queued label) fails, then the second rating can publish.
+        let gate = EmbeddingGate(pauses: 0, failingCall: 2)
+        try await withSidecarFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            let first = frames[0]
+            tab.choose(first.id, extending: false, toggling: false)
+            tab.selection = Set(frames.map(\.id))
+            let batch = try #require(workspace.rate(4, surfaceMode: .grid))
+            let ratings = try #require(workspace.reviewUndoHistory.next(.undo))
+            tab.selection = [first.id]
+            _ = try #require(workspace.setLabel(.red, surfaceMode: .grid))
+            let label = try #require(workspace.reviewUndoHistory.next(.undo))
+            try #require(label !== ratings)
+            await batch.value
+
+            #expect(gate.calls == 3)
+            #expect(label.writeFailed && label.settled)
+            #expect(workspace.metadataErrors[first.id] != nil)
+            #expect(workspace.reviewUndoHistory.next(.undo) === ratings)
+            for frame in frames {
+                let saved = try await workspace.metadata.read(frame.sidecar).metadata
+                #expect(saved.rating == 4 && saved.label == nil)
+            }
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(frames.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+            #expect(workspace.reviewUndoHistory.next(.redo) === ratings)
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            for frame in frames {
+                let saved = try await workspace.metadata.read(frame.sidecar).metadata
+                #expect(saved.rating == 4 && saved.label == nil)
+            }
+        }
+    }
+
     @Test func labelCorrectionsKeepTheLastColorAndAPendingPreviewRatingAdvancesOnlyOnce() async throws {
         let gate = EmbeddingGate(pauses: 1)
         try await withFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
@@ -125,7 +193,7 @@ struct MetadataBackgroundWritesTests {
 
             tab.choose(interactive.id, extending: false, toggling: false)
             workspace.rate(4, surfaceMode: .grid)
-            try await waitUntil { workspace.queuedMarkEmbeddings[interactive.id] != nil }
+            try await waitUntil { workspace.requestedMarks[interactive.id]?.embeddingID != nil }
             #expect(gate.calls == 1)
             #expect(try await workspace.metadata.read(interactive.sidecar).metadata.rating == 4)
 
@@ -252,7 +320,7 @@ struct MetadataBackgroundWritesTests {
             let second = frames[1]
             tab.choose(second.id, extending: false, toggling: false)
             workspace.rate(2, surfaceMode: .grid)
-            try await waitUntil { workspace.queuedMarkEmbeddings[second.id] != nil }
+            try await waitUntil { workspace.requestedMarks[second.id]?.embeddingID != nil }
             #expect(try await workspace.metadata.read(second.sidecar).metadata.rating == 2)
             workspace.rate(5, surfaceMode: .grid)
             try await waitUntil { (try? await workspace.metadata.read(second.sidecar).metadata.rating) == 5 }
@@ -466,6 +534,37 @@ struct MetadataBackgroundWritesTests {
             #expect(gate.calls == 1)
             let log = await workspace.jobLog.snapshot(matching: .init())
             #expect(log.currentErrors(since: .distantPast).isEmpty)
+        }
+    }
+
+    @Test func manualEmbeddingCannotRetireAnImageOnlyReceiptOrAssumeMissingProof() async throws {
+        try await withFrames(count: 1, writer: XMPStore()) { workspace, tab, frames in
+            let capture = frames[0]
+            let journal = workspace.metadataEmbeddingJournal
+            let plan = try await workspace.metadata.planCaptureWrite(
+                XMPPatch(rating: .set(4)), to: capture, policy: .jpeg
+            )
+            guard case .embedImages(let projections) = plan.mode else {
+                Issue.record("Expected an image-only write.")
+                return
+            }
+            let record = PendingMetadataEmbedding(
+                id: UUID(), folder: tab.lease.url, captureID: capture.id, previousSidecarVersion: plan.expectedVersion,
+                expectedImages: [capture.primary], remaining: projections, imageOnly: true
+            )
+            let missing = try await journal.retireVerifiedProjections(
+                for: capture, from: capture.primary, to: capture.primary, in: tab.lease.url,
+                at: plan.expectedVersion, requiresReceipt: true
+            )
+            #expect(!missing.canResolve && missing.retired.isEmpty)
+            try await journal.checkpoint(record)
+            let retained = try await journal.retireVerifiedProjections(
+                for: capture, from: capture.primary, to: capture.primary, in: tab.lease.url,
+                at: plan.expectedVersion, requiresReceipt: false
+            )
+            #expect(!retained.canResolve && retained.retired.isEmpty)
+            let saved = try await journal.record(record.id, in: tab.lease.url)
+            #expect(saved?.remaining == projections)
         }
     }
 

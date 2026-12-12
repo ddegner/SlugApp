@@ -33,6 +33,15 @@ actor WorkspaceStore {
         try reviewSessionsFile.save(sessions)
     }
 
+    /// Read once during workspace construction, before any checkpoint can be scheduled.
+    nonisolated func loadMetadataDrafts() throws -> [String: MetadataDraft] {
+        do {
+            return try JSONDecoder().decode([String: MetadataDraft].self, from: Data(contentsOf: draftsURL))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return [:]
+        }
+    }
+
     func saveMetadataDrafts(_ drafts: [String: MetadataDraft]) throws {
         try JSONEncoder().encode(drafts).write(to: draftsURL, options: .atomic)
     }

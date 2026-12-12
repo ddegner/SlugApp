@@ -31,7 +31,7 @@ struct InspectorPresentationSnapshot: Equatable {
         label = id.flatMap { workspace.marksStore.entry(for: $0).portableLabel } ?? (mark.label == .none ? "" : mark.label.title)
         let activeMarkWrite = id.flatMap { workspace.requestedMarks[$0] }
         reviewMarkWritePending = activeMarkWrite != nil
-        ratingWritePending = activeMarkWrite?.value.rating != nil
+        ratingWritePending = activeMarkWrite?.current.value.rating != nil
         rating = id.flatMap { workspace.requestedRating(for: $0) ?? workspace.marksStore.entry(for: $0).rating } ?? 0
         pending = id.map { workspace.marksStore.entry(for: $0).isPending } ?? false
         draft = id.flatMap { workspace.draftStore.session(for: $0).draft }

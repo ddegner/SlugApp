@@ -19,6 +19,8 @@ struct PendingMetadataEmbedding: Codable, Sendable {
     var intendedImageVersions: [URL: XMPVersion]?
     var editorialDraft: EditorialDraft?
     var lastFailure: String?
+
+    var receiptIDs: Set<UUID> { (supersededReceipts ?? []).union([id]) }
 }
 
 actor MetadataEmbeddingJournal {
@@ -73,6 +75,44 @@ actor MetadataEmbeddingJournal {
         return Inspection(records: records, problems: problems)
     }
 
+    // Serialize recovery edits with inspection. A cancellation after publication must
+    // still checkpoint the result before the writer releases the capture.
+    func checkpoint(_ record: PendingMetadataEmbedding) throws { try save(record) }
+
+    func retire(_ ids: Set<UUID>) throws {
+        for id in ids { try discard(id) }
+    }
+
+    /// A verified manual embed can cover several independent sidecar edits. Keep
+    /// image-only receipts and any other projections until they have their own proof.
+    func retireVerifiedProjections(
+        for capture: PhotoCapture, from original: PhotoFile, to updated: PhotoFile,
+        in folder: URL, at version: XMPVersion, requiresReceipt: Bool
+    ) throws -> (canResolve: Bool, retired: [UUID]) {
+        let images = capture.files.filter { $0.kind.isImage }
+        var matched = false
+        var retained = false
+        var retired: [UUID] = []
+        for var receipt in try records(in: folder) where receipt.captureID == capture.id {
+            guard let target = receipt.remaining.first(where: { $0.image.url == original.url }) else { continue }
+            matched = true
+            guard receipt.imageOnly != true,
+                  target.sidecarVersion == version || (receipt.uncertain.isEmpty && receipt.expectedImages == images) else {
+                retained = true
+                continue
+            }
+            receipt.remaining.removeAll { $0.image.url == original.url }
+            receipt.uncertain.remove(original.url)
+            if let index = receipt.expectedImages.firstIndex(of: original) {
+                receipt.expectedImages[index] = updated
+            }
+            try save(receipt)
+            if receipt.remaining.isEmpty { retired.append(receipt.id) }
+        }
+        return (!retained && (matched || !requiresReceipt), retired)
+    }
+
+    /// The sidecar and image writers call this synchronously before exchanging files.
     nonisolated func save(_ record: PendingMetadataEmbedding) throws {
         let path = path(for: record.id)
         if record.remaining.isEmpty {
@@ -83,10 +123,10 @@ actor MetadataEmbeddingJournal {
         }
     }
 
-    nonisolated func discard(_ id: UUID) throws {
+    private nonisolated func discard(_ id: UUID) throws {
         do {
             try FileManager.default.removeItem(at: path(for: id))
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+        } catch let error as CocoaError where Self.missing(error) {
             return
         }
     }

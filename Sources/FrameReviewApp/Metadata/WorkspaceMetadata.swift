@@ -347,8 +347,7 @@ extension Workspace {
             draft.snapshot = snapshot
             draft.baseline.label = verifiedLabel
             if !labelWasDirty { draft.value.label = verifiedLabel }
-            draftStore.recoveredIDs.remove(id)
-            setMetadataDraft(draft, for: id)
+            draftStore.setVerifiedDraft(draft, for: id)
         }
         if tab.hasColorFilter || tab.sort == .colorClass {
             let followsFocus = followsRemovedFocus && tab.id == activeID && tab.focus == id
@@ -405,7 +404,7 @@ extension Workspace {
 
     func publishMetadataImageRevision(_ updated: PhotoFile, replacing original: PhotoFile, for id: String) {
         advanceHandoffMetadataCapture(id) { $0.replacingFile(original, with: updated) }
-        let request = draftStore.session(for: id).autosave
+        let request = draftStore.autosaves[id]
         if let request { request.capture = request.capture.replacingFile(original, with: updated) }
         let affectedTabs = if let tab = request?.tab, !tabs.contains(where: { $0 === tab }) { tabs + [tab] } else { tabs }
         for tab in affectedTabs {
@@ -555,8 +554,7 @@ extension Workspace {
                 }
                 let newBaseline = review.values
                 let rebased = overlayEdits(from: draft, onto: newBaseline)
-                draftStore.recoveredIDs.remove(id)
-                setMetadataDraft(
+                draftStore.setVerifiedDraft(
                     MetadataDraft(source: source, snapshot: review.snapshot, baseline: newBaseline, value: rebased,
                                   invalidKeywordInput: draft.invalidKeywordInput), for: id
                 )
@@ -691,9 +689,8 @@ extension Workspace {
                 let baseline = policy.writesSidecar ? savedValue : result.metadata
                 let updated = MetadataDraft(source: savedCapture.primary, snapshot: result, baseline: baseline,
                                             value: latest?.value ?? baseline, invalidKeywordInput: latest?.invalidKeywordInput)
-                draftStore.recoveredIDs.remove(id)
                 certifyDraftWrite(for: savedCapture, sidecarRevision: write.sidecarRevision)
-                setMetadataDraft(updated, for: id)
+                draftStore.setVerifiedDraft(updated, for: id)
                 let previousRating = marksStore.entry(for: id).rating
                 let rating = draft.value.rating ?? 0
                 marksStore.setRating(rating, for: id)
@@ -752,7 +749,7 @@ extension Workspace {
     }
 
     func requestedRating(for id: String) -> Int? {
-        requestedMarks[id]?.value.rating ?? followingMarks[id]?.value.rating
+        requestedMarks[id]?.requestedRating
     }
 
     func isRatingWritePending(_ captureID: String) -> Bool { requestedRating(for: captureID) != nil }
@@ -805,7 +802,7 @@ extension Workspace {
             return submitSelectedReviewMarks(value, selection: selection, in: tab, surfaceMode: surfaceMode)
         }
         guard let capture = selection.first ?? (tab.selection.isEmpty ? tab.focused : nil) else { return nil }
-        return submitReviewMark(value, for: capture, in: tab, surfaceMode: surfaceMode, isSelection: false)
+        return submitReviewMark(value, for: capture, in: tab, surfaceMode: surfaceMode)
     }
 
     private func submitSelectedReviewMarks(
@@ -815,7 +812,7 @@ extension Workspace {
         let history = beginMetadataReviewAction("\(field) on \(selection.count) photos", captures: selection, lease: tab.lease)
         var writes: [Task<Void, Never>] = []
         for capture in selection {
-            guard let write = submitReviewMark(value, for: capture, in: tab, surfaceMode: surfaceMode, isSelection: true,
+            guard let write = submitReviewMark(value, for: capture, in: tab, surfaceMode: surfaceMode,
                                                history: history, after: writes.last) else {
                 history.writeFailed = true
                 break
@@ -829,7 +826,7 @@ extension Workspace {
     }
 
     private func submitReviewMark(
-        _ value: ReviewMarkValue, for capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode?, isSelection: Bool,
+        _ value: ReviewMarkValue, for capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode?,
         history: ReviewHistoryAction? = nil, after previousWrite: Task<Void, Never>? = nil
     ) -> Task<Void, Never>? {
         guard !reviewHistoryBlocksWrites(to: capture.id),
@@ -854,54 +851,54 @@ extension Workspace {
             marksStore.setError(XMPStoreError.sourceChanged.localizedDescription, for: id)
             return nil
         }
-        var request = ReviewMarkRequest(value: value, surfaceMode: surfaceMode ?? tab.mode,
-                                        policy: preferences.metadataWriteMode, isSelection: isSelection)
-        let firstRating = value.rating != nil && !isRatingWritePending(id)
-        let advanceImmediately = request.policy.writesSidecar && !isSelection && firstRating
-            && preferences.autoAdvance && request.surfaceMode == .preview
-            && !tab.hasRatingFilter && tab.sort != .rating
-        request.presentedRating = advanceImmediately
-        if let previous = requestedMarks[id] {
-            // A correction replaces the pending value of its own field. The other field
-            // waits until the first field's sidecar and image projection have finished.
-            if previous.value.changesSameField(as: value) {
-                request.presentedRating = previous.presentedRating
-                request.queuedHistory = previous.queuedHistory
-                request.ownsQueuedHistory = previous.ownsQueuedHistory
-                requestedMarks[id] = request
-                if previous.value != value, previous.policy == request.policy, let write = queuedMarkEmbeddings[id] {
+        let pending = requestedMarks[id]
+        guard pending != nil || marksStore.beginWrite(id).inserted else { return nil }
+        let replacesCurrent = pending?.current.value.changesSameField(as: value) == true
+        let previous = replacesCurrent ? pending?.current : pending?.following
+        let owner: ReviewMarkRequest.History
+        if let previous {
+            owner = previous.history
+        } else if let history {
+            owner = .selection(history)
+        } else {
+            owner = .individual(beginMetadataReviewAction(value.rating == nil ? "color label change" : "rating change",
+                                                          captures: [capture], lease: tab.lease))
+        }
+        let policy = preferences.metadataWriteMode
+        let mode = surfaceMode ?? tab.mode
+        let advanceImmediately = policy.writesSidecar && history == nil && value.rating != nil && !isRatingWritePending(id)
+            && preferences.autoAdvance && mode == .preview && !tab.hasRatingFilter && tab.sort != .rating
+        let request = ReviewMarkRequest(value: value, surfaceMode: mode, policy: policy, isSelection: history != nil,
+                                        presentedRating: advanceImmediately || previous?.presentedRating == true, history: owner)
+        if let pending {
+            // Replace corrections in place. The other field waits for the active image projection.
+            if replacesCurrent {
+                let active = pending.current
+                pending.current = request
+                if active.value != value, active.policy == policy, let write = pending.embeddingID {
                     metadataImageWriteQueue.supersedeIfWaiting(write)
                 }
             } else {
-                let queued = followingMarks[id]
-                request.presentedRating = request.presentedRating || queued?.presentedRating == true
-                request.queuedHistory = queued?.queuedHistory ?? history
-                request.ownsQueuedHistory = queued?.ownsQueuedHistory ?? (history == nil)
-                if request.queuedHistory == nil {
-                    request.queuedHistory = beginMetadataReviewAction(value.rating == nil ? "color label change" : "rating change",
-                                                                       captures: [capture], lease: tab.lease)
-                }
-                followingMarks[id] = request
+                pending.following = request
             }
             if advanceImmediately { showOptimisticRating(request, for: id, in: tab) }
             return focusedMetadataWrites[id]
         }
-        guard marksStore.beginWrite(id).inserted else { return nil }
         let originalRating = marksStore.entry(for: id).rating
-        requestedMarks[id] = request
+        requestedMarks[id] = ReviewMarkWrite(request)
         beginReviewMetadataWrite()
         metadataWriteGeneration[id, default: 0] += 1
         marksStore.removeError(for: id)
         let known = draft?.source == capture.primary ? draft?.snapshot : nil
         let lease = tab.lease
-        let action = history ?? beginMetadataReviewAction(value.rating == nil ? "color label change" : "rating change",
-                                                           captures: [capture], lease: lease)
+        let action = owner.action
         if advanceImmediately { showOptimisticRating(request, for: id, in: tab) }
         let write = Task {
-            let succeeded = await saveRequestedMarks(for: capture, in: tab, lease: lease, known: known,
-                                                       originalRating: originalRating, history: action, after: previousWrite)
-            action.writeFailed = action.writeFailed || !succeeded
-            if history == nil { finishMetadataReviewAction(action, succeeded: succeeded) }
+            await saveRequestedMarks(for: capture, in: tab, lease: lease, known: known,
+                                     originalRating: originalRating, history: action, after: previousWrite)
+            if case .individual = owner, !action.settled {
+                finishMetadataReviewAction(action, succeeded: !action.writeFailed)
+            }
         }
         focusedMetadataWrites[id] = write
         return write
@@ -917,24 +914,26 @@ extension Workspace {
     private func saveRequestedMarks(
         for initial: PhotoCapture, in tab: ReviewTab, lease: FolderLease, known: XMPSnapshot?, originalRating: Int?,
         history: ReviewHistoryAction, after previousWrite: Task<Void, Never>?
-    ) async -> Bool {
+    ) async {
         let id = initial.id
         defer {
             withExtendedLifetime(lease) {}
-            let unsaved = [requestedMarks.removeValue(forKey: id), followingMarks.removeValue(forKey: id)]
-            for request in unsaved.compactMap({ $0 }) {
-                if let queued = request.queuedHistory {
-                    queued.writeFailed = true
-                    if request.ownsQueuedHistory { finishMetadataReviewAction(queued, succeeded: false) }
+            if let unsaved = requestedMarks.removeValue(forKey: id) {
+                // Only unfinished requests failed. A queued label can fail after this capture's
+                // rating has already been verified for a selection that is still being saved.
+                for owner in [unsaved.current.history, unsaved.following?.history].compactMap({ $0 }) {
+                    owner.action.writeFailed = true
+                    if case .individual(let queued) = owner, queued !== history {
+                        finishMetadataReviewAction(queued, succeeded: false)
+                    }
                 }
             }
-            queuedMarkEmbeddings.removeValue(forKey: id)
             focusedMetadataWrites.removeValue(forKey: id)
             finishFocusedMetadataWrite(id, in: tab)
             endReviewMetadataWrite()
         }
         await previousWrite?.value
-        guard !history.writeFailed else { return false }
+        guard !history.writeFailed else { return }
         var capture = initial
         var lastSaved: (snapshot: XMPSnapshot, request: ReviewMarkRequest)?
         var verifiedRating = originalRating
@@ -949,7 +948,7 @@ extension Workspace {
                 }
             }
         }
-        if let request = requestedMarks[id], !request.presentedRating, tab.focus == id {
+        if let request = requestedMarks[id]?.current, !request.presentedRating, tab.focus == id {
             showOptimisticRating(request, for: id, in: tab)
         }
         do {
@@ -957,8 +956,9 @@ extension Workspace {
             if let known { previous = known }
             else { previous = try await metadata.read(capture.sidecar) }
 
-            while let request = requestedMarks[id] {
-                let receipt = request.queuedHistory?.recorder ?? history.recorder
+            while let writer = requestedMarks[id] {
+                let request = writer.current
+                let receipt = request.history.action.recorder
                 guard canWriteMetadata(for: capture, in: tab) else {
                     let reason = sidecarWriteProblem(for: capture) ?? transferBlock(for: capture)
                         ?? (tab.isDriveDisconnected ? "The photo’s drive is disconnected." : "The folder is no longer writable.")
@@ -972,7 +972,7 @@ extension Workspace {
                     if let problem = outcome.problem {
                         showVerifiedMarks()
                         marksStore.setError(problem + " The queued mark was not saved.", for: id)
-                        return false
+                        return
                     }
                     continue
                 }
@@ -1000,7 +1000,7 @@ extension Workspace {
                 if request.value.rating != nil { verifiedRating = result.metadata.rating ?? 0 }
                 // Corrections and the next field both build on this verified write.
                 previous = result
-                if requestedMarks[id]?.value == request.value {
+                if writer.current.value == request.value {
                     displaySavedMark(result, request: request, for: capture, in: tab)
                 }
                 if let sidecar = write.sidecarFile {
@@ -1011,14 +1011,14 @@ extension Workspace {
                 let jobID = pending?.id ?? UUID()
                 logUnsupportedMetadataTargets(for: capture, policy: request.policy, jobID: jobID, workflow: .saveMetadata)
                 if let pending {
-                    if let latest = requestedMarks[id], latest.value != request.value, latest.policy == request.policy {
+                    if writer.current.value != request.value, writer.current.policy == request.policy {
                         superseding = (pending, request.policy)
                         continue
                     }
                     let imageWrite = enqueueMetadataEmbedding(pending, for: capture, in: tab, lease: lease,
                                                               jobID: jobID, workflow: .saveMetadata, recordingChanges: receipt)
-                    queuedMarkEmbeddings[id] = imageWrite.id
-                    defer { queuedMarkEmbeddings.removeValue(forKey: id) }
+                    writer.embeddingID = imageWrite.id
+                    defer { writer.embeddingID = nil }
                     do {
                         let outcome = try await imageWrite.value()
                         advanceSelectionBaselineForMark(replacing: capture, version: result.version,
@@ -1027,35 +1027,33 @@ extension Workspace {
                         if let problem = outcome.problem {
                             showVerifiedMarks()
                             cancelMetadataAutosave(for: id)
-                            let hasQueuedMark = requestedMarks[id]?.value != request.value || followingMarks[id] != nil
+                            let hasQueuedMark = writer.current.value != request.value || writer.following != nil
                             let message = hasQueuedMark ? problem + " The queued mark was not saved." : problem
                             if hasQueuedMark { marksStore.setError(message, for: id) }
                             reportMetadataSaveIssue(message, at: capture.sidecar, jobID: jobID)
-                            return false
+                            return
                         }
                     } catch is MetadataImageWriteSuperseded {
                         superseding = (pending, request.policy)
                         continue
                     }
                 }
-                if let latest = requestedMarks[id], latest.value == request.value, latest.policy == request.policy {
-                    if let queued = latest.queuedHistory, latest.ownsQueuedHistory {
-                        finishMetadataReviewAction(queued, succeeded: true)
-                    }
-                    let next = followingMarks.removeValue(forKey: id)
-                    requestedMarks[id] = next
-                    if let next {
-                        if !latest.isSelection, latest.queuedHistory == nil {
-                            finishMetadataReviewAction(history, succeeded: true)
-                        }
-                        if let queued = next.queuedHistory, next.ownsQueuedHistory {
-                            prepareMetadataReviewAction(queued, captures: [capture])
-                        }
-                        if !next.presentedRating, tab.focus == id { showOptimisticRating(next, for: id, in: tab) }
-                    }
+                let latest = writer.current
+                guard latest.value == request.value, latest.policy == request.policy else { continue }
+                if case .individual(let action) = latest.history, action !== history || writer.following != nil {
+                    finishMetadataReviewAction(action, succeeded: true)
                 }
+                guard let next = writer.following else {
+                    requestedMarks.removeValue(forKey: id)
+                    break
+                }
+                writer.following = nil
+                writer.current = next
+                if case .individual(let queued) = next.history {
+                    prepareMetadataReviewAction(queued, captures: [capture])
+                }
+                if !next.presentedRating, tab.focus == id { showOptimisticRating(next, for: id, in: tab) }
             }
-            return true
         } catch {
             if let earlier = superseding?.record, let target = earlier.remaining.first {
                 let currentVersion = try? await metadata.read(target.sidecar).version
@@ -1072,7 +1070,6 @@ extension Workspace {
                 marksStore.setError(error.localizedDescription, for: id)
                 reportMetadataSaveIssue(error.localizedDescription, at: capture.sidecar)
             }
-            return false
         }
     }
 
@@ -1115,8 +1112,7 @@ extension Workspace {
             draft.snapshot = snapshot
             draft.baseline.rating = snapshot.metadata.rating
             draft.value.rating = snapshot.metadata.rating
-            draftStore.recoveredIDs.remove(id)
-            setMetadataDraft(draft, for: id)
+            draftStore.setVerifiedDraft(draft, for: id)
         }
         if ratingChangesProjection(from: previous, to: verified, in: tab) {
             updateAfterMark(in: tab, refresh: true, advance: nil, surfaceMode: surfaceMode)
@@ -1237,8 +1233,7 @@ extension Workspace {
                                     value: latest.value, invalidKeywordInput: latest.invalidKeywordInput)
         let updated = MetadataDraft(source: capture.primary, snapshot: review.snapshot, baseline: review.values,
                                     value: overlayEdits(from: pending, onto: review.values), invalidKeywordInput: pending.invalidKeywordInput)
-        draftStore.recoveredIDs.remove(id)
-        setMetadataDraft(updated, for: id)
+        draftStore.setVerifiedDraft(updated, for: id)
         draftStore.session(for: id).revision = MetadataDraftRevision(verified: metadataSignature(capture))
         marksStore.removeError(for: id)
     }

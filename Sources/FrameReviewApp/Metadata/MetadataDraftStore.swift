@@ -18,7 +18,6 @@ final class MetadataEditSession {
     private(set) var invalidKeywordInput: String?
     fileprivate(set) var hasScheduledAutosave = false
     @ObservationIgnored var revision: MetadataDraftRevision?
-    @ObservationIgnored var autosave: MetadataAutosave?
     @ObservationIgnored private var fields: [InspectorField: MetadataDraftField] = [:]
 
     init(captureID: String) { self.captureID = captureID }
@@ -35,7 +34,7 @@ final class MetadataEditSession {
         draft = value
         if source != value?.source { source = value?.source }
         if baseline != value?.baseline { baseline = value?.baseline }
-        if isDirty != (value?.isDirty == true) { isDirty = value?.isDirty == true }
+        isDirty = value?.isDirty == true
         if invalidKeywordInput != value?.invalidKeywordInput { invalidKeywordInput = value?.invalidKeywordInput }
         for (id, field) in fields { refresh(field, id: id) }
     }
@@ -58,23 +57,34 @@ final class MetadataEditSession {
 final class MetadataDraftStore {
     @ObservationIgnored private var sessions: [String: MetadataEditSession] = [:]
     @ObservationIgnored let clock: ReviewDebounceClock
-    @ObservationIgnored private var persistence: WorkspaceStore?
-    @ObservationIgnored private var draftRevision: UInt64 = 0
-    @ObservationIgnored private var checkpointRevision: UInt64 = 0
+    @ObservationIgnored private let persistence: WorkspaceStore?
+    // Keep focus changes proportional to pending saves, even after viewing thousands of captures.
+    @ObservationIgnored private(set) var autosaves: [String: MetadataAutosave] = [:]
+    @ObservationIgnored private var needsCheckpoint = false
     @ObservationIgnored private var checkpointTimer: Task<Void, Never>?
-    @ObservationIgnored private(set) var pendingCheckpoint: Task<Bool, Never>?
-    @ObservationIgnored private var recoveryReadError: String?
+    @ObservationIgnored private var pendingCheckpoint: Task<Bool, Never>?
+    @ObservationIgnored let recoveryReadError: String?
     @ObservationIgnored var recoveredIDs: Set<String> = []
     private(set) var checkpointError: String?
 
-    init(clock: ReviewDebounceClock = .continuous) { self.clock = clock }
-
-    func configurePersistence(_ store: WorkspaceStore, readError: String? = nil) {
-        persistence = store
-        recoveryReadError = readError
+    init(clock: ReviewDebounceClock = .continuous, persistence: WorkspaceStore? = nil) {
+        self.clock = clock
+        self.persistence = persistence
+        let restored: [String: MetadataDraft]
+        do {
+            restored = try persistence?.loadMetadataDrafts() ?? [:]
+            recoveryReadError = nil
+        } catch {
+            recoveryReadError = "Local caption drafts could not be opened. \(error.localizedDescription)"
+            return
+        }
+        for (id, draft) in restored where draft.isDirty {
+            session(for: id).replaceDraft(draft)
+            recoveredIDs.insert(id)
+        }
     }
 
-    var hasUncheckpointedChanges: Bool { draftRevision != checkpointRevision }
+    var hasUncheckpointedChanges: Bool { needsCheckpoint || pendingCheckpoint != nil }
 
     func session(for id: String) -> MetadataEditSession {
         if let session = sessions[id] { return session }
@@ -86,29 +96,33 @@ final class MetadataDraftStore {
     func setDraft(_ draft: MetadataDraft?, for id: String) {
         let session = session(for: id)
         guard session.draft != draft else { return }
-        let oldDirty = session.draft.flatMap { $0.isDirty ? $0 : nil }
-        let dirty = draft.flatMap { $0.isDirty ? $0 : nil }
+        let wasDirty = session.isDirty
         session.replaceDraft(draft)
-        if dirty == nil { recoveredIDs.remove(id) }
-        guard oldDirty != dirty else { return }
-        draftRevision &+= 1
+        if !session.isDirty { recoveredIDs.remove(id) }
+        guard wasDirty || session.isDirty else { return }
+        needsCheckpoint = true
         guard persistence != nil, checkpointTimer == nil, pendingCheckpoint == nil else { return }
         checkpointTimer = Task { [weak self, clock] in
             do { try await clock.sleep(.milliseconds(450)) } catch { return }
+            guard !Task.isCancelled else { return }
             _ = self?.flushCheckpoint()
         }
     }
 
-    func setAutosave(_ request: MetadataAutosave?, for id: String) {
-        let session = session(for: id)
-        session.autosave = request
-        if session.hasScheduledAutosave != (request != nil) { session.hasScheduledAutosave = request != nil }
+    func setVerifiedDraft(_ draft: MetadataDraft, for id: String) {
+        recoveredIDs.remove(id)
+        setDraft(draft, for: id)
     }
 
-    @discardableResult func removeAutosave(for id: String) -> MetadataAutosave? {
-        let previous = session(for: id).autosave
-        setAutosave(nil, for: id)
-        return previous
+    func setAutosave(_ request: MetadataAutosave, for id: String) {
+        autosaves[id] = request
+        session(for: id).hasScheduledAutosave = true
+    }
+
+    func removeAutosave(for id: String) -> MetadataAutosave? {
+        guard let request = autosaves.removeValue(forKey: id) else { return nil }
+        session(for: id).hasScheduledAutosave = false
+        return request
     }
 
     @discardableResult func removeDraft(for id: String) -> MetadataDraft? {
@@ -118,36 +132,32 @@ final class MetadataDraftStore {
     }
 
     var draftSnapshot: [String: MetadataDraft] { sessions.compactMapValues(\.draft) }
-    var autosaves: [String: MetadataAutosave] { sessions.compactMapValues(\.autosave) }
-
-    func restore(_ drafts: [String: MetadataDraft]) {
-        for (id, draft) in drafts { session(for: id).replaceDraft(draft) }
-        recoveredIDs = Set(drafts.filter { $0.value.isDirty }.keys)
-    }
 
     func flushCheckpoint() -> Task<Bool, Never>? {
         checkpointTimer?.cancel()
         checkpointTimer = nil
         if let pendingCheckpoint { return pendingCheckpoint }
-        guard hasUncheckpointedChanges, let persistence else { return nil }
+        guard needsCheckpoint, let persistence else { return nil }
         pendingCheckpoint = Task { [weak self] in
             guard let self else { return false }
             defer { pendingCheckpoint = nil }
-            if let recoveryReadError {
-                if !draftSnapshot.values.contains(where: \.isDirty) {
-                    checkpointRevision = draftRevision
-                    return true
+            while needsCheckpoint {
+                let dirty = sessions.compactMapValues { $0.isDirty ? $0.draft : nil }
+                if let recoveryReadError {
+                    // Never replace an unreadable checkpoint, even after an explicit XMP save.
+                    guard dirty.isEmpty else {
+                        checkpointError = recoveryReadError
+                        return false
+                    }
+                    needsCheckpoint = false
+                    break
                 }
-                checkpointError = recoveryReadError
-                return false
-            }
-            while hasUncheckpointedChanges {
-                let revision = draftRevision
-                let dirty = draftSnapshot.filter { $0.value.isDirty }
+                // Edits made while the actor writes set the flag again and join this flush.
+                needsCheckpoint = false
                 do {
                     try await persistence.saveMetadataDrafts(dirty)
-                    checkpointRevision = revision
                 } catch {
+                    needsCheckpoint = true
                     checkpointError = "Couldn’t save local caption drafts. \(error.localizedDescription)"
                     return false
                 }

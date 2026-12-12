@@ -39,6 +39,46 @@ struct MetadataDraftRecoveryTests {
         #expect(workspace.inspectorDraft(for: updated)?.value.caption == "An unsaved edit")
     }
 
+    @Test func joinedCheckpointsKeepTheNewestEditAndRemoveRevertedDrafts() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        let clean = try #require(workspace.drafts[capture.id])
+        workspace.updateMetadata(capture) { $0.caption = "First edit" }
+        let pending = try #require(workspace.flushMetadataDrafts())
+        workspace.updateMetadata(capture) { $0.caption = "Newer edit" }
+        let joined = try #require(workspace.flushMetadataDrafts())
+        #expect(pending == joined)
+        try #require(await joined.value)
+        let checkpoint = try JSONDecoder().decode([String: MetadataDraft].self, from: Data(contentsOf: fixture.checkpoint))
+        #expect(checkpoint[capture.id]?.value.caption == "Newer edit")
+        #expect(!workspace.draftStore.hasUncheckpointedChanges)
+
+        workspace.setMetadataDraft(clean, for: capture.id)
+        try await flush(workspace)
+        let cleared = try JSONDecoder().decode([String: MetadataDraft].self, from: Data(contentsOf: fixture.checkpoint))
+        #expect(cleared.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+    }
+
+    @Test func revertingAnInspectorEditCancelsItsAutosaveAndUndoEntry() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, capture) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = "Temporary" }
+        let action = try #require(workspace.reviewUndoHistory.next(.undo))
+        #expect(workspace.hasScheduledMetadataAutosave(for: capture))
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = nil }
+        #expect(!workspace.hasScheduledMetadataAutosave(for: capture))
+        #expect(workspace.draftStore.autosaves.isEmpty)
+        #expect(action.settled)
+        #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+        try await workspace.flushMetadataAutosaves(for: [capture])
+        try await flush(workspace)
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+    }
+
     @Test func latestDraftSurvivesQuitAndIsWrittenToXMPOnlyOnSave() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

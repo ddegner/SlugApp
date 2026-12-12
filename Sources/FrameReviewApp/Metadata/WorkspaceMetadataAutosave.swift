@@ -8,7 +8,7 @@ final class MetadataAutosave {
     var capture: PhotoCapture
     let surfaceMode: ReviewMode
     var history: ReviewHistoryAction?
-    var timer: Task<Void, Never>?
+    private(set) var timer: Task<Void, Never>?
 
     init(capture: PhotoCapture, tab: ReviewTab, surfaceMode: ReviewMode, history: ReviewHistoryAction) {
         self.capture = capture
@@ -16,6 +16,20 @@ final class MetadataAutosave {
         lease = tab.lease
         self.surfaceMode = surfaceMode
         self.history = history
+    }
+
+    func schedule(on clock: ReviewDebounceClock, save: @escaping @MainActor () -> Void) {
+        timer?.cancel()
+        timer = Task {
+            do { try await clock.sleep(.milliseconds(450)) } catch { return }
+            guard !Task.isCancelled else { return }
+            save()
+        }
+    }
+
+    func stopTimer() {
+        timer?.cancel()
+        timer = nil
     }
 
     func matches(_ current: PhotoCapture) -> Bool {
@@ -66,18 +80,16 @@ extension Workspace {
         guard let draft = draftStore.session(for: id).draft, draft.isDirty, draft.invalidKeywordInput == nil,
               marksStore.entry(for: id).error == nil else {
             if marksStore.entry(for: id).isPending {
-                draftStore.session(for: id).autosave?.timer?.cancel()
-                draftStore.session(for: id).autosave?.timer = nil
+                draftStore.autosaves[id]?.stopTimer()
             } else {
                 cancelMetadataAutosave(for: id)
             }
             return
         }
         let request: MetadataAutosave
-        if let scheduled = draftStore.session(for: id).autosave, scheduled.tab === tab, scheduled.lease === tab.lease, scheduled.history != nil,
+        if let scheduled = draftStore.autosaves[id], scheduled.tab === tab, scheduled.lease === tab.lease, scheduled.history != nil,
            scheduled.matches(capture) {
             request = scheduled
-            request.timer?.cancel()
         } else {
             cancelMetadataAutosave(for: id)
             let name = draft.value.caption == draft.baseline.caption ? "metadata edit" : "caption edit"
@@ -85,41 +97,38 @@ extension Workspace {
             request = MetadataAutosave(capture: capture, tab: tab, surfaceMode: surfaceMode ?? tab.mode, history: history)
             draftStore.setAutosave(request, for: id)
         }
-        request.timer = Task { [weak self, weak request] in
-            do { try await self?.draftStore.clock.sleep(.milliseconds(450)) } catch { return }
-            guard let self, let request, draftStore.session(for: id).autosave === request, !Task.isCancelled else { return }
+        request.schedule(on: draftStore.clock) { [weak self, weak request] in
+            guard let self, let request, draftStore.autosaves[id] === request else { return }
             finishMetadataAutosave(for: id)
         }
     }
 
     func hasScheduledMetadataAutosave(for capture: PhotoCapture) -> Bool {
-        _ = draftStore.session(for: capture.id).hasScheduledAutosave
-        return draftStore.session(for: capture.id).autosave?.matches(capture) == true
+        draftStore.session(for: capture.id).hasScheduledAutosave
+            && draftStore.autosaves[capture.id]?.matches(capture) == true
     }
 
     func cancelMetadataAutosave(for id: String) {
         guard let request = draftStore.removeAutosave(for: id) else { return }
-        request.timer?.cancel()
+        request.stopTimer()
         if let history = request.history { reviewUndoHistory.finish(history, with: nil) }
     }
 
     func takeMetadataAutosaveHistory(for capture: PhotoCapture, in tab: ReviewTab) -> ReviewHistoryAction? {
-        guard let request = draftStore.session(for: capture.id).autosave, let history = request.history else { return nil }
+        guard let request = draftStore.autosaves[capture.id], let history = request.history else { return nil }
         guard request.tab === tab, request.lease === tab.lease, request.matches(capture) else {
             cancelMetadataAutosave(for: capture.id)
             return nil
         }
-        request.timer?.cancel()
-        request.timer = nil
+        request.stopTimer()
         request.history = nil
         reviewUndoHistory.orderAutosaveAfterOverlappingWrites(history)
         return history
     }
 
     func finishMetadataAutosave(for id: String, in tabID: UUID? = nil) {
-        guard let request = draftStore.session(for: id).autosave, tabID == nil || request.tab.id == tabID else { return }
-        request.timer?.cancel()
-        request.timer = nil
+        guard let request = draftStore.autosaves[id], tabID == nil || request.tab.id == tabID else { return }
+        request.stopTimer()
         if let history = request.history { reviewUndoHistory.orderAutosaveAfterOverlappingWrites(history) }
         guard !marksStore.entry(for: id).isPending else { return }
         guard let draft = draftStore.session(for: id).draft, draft.isDirty, draft.invalidKeywordInput == nil,
@@ -149,8 +158,9 @@ extension Workspace {
     }
 
     func resumeMetadataAutosave(afterWriteTo id: String) {
-        guard let request = draftStore.session(for: id).autosave else { return }
-        if draftStore.session(for: id).draft?.isDirty != true || draftStore.session(for: id).draft?.invalidKeywordInput != nil || marksStore.entry(for: id).error != nil {
+        guard let request = draftStore.autosaves[id] else { return }
+        let session = draftStore.session(for: id)
+        if !session.isDirty || session.invalidKeywordInput != nil || marksStore.entry(for: id).error != nil {
             cancelMetadataAutosave(for: id)
         } else if request.timer == nil {
             finishMetadataAutosave(for: id)
@@ -158,14 +168,14 @@ extension Workspace {
     }
 
     func finishMetadataAutosaves(in tab: ReviewTab) {
-        for (id, request) in Array(metadataAutosaves) where request.tab === tab {
+        for (id, request) in draftStore.autosaves where request.tab === tab {
             finishMetadataAutosave(for: id)
         }
     }
 
     func finishMetadataAutosavesLeavingFocus() {
         let id = focusedCapture?.id
-        for (captureID, request) in Array(metadataAutosaves) where captureID != id || request.tab !== activeTab {
+        for (captureID, request) in draftStore.autosaves where captureID != id || request.tab !== activeTab {
             finishMetadataAutosave(for: captureID)
         }
     }
@@ -184,7 +194,7 @@ extension Workspace {
     }
 
     func drainMetadataAutosaves() async {
-        await drainMetadataAutosaves(for: Array(metadataAutosaves.keys))
+        await drainMetadataAutosaves(for: Array(draftStore.autosaves.keys))
     }
 
     private func drainMetadataAutosaves(for ids: [String]) async {
