@@ -813,6 +813,41 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test func blockedSaveAndNextRetainsBothDraftsAndUndoesOnlyTheSecondCaption() async throws {
+        let gate = HistoryPublishGate()
+        try await withShortlist(mode: .preview, writeMode: .sidecar,
+                                metadataWriter: XMPStore(beforePublish: gate.pause)) { workspace, tab, photos in
+            defer { gate.resume() }
+            let first = photos[0], second = photos[1]
+            tab.selection = [first.id]
+            try await editCaption("First caption", for: first, in: workspace)
+            gate.arm()
+            workspace.saveMetadata(first, advance: true, surfaceMode: .preview)
+            try await waitUntil { gate.entered && tab.focus == second.id && workspace.inspectorDraft(for: second) != nil }
+            workspace.updateInspectorMetadata(second, in: tab, surfaceMode: .preview) { $0.caption = "Second caption" }
+            workspace.saveMetadata(second, advance: true, surfaceMode: .preview)
+            try await waitUntil { tab.focus == photos[2].id }
+            if let checkpoint = workspace.draftStore.flushCheckpoint() { try #require(await checkpoint.value) }
+            let drafts = try workspace.store.loadMetadataDrafts()
+            #expect(drafts[first.id]?.value.caption == "First caption")
+            #expect(drafts[second.id]?.value.caption == "Second caption")
+            #expect(!FileManager.default.fileExists(atPath: second.sidecar.path))
+
+            gate.resume()
+            try await waitUntil { workspace.metadataPending.isEmpty }
+            let firstBytes = try Data(contentsOf: first.sidecar)
+            let secondBytes = try Data(contentsOf: second.sidecar)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: first.sidecar) == firstBytes)
+            #expect(!FileManager.default.fileExists(atPath: second.sidecar.path))
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: second.sidecar) == secondBytes)
+            #expect(try await workspace.metadata.read(second.sidecar).metadata.caption == "Second caption")
+        }
+    }
+
     @Test func undoChoosesTheNewestCaptionWhenTwoAutosavesOverlap() async throws {
         try await withShortlist(mode: .grid) { workspace, tab, captures in
             let photo = captures[0]

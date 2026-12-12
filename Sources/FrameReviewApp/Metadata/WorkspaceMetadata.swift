@@ -647,8 +647,7 @@ extension Workspace {
         metadataWriteGeneration[id, default: 0] += 1
         marksStore.removeError(for: id)
         ReviewTrace.record("metadata_save_queued")
-        // Keep the advance asynchronous so a newer edit in this turn stays on its photo.
-        focusedMetadataWrites[id] = Task {
+        focusedMetadataWrites[id] = Task<Void, Never>.immediate {
             ReviewTrace.record("metadata_save_started")
             var succeeded = false
             defer {
@@ -667,22 +666,37 @@ extension Workspace {
                 loadFocusedMetadata()
                 onAdvance?(next)
             }
-            if policy.writesSidecar, paste == nil, draftStore.session(for: id).draft?.value == draft.value { advanceIfStillFocused() }
             do {
-                let plan: CaptureMetadataWritePlan
-                if let paste {
-                    plan = try await metadata.planCaptureEditorialPaste(
-                        paste.clipboard.snapshot, to: capture, policy: policy,
-                        expectedSidecarVersion: paste.expectedSidecarVersion
-                    )
+                let (write, pending): (CaptureMetadataSidecarResult, PendingMetadataEmbedding?)
+                if policy.writesSidecar, paste == nil {
+                    let version = draft.snapshot.version
+                    @MainActor func advanceUnchangedDraft() {
+                        if draftStore.session(for: id).draft?.value == draft.value { advanceIfStillFocused() }
+                    }
+                    (write, pending) = try await commitReviewSidecar(
+                        for: capture, folder: lease.url, previousVersion: version,
+                        writtenDraftValue: savedValue, recordingChanges: history.recorder,
+                        advance: advance ? advanceUnchangedDraft : nil
+                    ) { writer in
+                        try writer.planCaptureWrite(patch, to: capture, policy: policy, expectedSidecarVersion: version)
+                    }
                 } else {
-                    plan = try await metadata.planCaptureWrite(
-                        patch, to: capture, policy: policy, expectedSidecarVersion: draft.snapshot.version
-                    )
+                    let plan: CaptureMetadataWritePlan
+                    if let paste {
+                        plan = try await metadata.planCaptureEditorialPaste(
+                            paste.clipboard.snapshot, to: capture, policy: policy,
+                            expectedSidecarVersion: paste.expectedSidecarVersion
+                        )
+                    } else {
+                        plan = try await metadata.planCaptureWrite(
+                            patch, to: capture, policy: policy, expectedSidecarVersion: draft.snapshot.version
+                        )
+                    }
+                    (write, pending) = try await commitCaptureMetadata(
+                        plan, for: capture, in: tab, lease: lease,
+                        writtenDraftValue: paste == nil || policy.writesSidecar ? savedValue : nil,
+                        recordingChanges: history.recorder)
                 }
-                let (write, pending) = try await commitCaptureMetadata(plan, for: capture, in: tab, lease: lease,
-                                                                       writtenDraftValue: paste == nil || policy.writesSidecar ? savedValue : nil,
-                                                                       recordingChanges: history.recorder)
                 if paste != nil { editorialPastes.removeValue(forKey: id) }
                 let result = write.snapshot
                 let savedCapture = write.imageOnlyCapture ?? capture

@@ -81,6 +81,20 @@ struct ImageOnlyMetadataWriteFailure: LocalizedError {
     var errorDescription: String? { problem }
 }
 
+// A fresh caption and a previously reviewed batch share the same publication path.
+// Keep fresh planning and verification together on the writer's serial executor.
+private extension XMPStore {
+    func publishSidecar(
+        planning plan: @Sendable (isolated XMPStore) throws -> CaptureMetadataWritePlan,
+        recorder: MetadataChangeRecorder?, journal: MetadataEmbeddingJournal,
+        pending: @escaping @Sendable ([CaptureMetadataProjection]) -> PendingMetadataEmbedding
+    ) throws -> CaptureMetadataSidecarResult {
+        try applyCaptureSidecar(plan(self), recordingChanges: recorder) { projections in
+            try journal.save(pending(projections))
+        }
+    }
+}
+
 extension Workspace {
     static let metadataInspectionMessage = "Checking interrupted metadata writes. Try again in a moment."
 
@@ -296,10 +310,7 @@ extension Workspace {
         superseding old: PendingMetadataEmbedding? = nil, writtenDraftValue: XMPMetadata? = nil,
         recordingChanges: MetadataChangeRecorder? = nil
     ) async throws -> (result: CaptureMetadataSidecarResult, pending: PendingMetadataEmbedding?) {
-        let id = UUID()
         let folder = lease.url
-        let images = capture.files.filter { $0.kind.isImage }
-        let journal = metadataEmbeddingJournal
         let previousVersion = plan.expectedVersion
         let superseded = old?.receiptIDs
         switch plan.mode {
@@ -307,12 +318,14 @@ extension Workspace {
             let verified = try await metadata.readVerifiedImageOnlySave(plan, capture: capture, original: capture)
             return (verified, nil)
         case .embedImages(let projections):
+            let id = UUID()
+            let images = capture.files.filter { $0.kind.isImage }
             let record = PendingMetadataEmbedding(id: id, folder: folder, captureID: capture.id,
                                                   previousSidecarVersion: previousVersion,
                                                   expectedImages: images, remaining: projections,
                                                   supersededReceipts: superseded, imageOnly: true,
                                                   editorialDraft: writtenDraftValue.map { .init(source: capture.primary, writtenValue: $0) })
-            try await journal.checkpoint(record)
+            try await metadataEmbeddingJournal.checkpoint(record)
             let outcome = await embedAcceptedMetadata(record, for: capture, in: tab, lease: lease,
                                                       jobID: id, workflow: .saveMetadata, recordingChanges: recordingChanges)
             if let problem = outcome.problem {
@@ -329,8 +342,21 @@ extension Workspace {
                 throw ImageOnlyMetadataWriteFailure(problem: error.localizedDescription, publicationPossible: outcome.capture != capture)
             }
         case .sidecar:
-            break
+            return try await commitReviewSidecar(
+                for: capture, folder: folder, previousVersion: previousVersion, superseded: superseded,
+                writtenDraftValue: writtenDraftValue, recordingChanges: recordingChanges, planning: { _ in plan })
         }
+    }
+
+    func commitReviewSidecar(
+        for capture: PhotoCapture, folder: URL, previousVersion: XMPVersion, superseded: Set<UUID>? = nil,
+        writtenDraftValue: XMPMetadata?, recordingChanges: MetadataChangeRecorder?,
+        advance: (@MainActor () -> Void)? = nil,
+        planning plan: @Sendable (isolated XMPStore) throws -> CaptureMetadataWritePlan
+    ) async throws -> (CaptureMetadataSidecarResult, PendingMetadataEmbedding?) {
+        let id = UUID()
+        let images = capture.files.filter { $0.kind.isImage }
+        let journal = metadataEmbeddingJournal
         let pending: @Sendable ([CaptureMetadataProjection]) -> PendingMetadataEmbedding = { projections in
             PendingMetadataEmbedding(id: id, folder: folder, captureID: capture.id,
                                      previousSidecarVersion: previousVersion,
@@ -338,9 +364,19 @@ extension Workspace {
                                      supersededReceipts: superseded)
         }
         do {
-            let commit = try await metadata.applyCaptureSidecar(plan, recordingChanges: recordingChanges, beforeSidecarPublish: { projections in
-                try journal.save(pending(projections))
-            })
+            let commit: CaptureMetadataSidecarResult
+            if let advance {
+                // Keep navigation independent of slow storage. Give a newer edit in
+                // this turn a chance to cancel the advance, never the submitted write.
+                async let publication = metadata.publishSidecar(planning: plan, recorder: recordingChanges,
+                                                               journal: journal, pending: pending)
+                await Task.yield()
+                advance()
+                commit = try await publication
+            } else {
+                commit = try await metadata.publishSidecar(planning: plan, recorder: recordingChanges,
+                                                           journal: journal, pending: pending)
+            }
             if let sidecar = commit.sidecarFile, sidecar != commit.previousSidecar {
                 let update: (PhotoCapture) -> PhotoCapture = {
                     $0.publishingSidecar(sidecar, replacing: commit.previousSidecar)
