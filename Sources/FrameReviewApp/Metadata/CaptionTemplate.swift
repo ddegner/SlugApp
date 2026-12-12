@@ -300,6 +300,16 @@ struct CaptionTemplate: Codable, Equatable {
         copyIngestField(field, from: CaptionTemplate())
     }
 
+    mutating func removeBatchField(_ field: MetadataTemplateField) {
+        // Ingest stores GPS in separate overrides. Batch stores it on the template itself.
+        if case .iptc(let iptc) = field, ingestRequestedGPSFields?.contains(iptc) == true {
+            setTemplateGPS(false, for: iptc)
+        }
+        if canApply(field) || ingestPreservedFields?.contains(field) == true {
+            removeIngestField(field)
+        }
+    }
+
     func isApplied(_ field: MetadataTemplateField) -> Bool {
         allowsOperation(field) && hasConfiguredOperation(field)
     }
@@ -917,19 +927,30 @@ struct CaptionTemplate: Codable, Equatable {
 struct CaptionTemplateEditSession {
     private(set) var saved: CaptionTemplate
     var draft: CaptionTemplate
+    // Named templates have their own layout. Current uses the shared default field order.
+    private(set) var savedLayout: MetadataTemplateLayout?
+    var layout: MetadataTemplateLayout?
 
-    init(saved: CaptionTemplate) {
+    init(saved: CaptionTemplate, layout: MetadataTemplateLayout? = nil) {
         self.saved = saved
         self.draft = saved
+        self.savedLayout = layout
+        self.layout = layout
     }
 
-    var hasChanges: Bool { differs(from: saved) }
+    var hasChanges: Bool { layout != savedLayout || differs(from: saved) }
 
     func differs(from template: CaptionTemplate) -> Bool {
         draft != template || !CaptionTemplate.sameKeywordSpelling(draft.keywords, template.keywords)
     }
 
-    mutating func restoreSaved() { draft = saved }
+    mutating func restoreSaved() {
+        draft = saved
+        layout = savedLayout
+    }
 
-    mutating func didSave() { saved = draft }
+    mutating func didSave() {
+        saved = draft
+        savedLayout = layout
+    }
 }

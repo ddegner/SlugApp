@@ -33,9 +33,9 @@ struct ReviewFocusHardeningTests {
         #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
         #expect(first.currentEditor() === window.firstResponder)
         workspace.lastPicker = nil
-        workspace.showTemplateEditor = true
+        workspace.folderRenameInProgress = true
         #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
-        workspace.showTemplateEditor = false
+        workspace.folderRenameInProgress = false
         #expect(!workspace.handleReviewTab(tab, in: window, role: .preview))
         #expect(workspace.handleReviewTab(tab, in: window, role: .contactSheet))
         #expect(second.currentEditor() === window.firstResponder)

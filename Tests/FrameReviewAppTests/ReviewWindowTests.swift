@@ -1107,24 +1107,41 @@ struct ReviewWindowTests {
             #expect(editor.string == "v h")
             try #require(preview.makeFirstResponder(nil))
 
-            workspace.showTemplateEditor = true
+            workspace.folderRenameInProgress = true
             #expect(!workspace.permitsReviewShortcuts(in: preview, surfaceMode: .preview))
             #expect(!workspace.permitsReviewShortcuts(in: grid, surfaceMode: .grid))
-            workspace.showTemplateEditor = false
+            workspace.folderRenameInProgress = false
             #expect(workspace.permitsReviewShortcuts(in: preview, surfaceMode: .preview))
         }
     }
 
-    @Test func templateSheetBlocksReviewInASeparateWindow() async throws {
-        try await withReview { workspace, _, _ in
+    @Test func batchTemplateUsesItsOwnWindowAndLeavesReviewAvailable() async throws {
+        try await withReview { workspace, tab, captures in
             let preview = NSWindow()
-            #expect(workspace.permitsReviewInteraction(in: preview))
-
-            workspace.showTemplateEditor = true
-            #expect(!workspace.permitsReviewInteraction(in: preview))
-
-            workspace.showTemplateEditor = false
-            #expect(workspace.permitsReviewInteraction(in: preview))
+            let grid = NSWindow()
+            let editor = NSWindow()
+            workspace.windowRouter.register(grid, as: .contactSheet)
+            workspace.windowRouter.register(preview, as: .preview)
+            var openings = 0
+            workspace.presentBatchTemplateWindow = { openings += 1 }
+            for mode in [ReviewMode.grid, .preview] {
+                let action = workspace.reviewCommandAction(.batchTemplate, surfaceMode: mode)
+                #expect(action.isEnabled)
+                action.perform()
+                #expect(!workspace.hasReviewModal)
+                #expect(workspace.permitsReviewCommands(in: preview))
+                #expect(workspace.permitsReviewCommands(in: grid))
+                #expect(!workspace.permitsReviewCommands(in: editor))
+            }
+            #expect(openings == 2)
+            tab.selection = [captures[0].id]
+            let original = try #require(BatchTemplateSelection(tab: tab))
+            tab.selection = [captures[1].id]
+            await #expect(throws: BatchTemplateReviewError.self) {
+                _ = try await workspace.startBatchTemplate(CaptionTemplate(caption: "Story"), matching: original)
+            }
+            #expect(workspace.batchTemplateExecutions.isEmpty)
+            #expect(!captures.contains { FileManager.default.fileExists(atPath: $0.sidecar.path) })
         }
     }
 
@@ -1977,9 +1994,9 @@ struct ReviewWindowTests {
         #expect(!workspace.reviewCommandAction(.findByFilename, surfaceMode: .preview).isEnabled)
 
         tab.scanError = nil
-        workspace.showTemplateEditor = true
+        workspace.folderRenameInProgress = true
         #expect(!ReviewToolbarAction.findFilename.isEnabled(in: workspace))
-        workspace.showTemplateEditor = false
+        workspace.folderRenameInProgress = false
 
         for window in [ReviewWindow.contactSheet, .preview] {
             let identifiers = ReviewToolbarAction.allCases.map { "\(window.toolbarItemPrefix).\($0.itemSuffix)" }
@@ -2050,9 +2067,9 @@ struct ReviewWindowTests {
             #expect(frozen.resolveVisible() == first)
             #expect(frozen.isStillFocused(first))
 
-            workspace.showTemplateEditor = true
+            workspace.folderRenameInProgress = true
             #expect(frozen.resolveVisible() == nil)
-            workspace.showTemplateEditor = false
+            workspace.folderRenameInProgress = false
 
             workspace.folderTabs.activate(nil)
             #expect(frozen.resolveVisible() == nil)

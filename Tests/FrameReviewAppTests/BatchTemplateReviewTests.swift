@@ -399,6 +399,31 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test func changingTheSelectionAfterApplyCannotRedirectTheTemplate() async throws {
+        try await withFrames { workspace, tab, frames in
+            workspace.setFilenameQuery(frames[0].filename, in: tab)
+            tab.selection = [frames[0].id, frames[1].id]
+            let displayed = try #require(BatchTemplateSelection(tab: tab))
+            #expect(displayed.scope.captureIDs == [frames[0].id])
+            #expect(displayed.hiddenCount == 1)
+            let original = try folderBytes(tab)
+
+            let template = CaptionTemplate(caption: "Selected frame")
+            let execution = try await workspace.startBatchTemplate(template, matching: displayed)
+            workspace.setFilenameQuery("", in: tab)
+            tab.selection = [frames[1].id]
+
+            let result = try await waitForResult(execution, in: workspace)
+            #expect(result.isSuccessful)
+            #expect(result.outcomes.map(\.id) == [frames[0].id])
+            let saved = try await workspace.metadata.read(frames[0].sidecar)
+            #expect(saved.metadata.caption == "Selected frame")
+            for frame in frames.dropFirst() {
+                #expect(try Data(contentsOf: frame.sidecar) == original[frame.sidecar.lastPathComponent])
+            }
+        }
+    }
+
     @Test func singleApplyWritesOnlySelectedSidecarsAndKeepsCurrentTemplate() async throws {
         try await withFrames { workspace, tab, frames in
             let selected = Array(frames.prefix(5))

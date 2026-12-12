@@ -824,7 +824,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     #endif
 
     func beginFilenameEditing(at index: IndexPath, event: NSEvent) -> Bool {
-        guard tab.canWrite, workspace.activeTab === tab, let capture = capture(at: index),
+        guard tab.canWrite, workspace.canStartInlinePhotoRename, workspace.activeTab === tab,
+              let capture = capture(at: index),
               let item = sheet.item(at: index) as? PhotoTile else { return false }
         return item.beginFilenameEditing(with: event, filename: capture.filename) { [weak self] name in
             guard let self else { return }

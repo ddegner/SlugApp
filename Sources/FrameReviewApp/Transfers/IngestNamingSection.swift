@@ -59,6 +59,7 @@ struct IngestNamingSection: View {
                         }
                         .frame(width: 54)
                         .ingestStartTarget(.sequence, highlighted: highlightedField)
+                        .ingestTabStop(.name, when: !needsSlug)
                     }
                 }
             }

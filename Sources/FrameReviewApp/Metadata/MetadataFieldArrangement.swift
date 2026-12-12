@@ -4,11 +4,9 @@ import SwiftUI
 struct MetadataFieldArrangementRow<Content: View>: View {
     let field: MetadataTemplateField
     let fields: [MetadataTemplateField]
-    let scope: UUID
     let remove: () -> Void
     let reorder: ([MetadataTemplateField]) -> Void
     @ViewBuilder let content: () -> Content
-    @State private var targeted = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
@@ -16,7 +14,8 @@ struct MetadataFieldArrangementRow<Content: View>: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 20, height: 20)
                 .contentShape(.rect)
-                .draggable(dragValue(field))
+                .pointerStyle(.grabIdle)
+                .help("Drag to reorder \(field.title)")
                 .accessibilityLabel("Reorder \(field.title)")
                 .accessibilityAction(named: "Move Up") { move(by: -1) }
                 .accessibilityAction(named: "Move Down") { move(by: 1) }
@@ -27,32 +26,129 @@ struct MetadataFieldArrangementRow<Content: View>: View {
                 .buttonStyle(.borderless)
                 .help("Remove \(field.title)")
         }
-        .background(targeted ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 5))
-        .dropDestination(for: String.self) { values, _ in
-            guard let token = values.first, let source = fields.first(where: { dragValue($0) == token }),
-                  let target = fields.firstIndex(of: field) else { return false }
-            return move(source, to: target)
-        } isTargeted: { targeted = $0 }
-    }
-
-    private func dragValue(_ field: MetadataTemplateField) -> String {
-        "\(scope.uuidString)/\(MetadataTemplateField.allCases.firstIndex(of: field) ?? -1)"
     }
 
     private func move(by offset: Int) {
-        guard let index = fields.firstIndex(of: field) else { return }
-        _ = move(field, to: index + offset)
+        guard let index = fields.firstIndex(of: field), fields.indices.contains(index + offset) else { return }
+        var order = fields
+        order.swapAt(index, index + offset)
+        reorder(order)
+    }
+}
+
+struct MetadataEditableFieldsGrid<Row: View>: View {
+    let fields: [MetadataTemplateField]
+    let isEditing: Bool
+    var setsTabIndex = false
+    var tabIndexOffset = 0
+    var gridID: Int? = nil
+    var fixedFields: Set<MetadataTemplateField> = []
+    let remove: (MetadataTemplateField) -> Void
+    let reorder: ([MetadataTemplateField]) -> Void
+    let add: (MetadataTemplateField) -> Void
+    @ViewBuilder let row: (MetadataTemplateField) -> Row
+
+    var body: some View {
+        let grid = MetadataFieldsGrid(fields, reorder: moveFields) { field in
+            let index = fields.firstIndex(of: field).map { $0 + tabIndexOffset }
+            editor(field)
+                .environment(\.ingestMetadataTabIndex, setsTabIndex ? index : nil)
+        }
+        if let gridID {
+            grid.id(gridID)
+        } else {
+            grid
+        }
+        if isEditing {
+            MetadataAddFieldButton(available: MetadataTemplateField.allCases.filter {
+                $0 != .iptc(.locationAttribution) && !fixedFields.contains($0) && !fields.contains($0)
+            }, add: add)
+        }
     }
 
-    private func move(_ source: MetadataTemplateField, to target: Int) -> Bool {
-        guard let sourceIndex = fields.firstIndex(of: source), fields.indices.contains(target), sourceIndex != target else {
-            return false
+    @ViewBuilder
+    private func editor(_ field: MetadataTemplateField) -> some View {
+        if isEditing && !fixedFields.contains(field) {
+            MetadataFieldArrangementRow(field: field, fields: fields, remove: { remove(field) }, reorder: reorder) {
+                row(field)
+            }
+        } else {
+            row(field)
         }
-        var order = fields
-        order.remove(at: sourceIndex)
-        order.insert(source, at: target)
-        reorder(order)
-        return true
+    }
+
+    private var moveFields: (([MetadataTemplateField], MetadataTemplateField?) -> Void)? {
+        guard isEditing else { return nil }
+        return { sources, target in
+            guard fixedFields.isDisjoint(with: sources) else { return }
+            var order = fields
+            if order.moveSidebarItems(sources, before: target, by: \.self) { reorder(order) }
+        }
+    }
+}
+
+struct MetadataFieldEditButton: View {
+    @Binding var isEditing: Bool
+    let title: String
+    var showsEditingTint = false
+    var reportsEditingStatus = false
+
+    var body: some View {
+        Button(isEditing ? "Finish Editing Fields" : title, systemImage: "pencil") {
+            isEditing.toggle()
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .help(isEditing ? "Finish Editing Fields" : title)
+        .modifier(MetadataFieldEditButtonStyle(
+            isEditing: isEditing,
+            showsEditingTint: showsEditingTint,
+            reportsEditingStatus: reportsEditingStatus
+        ))
+    }
+}
+
+private struct MetadataFieldEditButtonStyle: ViewModifier {
+    let isEditing: Bool
+    let showsEditingTint: Bool
+    let reportsEditingStatus: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let base = content
+            .fixedSize(horizontal: showsEditingTint, vertical: showsEditingTint)
+            .focusable(!showsEditingTint)
+        if showsEditingTint {
+            if reportsEditingStatus {
+                base.foregroundStyle(isEditing ? Color.accentColor : .secondary)
+                    .accessibilityValue(isEditing ? "Editing" : "Ready")
+            } else {
+                base.foregroundStyle(isEditing ? Color.accentColor : .secondary)
+            }
+        } else if reportsEditingStatus {
+            base.accessibilityValue(isEditing ? "Editing" : "Ready")
+        } else {
+            base
+        }
+    }
+}
+
+struct MetadataFieldCatalogSections<Row: View>: View {
+    let fields: [MetadataTemplateField]
+    let search: String
+    @ViewBuilder let row: (MetadataTemplateField) -> Row
+
+    var body: some View {
+        ForEach(IPTCFieldGroup.allCases, id: \.self) { group in
+            let grouped = fields.filter {
+                $0.catalogGroup == group && (search.isEmpty || $0.searchText.localizedStandardContains(search))
+            }
+            if !grouped.isEmpty {
+                Section(group.title) {
+                    ForEach(grouped, content: row)
+                }
+            }
+        }
     }
 }
 
@@ -73,21 +169,12 @@ struct MetadataAddFieldButton: View {
                 TextField("Search metadata fields", text: $search)
                     .textFieldStyle(.roundedBorder)
                 List {
-                    ForEach(IPTCFieldGroup.allCases, id: \.self) { group in
-                        let fields = available.filter {
-                            $0.catalogGroup == group && (search.isEmpty || $0.searchText.localizedStandardContains(search))
+                    MetadataFieldCatalogSections(fields: available, search: search) { field in
+                        Button(field.title) {
+                            add(field)
+                            choosing = false
                         }
-                        if !fields.isEmpty {
-                            Section(group.title) {
-                                ForEach(fields) { field in
-                                    Button(field.title) {
-                                        add(field)
-                                        choosing = false
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .listStyle(.inset)

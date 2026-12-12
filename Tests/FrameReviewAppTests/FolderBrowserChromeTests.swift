@@ -82,12 +82,12 @@ struct FolderBrowserChromeTests {
                 #expect(!workspace.reviewCommandAction(.folderBack, surfaceMode: mode).isEnabled)
                 #expect(workspace.reviewCommandAction(.folderForward, surfaceMode: mode).isEnabled)
             }
-            workspace.showTemplateEditor = true
+            workspace.folderRenameInProgress = true
             for mode in [ReviewMode.grid, .preview] {
                 #expect(!workspace.reviewCommandAction(.folderBack, surfaceMode: mode).isEnabled)
                 #expect(!workspace.reviewCommandAction(.folderForward, surfaceMode: mode).isEnabled)
             }
-            workspace.showTemplateEditor = false
+            workspace.folderRenameInProgress = false
             workspace.browser.clear()
             #expect(!workspace.reviewCommandAction(.folderForward, surfaceMode: .grid).isEnabled)
         }

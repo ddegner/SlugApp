@@ -30,7 +30,7 @@ public struct RenameRecipe: Sendable {
         }
         let (sequence, overflow) = start.addingReportingOverflow(groupOffset)
         guard !overflow, sequence >= 0, (1...12).contains(padding),
-              !prefix.contains("/"), !prefix.contains(":"), !prefix.utf8.contains(0),
+              !prefix.hasPrefix("."), !prefix.contains("/"), !prefix.contains(":"), !prefix.utf8.contains(0),
               !fileExtension.contains("/"), !fileExtension.contains(":"), !fileExtension.utf8.contains(0) else {
             throw FileOperationError.invalidRecipe
         }
@@ -1241,7 +1241,8 @@ public actor FileOperations {
         }
         guard !items.isEmpty || !proofs.isEmpty || !sourceHistorySkippedReceipts.isEmpty else { throw FileOperationError.noFiles }
         try Self.checkIngestDestinations(items.map { ($0.destination, $0.group) }, targets: targets)
-        for receipt in sourceHistorySkippedReceipts { try receipt.revalidate() }
+        // An all-skipped preview is the final decision. Mixed jobs recheck content at confirmation.
+        for receipt in sourceHistorySkippedReceipts { try receipt.revalidate(verifyContents: items.isEmpty) }
         onCheckingCaptures?(groups.count, groups.count)
         var job = FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items)
         job.ingestSourceReceipts = sourceReceipts
@@ -1313,7 +1314,7 @@ public actor FileOperations {
     ) throws -> FileJob {
         var job = preview.job
         for proof in preview.proofs { try proof.revalidate() }
-        for receipt in preview.skippedSourceReceipts { try receipt.revalidate() }
+        for receipt in preview.skippedSourceReceipts { try receipt.revalidate(verifyContents: true) }
         try checkAbsentSidecars(preview.absentSidecars)
         guard !job.items.isEmpty else { throw FileOperationError.noFiles }
         for receipt in job.ingestSourceReceipts.values { try receipt.revalidate() }
@@ -1507,7 +1508,7 @@ public actor FileOperations {
                 }
                 if item.source.path != item.destination.path {
                     try checkCaptureOneSource(item.source, in: folder)
-                    if try folder.contains(item.destination.lastPathComponent) {
+                    if try folder.contains(item.destination.lastPathComponent, distinctFrom: item.source.lastPathComponent) {
                         throw FileOperationError.duplicateDestination(item.destination)
                     }
                 }
@@ -1541,15 +1542,28 @@ public actor FileOperations {
               FolderScanRootIdentity.identity(at: source) == identity else {
             throw FileOperationError.invalidRecipe
         }
+        let sourceFolder = parent.url.appendingPathComponent(oldLeaf, isDirectory: true)
+        try checkUnfinishedJobs(affecting: sourceFolder,
+                                message: "Finish the interrupted transfer in Log before renaming this folder.")
         try checkCaptureOneProtectionAvailable()
-        let sourcePath = PhotoLibrary.identifierComponent(parent.url.appendingPathComponent(oldLeaf).path,
-                                                         caseSensitive: false)
+        let sourcePath = PhotoLibrary.identifierComponent(sourceFolder.path, caseSensitive: false)
         if let reference = captureOneProtectedPaths?.folded.first(where: { $0.hasPrefix(sourcePath + "/") }) {
             throw FileOperationError.captureOneReferencedOriginal(URL(fileURLWithPath: reference))
         }
         try parent.move(oldLeaf, to: newLeaf, expectedSource: FileIdentity(state))
         guard FolderScanRootIdentity.identity(at: destination) == identity else {
             throw FileOperationError.changed(destination)
+        }
+    }
+
+    private func checkUnfinishedJobs(affecting folder: URL, message: String) throws {
+        for job in try journal.unfinished(kind: nil) {
+            if job.items.contains(where: {
+                PhotoLibrary.fileURL($0.source, isWithin: folder)
+                    || PhotoLibrary.fileURL($0.destination, isWithin: folder)
+            }) {
+                throw FileOperationError.unavailable(folder, message)
+            }
         }
     }
 
@@ -1606,14 +1620,8 @@ public actor FileOperations {
         let checked = try Self.checkedReviewFolderTransfer(plan.source, into: plan.destination.deletingLastPathComponent(), action: .move)
         guard checked.plan == plan, let parent = checked.parent else { throw FileOperationError.changed(plan.source) }
         // An unopened folder can still contain sources or outputs reserved by an interrupted job.
-        for job in try journal.unfinished(kind: nil) {
-            if job.items.contains(where: {
-                $0.source.resolvingSymlinksInPath().pathComponents.starts(with: plan.source.pathComponents)
-                    || $0.destination.resolvingSymlinksInPath().pathComponents.starts(with: plan.source.pathComponents)
-            }) {
-                throw FileOperationError.unavailable(plan.source, "Finish the interrupted transfer in Log before moving this folder.")
-            }
-        }
+        try checkUnfinishedJobs(affecting: plan.source,
+                                message: "Finish the interrupted transfer in Log before moving this folder.")
         try checkCaptureOneProtectionAvailable()
         try parent.checkCaptureOne()
         try checked.output.checkCaptureOne()
@@ -1691,7 +1699,7 @@ public actor FileOperations {
             if isRename {
                 guard let source = renameSources[item.source],
                       try FileVersion.read(item.destination, matching: moved).matchesAfterRename(item.sourceVersion),
-                      try FileVersion.readIfPresent(item.source) == nil else {
+                      try validatedDirectory(for: item).version(item.source.lastPathComponent, distinctFrom: item.destination.lastPathComponent) == nil else {
                     throw FileOperationError.changed(item.destination)
                 }
                 original = source
@@ -1787,7 +1795,7 @@ public actor FileOperations {
                     throw FileOperationError.changed(destination.url)
                 }
                 item = candidates[0]
-            } else if try output.state(destination.url.lastPathComponent) != nil {
+            } else if try output.contains(destination.url.lastPathComponent, distinctFrom: receipt.isRename ? source.url.lastPathComponent : nil) {
                 throw FileOperationError.duplicateDestination(destination.url)
             }
             items.append(item)
@@ -1820,11 +1828,19 @@ public actor FileOperations {
     ) -> FileHistoryReplayFailure.Outcome {
         guard reversalFoldersMatch(item, member: member, direction: direction) else { return .uncertain }
         do {
+            if kind == .rename {
+                let folder = try validatedDirectory(for: item)
+                let from = item.source.lastPathComponent
+                let to = item.destination.lastPathComponent
+                let source = try folder.version(from, distinctFrom: to)
+                let destination = try folder.version(to, distinctFrom: from)
+                if source == item.sourceVersion, destination == nil { return .unchanged }
+                if source == nil, let destination, item.matchesPublishedRename(destination) { return .moved }
+                return .uncertain
+            }
             let source = try FileVersion.readIfPresent(item.source)
-            let destination = try FileVersion.readIfPresent(item.destination)
-            if source == item.sourceVersion, destination == nil { return .unchanged }
-            if kind == .rename, source == nil, let destination, item.matchesPublishedRename(destination) { return .moved }
-            if kind == .copy, try item.completedCopyProof() != nil {
+            if source == item.sourceVersion, try FileVersion.readIfPresent(item.destination) == nil { return .unchanged }
+            if try item.completedCopyProof() != nil {
                 if source == item.sourceVersion { return .copied }
                 if source == nil { return .copiedWithSourceAbsent }
             }
@@ -1851,14 +1867,16 @@ public actor FileOperations {
                   reversalFoldersMatch(item, member: member, direction: direction) else {
                 throw FileOperationError.changed(item.source)
             }
-            let version = try FileVersion.readIfPresent(item.source)
             if job.kind == .copy {
+                let version = try FileVersion.readIfPresent(item.source)
                 guard let copy = try item.completedCopyProof() else { throw FileOperationError.changed(item.destination) }
                 guard version == item.sourceVersion else { throw FileOperationError.changed(item.source) }
                 copies[item.id] = copy
                 if direction == .undo, member.destinationAlreadyExisted { preservedSources.insert(item.id) }
             } else {
-                guard version == nil, try item.matchesPublishedRename(FileVersion.read(item.destination)) else {
+                let folder = try validatedDirectory(for: item)
+                guard try folder.version(item.source.lastPathComponent, distinctFrom: item.destination.lastPathComponent) == nil,
+                      try item.matchesPublishedRename(FileVersion.read(item.destination)) else {
                     throw FileOperationError.changed(item.destination)
                 }
             }
@@ -2005,6 +2023,17 @@ public actor FileOperations {
 
     public func jobs() throws -> [FileJob] { try journal.list() }
 
+    static func ingestSourceDigest(_ url: URL, version: IngestSourceFileVersion) throws -> String {
+        let file = try ReadFile(url: url)
+        var state = stat()
+        guard fstat(file.descriptor, &state) == 0, IngestSourceFileVersion(state) == version else {
+            throw FileOperationError.changed(url)
+        }
+        let digest = try file.consume(overlapHashing: true)
+        guard try IngestSourceFileVersion.read(url) == version else { throw FileOperationError.changed(url) }
+        return digest
+    }
+
     /// Classifies sources independently of output naming and metadata conversion.
     public func ingestSourceHistory(
         for captures: [IngestSourceCapture], primary: URL?, backup: URL?, incremental: Bool
@@ -2033,11 +2062,21 @@ public actor FileOperations {
             try Task.checkCancellation()
             var match = IngestSourceHistoryMatch.new
             var incompleteJobs = Set<UUID>()
-            for record in records[receipt.sourceKey] ?? [] where receipt.matches(record.receipt) {
+            for record in records[receipt.sourceKey] ?? [] {
                 try Task.checkCancellation()
                 let items = record.itemIDs.compactMap { outputs[$0] }
                 guard items.count == record.itemIDs.count, !items.isEmpty else { continue }
-                if Self.isCompletedIngestCapture(items) {
+                let completed = Self.isCompletedIngestCapture(items)
+                let hasSamples = record.receipt.members.contains(where: \.hasPartialFingerprint)
+                let legacyInputs = hasSamples ? Self.legacyIngestSourceVersions(items) : nil
+                let matches = receipt.matches(record.receipt) { legacyInputs?[$0.url.path]?.originalDigest }
+                if !matches {
+                    // An unfinished legacy job still owns its reviewed sources on the same route.
+                    guard hasSamples, !completed,
+                          Self.overlapsIngestRoute(record.route, items: items, primary: primary, backup: backup),
+                          try Self.matchesLegacyIngestCapture(receipt, items, forRecovery: true) else { continue }
+                }
+                if completed {
                     match = .completed
                     break
                 }
@@ -2153,6 +2192,10 @@ public actor FileOperations {
             let fileVersion = try FileVersion.read(member.url)
             if receipt.trustedLocalVersion || forRecovery, fileVersion == prior.version { continue }
             guard let expected = prior.originalDigest else { return false }
+            if let digest = member.completeDigest {
+                guard expected == digest else { return false }
+                continue
+            }
             let file = try ReadFile(url: member.url)
             guard file.version == fileVersion, try file.consume(overlapHashing: true) == expected else { return false }
             guard try IngestSourceFileVersion.read(member.url) == member.version else {
@@ -2348,7 +2391,7 @@ public actor FileOperations {
                     }
                     let unchanged = kind == .rename && source.path == destination.path
                     if kind == .rename && !unchanged { try checkCaptureOneSource(source, in: folder) }
-                    if !unchanged, try folder.contains(name) {
+                    if !unchanged, try folder.contains(name, distinctFrom: kind == .rename ? source.lastPathComponent : nil) {
                         throw FileOperationError.duplicateDestination(destination)
                     }
                     items.append(FileJobItem(
@@ -3245,8 +3288,8 @@ public actor FileOperations {
                 let from = item.source.lastPathComponent
                 let to = item.destination.lastPathComponent
                 let stem = PhotoLibrary.captureID(for: item.destination, caseSensitive: folder.caseSensitive)
-                let old = try folder.version(from)
-                let new = from == to ? old : try folder.version(to)
+                let old = try folder.version(from, distinctFrom: to)
+                let new = from == to ? old : try folder.version(to, distinctFrom: from)
                 if from != to, checkedSourceStems.insert(
                     PhotoLibrary.captureID(for: item.source, caseSensitive: folder.caseSensitive)
                 ).inserted {
@@ -3256,7 +3299,7 @@ public actor FileOperations {
                     guard item.matchesPublishedRename(new) else { throw FileOperationError.changed(item.destination) }
                     try folder.sync()
                     try captures.check(index, in: folder, job: job)
-                    guard try folder.version(to) == new else { throw FileOperationError.changed(item.destination) }
+                    guard try folder.version(to, distinctFrom: from) == new else { throw FileOperationError.changed(item.destination) }
                     checkedStems.insert(stem)
                     try markComplete(index, in: &job, reporter: &reporter, reportLegacy: false)
                     continue
@@ -3296,15 +3339,15 @@ public actor FileOperations {
                 try fault(item, .beforePublish)
                 let from = item.source.lastPathComponent
                 let to = item.destination.lastPathComponent
-                guard try folder.version(from) == item.sourceVersion else {
+                guard try folder.version(from, distinctFrom: to) == item.sourceVersion else {
                     throw FileOperationError.changed(item.source)
                 }
                 try checkRenameSource(item, indexes: indexes, in: job, folder: folder)
                 try captures.check(index, in: folder, job: job)
-                try folder.move(from, to: to)
+                try folder.move(from, to: to, expectedSource: item.sourceVersion.identity)
                 try folder.sync()
                 if item.reviewHistoryReplay == true {
-                    guard let published = try folder.version(to), published.matchesAfterRename(item.sourceVersion) else {
+                    guard let published = try folder.version(to, distinctFrom: from), published.matchesAfterRename(item.sourceVersion) else {
                         throw FileOperationError.unverified(item.destination)
                     }
                     // Pin the exact revision before another member can move or the failure is reported.
@@ -3314,7 +3357,7 @@ public actor FileOperations {
                 try fault(item, .afterPublish)
                 try checkRenameSource(item, indexes: indexes, in: job, folder: folder)
                 try captures.check(index, in: folder, job: job)
-                guard let published = try folder.version(to), job.items[index].matchesPublishedRename(published) else {
+                guard let published = try folder.version(to, distinctFrom: from), job.items[index].matchesPublishedRename(published) else {
                     throw FileOperationError.unverified(item.destination)
                 }
                 try markComplete(index, in: &job, reporter: &reporter)
@@ -3339,6 +3382,10 @@ public actor FileOperations {
             }) else {
                 throw FileOperationError.unplannedSourceCompanion(source: item.source, existing: url)
             }
+            let from = planned.source.lastPathComponent
+            let to = planned.destination.lastPathComponent
+            if from != to, folder.matches(from, to), try folder.version(from, distinctFrom: to) == nil,
+               let moved = try folder.version(to, distinctFrom: from), planned.matchesPublishedRename(moved) { return }
             if try FileVersion(state: state, url: url) == planned.sourceVersion { return }
             if planned.source != planned.destination,
                let published = try folder.regularState(planned.destination.lastPathComponent),
@@ -3721,7 +3768,8 @@ private struct DestinationCaptureIndex {
             guard let group = groups[stem], let first = group.first else { return }
             if kind == .rename, isUnchanged(group, items: items) || group.contains(where: {
                 let item = items[$0]
-                return item.source.path == item.destination.path && folder.matches(leaf, item.destination.lastPathComponent)
+                return folder.matches(item.source.lastPathComponent, item.destination.lastPathComponent)
+                    && folder.matches(leaf, item.source.lastPathComponent)
             }) { return }
             if kind == .copy, let owner = group.first(where: { folder.matches(leaf, items[$0].destination.lastPathComponent) }),
                let reviewed = items[owner].reviewedCopyOutput?.version ?? items[owner].reviewedReplacement,
@@ -4269,12 +4317,12 @@ private final class JobDirectory {
         if unlinkat(descriptor, name, AT_REMOVEDIR) == 0 { try? sync() }
     }
 
-    func contains(_ name: String) throws -> Bool {
-        try state(name) != nil
+    func contains(_ name: String, distinctFrom other: String? = nil) throws -> Bool {
+        try state(name, distinctFrom: other) != nil
     }
 
-    func version(_ name: String) throws -> FileVersion? {
-        guard let state = try state(name) else { return nil }
+    func version(_ name: String, distinctFrom other: String? = nil) throws -> FileVersion? {
+        guard let state = try state(name, distinctFrom: other) else { return nil }
         return try FileVersion(state: state, url: url.appendingPathComponent(name))
     }
 
@@ -4347,9 +4395,17 @@ private final class JobDirectory {
         PhotoLibrary.identifierComponent(name, caseSensitive: caseSensitive)
     }
 
-    func state(_ name: String) throws -> stat? {
+    func state(_ name: String, distinctFrom other: String? = nil) throws -> stat? {
         var state = stat()
-        if fstatat(descriptor, name, &state, AT_SYMLINK_NOFOLLOW) == 0 { return state }
+        if fstatat(descriptor, name, &state, AT_SYMLINK_NOFOLLOW) == 0 {
+            // Both spellings resolve on case-insensitive APFS. Only the recorded leaf has been published.
+            if let other, !caseSensitive, name != other, matches(name, other) {
+                let recorded = try PhotoLibrary.recordedCaptureMemberName(name, directory: url, descriptor: descriptor)
+                if recorded == other { return nil }
+                guard recorded == name else { throw FileOperationError.changed(url.appendingPathComponent(name)) }
+            }
+            return state
+        }
         let code = errno
         if code == ENOENT { return nil }
         throw ioError(url.appendingPathComponent(name), code)

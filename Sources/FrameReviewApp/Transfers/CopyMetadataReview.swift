@@ -1,5 +1,5 @@
 import FrameReviewCore
-import SwiftUI
+import Foundation
 
 struct CopyMetadataReviewField: Identifiable, Equatable {
     let id: MetadataTemplateField
@@ -78,34 +78,5 @@ struct CopyMetadataReviewField: Identifiable, Equatable {
                 }.joined(separator: "\n")
             }.joined(separator: "\n\n")
         }
-    }
-}
-
-struct CopyMetadataReviewRows: View {
-    let fields: [CopyMetadataReviewField]
-    var compact = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(fields) { field in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(field.id.title)
-                        .fontWeight(.medium)
-                        .frame(width: 145, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: field.value)
-                            .lineLimit(compact ? 3 : nil)
-                            .textSelection(.enabled)
-                            .help(field.value)
-                        if let count = field.outputCount {
-                            Text(count).foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .font(.caption)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

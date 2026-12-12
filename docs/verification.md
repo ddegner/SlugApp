@@ -2,6 +2,14 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Batch Template window
+
+The native mouse tests dragged Headline ahead of Caption in both Batch Template and Ingest. In Batch Template the same run removed a populated Title, searched for Credit, added it and typed a value. Tab and Shift-Tab followed the new order after leaving edit mode. The test saved the template, switched to Blank Template and reloaded the saved one. The new order and Credit survived. After Apply, the XMP sidecar contained the caption, headline and credit and omitted the removed title. [Field state tests](../Tests/FrameReviewAppTests/CaptionTemplateFieldStateTests.swift) checked that removed values, explicit clears and GPS requests did not reach the write and that Ingest loaded the saved assignment order.
+
+[Native window tests](../Tests/FrameReviewUITests/BatchTemplateWindowUITests.swift) opened the editor from Contact Sheet and Preview. A caption stayed in place while the selection changed from one to 32 frames. Opening the command again brought the same window forward. In sidecar mode all 32 XMP files contained the exact caption, all JPEGs matched their original bytes, and the editor stayed open. Keep Editing preserved the draft. Discard Changes cleared the text when the window reopened.
+
+[Selection tests](../Tests/FrameReviewAppTests/BatchTemplateReviewTests.swift) applied a caption to a filtered selection, changed the selection immediately after the job started, and verified the hidden photo and other sidecars were unchanged. [Window tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) also checked that switching photos before the job starts invalidates a stale Apply action even if the frame count stays the same.
+
 ## Details Tab navigation and consolidated build
 
 Details previously advanced through the window's general key-view loop, with multiline Tab handling attached after proofreading initialized. Native field-order tests failed with that handler. The Details form now handles Tab and Shift-Tab immediately and follows its displayed editable text fields, skipping action buttons and unavailable inputs. The same behavior applies to single-photo and batch editing, including a customized field order. Navigation leaves drafts and sidecar bytes unchanged. Separate native checks cover hidden and disabled fields and prevent another window's Tab events from changing Details focus. [Regression tests](../Tests/FrameReviewAppTests/MetadataTabNavigationTests.swift) · [Original-handler failures](../Build/Benchmarks/consolidated-build-2026-12-02/details-tab-before.log)

@@ -8,9 +8,10 @@ struct IngestSourcesSection: View {
     let draft: TransferDraft
     var focus: FocusState<IngestFocus?>.Binding
     let highlightedField: IngestStartField?
+    let revealChoice: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var cursor = 0
+    @State private var cursorID: Choice.ID?
 
     private struct Choice: Identifiable {
         let url: URL
@@ -35,49 +36,48 @@ struct IngestSourcesSection: View {
     var body: some View {
         let choices = choices
         let selected = Dictionary(draft.ingestSources.map { ($0.lease.url.path, $0.row) }, uniquingKeysWith: { first, _ in first })
-        let cursor = min(cursor, max(choices.count - 1, 0))
+        let cursor = choices.firstIndex { $0.id == cursorID } ?? choices.startIndex
         let listFocused = focus.wrappedValue == .sources
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                IngestHeading("Source")
-                Spacer()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    IngestHeading("Source")
+                    Spacer()
+                    PaneIconButton(title: "Add Folder…", symbol: "plus") { workspace.chooseIngestFolders(draft) }
+                        .focusable(false)
+                }
+                .ingestStartTarget(.sources, highlighted: highlightedField)
                 if choices.isEmpty {
-                    IngestAddFolderButton { workspace.chooseIngestFolders(draft) }
-                        .frame(width: PaneIconButton.size, height: PaneIconButton.size)
-                        .focused(focus, equals: .sources)
+                    Text("Connect a card or add a folder.")
+                        .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
                 } else {
-                    PaneIconButton(title: "Add Folder…", symbol: "plus") {
-                        workspace.chooseIngestFolders(draft)
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
+                            sourceRow(choice, source: selected[choice.id], isCursor: listFocused && index == cursor)
+                                .ingestStartTarget(.source(choice.id), highlighted: highlightedField)
+                        }
                     }
                 }
             }
-            .ingestStartTarget(.sources, highlighted: highlightedField)
-            if choices.isEmpty {
-                Text("Connect a card or add a folder.")
-                    .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
-                        sourceRow(choice, source: selected[choice.url.path], index: index,
-                                  isCursor: listFocused && index == cursor)
-                            .ingestStartTarget(.source(choice.url.path), highlighted: highlightedField)
-                    }
-                }
-                .focusable()
-                .focusEffectDisabled()
-                .focused(focus, equals: .sources)
-                .onKeyPress(.upArrow) { move(by: -1, count: choices.count) }
-                .onKeyPress(.downArrow) { move(by: 1, count: choices.count) }
-                .onKeyPress(.space) {
-                    guard choices.indices.contains(cursor) else { return .ignored }
-                    toggle(choices[cursor], source: selected[choices[cursor].url.path])
-                    return .handled
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Ingest sources")
-                .accessibilityHint("Use the arrow keys to move and Space to check a source.")
-                .ingestTabStop(.source, includesTextEditors: false)
+            .focusable(interactions: .edit)
+            .focusEffectDisabled(!choices.isEmpty)
+            .focused(focus, equals: .sources)
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard press.modifiers.intersection([.shift, .command, .control, .option]).isEmpty else { return .ignored }
+                return move(by: press.key == .upArrow ? -1 : 1, from: cursor, in: choices)
             }
+            .onKeyPress(.space, phases: .down) { press in
+                guard press.modifiers.intersection([.shift, .command, .control, .option]).isEmpty else { return .ignored }
+                if choices.isEmpty {
+                    workspace.chooseIngestFolders(draft)
+                } else {
+                    toggle(choices[cursor])
+                }
+                return .handled
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Ingest sources")
+            .accessibilityHint(choices.isEmpty ? "Press Space to add a folder." : "Use the arrow keys to move and Space to check or uncheck a source.")
             if draft.ingestCardsNeedAccess {
                 HStack(spacing: 8) {
                     Text("Allow access once to read every card you connect.")
@@ -94,14 +94,16 @@ struct IngestSourcesSection: View {
         }
     }
 
-    private func move(by offset: Int, count: Int) -> KeyPress.Result {
-        guard count > 0 else { return .ignored }
-        cursor = min(max(min(cursor, count - 1) + offset, 0), count - 1)
+    private func move(by offset: Int, from index: Int, in choices: [Choice]) -> KeyPress.Result {
+        guard !choices.isEmpty else { return .ignored }
+        let next = choices[(index + offset + choices.count) % choices.count].id
+        cursorID = next
+        revealChoice(next)
         return .handled
     }
 
-    private func toggle(_ choice: Choice, source: IngestSourceRow?) {
-        if let source {
+    private func toggle(_ choice: Choice) {
+        if let source = draft.ingestSources.first(where: { $0.lease.url.path == choice.id }) {
             workspace.removeIngestSource(source.id, in: draft)
         } else if choice.isVolume {
             workspace.chooseIngestFolders(draft, startingAt: choice.url)
@@ -110,12 +112,12 @@ struct IngestSourcesSection: View {
         }
     }
 
-    private func sourceRow(_ choice: Choice, source: IngestSourceRow?, index: Int, isCursor: Bool) -> some View {
+    private func sourceRow(_ choice: Choice, source: IngestSourceRow?, isCursor: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Toggle(isOn: Binding(get: { source != nil }, set: { checked in
-                    cursor = index
-                    if checked != (source != nil) { toggle(choice, source: source) }
+                    cursorID = choice.id
+                    if checked != (source != nil) { toggle(choice) }
                 })) {
                     HStack(spacing: 6) {
                         Image(systemName: choice.symbol)
@@ -179,44 +181,5 @@ struct IngestSourcesSection: View {
                     .disabled(source.scanning)
             }
         }
-    }
-}
-
-/// With an empty list, the Add Folder button itself is the Source tab stop.
-private struct IngestAddFolderButton: NSViewRepresentable {
-    let addFolder: () -> Void
-    @Environment(\.ingestTabNavigation) private var navigation
-
-    func makeNSView(context: Context) -> FolderButton {
-        let button = FolderButton(frame: .zero)
-        button.isBordered = false
-        button.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-        button.imagePosition = .imageOnly
-        button.contentTintColor = .secondaryLabelColor
-        button.setAccessibilityLabel("Add Folder…")
-        button.toolTip = "Add Folder…"
-        button.target = button
-        button.action = #selector(FolderButton.choose)
-        return button
-    }
-
-    func updateNSView(_ button: FolderButton, context: Context) {
-        button.addFolder = addFolder
-        button.navigation = navigation
-        navigation?.attach(button, owner: button.id, order: [IngestTabSection.source.rawValue])
-    }
-
-    static func dismantleNSView(_ button: FolderButton, coordinator: ()) {
-        button.navigation?.remove(button.id)
-    }
-
-    final class FolderButton: NSButton {
-        let id = UUID()
-        weak var navigation: IngestTabNavigation?
-        var addFolder: (() -> Void)?
-
-        override var acceptsFirstResponder: Bool { isEnabled }
-
-        @objc func choose() { addFolder?() }
     }
 }

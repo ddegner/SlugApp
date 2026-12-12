@@ -7,6 +7,81 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MetadataTabNavigationTests {
+    @Test(arguments: [false, true], [true, false])
+    func ingestStartsInTheDriveListAndTabsToNaming(drivesAppearAfterOpening: Bool, usesSlug: Bool) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-IngestSources-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drives = try ["First Drive", "Second Drive"].map { name in
+            let url = root.appending(path: name, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return IngestMountedVolume(url: url.standardizedFileURL, name: name, kind: .drive)
+        }
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
+        _ = workspace.access.authorize(root)
+        let draft = TransferDraft(purpose: .ingest, prefix: "")
+        draft.ingestOptions = IngestOptions(slug: "Test Slug", filenamePattern: usesSlug ? "{slug}" : "{sequence}",
+                                           sequenceStart: 37, sequenceDigits: 5)
+        if !drivesAppearAfterOpening { draft.ingestMountedVolumes = drives }
+        workspace.transferWorkflow.draft = draft
+        defer { workspace.cancelTransferDraft(draft) }
+
+        let host = NSHostingView(rootView: IngestOptionsView(workspace: workspace, draft: draft))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 820, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func layout() async {
+            for _ in 0..<8 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        }
+        func press(_ code: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = []) async throws {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code
+            ))
+            window.sendEvent(event)
+            await layout()
+        }
+
+        await layout()
+        let monitor = try #require(descendants(host).compactMap { $0 as? IngestTabKeyMonitor.Monitor }.first)
+        let tab = try tabEvent(in: window, backwards: false)
+        if drivesAppearAfterOpening {
+            draft.ingestMountedVolumes = drives
+            await layout()
+        }
+        try await press(49, " ")
+        try #require(draft.ingestSources.map(\.lease.url.path) == [drives[0].url.path])
+        try await press(126, "\u{F700}", modifiers: [.numericPad, .function]) // Up wraps from the first drive to the last.
+        try await press(49, " ")
+        #expect(Set(draft.ingestSources.map(\.lease.url.path)) == Set(drives.map(\.url.path)))
+        try await press(125, "\u{F701}", modifiers: [.numericPad, .function]) // Down wraps from the last drive to the first.
+        try await press(49, " ")
+        #expect(draft.ingestSources.map(\.lease.url.path) == [drives[1].url.path])
+
+        let name = usesSlug ? "Test Slug" : "00037"
+        let namingField = try #require(descendants(host).compactMap { $0 as? NSTextField }.first { $0.stringValue == name })
+        #expect(monitor.handleTab(tab, in: window))
+        await layout()
+        let focusedNaming = ownsFocus(namingField, in: window)
+        #expect(focusedNaming, "Focus after Tab is \(editorValue(window.firstResponder))")
+        #expect(monitor.handleTab(try tabEvent(in: window, backwards: true), in: window))
+        await layout()
+        try await press(49, " ")
+        #expect(Set(draft.ingestSources.map(\.lease.url.path)) == Set(drives.map(\.url.path)))
+
+        try #require(window.makeFirstResponder(nil))
+        await layout()
+        #expect(monitor.handleTab(tab, in: window))
+        await layout()
+        try await press(49, " ")
+        #expect(draft.ingestSources.map(\.lease.url.path) == [drives[1].url.path])
+    }
+
     @Test(arguments: [true, false])
     func ingestTabsThroughTemplatePickerInBothDirections(hasSelection: Bool) async throws {
         _ = NSApplication.shared

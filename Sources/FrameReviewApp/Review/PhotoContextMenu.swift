@@ -154,7 +154,7 @@ struct PhotoContextActions {
                 case .color(let label): workspace.setLabel(label, surfaceMode: mode)
                 case .pasteMetadata: pasteMetadata()
                 case .batchTemplate:
-                    if tab.canWrite { workspace.templateEditorWindow = window }
+                    if tab.canWrite { workspace.presentBatchTemplateWindow?() }
                 case .editor: workspace.openInEditor()
                 case .rename: workspace.beginRename(in: window)
                 case .copyMetadata, .reveal, .systemPreview, .trash: break

@@ -118,7 +118,18 @@ public struct IngestSourceCaptureReceipt: Codable, Sendable {
         let url: URL
         let relativePath: String
         let version: IngestSourceFileVersion
-        let fingerprint: Data?
+        let contentSHA256: String?
+        let fingerprint: Data? // Receipts written before full-file hashing.
+
+        var hasPartialFingerprint: Bool {
+            contentSHA256 == nil && fingerprint != nil && version.byteCount > 3 * 64 * 1024
+        }
+
+        var completeDigest: String? {
+            if let contentSHA256 { return contentSHA256 }
+            guard !hasPartialFingerprint else { return nil }
+            return fingerprint?.map { String(format: "%02x", $0) }.joined()
+        }
     }
 
     let volumeUUID: String
@@ -131,8 +142,8 @@ public struct IngestSourceCaptureReceipt: Codable, Sendable {
         return Data(SHA256.hash(data: data)).base64EncodedString()
     }
 
-    /// Checks the versions observed for this plan without rereading file contents.
-    public func revalidate() throws {
+    /// A skipped card original needs a fresh content check when deciding whether to copy it.
+    public func revalidate(verifyContents: Bool = false) throws {
         let currentRoot = URL(fileURLWithPath: sourceRoot.path, isDirectory: true).resolvingSymlinksInPath()
         guard currentRoot.path == sourceRoot.path, Self.volume(for: currentRoot)?.uuid == volumeUUID else {
             throw FileOperationError.changed(sourceRoot)
@@ -142,16 +153,22 @@ public struct IngestSourceCaptureReceipt: Codable, Sendable {
             guard try IngestSourceFileVersion.read(member.url) == member.version else {
                 throw FileOperationError.changed(member.url)
             }
+            if verifyContents, !trustedLocalVersion {
+                guard let expected = member.completeDigest,
+                      try FileOperations.ingestSourceDigest(member.url, version: member.version) == expected else {
+                    throw FileOperationError.changed(member.url)
+                }
+            }
         }
     }
 
-    static func capture(_ descriptor: IngestSourceCapture, sampleOnLocalVolume: Bool = false) throws -> Self? {
+    static func capture(_ descriptor: IngestSourceCapture, hashLocalFiles: Bool = false) throws -> Self? {
         guard let context = try SourceContext(descriptor.sourceRoot) else { return nil }
-        return try capture(descriptor, context: context, sampleOnLocalVolume: sampleOnLocalVolume)
+        return try capture(descriptor, context: context, hashLocalFiles: hashLocalFiles)
     }
 
     static func capture(
-        _ descriptor: IngestSourceCapture, context: SourceContext, sampleOnLocalVolume: Bool = false
+        _ descriptor: IngestSourceCapture, context: SourceContext, hashLocalFiles: Bool = false
     ) throws -> Self? {
         guard !descriptor.members.isEmpty else { return nil }
         let rootParts = context.root.pathComponents
@@ -166,18 +183,18 @@ public struct IngestSourceCaptureReceipt: Codable, Sendable {
             guard parts.starts(with: rootParts), parts.starts(with: volumeParts) else { return nil }
             let version = try IngestSourceFileVersion.read(file)
             guard version.device == context.device else { return nil }
-            let fingerprint = !context.trustedLocal || sampleOnLocalVolume
-                ? try sample(file, version: version) : nil
+            let digest = !context.trustedLocal || hashLocalFiles
+                ? try FileOperations.ingestSourceDigest(file, version: version) : nil
             members.append(Member(url: file, relativePath: parts.dropFirst(volumeParts.count).joined(separator: "/"),
-                                  version: version, fingerprint: fingerprint))
+                                  version: version, contentSHA256: digest, fingerprint: nil))
         }
         members.sort { $0.relativePath < $1.relativePath }
         guard Set(members.map(\.relativePath)).count == members.count else { return nil }
         return Self(volumeUUID: context.uuid, sourceRoot: context.root,
-                    trustedLocalVersion: context.trustedLocal && !sampleOnLocalVolume, members: members)
+                    trustedLocalVersion: context.trustedLocal && !hashLocalFiles, members: members)
     }
 
-    func matches(_ earlier: Self) -> Bool {
+    func matches(_ earlier: Self, legacyDigest: (Member) -> String? = { _ in nil }) -> Bool {
         guard volumeUUID == earlier.volumeUUID, members.count == earlier.members.count else { return false }
         return zip(members, earlier.members).allSatisfy { current, previous in
             guard current.relativePath == previous.relativePath, current.version.byteCount == previous.version.byteCount else {
@@ -186,9 +203,9 @@ public struct IngestSourceCaptureReceipt: Codable, Sendable {
             if trustedLocalVersion, earlier.trustedLocalVersion {
                 return current.version.hasSamePersistentVersion(as: previous.version)
             }
-            // Keep mtime in the signature. A bounded sample is insufficient to relax it.
-            return current.version.hasSameModification(as: previous.version)
-                && current.fingerprint != nil && current.fingerprint == previous.fingerprint
+            guard current.version.hasSameModification(as: previous.version),
+                  let digest = current.completeDigest else { return false }
+            return digest == (previous.completeDigest ?? legacyDigest(previous))
         }
     }
 
@@ -204,39 +221,5 @@ public struct IngestSourceCaptureReceipt: Codable, Sendable {
         }
         return (root.standardizedFileURL.resolvingSymlinksInPath(), uuid.uppercased(),
                 values.volumeIsInternal == true && values.volumeIsRemovable != true && isAPFS)
-    }
-
-    private static func sample(_ file: URL, version: IngestSourceFileVersion) throws -> Data {
-        let descriptor = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-        guard descriptor != -1 else { throw FileOperationError.changed(file) }
-        defer { close(descriptor) }
-        var current = stat()
-        guard fstat(descriptor, &current) == 0, IngestSourceFileVersion(current) == version else {
-            throw FileOperationError.changed(file)
-        }
-        let region = 64 * 1024
-        let budget = 3 * region
-        let size = version.byteCount
-        let offsets: [Int64] = size <= Int64(budget) ? [0] : [0, (size - Int64(region)) / 2, size - Int64(region)]
-        let length = size <= Int64(budget) ? Int(size) : region
-        var data = Data(count: length)
-        var hash = SHA256()
-        for offset in offsets where length > 0 {
-            try data.withUnsafeMutableBytes { bytes in
-                guard let start = bytes.baseAddress else { return }
-                var total = 0
-                while total < length {
-                    try Task.checkCancellation()
-                    let count = pread(descriptor, start.advanced(by: total), length - total, offset + Int64(total))
-                    if count < 0, errno == EINTR { continue }
-                    guard count > 0 else { throw FileOperationError.changed(file) }
-                    total += count
-                }
-            }
-            hash.update(data: data)
-        }
-        guard fstat(descriptor, &current) == 0, IngestSourceFileVersion(current) == version,
-              try IngestSourceFileVersion.read(file) == version else { throw FileOperationError.changed(file) }
-        return Data(hash.finalize())
     }
 }

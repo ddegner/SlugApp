@@ -207,9 +207,9 @@ struct ShortcutLibraryTests {
             #expect(workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: previewEditor))
             #expect(previewInvocations == 1)
 
-            workspace.showTemplateEditor = true
+            workspace.folderRenameInProgress = true
             #expect(!workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: previewEditor))
-            workspace.showTemplateEditor = false
+            workspace.folderRenameInProgress = false
             surfaces.remove(window: .preview, kind: .metadata, owner: previewEditor)
             #expect(!workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: previewEditor))
             #expect(previewInvocations == 1)

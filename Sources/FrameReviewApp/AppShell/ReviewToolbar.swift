@@ -92,12 +92,17 @@ struct ReviewToolbarTitle: View {
                 .accessibilityHidden(renameSession != nil)
                 .overlay {
                     if let session = renameSession {
-                        ReviewToolbarNameEditor(title: session.originalTitle, label: label) { proposed in
-                            renameSession = nil
-                            session.action(proposed)
-                        } cancel: {
-                            renameSession = nil
-                        }
+                        InlineNameEditor(
+                            title: session.originalTitle,
+                            label: label,
+                            selectionMode: .all,
+                            style: .toolbar,
+                            commit: { proposed in
+                                renameSession = nil
+                                session.action(proposed)
+                            },
+                            cancel: { renameSession = nil }
+                        )
                     }
                 }
         }
@@ -137,89 +142,6 @@ struct ReviewToolbarTitle: View {
     private func beginRename() {
         guard renameSession == nil, let rename else { return }
         renameSession = RenameSession(originalTitle: title, action: rename)
-    }
-}
-
-// A toolbar needs to hand keyboard focus to the attached native field. SwiftUI's
-// onAppear focus request can run before that field is ready in the toolbar host.
-private struct ReviewToolbarNameEditor: NSViewRepresentable {
-    let title: String
-    let label: String
-    let commit: (String) -> Void
-    let cancel: () -> Void
-
-    func makeNSView(context: Context) -> NameField {
-        let field = NameField()
-        field.stringValue = title
-        field.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-        field.textColor = .labelColor
-        field.isBezeled = false
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.maximumNumberOfLines = 1
-        field.usesSingleLineMode = true
-        field.delegate = field
-        return field
-    }
-
-    func updateNSView(_ field: NameField, context: Context) {
-        field.commit = commit
-        field.cancel = cancel
-        field.setAccessibilityLabel(label)
-        field.focusWhenReady()
-    }
-
-    final class NameField: NSTextField, NSTextFieldDelegate {
-        var commit: ((String) -> Void)?
-        var cancel: (() -> Void)?
-        private var focusScheduled = false
-        private var hasFocused = false
-        private var finished = false
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            focusWhenReady()
-        }
-
-        func focusWhenReady() {
-            guard window != nil, !hasFocused, !focusScheduled, !finished else { return }
-            focusScheduled = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                focusScheduled = false
-                guard let window, !hasFocused, !finished else { return }
-                if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
-                guard window.makeFirstResponder(self), let editor = currentEditor() as? NSTextView else { return }
-                hasFocused = true
-                editor.selectAll(nil)
-            }
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            if selector == #selector(NSResponder.insertNewline(_:)) {
-                finish(with: textView.string)
-                return true
-            }
-            if selector == #selector(NSResponder.cancelOperation(_:)) {
-                finish(with: nil)
-                return true
-            }
-            return false
-        }
-
-        func controlTextDidEndEditing(_ notification: Notification) { finish(with: nil) }
-
-        private func finish(with proposed: String?) {
-            guard !finished else { return }
-            finished = true
-            // Capture and submit before resigning focus; end-editing must not cancel Return.
-            if let proposed { commit?(proposed) }
-            else { cancel?() }
-            if let editor = currentEditor(), window?.firstResponder === editor {
-                window?.makeFirstResponder(nil)
-            }
-        }
     }
 }
 

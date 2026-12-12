@@ -1,48 +1,6 @@
 import FrameReviewCore
 import SwiftUI
 
-struct TransferOptionSection<Content: View>: View {
-    let title: String
-    let summary: String?
-    @ViewBuilder let content: () -> Content
-    @State private var isExpanded = false
-
-    init(_ title: String, summary: String? = nil, @ViewBuilder content: @escaping () -> Content) {
-        self.title = title
-        self.summary = summary
-        self.content = content
-    }
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $isExpanded) {
-            content()
-        } label: {
-            HStack {
-                Text(title)
-                if !isExpanded, let summary {
-                    Text(summary).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-        }
-    }
-}
-
-struct TransferOutputExample: View {
-    let path: String
-
-    var body: some View {
-        Text(verbatim: path)
-            .font(.caption.monospaced())
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-            .truncationMode(.middle)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("Example output")
-            .accessibilityValue(path)
-            .help(path)
-    }
-}
-
 struct TransferDestinationPath: View {
     let path: String
 
@@ -64,67 +22,144 @@ struct TransferSheet: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            if draft.purpose == .rename { Text(draft.purpose.rawValue).font(.title2.bold()) }
+        Group {
             if draft.purpose == .ingest {
-                options.disabled(draft.committing)
-            } else if let preview = draft.copyPreview {
-                copySummary(preview)
-            } else if let plan = draft.plan {
-                planSummary(plan)
-            } else {
-                options
-            }
-            if let error = draft.error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            } else if let notice = draft.ingestNotice {
-                Label(notice, systemImage: "checkmark.circle")
-                    .foregroundStyle(.secondary)
-            }
-            Divider()
-            HStack {
-                Button("Cancel", role: .cancel) { workspace.cancelTransferDraft(draft) }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(draft.committing)
-                Spacer()
-                if draft.purpose == .ingest {
-                    ingestActions
-                } else if draft.plan != nil || draft.copyPreview != nil {
-                    if draft.waitingForCopyMetadata {
-                        ProgressView("Saving metadata…").controlSize(.small)
-                    } else if draft.committing { ProgressView().controlSize(.small) }
-                    Button("Edit Options") { draft.invalidatePlan() }.disabled(draft.committing)
-                    Button(commitTitle) { workspace.commitTransfer(draft) }
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(draft.committing || draft.copyPreview?.items.isEmpty == true
-                            || draft.copyPreview?.nameConflicts.isEmpty == false)
-                } else if draft.preparing {
-                    ProgressView(draft.waitingForCopyMetadata ? "Saving metadata…" : "Checking files and destinations…")
-                        .controlSize(.small)
-                    Button("Stop Checking", action: draft.cancelPreview)
-                } else {
-                    Button("Review Plan") { workspace.previewTransfer(draft) }
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(!draft.qualifies || copyTemplateIssue != nil)
+                VStack(alignment: .leading, spacing: 15) {
+                    IngestOptionsView(workspace: workspace, draft: draft).disabled(draft.committing)
+                    feedback
+                    Divider()
+                    HStack {
+                        cancel
+                        Spacer()
+                        ingestActions
+                    }
                 }
+                .padding(22)
+                .background {
+                    if colorScheme == .light { Color.primary.opacity(0.04) }
+                }
+            } else if draft.plan != nil || (draft.copyPreview != nil && !draft.committing) {
+                review
+            } else {
+                setup
             }
         }
-        .padding(22)
-        .background {
-            if draft.purpose == .ingest, colorScheme == .light {
-                Color.primary.opacity(0.04)
-            }
-        }
-        .frame(width: draft.purpose == .ingest ? nil : 610)
         .interactiveDismissDisabled(draft.committing)
     }
 
-    private var copyTemplateIssue: String? {
-        guard draft.purpose == .copyPhotos else { return nil }
-        return workspace.copyMetadataCompatibilityIssue(for: draft.copyOptions)
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Group {
+                if draft.rename {
+                    RenameOptionsView(workspace: workspace, draft: draft)
+                } else {
+                    CopyPhotoOptionsView(workspace: workspace, draft: draft)
+                }
+            }
+            .disabled(draft.preparing || draft.committing)
+            .onSubmit { submit() }
+            feedback
+            if draft.optionsExpanded { Divider() }
+            HStack(spacing: 8) {
+                if draft.preparing || draft.committing {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel(draft.waitingForCopyMetadata ? "Saving metadata" : "Checking files")
+                } else if draft.optionsExpanded && draft.qualifies && setupIssue == nil {
+                    templateAction
+                }
+                Spacer()
+                cancel
+                if draft.preparing {
+                    Button("Stop Checking", action: draft.cancelPreview)
+                } else {
+                    Button { submit() } label: {
+                        Text(draft.rename ? "Review Plan" : "Copy").frame(minWidth: 52)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!draft.qualifies || setupIssue != nil)
+                }
+            }
+        }
+        .padding(.horizontal, 19)
+        .padding(.vertical, 17)
+        .frame(width: 420)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var setupIssue: String? {
+        draft.rename ? draft.renameIssue : draft.copyIssue
+    }
+
+    private func submit() {
+        guard workspace.canEditTransferDraft(draft), draft.qualifies, setupIssue == nil else { return }
+        workspace.previewTransfer(draft, copyWhenReady: !draft.rename)
+    }
+
+    @ViewBuilder private var templateAction: some View {
+        if draft.rename {
+            let choices = draft.renameTemplates(workspace.saved.renameTemplates ?? [])
+            if !choices.contains(draft.renameTemplate) {
+                let update = choices.contains { $0.prefix == draft.prefix }
+                Button(update ? "Update Template" : "Save Template") {
+                    workspace.saveRenameTemplate(draft)
+                }.buttonStyle(.link)
+            }
+        } else {
+            let choices = draft.copyTemplates(workspace.saved.copyPhotoPresets ?? [])
+            if !choices.contains(draft.copyOptions) {
+                let update = choices.contains { $0.sameDestination(as: draft.copyOptions) }
+                Button(update ? "Update Template" : "Save Template") {
+                    workspace.saveDestinationTemplate(draft)
+                }.buttonStyle(.link)
+            }
+        }
+    }
+
+    private var cancel: some View {
+        Button(role: .cancel) { workspace.cancelTransferDraft(draft) } label: {
+            Text("Cancel").frame(minWidth: draft.purpose == .ingest ? nil : 52)
+        }
+        .keyboardShortcut(.cancelAction)
+        .disabled(draft.committing)
+    }
+
+    @ViewBuilder private var feedback: some View {
+        if let error = draft.error {
+            Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        } else if let notice = draft.ingestNotice {
+            Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary)
+        } else if draft.purpose != .ingest, draft.plan == nil, draft.copyPreview == nil, let issue = setupIssue {
+            Text(issue).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private var review: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            if let preview = draft.copyPreview {
+                copySummary(preview)
+            } else if let plan = draft.plan {
+                planSummary(plan)
+            }
+            feedback
+            Divider()
+            HStack {
+                cancel
+                Spacer()
+                if draft.committing { ProgressView().controlSize(.small) }
+                Button("Edit Options") {
+                    draft.invalidatePlan()
+                    draft.optionsExpanded = true
+                }.disabled(draft.committing)
+                Button(commitTitle) { workspace.commitTransfer(draft) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(draft.committing || draft.copyPreview?.items.isEmpty == true
+                        || draft.copyPreview?.nameConflicts.isEmpty == false)
+            }
+        }
+        .padding(22)
+        .frame(width: 560)
     }
 
     private var ingestActions: some View {
@@ -158,87 +193,11 @@ struct TransferSheet: View {
         }
     }
 
-    private var options: some View {
-        let count = draft.renameCaptures.count
-        let selection = "\(count) selected \(count == 1 ? "frame" : "frames") in view"
-        return VStack(alignment: .leading, spacing: 12) {
-            if draft.purpose == .ingest {
-                IngestOptionsView(workspace: workspace, draft: draft)
-            }
-            if draft.purpose == .rename {
-                Text("Preview new names for \(selection) and companion files.")
-                    .foregroundStyle(.secondary)
-            }
-            if draft.purpose == .copyPhotos {
-                CopyPhotoOptionsView(
-                    options: Binding(get: { draft.copyOptions }, set: { workspace.setCopyPhotoOptions($0, for: draft) }),
-                    captureCount: draft.copyCaptures.count, sourceFolder: draft.source?.url, provisionalExample: copyExample,
-                    canCopyToSource: draft.canCopyToSource,
-                    chosenPath: draft.primary?.url.path,
-                    needsDestinationReconnect: draft.copyNeedsDestinationReconnect,
-                    canEmbedSavedXMP: draft.copyCaptures.contains(where: draft.copyOptions.deliversJPEG),
-                    defaultEmbedSavedXMP: workspace.preferences.metadataWriteMode.embedsJPEG,
-                    templateAvailable: workspace.templateLibrary.current.hasStoredValues,
-                    captionTemplates: workspace.templateLibrary.namedPresets,
-                    metadataNamingVariables: workspace.copyMetadataNamingVariables(for: draft.copyOptions),
-                    templateGPSFields: (try? workspace.copyMetadataTemplate(for: draft.copyOptions))
-                        .map { MetadataTemplatePreparation($0).requestedGPSFields } ?? [],
-                    templateIssue: copyTemplateIssue,
-                    presets: workspace.saved.copyPhotoPresets ?? [],
-                    chooseFolder: { workspace.chooseCopyPhotoFolder(draft) },
-                    loadPreset: { workspace.loadCopyPhotoPreset($0, in: draft) },
-                    savePreset: { workspace.saveCopyPhotoPreset($0, from: draft) },
-                    deletePreset: { workspace.deleteCopyPhotoPreset($0) }
-                )
-            }
-            if draft.rename {
-                Form {
-                    TextField("Prefix", text: $draft.prefix, prompt: Text("Assignment_"))
-                    HStack {
-                        TextField("Start", value: $draft.start, format: .number.grouping(.never))
-                        Stepper("Digits: \(draft.padding)", value: $draft.padding, in: 1...12)
-                    }
-                }
-                .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
-                ForEach(draft.renameExamples) { example in
-                    let names = example.source.lastPathComponent + " → " + example.destination
-                    Text(verbatim: names)
-                        .font(.caption.monospaced()).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle).help(names)
-                }
-            }
-        }
-        .disabled(draft.preparing)
-    }
-
-    private var copyExample: String? {
-        guard let root = draft.copyDestinationRoot?.url, let capture = draft.copyCaptures.first else { return nil }
-        let options = draft.copyOptions
-        let date = Date()
-        do {
-            let folder = try options.destinationSubfolder(on: date).map {
-                root.appending(component: $0, directoryHint: .isDirectory)
-            } ?? root
-            let raster = capture.raster
-            let useJPEG = options.components == .jpegOnly && capture.isPair
-                && PhotoFile.Kind.isJPEGExtension(raster?.url.pathExtension ?? "")
-            let image = useJPEG ? raster?.url ?? capture.primary.url : capture.primary.url
-            let stem = try options.outputStem(original: capture.storageStem, on: date, offset: 0)
-            return outputExample(folder: folder, image: image, stem: stem)
-        } catch { return nil }
-    }
-
-    private func outputExample(folder: URL, image: URL, stem: String?) -> String {
-        guard let stem else { return folder.appending(component: image.lastPathComponent).path }
-        return folder.appending(component: stem).appendingPathExtension(image.pathExtension).path
-    }
-
     private func copySummary(_ preview: PhotoCopyPreview) -> some View {
         let skipped = preview.skippedGroups.count
         let present = preview.alreadyPresentFileCount
         let toCopy = preview.items.count - present
-        let metadata = CopyMetadataReviewField.summary(for: preview.items)
-        let names = preview.skippedGroups.prefix(5).map { draft.copyCaptures[$0].filename }
+        let names = preview.skippedGroups.prefix(5).compactMap { draft.reviewedCopyCaptures?[$0].filename }
         return VStack(alignment: .leading, spacing: 8) {
             Text(preview.destination.path)
                 .lineLimit(2).truncationMode(.middle)
@@ -254,24 +213,6 @@ struct TransferSheet: View {
                 Text(names.joined(separator: ", ") + (skipped > names.count ? ", …" : ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            captionTemplateSummary
-            projectionSummary(embedded: preview.items.count { $0.embedsMetadata && !$0.isAlreadyPresent },
-                              issues: preview.items.compactMap(\.metadataIssue))
-            if !metadata.isEmpty {
-                Divider()
-                Text("Metadata to Write").font(.headline)
-                ViewThatFits(in: .vertical) {
-                    CopyMetadataReviewRows(fields: metadata, compact: true)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ScrollView {
-                        CopyMetadataReviewRows(fields: metadata, compact: true)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                }
-                .frame(maxHeight: 145)
-            } else if draft.previewCaptionTemplateName != nil && preview.nameConflicts.isEmpty {
-                Text("0 metadata edits").font(.caption).foregroundStyle(.secondary)
-            }
             if !preview.items.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -284,10 +225,6 @@ struct TransferSheet: View {
                             } label: {
                                 LabeledContent(source) {
                                     HStack(spacing: 8) {
-                                        if items.contains(where: { $0.metadataWrite != nil }) {
-                                            Label("Metadata", systemImage: "list.bullet.rectangle")
-                                                .labelStyle(.iconOnly)
-                                        }
                                         Text(copyFileCounts(present: present, toCopy: range.count - present))
                                     }
                                     .font(.caption)
@@ -298,7 +235,7 @@ struct TransferSheet: View {
                         }
                     }
                 }
-                .frame(height: min(300, max(metadata.isEmpty ? 0 : 170, CGFloat(preview.items.count * 44))))
+                .frame(height: min(300, CGFloat(preview.items.count * 44)))
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
@@ -323,49 +260,9 @@ struct TransferSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if let issue = item.metadataIssue { projectionIssue(issue) }
-            if let write = item.metadataWrite {
-                CopyMetadataReviewRows(fields: CopyMetadataReviewField.fields(in: write))
-                    .padding(.vertical, 4)
-            }
         }
         .padding(.vertical, 3)
         .help(item.destination.path)
-    }
-
-    @ViewBuilder private func projectionSummary(embedded: Int, issues: [CopyMetadataIssue]) -> some View {
-        let skipped = issues.count { $0.isSkipped }
-        if embedded > 0 {
-            Text("Embed metadata in \(embedded) copied \(embedded == 1 ? "file" : "files").")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        if skipped > 0 {
-            Text("Embedded metadata will be skipped for \(skipped) \(skipped == 1 ? "file" : "files").")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func projectionIssue(_ issue: CopyMetadataIssue) -> some View {
-        Text(verbatim: issue.reason)
-            .font(.caption)
-            .foregroundStyle(issue.isSkipped ? Color.secondary : Color.orange)
-    }
-
-    @ViewBuilder private var captionTemplateSummary: some View {
-        if let name = draft.previewCaptionTemplateName {
-            LabeledContent("Template", value: name)
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        if !draft.copyTemplateGPSFields.isEmpty {
-            let fields = IngestLocationOverrides.fields.compactMap { field, _ in draft.copyTemplateGPSFields.contains(field) ? field.title : nil }
-            Label("Use GPS for \(fields.joined(separator: ", "))", systemImage: "location")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        if let warning = draft.copyTemplateLocationWarning {
-            Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-        }
     }
 
     private func copyConflicts(_ conflicts: [PhotoCopyNameConflict]) -> some View {
@@ -375,11 +272,8 @@ struct TransferSheet: View {
                 Label("\(count) \(count == 1 ? "capture needs" : "captures need") attention", systemImage: "exclamationmark.triangle")
                     .font(.callout.weight(.medium)).foregroundStyle(.orange)
                 Spacer()
-                Menu("Resolve Conflicts") {
-                    Button("Choose Unique Names") { reviewCopyConflicts(using: .unique) }
-                    Button("Skip Conflicting Captures") { reviewCopyConflicts(using: .skip) }
-                }
-                .fixedSize()
+                Button("Skip Conflicts") { workspace.previewTransfer(draft, copyCollisionOverride: .skip) }
+                    .fixedSize()
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
@@ -391,7 +285,7 @@ struct TransferSheet: View {
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(draft.copyCaptures[conflict.group].filename).font(.callout.weight(.medium))
+                                Text(draft.reviewedCopyCaptures?[conflict.group].filename ?? "").font(.callout.weight(.medium))
                                 Text(conflict.reason.localizedDescription).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -404,35 +298,33 @@ struct TransferSheet: View {
         }
     }
 
-    private func reviewCopyConflicts(using policy: CopyPhotoCollision) {
-        workspace.previewTransfer(draft, copyCollisionOverride: policy)
-    }
-
     private func planSummary(_ plan: FileJob) -> some View {
-        let count = draft.rename ? draft.renameCaptures.count : draft.groups.count
+        let count = draft.renameCaptures.count
         return VStack(alignment: .leading, spacing: 8) {
-            Text("\(plan.items.count) file \(plan.items.count == 1 ? "action" : "actions") · \(count) \(count == 1 ? "capture" : "captures")")
-                .foregroundStyle(.secondary)
+            Text("Rename \(count) \(count == 1 ? "photo" : "photos") · \(plan.items.count) \(plan.items.count == 1 ? "file" : "files")")
+                .font(.headline)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(plan.items) { item in
                         HStack(spacing: 10) {
+                            Text(verbatim: item.source.lastPathComponent)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
                             Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.destination.lastPathComponent).font(.callout.weight(.medium))
-                                Text(item.source.lastPathComponent + " → " + item.destination.deletingLastPathComponent().path)
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            }
-                            Spacer()
-                            Text(item.role.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: item.destination.lastPathComponent)
+                                .fontWeight(.medium)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .lineLimit(1).truncationMode(.middle)
                         .padding(8)
+                        .help(item.source.path + " → " + item.destination.lastPathComponent)
                         Divider()
                     }
                 }
             }
-            .frame(height: min(300, CGFloat(plan.items.count * 44)))
+            .frame(height: min(300, CGFloat(plan.items.count * 36)))
             .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 }

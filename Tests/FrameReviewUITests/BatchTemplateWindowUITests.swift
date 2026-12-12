@@ -1,0 +1,200 @@
+import XCTest
+
+@MainActor
+final class BatchTemplateWindowUITests: XCTestCase {
+    private func openTemplate(in app: XCUIApplication) {
+        app.menuBars.menuBarItems["Metadata"].click()
+        app.menuItems["Batch Template…"].click()
+    }
+
+    func testSelectionFollowsContactSheetAndKeepsDraftAfterApply() async throws {
+        let fixture = try ReviewUIFixture(folderName: "Boston 10K")
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let contact = app.windows["review"]
+        let window = app.windows["Batch Template"]
+        let images = (1...32).map { fixture.root.appending(path: ReviewUIFixture.filename($0)) }
+        let originals = try images.map { try Data(contentsOf: $0) }
+        openTemplate(in: app)
+        let applyOne = window.buttons["Apply to 1 Frame"]
+        try await fixture.wait { applyOne.exists }
+        XCTAssertFalse(contact.sheets.firstMatch.exists)
+        XCTAssertFalse(applyOne.isEnabled)
+        let caption = window.textFields["Caption"]
+        caption.click()
+        let value = "A runner crosses the finish line in Boston."
+        caption.typeText(value)
+        try await fixture.wait { applyOne.isEnabled }
+        let first = contact.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
+        first.click()
+        app.typeKey("a", modifierFlags: .command)
+        let applyAll = window.buttons["Apply to 32 Frames"]
+        try await fixture.wait { applyAll.exists }
+        openTemplate(in: app)
+        try await fixture.wait { applyAll.isHittable }
+        XCTAssertEqual(app.windows.matching(identifier: "batch-template").count, 1)
+        XCTAssertEqual(caption.value as? String, value)
+        capture(window, "Batch Template")
+        applyAll.click()
+        try await fixture.wait(timeout: .seconds(20)) { window.staticTexts["Applied"].exists }
+        for (image, original) in zip(images, originals) {
+            let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+            let document = try XMLDocument(contentsOf: sidecar)
+            let nodes = try document.nodes(forXPath: "//*[local-name()='description']/*[local-name()='Alt']/*[local-name()='li']")
+            XCTAssertEqual(nodes.first?.stringValue, value)
+            XCTAssertEqual(try Data(contentsOf: image), original)
+        }
+        XCTAssertEqual(caption.value as? String, value)
+        app.typeKey("w", modifierFlags: .command)
+        try await fixture.wait { app.buttons["Keep Editing"].exists }
+        app.buttons["Keep Editing"].click()
+        try await fixture.wait { caption.isHittable }
+        XCTAssertEqual(caption.value as? String, value)
+        window.buttons["Close"].click()
+        app.buttons["Discard Changes"].click()
+        try await fixture.wait { !window.exists }
+        XCTAssertTrue(contact.exists)
+    }
+
+    func testPreviewCanOpenAndReopenACleanTemplate() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start()
+        let app = fixture.app
+        let window = app.windows["batch-template"]
+        openTemplate(in: app)
+        let caption = window.textFields["Caption"]
+        try await fixture.wait { caption.isHittable }
+        XCTAssertFalse(fixture.preview.sheets.firstMatch.exists)
+        caption.click()
+        caption.typeText("Discard this draft")
+        app.typeKey("w", modifierFlags: .command)
+        app.buttons["Discard Changes"].click()
+        try await fixture.wait { !window.exists }
+        openTemplate(in: app)
+        try await fixture.wait { caption.isHittable }
+        XCTAssertEqual(caption.value as? String ?? "", "")
+        XCTAssertFalse(window.buttons["Apply to 1 Frame"].isEnabled)
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !window.exists }
+        XCTAssertTrue(fixture.preview.exists)
+    }
+
+    func testArrangeAndSaveBatchFields() async throws {
+        let fixture = try ReviewUIFixture(folderName: "Boston 10K")
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let window = app.windows["batch-template"]
+        openTemplate(in: app)
+        let caption = window.textFields["Caption"]
+        let headline = window.textFields["Headline"]
+        let title = window.textFields["Title"]
+        let credit = window.textFields["Credit"]
+        let edit = window.buttons["Edit Metadata Fields"]
+        let done = window.buttons["Finish Editing Fields"]
+        try await fixture.wait { caption.isHittable && edit.exists }
+        XCTAssertLessThan(caption.frame.minX, headline.frame.minX)
+        caption.click()
+        caption.typeText("Runners cross the finish line in Boston.")
+        app.typeKey(.tab, modifierFlags: [])
+        try await fixture.wait { headline.debugDescription.contains("Keyboard Focused") }
+        headline.typeText("Boston 10K")
+        title.click()
+        title.typeText("Omit this title")
+        edit.click()
+        try await fixture.wait { done.exists && window.buttons["Remove Title"].isHittable }
+        XCTAssertFalse(window.sheets.firstMatch.exists)
+        window.buttons["Remove Title"].click()
+        try await fixture.wait { !title.exists }
+        window.buttons["Add Field"].click()
+        let search = app.textFields["Search metadata fields"]
+        try await fixture.wait { search.exists }
+        search.click()
+        search.typeText("Credit")
+        app.buttons["Credit"].click()
+        try await fixture.wait { credit.isHittable }
+        credit.click()
+        credit.typeText("David Degner")
+
+        try await moveHeadlineBeforeCaption(in: window, fixture: fixture)
+        capture(window, "Batch editing fields")
+        done.click()
+        try await fixture.wait { !window.buttons["Add Field"].exists && edit.exists }
+        XCTAssertEqual(headline.value as? String, "Boston 10K")
+        XCTAssertEqual(caption.value as? String, "Runners cross the finish line in Boston.")
+        XCTAssertEqual(credit.value as? String, "David Degner")
+        headline.click()
+        app.typeKey(.tab, modifierFlags: [])
+        try await fixture.wait { caption.debugDescription.contains("Keyboard Focused") }
+        app.typeKey(.tab, modifierFlags: .shift)
+        try await fixture.wait { headline.debugDescription.contains("Keyboard Focused") }
+
+        window.menuButtons["Template"].click()
+        app.menuItems["Save As…"].click()
+        let name = app.textFields["Template Name"]
+        try await fixture.wait { name.isHittable }
+        name.click()
+        name.typeText("Race coverage")
+        app.buttons["Save"].click()
+        try await fixture.wait { !name.exists }
+        window.menuButtons["Template"].click()
+        app.menuItems["Blank Template"].click()
+        try await fixture.wait { !window.buttons["Apply to 1 Frame"].isEnabled }
+        let picker = window.menuButtons["Template"]
+        picker.click()
+        // Rename and Delete also have a submenu entry for the same saved template.
+        picker.children(matching: .menu).firstMatch.children(matching: .menuItem)["Race coverage"].click()
+        try await fixture.wait { credit.exists && headline.frame.minX < caption.frame.minX }
+        XCTAssertFalse(title.exists)
+        XCTAssertEqual(credit.value as? String, "David Degner")
+        capture(window, "Batch fields")
+        window.buttons["Apply to 1 Frame"].click()
+        try await fixture.wait { window.staticTexts["Applied"].exists }
+        let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
+        let xml = try String(contentsOf: sidecar, encoding: .utf8)
+        XCTAssertTrue(xml.contains("Runners cross the finish line in Boston."))
+        XCTAssertTrue(xml.contains("Boston 10K"))
+        XCTAssertTrue(xml.contains("David Degner"))
+        XCTAssertFalse(xml.contains("Omit this title"))
+    }
+
+    func testIngestReordersTheSameFields() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        app.typeKey("g", modifierFlags: .command)
+        let ingest = app.windows["ingest"]
+        let pencil = ingest.buttons["Edit Metadata Fields"]
+        try await fixture.wait { pencil.isHittable }
+        pencil.click()
+        try await moveHeadlineBeforeCaption(in: ingest, fixture: fixture)
+        ingest.buttons["Finish Editing Fields"].click()
+        try await fixture.wait { pencil.exists }
+        XCTAssertLessThan(ingest.textFields["Headline"].frame.minX, ingest.textFields["Caption"].frame.minX)
+    }
+
+    private func moveHeadlineBeforeCaption(in window: XCUIElement, fixture: ReviewUIFixture) async throws {
+        func handle(_ name: String) -> XCUIElement {
+            window.descendants(matching: .any).matching(
+                NSPredicate(format: "label == %@", "Reorder " + name)).firstMatch
+        }
+        let start = handle("Headline")
+        let target = handle("Caption")
+        try await fixture.wait { start.exists && target.exists }
+        fixture.app.activate()
+        start.hover()
+        start.click(forDuration: 0.25, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.35)
+        try await fixture.wait { window.textFields["Headline"].frame.minX < window.textFields["Caption"].frame.minX }
+    }
+
+    private func capture(_ window: XCUIElement, _ name: String) {
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

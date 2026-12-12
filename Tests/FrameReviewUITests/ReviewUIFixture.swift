@@ -8,10 +8,13 @@ import XCTest
 final class ReviewUIFixture {
     let app = XCUIApplication(bundleIdentifier: "com.degner.framereview.uitesthost")
     let root: URL
+    private let temporaryDirectory: URL
     private var pid: pid_t = 0
 
-    init(showsFolders: Bool = false, portraitFirst: Bool = false) throws {
-        root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-UI-" + UUID().uuidString)
+    init(showsFolders: Bool = false, portraitFirst: Bool = false, folderName: String? = nil) throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "FrameReview-UI-" + UUID().uuidString)
+        temporaryDirectory = directory
+        root = folderName.map { directory.appending(component: $0) } ?? directory
         try FileManager.default.createDirectory(at: root.appending(path: "Child"), withIntermediateDirectories: true)
         for index in 1...32 {
             let width = portraitFirst && index == 1 ? 200 : 320
@@ -74,6 +77,20 @@ final class ReviewUIFixture {
         try await wait { self.preview.title.hasPrefix(String(Self.filename(index).dropLast(4))) }
     }
 
+    var focusedText: (value: String, selection: String?)? {
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString,
+                                            &focused) == .success,
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        let element = focused as! AXUIElement
+        var value: CFTypeRef?
+        var selection: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success,
+              let string = value as? String else { return nil }
+        AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selection)
+        return (string, selection as? String)
+    }
+
     var deliveredInput: [[String: String]] {
         guard let data = try? Data(contentsOf: root.appending(path: "input-events.json")) else { return [] }
         if let records = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] { return records }
@@ -84,7 +101,7 @@ final class ReviewUIFixture {
 
     func stop() {
         app.terminate()
-        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: temporaryDirectory)
     }
 
     func wait(timeout: Duration = .seconds(8), _ predicate: () -> Bool) async throws {

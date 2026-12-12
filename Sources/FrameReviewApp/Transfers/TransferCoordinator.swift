@@ -4,6 +4,7 @@ import Observation
 
 @MainActor @Observable
 final class TransferCoordinator {
+    var pendingInlineRename: PhotoCapture?
     var draft: TransferDraft? {
         didSet {
             if oldValue !== draft { oldValue?.cancelIngestScans(); oldValue?.cancelPreview() }

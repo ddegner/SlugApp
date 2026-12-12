@@ -81,15 +81,9 @@ struct TIFFCaptureMetadata: Equatable {
             func reading(_ range: Range<Int>) -> Data? {
                 try? file.read(UInt64(range.lowerBound)..<UInt64(range.upperBound))
             }
-            let header: Header? = if fileExtension == "rw2",
-                                    reading(0..<rw2Header.count)?.elementsEqual(rw2Header) == true {
-                // Panasonic places IFD0 at byte 24 and keeps the TIFF offsets file-relative.
-                (.little, rw2Header.count)
-            } else {
-                directoryHeader({ readBytes($0, $1, size: Int(file.length), reading: reading) },
-                                allowsOlympusMagic: allowsOlympusMagic(for: image))
-            }
-            guard let header else { return nil }
+            guard let header = physicalHeader(
+                for: image, size: Int(file.length), reading: reading
+            ) else { return nil }
             return (parse(size: Int(file.length), knownHeader: header, reading: reading), true)
         } ?? (nil, false)
     }
@@ -302,20 +296,34 @@ struct TIFFCaptureMetadata: Equatable {
     ) -> Value? {
         guard mayContainClassicTIFF(image) else { return nil }
         return CaptureMetadataFile.readFile(image) { file in
-            func read(_ offset: Int, _ count: Int) -> Data? {
-                readBytes(offset, count, size: Int(file.length)) {
-                    try? file.read(UInt64($0.lowerBound)..<UInt64($0.upperBound))
-                }
+            let size = Int(file.length)
+            func readRange(_ range: Range<Int>) -> Data? {
+                try? file.read(UInt64(range.lowerBound)..<UInt64(range.upperBound))
             }
-            guard let header = directoryHeader(read, allowsOlympusMagic: allowsOlympusMagic(for: image))
-            else { return nil }
+            func read(_ offset: Int, _ count: Int) -> Data? {
+                readBytes(offset, count, size: size, reading: readRange)
+            }
+            guard let header = physicalHeader(for: image, size: size, reading: readRange) else { return nil }
             let root = directory(at: header.offset, order: header.order, reading: read)
             return extract(header, root, read)
         }
     }
 
+    static func physicalHeader(for image: URL, size: Int, reading: (Range<Int>) -> Data?) -> Header? {
+        if image.pathExtension.lowercased() == "rw2",
+           size >= rw2Header.count,
+           reading(0..<rw2Header.count)?.elementsEqual(rw2Header) == true {
+            // Panasonic places IFD0 at byte 24 and keeps the TIFF offsets file-relative.
+            return (.little, rw2Header.count)
+        }
+        return directoryHeader(
+            { readBytes($0, $1, size: size, reading: reading) },
+            allowsOlympusMagic: allowsOlympusMagic(for: image)
+        )
+    }
+
     private typealias Directory = (entries: Data, range: Range<Int>)
-    private typealias Header = (order: TIFFByteOrder, offset: Int)
+    typealias Header = (order: TIFFByteOrder, offset: Int)
     private typealias ReadRange = (Int, Int) -> Data?
 
     private static func readBytes(

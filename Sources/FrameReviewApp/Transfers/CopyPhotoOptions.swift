@@ -49,6 +49,27 @@ struct CopyPhotoOptions: Codable, Equatable {
     var completion: CopyPhotoCompletion = .none
     var collision: CopyPhotoCollision = .review
 
+    /// Only the settings exposed by Copy Photos may be restored from older presets.
+    var copyOnly: Self {
+        let current = !destination.usesFolderPicker
+        let folder = destination == .sourceFolder ? "" : subfolderPattern
+        return Self(
+            destination: current ? .sourceSubfolder : destination,
+            chosenFolderPath: destination == .chosenFolder ? chosenFolderPath : nil,
+            subfolderPattern: folder.isEmpty ? "Edit" : folder,
+            slug: slug, components: components, embedSavedXMP: false,
+            completion: completion == .open ? .open : .none
+        )
+    }
+
+    func includes(_ capture: PhotoCapture) -> Bool {
+        switch components {
+        case .both: true
+        case .rawOnly: capture.primary.kind == .raw
+        case .jpegOnly: PhotoFile.Kind.isJPEGExtension(capture.raster?.url.pathExtension ?? "")
+        }
+    }
+
     func deliversJPEG(_ capture: PhotoCapture) -> Bool {
         guard let raster = capture.raster, MetadataEmbeddingFormat(image: raster) == .jpeg else { return false }
         return !capture.isPair || components == .jpegOnly
@@ -64,6 +85,12 @@ struct CopyPhotoOptions: Codable, Equatable {
             return nil
         }
         return try render(pattern, on: date, original: nil, offset: nil, timeZone: timeZone)
+    }
+
+    /// Batch Rename resolves the same variables as the destination folder, before adding a number.
+    func expandedPrefix(_ prefix: String, on date: Date, in timeZone: TimeZone) throws -> String {
+        guard !prefix.isEmpty else { return "" }
+        return try render(prefix, on: date, original: nil, offset: nil, timeZone: timeZone)
     }
 
     func outputStem(
@@ -118,7 +145,8 @@ struct CopyPhotoOptions: Codable, Equatable {
             guard !trimmedSlug.isEmpty else { throw CopyPhotoPatternError.missingSlug }
             return trimmedSlug
         case "date":
-            return Self.dateValue(date, in: timeZone)
+            let day = Self.dateValue(date, in: timeZone)
+            return original == nil ? day.replacingOccurrences(of: "-", with: "") : day
         case "original":
             guard let original else { throw CopyPhotoPatternError.filenameVariableInSubfolder(name) }
             return original

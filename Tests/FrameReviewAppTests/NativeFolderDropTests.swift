@@ -52,7 +52,7 @@ struct NativeFolderDropTests {
         // AppKit requires receipt itself to run inside a real dragging transaction.
         // The signed GUI probe covers publication; here the host validates the native promise boundary.
         #expect(host.prepareForDragOperation(sender))
-        fixture.workspace.showTemplateEditor = true
+        fixture.workspace.folderRenameInProgress = true
         #expect(host.draggingUpdated(sender).isEmpty)
         withExtendedLifetime((provider, writer)) {}
     }
@@ -228,9 +228,9 @@ struct NativeFolderDropTests {
         let sender = try fixture.sender()
         await fixture.layout()
         #expect(fixture.container.draggingEntered(sender) == .move)
-        fixture.workspace.showTemplateEditor = true
+        fixture.workspace.folderRenameInProgress = true
         #expect(!fixture.container.performDragOperation(sender))
-        fixture.workspace.showTemplateEditor = false
+        fixture.workspace.folderRenameInProgress = false
         #expect(fixture.container.draggingEntered(sender) == .move)
         sender.draggingPasteboard.clearContents()
         #expect(!fixture.container.performDragOperation(sender))

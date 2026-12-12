@@ -14,6 +14,10 @@ final class CaptionTemplateLibrary {
 
     var namedPresets: [CaptionTemplatePreset] { storedPresets ?? [] }
 
+    func containsNamedPreset(named name: String) -> Bool {
+        namedPresets.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
     func resolveCaptionTemplate(id: UUID?) throws -> CaptionTemplate {
         guard let id else { return current }
         guard let preset = namedPresets.first(where: { $0.id == id }) else { throw CaptionTemplateLibraryError.missing }

@@ -495,6 +495,67 @@ final class ReviewInteractionUITests: XCTestCase {
         }
     }
 
+    func testContactSheetFilenameDoubleClickAndDownArrow() async throws {
+        try await checkInlineFilenameEditing(inPreview: false)
+    }
+
+    func testPreviewFilmstripFilenameDoubleClickAndFinishModes() async throws {
+        try await checkInlineFilenameEditing(inPreview: true)
+    }
+
+    private func checkInlineFilenameEditing(inPreview: Bool) async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: inPreview)
+        let window = inPreview ? fixture.preview : fixture.app.windows["review"]
+        func tile(_ index: Int) -> XCUIElement {
+            window.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(index))).firstMatch
+        }
+        let first = tile(1)
+        let other = tile(2)
+        let original = fixture.root.appending(path: ReviewUIFixture.filename(1))
+        let stem = original.deletingPathExtension().lastPathComponent
+        let newStem = "Frame_Renamed"
+        let renamed = fixture.root.appending(path: newStem).appendingPathExtension(original.pathExtension)
+        func filenameBadge() -> XCUICoordinate {
+            first.coordinate(withNormalizedOffset: .init(dx: 0, dy: 1)).withOffset(.init(dx: 20, dy: -11))
+        }
+
+        try await fixture.wait { first.isHittable && other.isHittable }
+        filenameBadge().click()
+        XCTAssertNotEqual(fixture.focusedText?.value, original.lastPathComponent)
+        if inPreview {
+            other.click()
+            try await fixture.expectPhoto(2)
+        } else {
+            fixture.app.typeKey(.downArrow, modifierFlags: [])
+            try await fixture.wait { (first.value as? String)?.hasPrefix("Selected") == false }
+        }
+
+        enum Finish { case escape, blur, submit }
+        for finish in [Finish.escape, .blur, .submit] {
+            try await fixture.wait { first.isHittable }
+            filenameBadge().doubleClick()
+            try await fixture.wait { fixture.focusedText?.selection == stem }
+            XCTAssertEqual(fixture.focusedText?.value, original.lastPathComponent)
+            fixture.app.typeText(newStem)
+            try await fixture.wait { fixture.focusedText?.value == renamed.lastPathComponent }
+            switch finish {
+            case .escape: fixture.app.typeKey(.escape, modifierFlags: [])
+            case .blur: other.click()
+            case .submit: fixture.app.typeKey(.return, modifierFlags: [])
+            }
+            try await fixture.wait { fixture.focusedText?.value != renamed.lastPathComponent }
+            if finish == .submit {
+                try await fixture.wait { FileManager.default.fileExists(atPath: renamed.path) }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+            } else {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: renamed.path))
+            }
+        }
+    }
+
     func testFilmstripClickCannotReplayAfterNewerKeyboardNavigation() async throws {
         guard CGPreflightPostEventAccess() else {
             throw XCTSkip("Timed input injection is unavailable to this runner; run tools/qualification/FilmstripProbe.swift.")

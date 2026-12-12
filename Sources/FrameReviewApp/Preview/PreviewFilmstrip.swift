@@ -286,10 +286,13 @@ private struct PreviewFilmstripTile: View, Equatable {
     let choose: (Bool, NSEvent.ModifierFlags) -> Void
     let aspect: (CGFloat) -> Void
     @State private var rendition: (request: ReviewImageRequest, image: ReviewImage)?
-    @State private var editing = false
-    @State private var name = ""
+    @State private var renameSession: RenameSession?
     @State private var pointer: FilmstripPointerSelection?
-    @FocusState private var editsName: Bool
+
+    private struct RenameSession {
+        let originalFilename: String
+        let capture: PhotoCapture
+    }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.workspace === rhs.workspace && lhs.tab === rhs.tab && lhs.capture == rhs.capture && lhs.lease === rhs.lease
@@ -324,7 +327,7 @@ private struct PreviewFilmstripTile: View, Equatable {
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
-                    guard !editing else { return }
+                    guard renameSession == nil else { return }
                     if pointer == nil {
                         pointer = FilmstripPointerSelection(workspace: workspace, tab: tab, capture: capture)
                     }
@@ -339,7 +342,7 @@ private struct PreviewFilmstripTile: View, Equatable {
                 })
         .onChange(of: workspace.hasReviewModal) { _, presented in if presented { pointer?.cancel() } }
         .onDisappear { pointer?.cancel(); pointer = nil }
-        .modifier(PreviewOutgoingDrag(workspace: workspace, capture: capture, enabled: !editing, image: image?.image))
+        .modifier(PreviewOutgoingDrag(workspace: workspace, capture: capture, enabled: renameSession == nil, image: image?.image))
         .contextMenu {
             if workspace.activeTab === tab, !workspace.hasReviewModal {
                 PhotoContextMenu(actions: PhotoContextActions(workspace: workspace, tab: tab, capture: capture))
@@ -401,31 +404,30 @@ private struct PreviewFilmstripTile: View, Equatable {
     }
 
     @ViewBuilder private var filename: some View {
-        if editing {
-            TextField("Filename", text: $name)
-                .textFieldStyle(.plain).focused($editsName)
-                .onSubmit { finishRename() }
-                .onExitCommand { editing = false }
-                .onChange(of: editsName) { _, focused in if !focused { finishRename() } }
-                .font(.system(size: 11)).padding(3).background(.background)
+        if let session = renameSession {
+            InlineNameEditor(
+                title: session.originalFilename,
+                label: "Filename",
+                selectionMode: .stem,
+                style: .filmstrip,
+                commit: { proposed in
+                    renameSession = nil
+                    workspace.renamePhotoInline(session.capture, name: proposed, in: tab)
+                },
+                cancel: { renameSession = nil }
+            )
+            .padding(3)
+            .background(.background)
         } else {
             Text(capture.filename).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(.white).padding(.horizontal, 4).padding(.vertical, 2)
                 .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
                 .onTapGesture(count: 2) {
-                    guard tab.canWrite else { return }
+                    guard tab.canWrite, workspace.canStartInlinePhotoRename else { return }
                     choose(false, [])
-                    name = capture.filename
-                    editing = true
-                    editsName = true
+                    renameSession = RenameSession(originalFilename: capture.filename, capture: capture)
                 }
         }
-    }
-
-    private func finishRename() {
-        guard editing else { return }
-        editing = false
-        workspace.renamePhotoInline(capture, name: name, in: tab)
     }
 }
 

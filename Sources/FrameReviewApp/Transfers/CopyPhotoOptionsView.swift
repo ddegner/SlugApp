@@ -1,324 +1,146 @@
-import FrameReviewCore
 import SwiftUI
 
 struct CopyPhotoOptionsView: View {
-    @Binding var options: CopyPhotoOptions
-    let captureCount: Int
-    let sourceFolder: URL?
-    let provisionalExample: String?
-    let canCopyToSource: Bool
-    let chosenPath: String?
-    let needsDestinationReconnect: Bool
-    let canEmbedSavedXMP: Bool
-    let defaultEmbedSavedXMP: Bool
-    let templateAvailable: Bool
-    let captionTemplates: [CaptionTemplatePreset]
-    let metadataNamingVariables: Set<String>
-    let templateGPSFields: Set<IPTCField>
-    let templateIssue: String?
-    let presets: [CopyPhotoPreset]
-    let chooseFolder: () -> Void
-    let loadPreset: (CopyPhotoPreset) -> Void
-    let savePreset: (String) -> Void
-    let deletePreset: (CopyPhotoPreset) -> Void
+    let workspace: Workspace
+    @Bindable var draft: TransferDraft
+    @FocusState private var enteringPath: Bool
 
-    @State private var presetName = ""
-    @State private var namingPreset = false
+    private var options: Binding<CopyPhotoOptions> {
+        Binding(get: { draft.copyOptions }, set: { workspace.setCopyPhotoOptions($0, for: draft) })
+    }
+
+    private var parentPath: String {
+        draft.enteredCopyPath ?? draft.copyDestinationRoot?.url.path ?? draft.copyOptions.chosenFolderPath ?? ""
+    }
+
+    private var patterns: [String] {
+        var choices = ["Edit", "Selects", "{slug}", "{date}_{slug}"]
+        for preset in workspace.saved.copyPhotoPresets ?? [] {
+            let pattern = preset.options.copyOnly.subfolderPattern
+            if !choices.contains(pattern) { choices.append(pattern) }
+        }
+        return choices
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 9) {
-                destinationOptions
-                Divider()
-                TransferOptionSection("Files", summary: filesSummary) {
-                    Picker("RAW+JPEG", selection: $options.components) {
-                        ForEach(CopyPhotoComponents.allCases, id: \.self) { value in
-                            Text(value.rawValue).tag(value)
-                        }
-                    }
-                    Toggle("Include WAV", isOn: $options.includeAudio)
-                }
-                Divider()
-                TransferOptionSection("Naming", summary: namingSummary) { namingOptions }
-                Divider()
-                TransferOptionSection("Metadata", summary: metadataSummary) { metadataOptions }
-                Divider()
-                TransferOptionSection("After Copying", summary: completionSummary) {
-                    Picker("After Copying", selection: $options.completion) {
-                        ForEach(CopyPhotoCompletion.allCases, id: \.self) { value in
-                            Text(value.rawValue).tag(value)
-                        }
-                    }
-                    .labelsHidden()
+        let templates = draft.copyTemplates(workspace.saved.copyPhotoPresets ?? [])
+        let name = (try? draft.folderName(for: draft.copyOptions)) ?? draft.copyOptions.subfolderPattern
+        VStack(alignment: .leading, spacing: 11) {
+            TransferTemplatePicker(
+                action: "copy", symbol: "folder.fill", detail: parentPath.isEmpty ? "Choose Folder…" : parentPath,
+                result: name, expanded: $draft.optionsExpanded,
+                titles: templates.map(title), selected: templates.firstIndex(of: draft.copyOptions)
+            ) { index in
+                draft.enteredCopyPath = nil
+                let template = templates[index]
+                workspace.setCopyPhotoOptions(template, for: draft, retryDestination: true)
+                if draft.copyDestinationRoot == nil || draft.copyIssue != nil { draft.optionsExpanded = true }
+            }
+            .contextMenu {
+                if let saved = workspace.saved.copyPhotoPresets?.first(where: { draft.copyTemplate($0.options) == draft.copyOptions }) {
+                    Button("Delete Template", role: .destructive) { workspace.deleteCopyPhotoPreset(saved) }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0))
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: 355)
-        .toolbar {
-            ToolbarItem { presetsMenu }
-        }
-        .alert("Save Copy Preset", isPresented: $namingPreset) {
-            TextField("Preset Name", text: $presetName)
-            Button("Cancel", role: .cancel) {}
-            Button(presets.contains(where: { $0.name.caseInsensitiveCompare(trimmedPresetName) == .orderedSame })
-                   ? "Replace" : "Save") { savePreset(trimmedPresetName) }
-                .disabled(trimmedPresetName.isEmpty)
-        }
-    }
-
-    private var destinationOptions: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                if let sourceFolder {
-                    Text(verbatim: sourceFolder.lastPathComponent).lineLimit(1).help(sourceFolder.path)
+            if draft.optionsExpanded {
+                pathRow
+                HStack(spacing: 9) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .foregroundStyle(.secondary).frame(width: 25, alignment: .trailing)
+                        .accessibilityHidden(true)
+                    TransferNameField(title: "Folder Name", pattern: options.subfolderPattern, choices: patterns)
                 }
-                Spacer(minLength: 8)
-                Text("\(captureCount) selected").monospacedDigit()
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            Picker("Copy To", selection: $options.destination) {
-                ForEach(CopyPhotoDestination.allCases, id: \.self) { value in
-                    Text(value.rawValue).tag(value)
-                        .disabled(!canCopyToSource && !value.usesFolderPicker)
-                }
-            }
-            if options.destination.usesFolderPicker { destinationFolder }
-            if options.destination != .sourceFolder {
-                patternField(
-                    "Subfolder", text: $options.subfolderPattern,
-                    variables: ["slug", "date"], appendLabel: "Append Subfolder Variable"
-                )
-                if options.subfolderPattern.contains("{slug}") { slugField }
-                if !usesFilenamePattern, options.subfolderPattern.contains("{"), let provisionalExample {
-                    example(provisionalExample)
-                }
-            }
-            if metadataNamingVariables.contains("slug"), !usesFilenameSlug, !usesSubfolderSlug {
-                slugField
-            }
-        }
-    }
-
-    private var namingOptions: some View {
-        Group {
-            patternField(
-                "Filename Pattern", text: $options.filenamePattern,
-                variables: ["slug", "date", "original", "sequence"], appendLabel: "Append Filename Variable"
-            )
-            .help("Leave blank to keep original names")
-            if usesFilenameSlug && !usesSubfolderSlug {
-                slugField
-            }
-            if options.filenamePattern.contains("{sequence}") || metadataNamingVariables.contains("sequence") {
-                labeledField("Sequence Start") {
-                    HStack(spacing: 8) {
-                        TextField("Sequence Start", value: $options.sequenceStart, format: .number.grouping(.never))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .reviewInputOutline()
-                            .frame(maxWidth: .infinity)
-                        Stepper("Digits \(options.sequenceDigits)", value: $options.sequenceDigits, in: 1...12)
-                            .accessibilityLabel("Sequence digits")
+                if draft.copyOptions.subfolderPattern.contains("{slug}") {
+                    LabeledContent("Slug") {
+                        TextField("Slug", text: options.slug).labelsHidden().autocorrectionDisabled()
                     }
                 }
-            }
-            if usesFilenamePattern, let provisionalExample { example(provisionalExample) }
-            Picker("Name Conflicts", selection: $options.collision) {
-                ForEach(CopyPhotoCollision.allCases, id: \.self) { value in
-                    Text(value.rawValue).tag(value)
+                Picker("Files to copy", selection: options.components) {
+                    Text("All").tag(CopyPhotoComponents.both)
+                    Text("JPG").tag(CopyPhotoComponents.jpegOnly)
+                    Text("RAW").tag(CopyPhotoComponents.rawOnly)
                 }
-            }
-        }
-    }
-
-    private var slugField: some View {
-        labeledField("Slug") {
-            TextField("Slug", text: $options.slug, prompt: Text(""))
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .reviewInputOutline()
-                .frame(maxWidth: .infinity)
-                .help("Supplies {slug} in names and metadata templates.")
-        }
-    }
-
-    private func patternField(
-        _ title: String, text: Binding<String>, variables: [String], appendLabel: String
-    ) -> some View {
-        labeledField(title) {
-            HStack(spacing: 6) {
-                TextField(title, text: text, prompt: Text(""))
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .reviewInputOutline()
-                    .frame(maxWidth: .infinity)
-                Menu {
-                    ForEach(variables, id: \.self) { name in
-                        let token = "{\(name)}"
-                        Button(token) { text.wrappedValue += token }
-                    }
-                } label: {
-                    Label(appendLabel, systemImage: "curlybraces")
-                        .labelStyle(.iconOnly)
-                }
-                .fixedSize()
-                .accessibilityLabel(appendLabel)
-                .help(appendLabel)
-            }
-        }
-    }
-
-    private func example(_ path: String) -> some View {
-        Label {
-            Text(verbatim: path).lineLimit(2).truncationMode(.middle)
-        } icon: {
-            Image(systemName: "arrow.turn.down.right")
-        }
-        .font(.caption.monospaced())
-        .foregroundStyle(.secondary)
-        .accessibilityLabel("Example output: \(path)")
-        .help("Example output: \(path)")
-    }
-
-    private func labeledField<Field: View>(_ title: String, @ViewBuilder content: () -> Field) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .accessibilityHidden(true)
-            content()
-        }
-    }
-
-    private var presetsMenu: some View {
-        Menu(presets.first(where: { $0.options == options })?.name ?? "Presets") {
-            ForEach(presets) { preset in
-                Button(preset.name) { loadPreset(preset) }
-            }
-            if !presets.isEmpty { Divider() }
-            Button("Save Copy Preset…") {
-                presetName = ""
-                namingPreset = true
-            }
-            if !presets.isEmpty {
-                Menu("Delete Preset") {
-                    ForEach(presets) { preset in
-                        Button(preset.name, role: .destructive) { deletePreset(preset) }
-                    }
-                }
-            }
-        }
-        .accessibilityLabel("Copy Presets")
-    }
-
-    private var trimmedPresetName: String { presetName.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private var filesSummary: String? {
-        let parts = [options.components == .both ? nil : options.components.rawValue,
-                     options.includeAudio ? nil : "WAV excluded"].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private var filenamePattern: String { options.filenamePattern.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var usesFilenamePattern: Bool { !filenamePattern.isEmpty }
-    private var usesFilenameSlug: Bool { filenamePattern.contains("{slug}") }
-    private var usesSubfolderSlug: Bool {
-        options.destination != .sourceFolder && options.subfolderPattern.contains("{slug}")
-    }
-
-    private var namingSummary: String? {
-        let collision: String? = switch options.collision {
-        case .review: nil
-        case .skip: "Skip conflicts"
-        case .unique: "Unique names"
-        }
-        let parts = [usesFilenamePattern ? filenamePattern : nil, collision].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private var metadataSummary: String? {
-        let parts = [options.applyTemplate ? templateSummary : nil,
-                     canEmbedSavedXMP && embedsSavedXMP ? "Embed saved XMP" : nil].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private var templateSummary: String {
-        if let id = options.captionTemplateID {
-            return captionTemplates.first(where: { $0.id == id })?.name ?? "Template unavailable"
-        }
-        return templateAvailable ? "Current Template" : "Current Template unavailable"
-    }
-
-    private var embedsSavedXMP: Bool {
-        options.embedSavedXMP ?? defaultEmbedSavedXMP
-    }
-
-    private var completionSummary: String? {
-        options.completion == .none ? nil : options.completion.rawValue
-    }
-
-    @ViewBuilder private var metadataOptions: some View {
-        if canEmbedSavedXMP {
-            Toggle("Embed saved XMP", isOn: Binding(get: { embedsSavedXMP }, set: { options.embedSavedXMP = $0 }))
+                .labelsHidden().pickerStyle(.segmented)
+                .accessibilityLabel("Files to copy")
+                Toggle("Open in new Contact Sheet", isOn: Binding(
+                    get: { draft.copyOptions.completion == .open },
+                    set: { options.completion.wrappedValue = $0 ? .open : .none }
+                ))
                 .toggleStyle(.checkbox)
-                .help("Include saved captions, ratings, and other XMP fields in JPEG-only copies.")
+            }
         }
-        Toggle("Apply Metadata", isOn: $options.applyTemplate)
-            .toggleStyle(.checkbox)
-        if options.applyTemplate {
-            if !captionTemplates.isEmpty || options.captionTemplateID != nil {
-                Picker("Template", selection: $options.captionTemplateID) {
-                    Text("Current Template").tag(nil as UUID?)
-                        .disabled(!templateAvailable)
-                    ForEach(captionTemplates) { template in
-                        Text(template.name).tag(Optional(template.id))
-                    }
-                    if let id = options.captionTemplateID, !captionTemplates.contains(where: { $0.id == id }) {
-                        Text("Unavailable Template").tag(Optional(id))
-                            .disabled(true)
-                    }
-                }
-            } else {
-                Text(templateSummary).font(.caption).foregroundStyle(.secondary)
-            }
-            if !templateGPSFields.isEmpty {
-                let names = IngestLocationOverrides.fields.compactMap { field, _ in templateGPSFields.contains(field) ? field.title : nil }
-                Label("Use GPS for \(names.joined(separator: ", "))", systemImage: "location")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if let templateIssue {
-                Text(templateIssue).font(.caption).foregroundStyle(.red)
-            }
+        .onChange(of: draft.optionsExpanded) { _, expanded in
+            if !expanded { submitPath() }
+        }
+        .onChange(of: enteringPath) { _, focused in
+            if !focused { submitPath() }
         }
     }
 
-    @ViewBuilder private var destinationFolder: some View {
-        if let folderPath {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(verbatim: folderPath)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2).truncationMode(.middle).help(folderPath)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if needsDestinationReconnect {
-                    Button("Reconnect…", systemImage: "exclamationmark.triangle", action: chooseFolder)
-                        .accessibilityLabel("Reconnect Copy Destination")
+    private func title(_ template: CopyPhotoOptions) -> String {
+        let parent = template.destination.usesFolderPicker
+            ? template.chosenFolderPath ?? "Choose Folder…" : draft.source?.url.path ?? "Current Folder"
+        let name = (try? draft.folderName(for: template)) ?? template.subfolderPattern
+        return (parent == "/" ? "/" : parent + "/") + name
+    }
+
+    private var pathRow: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "folder.fill").foregroundStyle(.cyan).accessibilityHidden(true)
+                if !draft.copyOptions.destination.usesFolderPicker && draft.enteredCopyPath == nil {
+                    Button { editPath() } label: {
+                        HStack {
+                            Text("Current Folder").fixedSize()
+                            Spacer(minLength: 4)
+                            Text(verbatim: draft.source?.url.lastPathComponent ?? "")
+                                .foregroundStyle(.secondary).font(.callout)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Edit the parent path · \(parentPath)")
                 } else {
-                    Button("Change Copy Destination", systemImage: "folder", action: chooseFolder)
-                        .labelStyle(.iconOnly)
-                        .help("Change Copy Destination")
+                    TextField("Parent folder", text: Binding(
+                        get: { parentPath },
+                        set: { draft.enteredCopyPath = $0; draft.invalidatePlan() }
+                    ))
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .focused($enteringPath)
+                    .onSubmit { submitPath() }
+                    .submitScope()
                 }
             }
-        } else {
-            Button("Choose Folder…", systemImage: "folder", action: chooseFolder)
-                .accessibilityLabel("Choose Copy Destination")
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .padding(.horizontal, 10)
+            .transferField()
+            Menu(draft.copyNeedsDestinationReconnect ? "Reconnect…" : "Choose…") {
+                Button("Current Folder") { workspace.setCopyParent(nil, for: draft) }
+                    .disabled(!draft.canCopyToSource)
+                Divider()
+                ForEach(workspace.access.recent.prefix(5), id: \.path) { reference in
+                    Button(reference.path) { workspace.setCopyParent(reference.path, for: draft) }
+                }
+                Divider()
+                Button("Enter Path…") { editPath() }
+                Button(draft.copyNeedsDestinationReconnect ? "Reconnect Folder…" : "Other Folder…") {
+                    workspace.chooseCopyPhotoFolder(draft)
+                }
+            }
+            .fixedSize()
+            .accessibilityLabel("Choose parent folder")
         }
     }
 
-    private var folderPath: String? {
-        chosenPath ?? (options.destination == .chosenFolder ? options.chosenFolderPath : nil)
+    private func editPath() {
+        draft.enteredCopyPath = parentPath
+        enteringPath = true
+    }
+
+    private func submitPath() {
+        guard let path = draft.enteredCopyPath else { return }
+        workspace.setCopyParent(path, for: draft)
+        if draft.enteredCopyPath == nil { enteringPath = false }
     }
 }

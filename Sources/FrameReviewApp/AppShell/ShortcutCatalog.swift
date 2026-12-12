@@ -261,7 +261,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     var scope: ShortcutScope {
         switch self {
         case .openFolder, .ingest, .showContactSheet, .showPreview, .showLog, .showShortcutHelp: .application
-        case .editCustomSorts, .batchTemplate: .contactSheet
+        case .editCustomSorts: .contactSheet
         case .singlePhoto, .compareHorizontally, .compareVertically, .toggleFit, .zoomToEye, .fit, .actualSize,
              .linkZoom, .pinReference, .toggleFilmstrip, .filmstripBottom, .filmstripLeft, .togglePanels: .preview
         case .saveMetadata, .saveAndNext, .saveAndPrevious: .metadata

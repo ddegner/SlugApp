@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import FrameReviewCore
+@testable import FrameReviewCore
 import os
 import SwiftUI
 import Testing
@@ -99,8 +99,7 @@ struct RenameWorkflowTests {
         #expect(draft.plan == nil)
         #expect(draft.renameCaptures.map(\.filename) == [raw.lastPathComponent, next.lastPathComponent])
         draft.prefix = "Desk_"
-        draft.start = 7
-        draft.padding = 2
+        draft.renameNumber = "07"
         #expect(draft.renameExamples.map(\.source.lastPathComponent) ==
                 [raw.lastPathComponent, raster.lastPathComponent, next.lastPathComponent])
         #expect(draft.renameExamples.map(\.destination) == ["Desk_07.NEF", "Desk_07.jPeG", "Desk_08.HeIc"])
@@ -118,6 +117,46 @@ struct RenameWorkflowTests {
             raw.lastPathComponent: "Desk_07.NEF", raster.lastPathComponent: "Desk_07.jPeG",
             sidecar.lastPathComponent: "Desk_07.xmp", next.lastPathComponent: "Desk_08.HeIc"
         ])
+    }
+
+    @Test func renameTemplateKeepsItsTokensAndPaddingAndReviewsTheDisplayedExample() async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        let original = try fixture.photo("Frame.JPG")
+        let tab = await fixture.open()
+        tab.selection = Set(tab.captures.map(\.id))
+        let workspace = fixture.workspace
+        workspace.beginRename()
+        let draft = try #require(workspace.dialog)
+        #expect(!draft.optionsExpanded)
+        draft.renameTemplate = RenameTemplate(prefix: "{date}_{slug}_", number: "007")
+        draft.renameSlug = "Story"
+        let name = try #require(draft.renameExamples.first?.destination)
+        #expect(name.hasSuffix("_Story_007.JPG"))
+        #expect(name == draft.example(for: draft.renameTemplate))
+        workspace.saveRenameTemplate(draft)
+        draft.renameNumber = "0007"
+        workspace.saveRenameTemplate(draft)
+        await workspace.writeTask?.value
+        let reopened = testWorkspace(supportDirectory: fixture.root.appending(path: "Support"))
+        #expect(reopened.saved.renameTemplates == [draft.renameTemplate])
+
+        try await #require(workspace.previewTransfer(draft)).value
+        let plan = try #require(draft.plan)
+        #expect(plan.items.first?.destination.lastPathComponent == draft.renameExamples.first?.destination)
+        #expect(FileManager.default.fileExists(atPath: original.path))
+        draft.renameSlug = "Different"
+        #expect(workspace.commitTransfer(draft) == nil)
+        draft.invalidatePlan()
+        for invalid in ["", "0000000000001", "0.2", "1A", "-1", "+1"] {
+            draft.renameNumber = invalid
+            #expect(draft.renameExamples.isEmpty && draft.renameIssue != nil)
+            #expect(workspace.previewTransfer(draft) == nil)
+        }
+        draft.renameNumber = "000"
+        #expect(draft.renameExamples.first?.destination.hasSuffix("_Different_000.JPG") == true)
+        draft.prefix = "{invalid}_"
+        #expect(draft.renameIssue != nil && draft.renameExamples.isEmpty)
     }
 
     @Test func inlineRenameKeepsBothImagesAndTheSidecarUnderAnExactStem() async throws {
@@ -202,9 +241,9 @@ struct RenameWorkflowTests {
         let settled = try #require(fixture.workspace.previewTransfer(first))
         await settled.value
         #expect(first.plan?.items.first?.destination.lastPathComponent == "New_0001.JpG")
-        first.start = 12
+        first.renameNumber = "0012"
         #expect(fixture.workspace.commitTransfer(first) == nil)
-        first.start = 1
+        first.renameNumber = "0001"
 
         fixture.workspace.cancelTransferDraft(first)
         fixture.workspace.beginRename()
@@ -408,16 +447,209 @@ struct RenameWorkflowTests {
         #expect(!FileManager.default.fileExists(atPath: untouched.path))
     }
 
+    @Test(arguments: [TransferPurpose.ingest, TransferPurpose.copyPhotos])
+    func inlineRenamePreservesOpenIngestOrCopyDraftAndRenamesAfterDismissal(purpose: TransferPurpose) async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        let raw = try fixture.photo("Keep.NEF")
+        let jpeg = try fixture.photo("Keep.JPG")
+        let xmp = fixture.source.appending(path: "Keep.xmp")
+        let seeder = XMPStore()
+        let initial = try await seeder.read(xmp)
+        _ = try await seeder.apply(XMPPatch(caption: .set("Keep caption")), to: xmp, expected: initial.version)
+        let tab = await fixture.open()
+        let workspace = fixture.workspace
+        let capture = try #require(tab.captures.first)
+        tab.choose(capture.id, extending: false, toggling: false)
+
+        if purpose == .ingest {
+            workspace.beginIngest()
+        } else {
+            workspace.beginCopyPhotos()
+        }
+        let openDraft = try #require(workspace.dialog)
+        openDraft.prefix = "Preserve_"
+        if purpose == .ingest {
+            openDraft.ingestOptions.slug = "Field"
+        } else {
+            openDraft.copyOptions.subfolderPattern = "Selects"
+        }
+
+        #expect(!workspace.canStartInlinePhotoRename)
+        let blocked = workspace.renamePhotoInline(capture, stem: "Renamed", in: tab)
+        #expect(blocked == nil)
+        #expect(workspace.dialog === openDraft)
+        #expect(openDraft.purpose == purpose)
+        #expect(openDraft.prefix == "Preserve_")
+        if purpose == .ingest {
+            #expect(openDraft.ingestOptions.slug == "Field")
+        } else {
+            #expect(openDraft.copyOptions.subfolderPattern == "Selects")
+        }
+        #expect(workspace.displayedJobStatus?.workflow == .rename)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
+        #expect(workspace.displayedJobStatus?.message?.contains(purpose.rawValue) == true)
+        for url in [raw, jpeg, xmp] {
+            #expect(FileManager.default.fileExists(atPath: url.path))
+        }
+        let operations = try #require(workspace.operations)
+        let jobs = try await operations.unfinishedJobs()
+        #expect(jobs.isEmpty)
+
+        workspace.cancelTransferDraft(openDraft)
+        #expect(workspace.dialog == nil)
+        #expect(workspace.canStartInlinePhotoRename)
+
+        let renameTask = try #require(workspace.renamePhotoInline(capture, stem: "Renamed", in: tab))
+        await renameTask.value
+        await workspace.transferTask?.value
+        for name in ["Renamed.NEF", "Renamed.JPG", "Renamed.xmp"] {
+            #expect(FileManager.default.fileExists(atPath: fixture.source.appending(path: name).path))
+        }
+        for url in [raw, jpeg, xmp] {
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
+    @Test func inlineRenameFailsWithoutReplacingDraftOpenedDuringMetadataWait() async throws {
+        let gate = MetadataWriteGate()
+        let fixture = try RenameFixture(metadataWriter: XMPStore(beforePublish: gate.pause))
+        defer {
+            gate.resumeAll()
+            fixture.remove()
+        }
+        let raw = try fixture.photo("Wait.NEF")
+        let jpeg = try fixture.photo("Wait.JPG")
+        let tab = await fixture.open()
+        let workspace = fixture.workspace
+        let capture = try #require(tab.captures.first)
+        tab.choose(capture.id, extending: false, toggling: false)
+
+        workspace.rate(4, surfaceMode: .grid)
+        try await gate.waitUntilEntered()
+
+        let task = try #require(workspace.renamePhotoInline(capture, stem: "Renamed", in: tab))
+        workspace.beginIngest()
+        let ingestDraft = try #require(workspace.dialog)
+        ingestDraft.prefix = "DuringWait_"
+        ingestDraft.ingestOptions.slug = "Hold"
+
+        gate.resumeAll()
+        await task.value
+
+        #expect(workspace.dialog === ingestDraft)
+        #expect(ingestDraft.purpose == .ingest)
+        #expect(ingestDraft.prefix == "DuringWait_")
+        #expect(ingestDraft.ingestOptions.slug == "Hold")
+        #expect(workspace.displayedJobStatus?.workflow == .rename)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
+        #expect(workspace.displayedJobStatus?.message?.contains("Ingest") == true)
+        #expect(FileManager.default.fileExists(atPath: raw.path))
+        #expect(FileManager.default.fileExists(atPath: jpeg.path))
+        let operations = try #require(workspace.operations)
+        let jobs = try await operations.unfinishedJobs()
+        #expect(jobs.isEmpty)
+    }
+
+    @Test func inlineRenameRejectsAReplacementDuringTheMetadataWait() async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        let url = try fixture.photo("Original.NEF")
+        let tab = await fixture.open()
+        await fixture.workspace.focusedMetadataTask?.value
+        let reviewed = try #require(tab.captures.first)
+        tab.choose(reviewed.id, extending: false, toggling: false)
+        let gate = AsyncStream<Void>.makeStream()
+        fixture.workspace.focusedMetadataWrites[reviewed.id] = Task { for await _ in gate.stream {} }
+        defer {
+            fixture.workspace.focusedMetadataWrites.removeValue(forKey: reviewed.id)
+            gate.continuation.finish()
+        }
+        let task = try #require(fixture.workspace.renamePhotoInline(reviewed, stem: "Published", in: tab))
+        let replacement = Data([77, 78, 79])
+        try replacement.write(to: url, options: .atomic)
+        fixture.workspace.scan(tab)
+        await tab.scanTask?.value
+        let refreshed = try #require(tab.byID[reviewed.id])
+        try #require(refreshed.primary != reviewed.primary)
+        fixture.workspace.focusedMetadataWrites.removeValue(forKey: reviewed.id)
+        gate.continuation.finish()
+        await task.value
+        await fixture.workspace.transferTask?.value
+        #expect(fixture.workspace.displayedJobStatus?.phase == .failed)
+        #expect(try Data(contentsOf: url) == replacement)
+        #expect(!FileManager.default.fileExists(atPath: fixture.source.appending(path: "Published.NEF").path))
+    }
+
+    @Test func inlineRenameCarriesForwardTheSidecarWrittenDuringItsWait() async throws {
+        let gate = MetadataWriteGate()
+        let fixture = try RenameFixture(metadataWriter: XMPStore(beforePublish: gate.pause))
+        defer {
+            gate.resumeAll()
+            fixture.remove()
+        }
+        _ = try fixture.photo("Original.NEF")
+        let tab = await fixture.open()
+        let workspace = fixture.workspace
+        workspace.preferences.metadataWriteMode = .sidecar
+        let capture = try #require(tab.captures.first)
+        tab.choose(capture.id, extending: false, toggling: false)
+        let write = try #require(workspace.rate(4, surfaceMode: .grid))
+        try await gate.waitUntilEntered()
+        let rename = try #require(workspace.renamePhotoInline(capture, stem: "Final", in: tab))
+        gate.resumeAll()
+        await write.value
+        await rename.value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        let saved = try await workspace.metadata.read(fixture.source.appending(path: "Final.xmp"))
+        #expect(saved.metadata.rating == 4)
+    }
+
+    private final class MetadataWriteGate: @unchecked Sendable {
+        private let count = OSAllocatedUnfairLock(initialState: 0)
+        private let release = DispatchSemaphore(value: 0)
+
+        @Sendable func pause() throws {
+            let call = count.withLock {
+                $0 += 1
+                return $0
+            }
+            if call == 1, release.wait(timeout: .now() + .seconds(10)) != .success {
+                throw CocoaError(.userCancelled)
+            }
+        }
+
+        func waitUntilEntered() async throws {
+            for _ in 0..<200 {
+                if count.withLock({ $0 > 0 }) { return }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            Issue.record("Timed out waiting for gated metadata write.")
+        }
+
+        func resumeAll() {
+            release.signal()
+        }
+    }
+
     @MainActor private struct RenameFixture {
         let workspace: Workspace
         let source: URL
         let root: URL
 
-        init(transferFault: @escaping FileOperations.FaultInjection = { _, _ in }) throws {
+        init(
+            metadataWriter: XMPStore = XMPStore(),
+            transferFault: @escaping FileOperations.FaultInjection = { _, _ in }
+        ) throws {
             root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
             source = root.appending(path: "Source", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), transferFault: transferFault)
+            workspace = testWorkspace(
+                supportDirectory: root.appending(path: "Support"),
+                transferFault: transferFault,
+                metadataWriter: metadataWriter
+            )
         }
 
         func photo(_ name: String) throws -> URL {

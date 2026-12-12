@@ -68,7 +68,9 @@ extension Workspace {
         guard let action = reviewUndoHistory.replaying, action.settled else { return false }
         if action.targets.contains(id) { return true }
         guard case .folders(let changes) = action.effect else { return false }
-        return changes.contains { id.hasPrefix($0.original.path + "/") || id.hasPrefix($0.moved.path + "/") }
+        return changes.contains {
+            PhotoLibrary.captureID(id, isWithin: $0.original) || PhotoLibrary.captureID(id, isWithin: $0.moved)
+        }
     }
 
     func beginReviewAction(
@@ -151,6 +153,11 @@ extension Workspace {
             NSSound.beep()
             return
         }
+        if !action.targets.isDisjoint(with: trashingPhotoIDs.union(pendingTrashCaptureIDs)) {
+            NSSound.beep()
+            reviewHistoryStatusID = postReviewStatus("Wait for Move to Trash to finish.")
+            return
+        }
         let view = ReviewUndoView(tabID: activeID, window: keyReviewWindow, focus: activeTab?.focus,
                                   navigation: activeTab?.navigationGeneration)
         let generation = reviewUndoHistory.generation
@@ -167,7 +174,7 @@ extension Workspace {
                 NSSound.beep()
                 return
             }
-            if let problem = reviewHistoryAdmissionProblem(effect, targets: action.targets) {
+            if let problem = reviewHistoryAdmissionProblem(effect, direction: direction, targets: action.targets) {
                 NSSound.beep()
                 reviewHistoryStatusID = postReviewStatus(problem)
                 return
@@ -206,17 +213,29 @@ extension Workspace {
         }
     }
 
-    private func reviewHistoryAdmissionProblem(_ effect: ReviewHistoryEffect, targets: Set<String>) -> String? {
+    private func reviewHistoryAdmissionProblem(
+        _ effect: ReviewHistoryEffect, direction: ReviewHistoryDirection, targets: Set<String>
+    ) -> String? {
         for id in targets where marksStore.entry(for: id).isPending
             || draftStore.session(for: id).draft?.isDirty == true || editorialPastes[id] != nil {
             return "A photo has a newer edit or an ongoing write."
+        }
+        let reservedTrash = trashingPhotoIDs.union(pendingTrashCaptureIDs)
+        if !targets.isDisjoint(with: reservedTrash) {
+            return "Wait for Move to Trash to finish."
         }
         for capture in tabs.lazy.flatMap(\.captures) where targets.contains(capture.id) {
             if let reason = transferBlock(for: capture) { return reason }
         }
         switch effect {
-        case .files, .folders:
+        case .files:
             return canAcceptFolderTransfer && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
+        case .folders(let changes):
+            guard canAcceptFolderTransfer && transferCommitTask == nil else {
+                return "Wait for the current file operation to finish."
+            }
+            let sources = changes.map { direction == .undo ? $0.moved : $0.original }
+            return folderMutationBlock(for: sources)
         default:
             return nil
         }
@@ -468,18 +487,21 @@ extension Workspace {
         defer { reviewFileReplayID = nil }
         let indices = direction == .undo ? Array(changes.indices.reversed()) : Array(changes.indices)
         var plannedMoves: [Int: ReviewFolderTransfer] = [:]
+        var affectedSources: [URL] = []
         for index in indices {
             let change = changes[index]
             let source = direction == .undo ? change.moved : change.original
             let destination = direction == .undo ? change.original : change.moved
+            affectedSources.append(source)
             guard FolderScanRootIdentity.identity(at: source) == change.identity,
                   FolderScanRootIdentity.identity(at: change.original.deletingLastPathComponent()) == change.originalParent,
                   FolderScanRootIdentity.identity(at: change.moved.deletingLastPathComponent()) == change.movedParent else {
                 throw FileOperationError.changed(source)
             }
-            let prefix = source.path + "/"
-            guard !drafts.contains(where: { $0.key.hasPrefix(prefix) && $0.value.isDirty }),
-                  !metadataPending.contains(where: { $0.hasPrefix(prefix) }) else {
+            let containsCapture: (String) -> Bool = { PhotoLibrary.captureID($0, isWithin: source) }
+            guard !drafts.contains(where: { containsCapture($0.key) && $0.value.isDirty }),
+                  !metadataPending.contains(where: containsCapture),
+                  !editorialPastes.keys.contains(where: containsCapture) else {
                 throw HandoffAdmissionError(reason: "Finish saving metadata in this folder before moving it.")
             }
             if source.deletingLastPathComponent() != destination.deletingLastPathComponent() {
@@ -490,7 +512,7 @@ extension Workspace {
                 throw FileOperationError.duplicateDestination(destination)
             }
         }
-        if let problem = folderMoveBlock(Array(plannedMoves.values)) {
+        if let problem = folderMutationBlock(for: affectedSources) {
             throw HandoffAdmissionError(reason: problem)
         }
         reviewUndoProgress?.progress = .init(completed: 0, total: indices.count)

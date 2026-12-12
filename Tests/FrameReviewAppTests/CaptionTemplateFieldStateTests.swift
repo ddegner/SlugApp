@@ -4,6 +4,52 @@ import Testing
 @testable import FrameReviewApp
 
 struct CaptionTemplateFieldStateTests {
+    @Test func removingBatchFieldsExcludesValuesClearsAndGPSFromTheWrite() {
+        var template = CaptionTemplate(caption: "Keep this caption", headline: "Remove")
+        template.setTemplateFieldChecked(true, for: .common(.credit))
+        template.setTemplateGPS(true, for: .city)
+        template.keepIncomingInIngest(true, for: .iptc(.country))
+        #expect(template.interchangePatch.credit == .clear)
+        #expect(template.xmpPatch.credit == .set(""))
+        #expect(template.requestedGPSFields == [.city])
+        for field in [MetadataTemplateField.common(.headline), .common(.credit), .iptc(.city), .iptc(.country)] {
+            template.removeBatchField(field)
+        }
+        let result = MetadataTemplatePreparation(template)
+        #expect(result.patch.headline == .unchanged)
+        #expect(result.patch.credit == .unchanged)
+        #expect(result.patch.caption == .set("Keep this caption"))
+        #expect(result.requestedGPSFields.isEmpty)
+        #expect(result.preservedFields.isEmpty)
+        #expect(template.headline.isEmpty)
+    }
+
+    @Test func namedBatchFieldOrderCanBeDiscardedOrLoadedByIngest() {
+        let layout = MetadataTemplateLayout.standard
+        let caption = CaptionTemplate(caption: "Assignment")
+        var editor = CaptionTemplateEditSession(saved: caption, layout: layout)
+        let credit = MetadataTemplateField.common(.credit)
+        editor.layout?.setSection(.assignment, for: credit)
+        editor.layout?.setSection(nil, for: .iptc(.event))
+        #expect(editor.hasChanges)
+        editor.restoreSaved()
+        #expect(editor.layout == layout)
+        #expect(!editor.hasChanges)
+        let order = Array(layout.assignment.reversed())
+        editor.layout?.reorder(order, in: .assignment)
+        #expect(editor.hasChanges)
+        #expect(editor.draft == caption)
+        #expect(editor.layout?.assignment == order)
+        #expect(editor.layout?.savedDefaults == layout.savedDefaults)
+        editor.didSave()
+        #expect(!editor.hasChanges)
+        let preset = CaptionTemplatePreset(id: UUID(), name: "Order", template: editor.saved, ingestLayout: editor.savedLayout)
+        var ingest = IngestOptions()
+        ingest.load(preset, choice: .named(preset.id), defaultLayout: .standard)
+        #expect(ingest.metadataLayout.assignment == order)
+        #expect(ingest.metadata.xmpPatch == caption.xmpPatch)
+    }
+
     @Test func simplifiedCheckboxStartsOffAndPermitsAnExplicitBlankClear() {
         let headline = MetadataTemplateField.common(.headline)
         var template = CaptionTemplate()

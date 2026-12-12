@@ -86,6 +86,17 @@ struct MetadataTemplateLayout: Codable, Equatable {
         if let section { self[keyPath: Self.fieldsKeyPath(for: section)].append(field) }
     }
 
+    mutating func reorder(_ fields: [MetadataTemplateField], in section: MetadataTemplateSection,
+                          derived: Set<MetadataTemplateField> = []) {
+        // Derived fields can appear just for this draft. Don't turn those into permanent rows.
+        let key = Self.fieldsKeyPath(for: section)
+        let existing = Set(self[keyPath: key])
+        let ordered = fields.filter { existing.contains($0) || !derived.contains($0) }
+        guard Set(ordered).count == ordered.count, existing.isSubset(of: ordered),
+              ordered.allSatisfy({ self.section(for: $0) == nil || existing.contains($0) }) else { return }
+        self[keyPath: key] = ordered
+    }
+
     mutating func move(_ field: MetadataTemplateField, by offset: Int) {
         guard offset == -1 || offset == 1, let section = section(for: field) else { return }
         let keyPath = Self.fieldsKeyPath(for: section)

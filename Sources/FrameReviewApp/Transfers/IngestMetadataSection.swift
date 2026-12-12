@@ -17,7 +17,6 @@ struct IngestMetadataSection: View {
     @MetadataTemplateLayoutPreference private var defaultLayout
     @State private var creatorExpanded = false
     @State private var editingFields = false
-    @State private var arrangementID = UUID()
     @State private var editingDefaults = false
     @State private var deletingTemplate = false
     @State private var deletionID: UUID?
@@ -53,25 +52,16 @@ struct IngestMetadataSection: View {
                     .font(.caption)
                     .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
             }
-            MetadataFieldsGrid(assignment) { field in
-                Group {
-                    if editingFields {
-                        MetadataFieldArrangementRow(field: field, fields: assignment, scope: arrangementID, remove: {
-                            workspace.removeIngestAssignmentField(field, in: draft)
-                        }, reorder: reorderFields) {
-                            assignmentField(field, examples: examples)
-                        }
-                    } else {
-                        assignmentField(field, examples: examples)
-                    }
-                }
-                .environment(\.ingestMetadataTabIndex, assignment.firstIndex(of: field))
-            }
-            .id(draft.ingestTemplateRevision)
-            if editingFields {
-                MetadataAddFieldButton(available: MetadataTemplateField.allCases.filter {
-                    $0 != .iptc(.locationAttribution) && !assignment.contains($0)
-                }) { workspace.addIngestAssignmentField($0, in: draft) }
+            MetadataEditableFieldsGrid(
+                fields: assignment,
+                isEditing: editingFields,
+                setsTabIndex: true,
+                gridID: draft.ingestTemplateRevision,
+                remove: { workspace.removeIngestAssignmentField($0, in: draft) },
+                reorder: reorderFields,
+                add: { workspace.addIngestAssignmentField($0, in: draft) }
+            ) { field in
+                assignmentField(field, examples: examples)
             }
             creatorSection(creator)
         }
@@ -127,16 +117,12 @@ struct IngestMetadataSection: View {
     }
 
     private var editFieldsButton: some View {
-        Button(editingFields ? "Finish Editing Fields" : "Edit Metadata Fields", systemImage: "pencil") {
-            editingFields.toggle()
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .fixedSize()
-        .focusable(false)
-        .foregroundStyle(editingFields ? Color.accentColor : .secondary)
-        .accessibilityValue(editingFields ? "Editing" : "Ready")
-        .help(editingFields ? "Finish Editing Fields" : "Edit Metadata Fields")
+        MetadataFieldEditButton(
+            isEditing: $editingFields,
+            title: "Edit Metadata Fields",
+            showsEditingTint: true,
+            reportsEditingStatus: true
+        )
     }
 
     private var selectedNamedTemplate: CaptionTemplatePreset? {
@@ -205,9 +191,7 @@ struct IngestMetadataSection: View {
     private var trimmedTemplateName: String { templateName.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var replacesNamedTemplate: Bool {
-        workspace.templateLibrary.namedPresets.contains {
-            $0.name.caseInsensitiveCompare(trimmedTemplateName) == .orderedSame
-        }
+        workspace.templateLibrary.containsNamedPreset(named: trimmedTemplateName)
     }
 
     private func saveTemplate() {
@@ -244,11 +228,11 @@ struct IngestMetadataSection: View {
         } else {
             DisclosureGroup(isExpanded: $creatorExpanded) {
                 MetadataFieldsGrid(fields) { field in
-                    VStack(alignment: .leading, spacing: 3) {
+                    MetadataAssignmentField(field: field, template: workspace.ingestCreatorDefaults,
+                                            sample: draft.ingestSample?.value(for: field)) {
                         MetadataTemplateFieldRow(template: .constant(workspace.ingestCreatorDefaults), field: field,
                                                  checkboxTint: checkboxTint, showsKeywordAppend: false)
                             .disabled(true)
-                        ruleNote(for: field, template: workspace.ingestCreatorDefaults)
                     }
                     .contextMenu {
                         Button("Set for Assignment") { workspace.addIngestAssignmentField(field, in: draft) }
@@ -276,23 +260,18 @@ struct IngestMetadataSection: View {
 
     private func assignmentField(_ field: MetadataTemplateField, examples: IngestLocationExamples) -> some View {
         let keepsIncoming = draft.ingestOptions.metadata.ingestPreservedFields?.contains(field) == true
-        return VStack(alignment: .leading, spacing: 3) {
-            if keepsIncoming {
-                Text(field.title).font(.caption.weight(.semibold))
-                Text("Keep Incoming").font(.caption).foregroundStyle(.secondary)
-            } else {
-                switch field {
-                case .iptc(.city):
-                    locationField("City", field: .city, value: \.city, examples: examples.city, focus: .city)
-                case .iptc(.stateOrProvince):
-                    locationField("State/Province", field: .stateOrProvince, value: \.stateOrProvince,
-                                  examples: examples.stateOrProvince, focus: .state)
-                case .iptc(.country):
-                    locationField("Country", field: .country, value: \.country, examples: examples.country, focus: .country)
-                default:
-                    MetadataTemplateFieldRow(template: metadata, field: field, checkboxTint: checkboxTint, showsKeywordAppend: false)
-                }
-                ruleNote(for: field, template: draft.ingestOptions.metadata)
+        return MetadataAssignmentField(field: field, template: draft.ingestOptions.metadata,
+                                       sample: draft.ingestSample?.value(for: field)) {
+            switch field {
+            case .iptc(.city):
+                locationField("City", field: .city, value: \.city, examples: examples.city, focus: .city)
+            case .iptc(.stateOrProvince):
+                locationField("State/Province", field: .stateOrProvince, value: \.stateOrProvince,
+                              examples: examples.stateOrProvince, focus: .state)
+            case .iptc(.country):
+                locationField("Country", field: .country, value: \.country, examples: examples.country, focus: .country)
+            default:
+                MetadataTemplateFieldRow(template: metadata, field: field, checkboxTint: checkboxTint, showsKeywordAppend: false)
             }
         }
         .contextMenu {
@@ -331,22 +310,6 @@ struct IngestMetadataSection: View {
         _ = workspace.setIngestTemplateState(state, in: draft)
         if useGPS, workspace.preferences.automaticLocationLookupEnabled {
             workspace.setIngestReverseGeocoding(true, in: draft)
-        }
-    }
-
-    @ViewBuilder
-    private func ruleNote(for field: MetadataTemplateField, template: CaptionTemplate) -> some View {
-        if template.isApplied(field) && template.isExplicitClear(field) {
-            Text("Clear").font(.caption).foregroundStyle(.secondary)
-        } else if template.isApplied(field) && template.templateKeywordAppends(field) {
-            Text("Append").font(.caption).foregroundStyle(.secondary)
-        }
-        if let sample = draft.ingestSample?.value(for: field),
-           sample != template.xmpPatch.ingestDisplayValue(for: field) {
-            Text(verbatim: sample.isEmpty ? "Empty in sample" : sample)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
         }
     }
 
@@ -405,8 +368,7 @@ struct IngestMetadataSection: View {
                 overrides.edit(text, for: field, reverseGeocodes: reverseGeocodes)
                 workspace.setIngestLocationOverrides(overrides, in: draft)
             }), prompt: Text(verbatim: prompt))
-            .textFieldStyle(.roundedBorder)
-            .reviewInputOutline()
+            .metadataTemplateTextFieldStyle()
             .focused(focus, equals: target)
             .textInputSuggestions {
                 ForEach(suggestions, id: \.self) { suggestion in
@@ -416,7 +378,6 @@ struct IngestMetadataSection: View {
             .accessibilityLabel(title)
             .accessibilityHint(suggestions.isEmpty ? "" : "Found in GPS: \(suggestions.joined(separator: ", "))")
             .help(suggestions.isEmpty ? help : "\(help) Found in GPS: \(suggestions.joined(separator: ", ")).")
-            .ingestMetadataTabStop()
         }
     }
 

@@ -88,7 +88,7 @@ struct IngestSourceHistoryTests {
         #expect(changed[descriptor.id]?.match == .new)
     }
 
-    @Test func boundedSourceFingerprintDetectsChangesWithoutAPathSizeOrMtimeChange() throws {
+    @Test func fullDigestDetectsChangesOutsideTheFormerSampleWithoutAPathSizeOrMtimeChange() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         var content = Data(repeating: 0x2b, count: 512 * 1024)
@@ -96,18 +96,39 @@ struct IngestSourceHistoryTests {
         let descriptor = IngestSourceCapture(id: "sample", sourceRoot: fixture.source, members: [source])
         let modified = Date(timeIntervalSince1970: 1_700_000_000)
         try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: source.path)
-        let earlier = try #require(try IngestSourceCaptureReceipt.capture(descriptor, sampleOnLocalVolume: true))
+        let earlier = try #require(try IngestSourceCaptureReceipt.capture(descriptor, hashLocalFiles: true))
         try earlier.revalidate()
 
-        content[content.count / 2] = 0x2c
+        content[128 * 1024] = 0x2c
         try content.write(to: source)
         try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: source.path)
-        let later = try #require(try IngestSourceCaptureReceipt.capture(descriptor, sampleOnLocalVolume: true))
+        let later = try #require(try IngestSourceCaptureReceipt.capture(descriptor, hashLocalFiles: true))
         #expect(earlier.sourceKey == later.sourceKey)
         #expect(earlier.members[0].version.hasSameModification(as: later.members[0].version))
-        #expect(earlier.members[0].fingerprint != later.members[0].fingerprint)
+        #expect(earlier.members[0].contentSHA256 != later.members[0].contentSHA256)
         #expect(!later.matches(earlier))
         #expect(throws: FileOperationError.self) { try earlier.revalidate() }
+
+        let original = earlier.members[0]
+        let legacyMember = IngestSourceCaptureReceipt.Member(
+            url: original.url, relativePath: original.relativePath, version: original.version,
+            contentSHA256: nil, fingerprint: Data(repeating: 0, count: 32)
+        )
+        let legacy = IngestSourceCaptureReceipt(volumeUUID: earlier.volumeUUID, sourceRoot: earlier.sourceRoot,
+                                               trustedLocalVersion: false, members: [legacyMember])
+        #expect(!earlier.matches(legacy))
+        #expect(earlier.matches(legacy, legacyDigest: { _ in original.contentSHA256 }))
+        #expect(!later.matches(legacy, legacyDigest: { _ in original.contentSHA256 }))
+
+        // A card can report the same file version for different contents.
+        let current = later.members[0]
+        let stale = IngestSourceCaptureReceipt.Member(
+            url: current.url, relativePath: current.relativePath, version: current.version,
+            contentSHA256: original.contentSHA256, fingerprint: nil
+        )
+        let skipped = IngestSourceCaptureReceipt(volumeUUID: later.volumeUUID, sourceRoot: later.sourceRoot,
+                                                trustedLocalVersion: false, members: [stale])
+        #expect(throws: FileOperationError.self) { try skipped.revalidate(verifyContents: true) }
     }
 
     private struct Fixture {

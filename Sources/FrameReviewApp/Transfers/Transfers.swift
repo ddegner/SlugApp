@@ -105,6 +105,18 @@ final class TransferProgressMailbox: Sendable {
     }
 }
 
+struct RenameTemplate: Codable, Equatable {
+    var prefix: String
+    var number: String
+
+    func recipe(on date: Date, in timeZone: TimeZone, slug: String) throws -> RenameRecipe {
+        guard (1...12).contains(number.count), number.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let start = Int(number) else { throw CopyPhotoPatternError.invalidSequence }
+        let expanded = try CopyPhotoOptions(slug: slug).expandedPrefix(prefix, on: date, in: timeZone)
+        return RenameRecipe(prefix: expanded, start: start, padding: number.count)
+    }
+}
+
 struct RenameFilenameExample: Identifiable, Equatable {
     let source: URL
     let destination: String
@@ -127,12 +139,17 @@ final class TransferDraft: Identifiable {
     var inlineRenameStem: String?
     var renameWindow = ReviewWindow.contactSheet
     var prefix: String
-    var start = 1
-    var padding = 4
+    // Resolve date tokens once so a draft checked after midnight matches its displayed example.
+    let namingDate = Date()
+    let namingTimeZone = TimeZone.current
+    var renameNumber = "0001"
+    var renameSlug = ""
+    var optionsExpanded = false
     var plan: FileJob?
     fileprivate var reviewedRenameRecipe: RenameRecipe?
     var error: String?
     var copyOptions = CopyPhotoOptions()
+    var enteredCopyPath: String?
     let canCopyToSource: Bool
     private(set) var copyCaptures: [PhotoCapture]
     private let copyCapturePositions: [String: Int]
@@ -183,10 +200,32 @@ final class TransferDraft: Identifiable {
 
     var preparing: Bool { previewRequest != nil }
     var rename: Bool { purpose == .rename }
-    var renameRecipe: RenameRecipe { RenameRecipe(prefix: prefix, start: start, padding: padding, exactStem: inlineRenameStem) }
+    var renameTemplate: RenameTemplate {
+        get { RenameTemplate(prefix: prefix, number: renameNumber) }
+        set {
+            prefix = newValue.prefix
+            renameNumber = newValue.number
+            invalidatePlan()
+        }
+    }
+
+    func renameRecipe() throws -> RenameRecipe {
+        if let inlineRenameStem { return RenameRecipe(prefix: "", exactStem: inlineRenameStem) }
+        return try renameTemplate.recipe(on: namingDate, in: namingTimeZone, slug: renameSlug)
+    }
+
+    var renameIssue: String? {
+        do {
+            let recipe = try renameRecipe()
+            if let first = renameCaptures.first {
+                _ = try recipe.filename(groupOffset: 0, extension: first.primary.url.pathExtension)
+            }
+            return nil
+        } catch { return error.localizedDescription }
+    }
 
     var renameExamples: [RenameFilenameExample] {
-        let recipe = renameRecipe
+        guard let recipe = try? renameRecipe() else { return [] }
         return renameCaptures.prefix(2).enumerated().flatMap { offset, capture in
             let primary = capture.primary
             var files = [primary]
@@ -201,7 +240,9 @@ final class TransferDraft: Identifiable {
     }
 
     fileprivate func matchesRenameRecipe(_ recipe: RenameRecipe) -> Bool {
-        prefix == recipe.prefix && start == recipe.start && padding == recipe.padding && inlineRenameStem == recipe.exactStem
+        guard let current = try? renameRecipe() else { return false }
+        return current.prefix == recipe.prefix && current.start == recipe.start && current.padding == recipe.padding
+            && current.exactStem == recipe.exactStem
     }
 
     var copyDestinationRoot: FolderLease? {
@@ -216,7 +257,7 @@ final class TransferDraft: Identifiable {
         guard !preparing, !committing else { return false }
         if rename { return !renameCaptures.isEmpty }
         if purpose == .copyPhotos {
-            return !copyCaptures.isEmpty && copyDestinationRoot != nil
+            return !copyCaptures.isEmpty && copyDestinationRoot != nil && enteredCopyPath == nil
         }
         if purpose == .ingest, !ingestSources.isEmpty {
             let needsNewMetadata = !ingestOptions.incremental || (!checkingIngestHistory
@@ -367,6 +408,8 @@ extension Workspace {
         guard !hasReviewModal, canRename, let tab = activeTab else { return }
         let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix, renameCaptures: currentSelection)
         draft.source = tab.lease
+        draft.renameNumber = saved.renameNumber ?? "0001"
+        draft.renameSlug = draft.folderSlug
         draft.renameWindow = window ?? keyReviewWindow
         transferWorkflow.draft = draft
     }
@@ -382,18 +425,43 @@ extension Workspace {
         return renamePhotoInline(capture, stem: stem, in: tab)
     }
 
+    var canStartInlinePhotoRename: Bool {
+        !hasReviewModal && !isQuitting && !runningTransfer && !exports.isWorking && dialog == nil
+            && transferWorkflow.pendingInlineRename == nil
+    }
+
+    private func inlinePhotoRenameDraftBlock() -> String? {
+        if let draft = dialog {
+            return "Finish or close \(draft.purpose.rawValue) before renaming a photo."
+        }
+        if runningTransfer || exports.isWorking {
+            return "Wait for the current transfer or export to finish before renaming a photo."
+        }
+        return nil
+    }
+
     @discardableResult
     func renamePhotoInline(_ capture: PhotoCapture, stem: String, in tab: ReviewTab) -> Task<Void, Never>? {
-        guard !hasReviewModal, activeTab === tab, tab.byID[capture.id] == capture,
+        guard !hasReviewModal, transferWorkflow.pendingInlineRename == nil, activeTab === tab, tab.byID[capture.id] == capture,
               tab.canWrite else { return nil }
         let stem = stem.trimmingCharacters(in: .whitespacesAndNewlines)
         guard stem != capture.storageStem else { return nil }
+        if let block = inlinePhotoRenameDraftBlock() {
+            showJobOutcome(JobStatus(id: UUID(), workflow: .rename, phase: .failed,
+                                     destination: capture.primary.url.path, message: block))
+            return nil
+        }
         let lease = tab.lease
+        transferWorkflow.pendingInlineRename = capture
         return Task {
+            defer { transferWorkflow.pendingInlineRename = nil }
             do {
                 try await awaitMetadataForDelivery([capture])
-                guard !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking, activeTab === tab,
-                      tab.lease === lease, let current = tab.byID[capture.id] else { return }
+                guard !hasReviewModal, !isQuitting, activeTab === tab, tab.lease === lease else { return }
+                if let block = inlinePhotoRenameDraftBlock() { throw HandoffAdmissionError(reason: block) }
+                guard let current = transferWorkflow.pendingInlineRename, tab.byID[capture.id] == current else {
+                    throw FileOperationError.changedRenameSelection(capture.primary.url)
+                }
                 if let block = renameDraftBlock(for: current) { throw HandoffAdmissionError(reason: block) }
                 let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix, renameCaptures: [current])
                 draft.inlineRenameStem = stem
@@ -433,7 +501,9 @@ extension Workspace {
     }
 
     @discardableResult
-    func previewTransfer(_ draft: TransferDraft, copyCollisionOverride: CopyPhotoCollision? = nil) -> Task<Void, Never>? {
+    func previewTransfer(
+        _ draft: TransferDraft, copyCollisionOverride: CopyPhotoCollision? = nil, copyWhenReady: Bool = false
+    ) -> Task<Void, Never>? {
         guard !hasTransferPicker(for: draft) else { return nil }
         guard let operations else {
             draft.error = operationsError ?? "The transfer journal is unavailable."
@@ -441,7 +511,8 @@ extension Workspace {
         }
         guard draft.qualifies else { return nil }
         if draft.purpose == .copyPhotos {
-            return previewCopyPhotos(draft, operations: operations, collisionOverride: copyCollisionOverride)
+            return previewCopyPhotos(draft, operations: operations, collisionOverride: copyCollisionOverride,
+                                     copyWhenReady: copyWhenReady)
         }
         if draft.purpose == .ingest, !draft.ingestSources.isEmpty {
             return previewIngest(draft, operations: operations)
@@ -466,7 +537,12 @@ extension Workspace {
             draft.error = block
             return nil
         }
-        let recipe = draft.renameRecipe
+        let recipe: RenameRecipe
+        do { recipe = try draft.renameRecipe() }
+        catch {
+            draft.error = error.localizedDescription
+            return nil
+        }
         let captures = draft.renameCaptures
         return draft.preparePreview { request in
             defer { withExtendedLifetime(source) {} }
@@ -558,7 +634,8 @@ extension Workspace {
         }
         let leases = [draft.source, draft.primary, draft.backup].compactMap { $0 } + draft.ingestSources.map(\.lease)
         if draft.rename { jobLeases[job.id] = leases }
-        if draft.rename {
+        if draft.rename, draft.inlineRenameStem == nil {
+            saved.renameNumber = draft.renameNumber
             saved.renamePrefix = draft.prefix
             saveWorkspace()
         }

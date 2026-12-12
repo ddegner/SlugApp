@@ -6,6 +6,12 @@ struct CaptureOneImportNotSubmitted: LocalizedError {
     var errorDescription: String? { detail }
 }
 
+struct CaptureOneHandoffNotStarted: LocalizedError {
+    let detail: String
+
+    var errorDescription: String? { detail }
+}
+
 struct CaptureOneCatalogReceipt: Codable, Equatable, Identifiable, Sendable {
     enum Phase: String, Codable, Sendable {
         case awaitingVerification, verified, needsAttention
@@ -23,7 +29,8 @@ struct CaptureOneCatalogReceipt: Codable, Equatable, Identifiable, Sendable {
 
     var canRetryImport: Bool {
         guard phase != .verified else { return false }
-        if importNotSubmitted == true { return true }
+        // Older Add attempts could retain this flag after submitting a retry.
+        if importNotSubmitted == true { return phase == .needsAttention || allowOtherImages != true }
         // Older versions reported this exact error before configuring or submitting an import.
         return phase == .needsAttention
             && detail == "Capture One created the catalog at a different location. Capture One created \(catalog.path)."

@@ -381,7 +381,7 @@ extension Workspace {
                   transferBlock(for: capture) == nil, sidecarWriteProblem(for: capture) == nil else { return .unavailable }
             return action { self.saveMetadata(capture, surfaceMode: surfaceMode) }
         case .batchTemplate:
-            return action(tab?.canWrite == true && canReview && capture != nil) { self.templateEditorWindow = window }
+            return action(presentBatchTemplateWindow != nil) { self.presentBatchTemplateWindow?() }
         default:
             return .unavailable
         }

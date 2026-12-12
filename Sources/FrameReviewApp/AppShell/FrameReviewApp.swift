@@ -78,11 +78,22 @@ struct FrameReviewApp: App {
 
         Window(TransferPurpose.copyPhotos.rawValue, id: TransferWindow.copyPhotos.rawValue) {
             TransferWindowScene(workspace: workspace, role: .copyPhotos)
+                .windowResizeAnchor(.top)
                 .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
         }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentSize)
+        .commandsRemoved()
+
+        Window("Batch Template", id: TemplateEditor.windowID) {
+            TemplateEditor(workspace: workspace)
+                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+        }
+        .defaultSize(width: 640, height: 458)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentMinSize)
         .commandsRemoved()
 
         Window("Export", id: "export") {
@@ -299,14 +310,15 @@ private struct PhotoReviewDialogs: ViewModifier {
         content
             .sheet(item: renameDraft) { draft in
                 TransferSheet(workspace: workspace, draft: draft)
+                    .fixedSize()
+                    .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+                        // The attached sheet otherwise keeps the compact size when the form or plan appears.
+                        guard workspace.dialog === draft else { return }
+                        let owner = role == .preview ? workspace.previewWindow : workspace.contactSheetWindow
+                        owner?.attachedSheet?.setContentSize(size)
+                    }
                     .modifier(ReviewWindowSurface())
-            }
-            .sheet(isPresented: Binding(
-                get: { workspace.templateEditorWindow == role },
-                set: { if !$0, workspace.templateEditorWindow == role { workspace.templateEditorWindow = nil } }
-            )) {
-                TemplateEditor(workspace: workspace)
-                    .modifier(ReviewWindowSurface())
+                    .presentationSizing(.fitted)
             }
             .alert(workspace.photoTrashRequest?.title ?? "Move Photos to Trash?", isPresented: Binding(
                 get: { workspace.photoTrashRequest?.window == role },
@@ -516,6 +528,7 @@ private struct ReviewScene: ViewModifier {
         applicationDelegate.workspace = workspace
         workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
         workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
+        workspace.presentBatchTemplateWindow = { [openWindow] in openWindow(id: TemplateEditor.windowID) }
         workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
         workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
         workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
@@ -536,7 +549,6 @@ private struct ReviewScene: ViewModifier {
         if workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() }
         if workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil }
         if workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil }
-        if workspace.templateEditorWindow == role { workspace.templateEditorWindow = nil }
         if let request = workspace.editorialDiscardRequest, request.window == role {
             workspace.resolveEditorialDiscard(request, discard: false)
         }

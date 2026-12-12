@@ -43,7 +43,13 @@ extension Workspace {
             && tab.canReviewPhotos && !tab.isLoading && !captures.isEmpty
             && dialog == nil && !runningTransfer && !exports.isWorking && captureOneCatalogStatus == nil
             && dropTransferTask == nil && reviewFileReplayID == nil
-            && captures.allSatisfy { !$0.hasAmbiguousCompanions && transferBlock(for: $0) == nil }
+            && captures.allSatisfy {
+                !$0.hasAmbiguousCompanions
+                    && !pendingTrashCaptureIDs.contains($0.id)
+                    && !trashingPhotoIDs.contains($0.id)
+                    && !reviewHistoryBlocksWrites(to: $0.id)
+                    && transferBlock(for: $0) == nil
+            }
     }
 
     func requestPhotoTrash(_ captures: [PhotoCapture], in tab: ReviewTab, window: ReviewWindow) {
@@ -58,7 +64,10 @@ extension Workspace {
                                               rootIdentity: tab.scanRootIdentity, captures: captures)
     }
 
-    func confirmPhotoTrash(_ request: PhotoTrashRequest) {
+    func confirmPhotoTrash(
+        _ request: PhotoTrashRequest,
+        using trashPhotos: (@Sendable ([PhotoCapture], URL, FolderScanRootIdentity?) async throws -> PhotoTrashResult)? = nil
+    ) {
         guard photoTrashRequest?.id == request.id else { return }
         photoTrashRequest = nil
         guard let tab = activeTab, tab.id == request.tabID, tab.lease === request.lease,
@@ -68,11 +77,14 @@ extension Workspace {
         }
 
         let path = request.lease.url.path
+        let captureIDs = Set(request.captures.map(\.id))
+        pendingTrashCaptureIDs.formUnion(captureIDs)
         dropJobStatus = JobStatus(id: request.id, workflow: .application, phase: .preparing,
                                   destination: path, titleOverride: "Moving Photos to Trash")
         dropTransferTask = Task {
             defer {
-                trashingPhotoIDs.removeAll()
+                pendingTrashCaptureIDs.subtract(captureIDs)
+                trashingPhotoIDs.subtract(captureIDs)
                 dropJobStatus = nil
                 dropTransferTask = nil
                 withExtendedLifetime(request.lease) {}
@@ -80,16 +92,32 @@ extension Workspace {
             do {
                 try await awaitMetadataForDelivery(request.captures)
                 guard !isQuitting, activeTab === tab, tab.lease === request.lease,
+                      !request.captures.contains(where: { reviewHistoryBlocksWrites(to: $0.id) }),
                       request.captures.allSatisfy({ tab.byID[$0.id] == $0 }) else {
                     throw HandoffAdmissionError(reason: "The photos changed. Review them and choose Move to Trash again.")
                 }
                 if let block = request.captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
                     throw HandoffAdmissionError(reason: block)
                 }
-                trashingPhotoIDs = Set(request.captures.map(\.id))
-                let result = try await operations.movePhotosToTrash(
-                    request.captures, under: request.lease.url, expectedRoot: request.rootIdentity
-                )
+                trashingPhotoIDs.formUnion(captureIDs)
+                let result: PhotoTrashResult = if let trashPhotos {
+                    try await trashPhotos(request.captures, request.lease.url, request.rootIdentity)
+                } else {
+                    try await operations.movePhotosToTrash(
+                        request.captures, under: request.lease.url, expectedRoot: request.rootIdentity
+                    )
+                }
+                // The worker trashes files in capture order and stops at the first failure.
+                var remaining = result.movedFileCount
+                var removedMark = false
+                for capture in request.captures {
+                    guard remaining > 0 else { break }
+                    let moved = min(remaining, capture.files.count)
+                    remaining -= moved
+                    if !capture.files.dropFirst(moved).contains(where: { $0.kind.isImage }),
+                       marksStore.removeLocalMark(for: capture.id) != nil { removedMark = true }
+                }
+                if removedMark { saveTagChanges() }
                 if let failure = result.failure {
                     throw HandoffAdmissionError(reason: "Moved \(result.movedFileCount) of \(request.fileCount) files to the Trash. \(failure)")
                 }

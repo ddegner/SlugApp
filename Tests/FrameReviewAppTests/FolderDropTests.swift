@@ -34,7 +34,7 @@ struct FolderDropTests {
         try await withWorkspace { workspace, root in
             let folder = try makeFolder("Photos", in: root)
             let lease = try #require(FolderLease.droppedFolder(folder))
-            workspace.showTemplateEditor = true
+            workspace.folderRenameInProgress = true
 
             workspace.openDroppedFolders([lease])
 
@@ -42,7 +42,7 @@ struct FolderDropTests {
             #expect(workspace.activeID == nil)
             #expect(workspace.recents.isEmpty)
 
-            workspace.showTemplateEditor = false
+            workspace.folderRenameInProgress = false
             workspace.openDroppedFolders([lease])
             let tab = try #require(workspace.activeTab)
             await tab.scanTask?.value
@@ -174,7 +174,7 @@ struct FolderDropTests {
             }
 
             try #require(workspace?.receivePhotoDrop([provider.provider], into: nil, opensFolders: true, move: false) == true)
-            workspace?.showTemplateEditor = true
+            workspace?.folderRenameInProgress = true
             try #require(await eventually { provider.isWaiting })
             try #require(provider.deliver(folder))
             workspace = nil

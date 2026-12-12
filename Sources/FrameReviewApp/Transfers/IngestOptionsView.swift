@@ -51,7 +51,9 @@ struct IngestOptionsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     IngestRouteLayout {
-                        IngestSourcesSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField)
+                        IngestSourcesSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField) {
+                            proxy.scrollTo(IngestStartField.source($0))
+                        }
                         IngestDestinationSection(workspace: workspace, draft: draft, highlightedField: highlightedField)
                         IngestNamingSection(workspace: workspace, draft: draft, focus: $focus, isExpanded: $namingExpanded,
                                             highlightedField: highlightedField)
@@ -78,7 +80,7 @@ struct IngestOptionsView: View {
         }
         .environment(\.ingestTabNavigation, tabNavigation)
         .background {
-            IngestTabKeyMonitor(navigation: tabNavigation, fromNamingOption: isEditingNamingOption)
+            IngestTabKeyMonitor(navigation: tabNavigation, focus: $focus)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -105,10 +107,6 @@ struct IngestOptionsView: View {
                       locations: draft.ingestLocationOverrides, gps: draft.ingestGPSResult?.startedAt,
                       capture: draft.incomingIngestSources.lazy.compactMap { $0.captures.first }.first,
                       primary: draft.primary?.url, backup: draft.backup?.url, policy: workspace.preferences.metadataWriteMode)
-    }
-
-    private var isEditingNamingOption: Bool {
-        focus == .sequence || focus == .folderName || focus == .fileNames
     }
 
     private func showStartFeedback(_ feedback: IngestStartFeedback, scrollingWith proxy: ScrollViewProxy) async {

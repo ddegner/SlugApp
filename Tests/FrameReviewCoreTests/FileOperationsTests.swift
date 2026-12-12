@@ -121,6 +121,46 @@ struct FileOperationsTests {
         }
     }
 
+    @Test func caseOnlyRenameRecoversAndSupportsUndoAndRedoForEveryMember() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let image = try fixture.makeFile("Portrait.JPG", bytes: Data([1]))
+        _ = try fixture.makeFile("Portrait.xmp", bytes: Data([2]))
+        let capture = try #require(try PhotoLibrary.currentCapture(containing: image))
+        let interrupted = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
+            if case .afterPublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let preview = try await interrupted.previewRename(captures: [capture], recipe: .init(prefix: "", exactStem: "portrait"))
+        let sources = try await interrupted.fileHistorySources(for: preview)
+        try await interrupted.confirmRename(preview)
+        #expect(try await !interrupted.run(jobID: preview.id).isComplete)
+
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let renamed = try await operations.run(jobID: preview.id)
+        try #require(renamed.isComplete)
+        func leaves() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: fixture.source.path)) }
+        #expect(try leaves() == ["portrait.JPG", "portrait.xmp"])
+        let receipt = try await operations.fileHistoryReceipt(for: renamed, renameSources: sources)
+        let (_, undone) = try await operations.replayFileHistory(receipt, direction: .undo, jobID: UUID(), progress: { _ in })
+        #expect(try leaves() == ["Portrait.JPG", "Portrait.xmp"])
+        _ = try await operations.replayFileHistory(undone, direction: .redo, jobID: UUID(), progress: { _ in })
+        #expect(try leaves() == ["portrait.JPG", "portrait.xmp"])
+        #expect(try Data(contentsOf: fixture.source.appending(path: "portrait.JPG")) == Data([1]))
+        #expect(try Data(contentsOf: fixture.source.appending(path: "portrait.xmp")) == Data([2]))
+    }
+
+    @Test func batchRenameRejectsAHiddenPrefixBeforePublishing() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let original = try fixture.makeFile("Portrait.JPG", bytes: Data([42]))
+        let operations = try FileOperations(journalURL: fixture.journal)
+        await #expect(throws: FileOperationError.self) {
+            try await operations.planRename(groups: [[original]], recipe: .init(prefix: ".Job"))
+        }
+        #expect(try Data(contentsOf: original) == Data([42]))
+        #expect(try await operations.jobs().isEmpty)
+    }
+
     @Test(arguments: [false, true])
     func moveReusesVerifiedCopiesAndUndoKeepsEarlierCopies(_ allAlreadyPresent: Bool) async throws {
         let fixture = try OperationFixture()

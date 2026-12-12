@@ -2,6 +2,12 @@ import AppKit
 import Foundation
 import FrameReviewCore
 
+extension TransferDraft {
+    var matchingCopyCaptures: [PhotoCapture] {
+        copyOptions.components == .both ? copyCaptures : copyCaptures.filter(copyOptions.includes)
+    }
+}
+
 extension Workspace {
     var canBeginCopyPhotos: Bool {
         !hasReviewModal && !isQuitting && (dialog?.purpose == .copyPhotos || canBeginDelivery)
@@ -18,12 +24,9 @@ extension Workspace {
         let draft = TransferDraft(purpose: .copyPhotos, prefix: "", copyCaptures: currentSelection,
                                   canCopyToSource: canCopyToSource)
         draft.source = tab.lease
-        let initial = canCopyToSource
-            ? CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Edit")
-            : CopyPhotoOptions()
-        var options = saved.copyPhotoOptions ?? initial
-        options.embedSavedXMP = nil
-        setCopyPhotoOptions(options, for: draft)
+        let initial = CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Edit", completion: .open)
+        setCopyPhotoOptions(draft.copyTemplate(saved.copyPhotoOptions ?? initial), for: draft)
+        draft.optionsExpanded = draft.copyDestinationRoot == nil || draft.copyIssue != nil
         transferWorkflow.draft = draft
     }
 
@@ -49,14 +52,33 @@ extension Workspace {
         draft.invalidatePlan()
     }
 
+    /// Resolve typed paths only on submission, never by probing a volume on each keystroke.
+    func setCopyParent(_ path: String?, for draft: TransferDraft) {
+        guard canEditTransferDraft(draft) else { return }
+        var options = draft.copyOptions
+        if let path {
+            let absolute = (path as NSString).expandingTildeInPath
+            guard absolute.hasPrefix("/") else {
+                draft.error = "Enter a full folder path or choose a folder."
+                return
+            }
+            options.destination = .chosenFolder
+            options.chosenFolderPath = URL(filePath: absolute, directoryHint: .isDirectory).standardizedFileURL.path
+        } else {
+            options.destination = .sourceSubfolder
+            options.chosenFolderPath = nil
+        }
+        draft.enteredCopyPath = nil
+        setCopyPhotoOptions(options, for: draft, retryDestination: true)
+    }
+
     func chooseCopyPhotoFolder(_ draft: TransferDraft) {
         guard draft.purpose == .copyPhotos, canEditTransferDraft(draft) else { return }
         let mode = draft.copyOptions.destination
-        guard mode.usesFolderPicker else { return }
         let reconnect = draft.copyNeedsDestinationReconnect
         let startingFolder = draft.primary?.url ?? (reconnect ? draft.copyOptions.chosenFolderPath.map {
             URL(filePath: $0, directoryHint: .isDirectory)
-        } : nil)
+        } : draft.source?.url)
         pickFolders(reconnect ? "Reconnect the Copy Photos destination" : "Choose the Copy Photos destination",
                     prompt: reconnect ? "Reconnect" : "Choose Folder", startingAt: startingFolder,
                     transferDraft: draft) { [weak self, weak draft] urls in
@@ -64,7 +86,9 @@ extension Workspace {
                   let url = urls.first else { return }
             let lease = access.authorize(url)
             draft.primary = lease
-            if mode == .chosenFolder { draft.copyOptions.chosenFolderPath = lease.url.path }
+            draft.enteredCopyPath = nil
+            draft.copyOptions.destination = .chosenFolder
+            draft.copyOptions.chosenFolderPath = lease.url.path
             draft.invalidatePlan()
         }
     }
@@ -85,7 +109,7 @@ extension Workspace {
 
     func loadCopyPhotoPreset(_ preset: CopyPhotoPreset, in draft: TransferDraft) {
         if preset.options.destination == .chooseEachTime { draft.primary = nil }
-        setCopyPhotoOptions(preset.options, for: draft, retryDestination: true)
+        setCopyPhotoOptions(draft.copyTemplate(preset.options), for: draft, retryDestination: true)
     }
 
     func deleteCopyPhotoPreset(_ preset: CopyPhotoPreset) {
@@ -113,13 +137,17 @@ extension Workspace {
     }
 
     func previewCopyPhotos(
-        _ draft: TransferDraft, operations: FileOperations, collisionOverride: CopyPhotoCollision? = nil
+        _ draft: TransferDraft, operations: FileOperations, collisionOverride: CopyPhotoCollision? = nil,
+        copyWhenReady: Bool = false
     ) -> Task<Void, Never>? {
         guard dialog === draft, let root = draft.copyDestinationRoot, let source = draft.source else { return nil }
         let options = draft.copyOptions
+        if copyWhenReady {
+            guard options == options.copyOnly, collisionOverride == nil, draft.copyIssue == nil else { return nil }
+        }
         let writePolicy = preferences.metadataWriteMode
         let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsJPEG
-        let run = MetadataTemplateRun(slug: options.slug)
+        let run = MetadataTemplateRun(date: draft.namingDate, timeZone: draft.namingTimeZone, slug: options.slug)
         let templateName: String?
         let metadata: MetadataTemplatePreparation?
         do {
@@ -144,12 +172,13 @@ extension Workspace {
         }
         return draft.preparePreview { [self] request in
             defer { withExtendedLifetime([source, root]) {} }
-            if needsDeliveryMetadataWait(for: draft.copyCaptures) {
+            var captures = draft.matchingCopyCaptures
+            if needsDeliveryMetadataWait(for: captures) {
                 draft.waitingForCopyMetadata = true
                 defer { if draft.isCurrentPreview(request) { draft.waitingForCopyMetadata = false } }
-                try await awaitMetadataForDelivery(draft.copyCaptures)
+                try await awaitMetadataForDelivery(captures)
+                captures = draft.matchingCopyCaptures
             }
-            let captures = draft.copyCaptures
             if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
                 throw HandoffAdmissionError(reason: block)
             }
@@ -159,7 +188,7 @@ extension Workspace {
             } else {
                 nil
             }
-            let worker = Task.detached(priority: .utility) {
+            let worker = Task.detached(priority: .utility) { [captures] in
                 try Self.copyPhotoGroups(captures, options: options, metadata: metadata, run: run,
                                          places: places, writePolicy: writePolicy)
             }
@@ -174,7 +203,7 @@ extension Workspace {
             )
             guard draft.isCurrentPreview(request), self.dialog === draft, draft.copyOptions == options,
                   draft.copyDestinationRoot === root, self.preferences.metadataWriteMode == writePolicy else { return }
-            guard draft.copyCaptures == captures else { throw HandoffAdmissionError(reason: Self.copyMetadataChanged) }
+            guard draft.matchingCopyCaptures == captures else { throw HandoffAdmissionError(reason: Self.copyMetadataChanged) }
             if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
                 throw HandoffAdmissionError(reason: block)
             }
@@ -185,13 +214,20 @@ extension Workspace {
             draft.previewCaptionTemplateHasChanges = groups.contains { $0.metadata != nil }
             draft.copyTemplateGPSFields = metadata?.requestedGPSFields ?? []
             draft.copyTemplateLocationWarning = locationWarning
+            // The initial Copy action authorizes a clean plan only. Conflict resolution always
+            // returns to review, and the normal admission checks still run just before writing.
+            if copyWhenReady, preview.nameConflicts.isEmpty, preview.skippedGroups.isEmpty,
+               !preview.items.isEmpty, preview.items.allSatisfy({ $0.metadataIssue == nil }) {
+                _ = commitTransfer(draft)
+            }
         }
     }
 
     func commitCopyPhotos(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, let preview = draft.copyPreview, preview.nameConflicts.isEmpty,
               !preview.items.isEmpty, draft.copyDestinationRoot != nil else { return nil }
-        guard needsDeliveryMetadataWait(for: draft.copyCaptures) else {
+        let captures = draft.matchingCopyCaptures
+        guard needsDeliveryMetadataWait(for: captures) else {
             return confirmCopyPhotos(draft, operations: operations)
         }
         draft.committing = true
@@ -204,7 +240,7 @@ extension Workspace {
                     draft.waitingForCopyMetadata = false
                     draft.committing = false
                 }
-                try await awaitMetadataForDelivery(draft.copyCaptures)
+                try await awaitMetadataForDelivery(captures)
             } catch {
                 if !Task.isCancelled { draft.error = error.localizedDescription }
                 return
@@ -226,7 +262,7 @@ extension Workspace {
             draft.error = "Metadata settings changed. Review the copy plan again."
             return nil
         }
-        let captures = draft.copyCaptures
+        let captures = draft.matchingCopyCaptures
         guard draft.reviewedCopyCaptures == captures else {
             draft.invalidatePlan()
             draft.error = Self.copyMetadataChanged
@@ -263,7 +299,7 @@ extension Workspace {
                     if let policy = draft.reviewedCopyWritePolicy, policy != self.preferences.metadataWriteMode {
                         throw HandoffAdmissionError(reason: "Metadata settings changed. Review the copy plan again.")
                     }
-                    guard draft.copyCaptures == captures else {
+                    guard draft.matchingCopyCaptures == captures else {
                         draft.invalidatePlan()
                         throw HandoffAdmissionError(reason: Self.copyMetadataChanged)
                     }
@@ -279,7 +315,7 @@ extension Workspace {
                     recordJobLog(jobID: job.id, workflow: .copyPhotos, severity: .warning, step: "Template GPS",
                                  message: locationWarning, affectedPath: destination.url.path)
                 }
-                saved.copyPhotoOptions = draft.copyOptions
+                saved.copyPhotoOptions = draft.storedCopyOptions
                 saveWorkspace()
             } catch {
                 draft.error = error.localizedDescription
@@ -326,8 +362,7 @@ extension Workspace {
                                                  locations: places?.results, summary: &summary)
             if let prepared { warnings.record(prepared.unresolved) }
             let patch = prepared?.patch
-            let isJPEGPair = capture.isPair && PhotoFile.Kind.isJPEGExtension(capture.raster?.url.pathExtension ?? "")
-            let selection = isJPEGPair ? options.components : .both
+            let selection = options.components
             let members = capture.files.filter { file in
                 switch file.kind {
                 case .raw, .adjustment: selection != .jpegOnly

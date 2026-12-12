@@ -21,57 +21,65 @@ final class IngestTabNavigation {
 
     func remove(_ owner: UUID) { stops[owner] = nil }
 
-    func advance(in window: NSWindow, backwards: Bool, fromNamingOption: Bool) -> Bool {
+    func advance(in window: NSWindow, backwards: Bool, focus: FocusState<IngestFocus?>.Binding?) -> Bool {
         var seen = Set<ObjectIdentifier>()
-        let ordered: [(stop: Stop, control: NSView)] = stops.values.sorted {
+        // SwiftUI owns focus for the source list. Its AppKit key view can change as rows load.
+        let source: (order: [Int], control: NSView?) = ([IngestTabSection.source.rawValue], nil)
+        let ordered = (focus == nil ? [] : [source]) + stops.values.sorted {
             $0.order.lexicographicallyPrecedes($1.order)
         }.compactMap { stop in
             guard let control = stop.control, control.window === window, !control.isHiddenOrHasHiddenAncestor,
                   control.acceptsFirstResponder, (control as? NSControl)?.isEnabled != false,
                   seen.insert(ObjectIdentifier(control)).inserted else { return nil }
-            return (stop, control)
+            return (stop.order, control)
         }
-        guard !ordered.isEmpty else { return false }
 
+        guard !ordered.isEmpty else { return false }
         let index = (window.firstResponder as? NSView).flatMap { current in
             ordered.firstIndex { _, control in
-                current === control || (control as? NSTextField)?.currentEditor() === current
+                guard let control else { return false }
+                return current === control || (control as? NSTextField)?.currentEditor() === current
                     || current.isDescendant(of: control)
-            }
+            } ?? (focus?.wrappedValue == .sources ? 0 : nil)
         }
         let next: Int
         if let index {
             next = (index + (backwards ? -1 : 1) + ordered.count) % ordered.count
-        } else if fromNamingOption {
+        } else if focus?.wrappedValue == .sequence || focus?.wrappedValue == .folderName || focus?.wrappedValue == .fileNames {
             let template = IngestTabSection.template.rawValue
             next = backwards
-                ? ordered.lastIndex { $0.stop.order[0] < template } ?? 0
-                : ordered.firstIndex { $0.stop.order[0] >= template } ?? 0
+                ? ordered.lastIndex { $0.order[0] < template } ?? 0
+                : ordered.firstIndex { $0.order[0] >= template } ?? 0
         } else {
             next = backwards ? ordered.count - 1 : 0
         }
-        let control = ordered[next].control
-        if window.makeFirstResponder(control) { control.scrollToVisible(control.bounds) }
+        if let control = ordered[next].control {
+            if window.makeFirstResponder(control) { control.scrollToVisible(control.bounds) }
+        } else {
+            focus?.wrappedValue = .sources
+        }
         return true
     }
 }
 
 struct IngestTabKeyMonitor: NSViewRepresentable {
     let navigation: IngestTabNavigation
-    let fromNamingOption: Bool
+    // Batch Template uses the same field loop without an Ingest source list.
+    var focus: FocusState<IngestFocus?>.Binding? = nil
+    @Environment(\.isEnabled) private var enabled
 
     func makeNSView(context: Context) -> Monitor { Monitor() }
 
     func updateNSView(_ view: Monitor, context: Context) {
-        view.navigation = navigation
-        view.fromNamingOption = fromNamingOption
+        view.navigation = enabled ? navigation : nil
+        view.focus = focus
     }
 
     static func dismantleNSView(_ view: Monitor, coordinator: ()) { view.disconnect() }
 
     final class Monitor: NSView {
         weak var navigation: IngestTabNavigation?
-        var fromNamingOption = false
+        var focus: FocusState<IngestFocus?>.Binding?
         private var monitor: Any?
 
         override func viewDidMoveToWindow() {
@@ -86,11 +94,10 @@ struct IngestTabKeyMonitor: NSViewRepresentable {
 
         func handleTab(_ event: NSEvent, in window: NSWindow) -> Bool {
             let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
-            guard event.keyCode == 48, modifiers.isEmpty || modifiers == .shift,
+            guard let navigation, event.keyCode == 48, modifiers.isEmpty || modifiers == .shift,
                   (event.window ?? window) === window, window.attachedSheet == nil, NSApp.modalWindow == nil,
                   (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
-            return navigation?.advance(in: window, backwards: modifiers == .shift,
-                                       fromNamingOption: fromNamingOption) == true
+            return navigation.advance(in: window, backwards: modifiers == .shift, focus: focus)
         }
 
         func disconnect() {
@@ -106,8 +113,8 @@ extension EnvironmentValues {
 }
 
 extension View {
-    func ingestTabStop(_ section: IngestTabSection, includesTextEditors: Bool = true) -> some View {
-        modifier(IngestTabStop(section: section, includesTextEditors: includesTextEditors))
+    func ingestTabStop(_ section: IngestTabSection, when included: Bool = true) -> some View {
+        modifier(IngestTabStop(section: section, included: included))
     }
 
     func ingestMetadataTabStop(_ position: [Int] = [1]) -> some View {
@@ -237,7 +244,7 @@ struct IngestTabPopUp<Selection: Hashable>: NSViewRepresentable {
 private struct IngestTabStop: ViewModifier {
     let section: IngestTabSection
     var position: [Int] = []
-    var includesTextEditors = true
+    var included = true
     @Environment(\.ingestTabNavigation) private var navigation
     @Environment(\.ingestMetadataTabIndex) private var fieldIndex
     @Environment(\.isEnabled) private var enabled
@@ -252,8 +259,8 @@ private struct IngestTabStop: ViewModifier {
 
     func body(content: Content) -> some View {
         content.background {
-            if let navigation, let order, enabled {
-                ReviewNativeFocusAttachment(includesTextEditors: includesTextEditors) { [weak navigation] control in
+            if let navigation, let order, enabled, included {
+                ReviewNativeFocusAttachment { [weak navigation] control in
                     navigation?.attach(control, owner: owner, order: order)
                 }
                 .allowsHitTesting(false)
