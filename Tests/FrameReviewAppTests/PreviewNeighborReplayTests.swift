@@ -108,6 +108,24 @@ struct PreviewNeighborReplayTests {
         try #require(action.isEnabled)
         action.perform()
         #expect(tab.focus == target.id)
+        if mode == .preview {
+            // A reversal in a single turn must replace both the requested pixels and the mark generation.
+            let owner = try #require(viewer.owner)
+            let generation = viewer.generation
+            let surface = try #require(viewer.surface)
+            #expect(viewer.image === prefetched)
+            #expect(viewer.readyTarget == nil)
+            workspace.moveFocus(by: -direction, surfaceMode: .preview)
+            #expect(displayedFit(current, in: viewer) != nil)
+            #expect(viewer.acknowledge(owner: owner, generation: generation, at: CACurrentMediaTime()) == nil)
+            workspace.moveFocus(by: direction, surfaceMode: .preview)
+            #expect(viewer.image === prefetched)
+            #expect(viewer.generation != generation)
+            #expect(viewer.readyTarget == nil)
+            try #require(await waitFor {
+                (surface.layer?.sublayers?.first?.contents as AnyObject?) === prefetched ? true : nil
+            } == true)
+        }
         let displayed = try await waitFor { displayedFit(target, in: viewer) }
         try #require(displayed != nil)
         workspace.windowRouter.register(window, as: .preview)
@@ -137,6 +155,7 @@ struct PreviewNeighborReplayTests {
             guard let image = workspace.media.peekCachedImage(for: inspection), image.isNativeResolution else { return nil as Bool? }
             return viewer.image === image.image && workspace.previewSession?.magnification == .pixels ? true : nil
         } == true)
+        #expect(await waitFor { viewer.surface?.layer?.sublayers?.first?.contents == nil ? true : nil } == true)
         window.reportVisible(false)
         try #require(await waitFor { viewer.isActive ? nil : true } == true)
         for _ in 0..<4 { await Task.yield() }

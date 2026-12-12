@@ -37,9 +37,12 @@ final class PreviewLoader {
         if rendered?.belongs(to: capture) != true || rendered?.leaseID != next.lease { rendered = nil }
         if quickPreview?.belongs(to: capture) != true || quickPreview?.leaseID != next.lease { quickPreview = nil }
         failure = nil
-        let detail = reviewRequest(capture, representation: .detail, pixels: 8192, pairedJPEG: false)
-        let plan = PreviewRequestPlan(capture: capture, demand: demand,
-                                      knownOriginal: media.peekCachedInspectionRequest(for: detail) ?? detail.cachedInspectionRequest())
+        var original: ReviewImageRequest?
+        if demand.wantsOriginal {
+            let detail = reviewRequest(capture, representation: .detail, pixels: 8192, pairedJPEG: false)
+            original = media.peekCachedInspectionRequest(for: detail) ?? detail.cachedInspectionRequest()
+        }
+        let plan = PreviewRequestPlan(capture: capture, demand: demand, knownOriginal: original)
         ReviewTrace.record("target_published", id: next.traceID, capture: capture.filename, generation: next.navigation)
         ReviewTrace.$interaction.withValue(next.traceID) {
             load(plan.primary, quick: plan.quick, using: media, priority: .preview)
@@ -49,10 +52,10 @@ final class PreviewLoader {
     func configure(capture: PhotoCapture, in tab: ReviewTab, demand: PreviewRenditionDemand,
                    request: ReviewImageRequest, quick: ReviewImageRequest?, using media: MediaPipeline,
                    priority: ReviewImagePriority, isReference: Bool) {
-        self.demand = demand
         // An old view update must never replace a target already committed by a newer key event.
         guard tab.byID[capture.id] == capture,
               (isReference ? tab.pinned : tab.focused) == capture else { return }
+        self.demand = demand
         if target?.capture != capture || target?.lease != ObjectIdentifier(tab.lease) || target?.tabID != tab.id {
             accept(capture, in: tab, using: media)
         }
@@ -64,19 +67,19 @@ final class PreviewLoader {
     private func load(_ request: ReviewImageRequest, quick quickRequest: ReviewImageRequest?,
                       using media: MediaPipeline, priority: ReviewImagePriority) {
         guard let target, let lease else { return }
-        if let cached = media.peekCachedImage(for: request) {
+        let alreadyLoaded = rendered?.request == request && rendered?.captureID == target.capture.id
+        let cached = alreadyLoaded ? nil : media.peekCachedImage(for: request)
+        if let cached {
             ReviewTrace.record("loader_memory_hit", id: target.traceID, capture: target.capture.filename)
-            if rendered?.request != request || rendered?.captureID != target.capture.id {
-                rendered = PreviewLoadedFrame(captureID: target.capture.id, request: request,
-                                              image: cached, leaseID: target.lease)
-            }
+            rendered = PreviewLoadedFrame(captureID: target.capture.id, request: request,
+                                          image: cached, leaseID: target.lease)
         }
         let stamp = generation
         if primary != request {
             primaryWork?.cancel()
             primary = request
             failure = nil
-            if media.peekCachedImage(for: request) == nil {
+            if !alreadyLoaded && cached == nil {
                 primaryWork = Task(priority: .userInitiated) { [weak self] in
                     defer { withExtendedLifetime(lease) {} }
                     do {

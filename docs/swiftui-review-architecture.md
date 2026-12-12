@@ -22,6 +22,8 @@ flowchart LR
 
 `ReviewTab` owns a folder's projection, selection, current frame, and pinned reference. Accepted navigation publishes to the preview loader synchronously. Decode work carries frozen capture, lease, request revision, and navigation generation. Old views and obsolete completions cannot replace a newer committed target. Continuous gesture state belongs to `PreviewTransform`; cancelling an idle transform does not publish another viewport update.
 
+The display observer hosts a Core Animation sublayer for the candidate at Fit. A cached single-photo step can replace those pixels without waiting for two windows to update their controls. Its serial queue owns only the pixel writes. SwiftUI owns the viewport, zoomed image, gestures and reference. The display link checks the layer commit time and presentation generation before a mark can apply. Screen recordings independently measure when the correct pixels appear.
+
 `ReviewMarksStore.entry(for:)` returns a stable observable object. Unknown ratings remain distinct from a verified zero, and unknown labels remain distinct from an explicit clear. Reads and writes have separate state. Overlapping reads retain loading state until all their owners finish.
 
 `MetadataDraftStore.session(for:)` returns a stable edit session shared by inspectors for the same capture. Individual field objects provide narrow observation. The store owns autosave scheduling, draft versions, recovery, and checkpointing. Scheduling handles and canonical draft snapshots are outside Observation. Persistence snapshots are assembled at the saving boundary.

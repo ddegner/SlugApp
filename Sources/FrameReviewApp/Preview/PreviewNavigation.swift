@@ -6,6 +6,10 @@ extension Workspace {
               let tab = activeTab, tab.canReviewPhotos else { return }
         let current = tab.focus.flatMap { tab.byID[$0] }
         session.candidateLoader.accept(current, in: tab, using: media)
+        if tab.mode != .compare, session.magnification == .fit, session.candidate.gestureZoom == nil,
+           let current, let frame = session.candidateLoader.rendered {
+            previewPresentation.surface?.showCachedFit(frame, for: current, in: tab)
+        }
         session.referenceLoader.accept(tab.mode == .compare ? tab.pinned : nil, in: tab, using: media)
     }
 }

@@ -37,7 +37,7 @@ Preserve the reviewed Release binary and record binary/source identities. Give b
 
 Use the same 2,000- and 10,000-photo fixtures, viewport dimensions, Details visibility, and filmstrip position. Alternate baseline/candidate order for at least three matched pairs per fixture. Keep builds, tests, instrumentation, and unrelated desktop input out of measured runs. Store raw samples, including unsuccessful trials.
 
-`summarize-presentation.py INPUT... --output OUTPUT` matches each event to the first captured frame whose pixels match its independently settled target template. It rejects unchanged or ambiguous pixels, reports missing targets, and reports actual frame-capture gaps. Capture cadence limits timing resolution; requested 120 Hz is not assumed to be delivered 120 Hz.
+`summarize-presentation.py INPUT... --output OUTPUT` matches each event to the first captured frame whose pixels change to its independently settled target template. Calibration images must be distinct. The scorer excludes the reverse calibration walk, rejects ties, and reports missing targets, nearly uniform blank frames on the patterned fixtures, lost matches, and actual frame-capture gaps. The requested 120 Hz capture rate can exceed the observed cadence.
 
 The completion gate is a repeatable 20% improvement in warm-preview p95, with first viewport, caption latency, and peak memory within 5% or demonstrated measurement uncertainty. A 50 ms warm-preview p95 remains the longer-term target. Keep decode, submission, display-link acknowledgment, and observed pixels separate.
 

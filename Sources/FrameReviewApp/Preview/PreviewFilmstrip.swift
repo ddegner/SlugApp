@@ -228,6 +228,7 @@ struct PreviewFilmstrip: View {
             geometry: geometry, count: tab.visible.count, viewport: viewport, position: position)
         let point = Self.centeredPoint(
             for: rect, viewport: viewport, position: position, leadingPadding: padding.leading)
+        guard visible != CGRect(origin: point, size: viewport) else { return }
         visible = CGRect(origin: point, size: viewport)
         scroll.scrollTo(point: point)
     }

@@ -38,7 +38,7 @@ struct PreviewViewport: View {
             let actualLong = max(pixels.width, pixels.height) / max(1, displayScale)
             ScrollView([.horizontal, .vertical]) {
                 ZStack(alignment: .topLeading) {
-                    if let image {
+                    if let image, isReference || zoom != .fit {
                         Image(decorative: image, scale: 1)
                             .resizable()
                             .interpolation(zoom == .pixels ? .none : .high)
@@ -92,9 +92,9 @@ struct PreviewViewport: View {
             .accessibilityLabel(title.map { "\($0) photo viewer" } ?? "Photo viewer")
             .accessibilityValue(viewerValue ?? "")
             .accessibilityHint(viewerHelp ?? "")
-            .background {
+            .overlay {
                 if !isReference {
-                    PreviewDisplayObserver(workspace: workspace, target: markTarget, image: image)
+                    PreviewDisplayObserver(workspace: workspace, target: markTarget, image: image, fits: zoom == .fit)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }

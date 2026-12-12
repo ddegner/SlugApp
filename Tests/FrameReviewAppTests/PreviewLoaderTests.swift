@@ -40,11 +40,14 @@ struct PreviewLoaderTests {
         // No render turn, suspension, or timer is necessary to publish an accepted cache hit.
         #expect(loader.rendered?.captureID == last.id)
         #expect(loader.rendered?.image.image === cached.image)
-        loader.configure(capture: first, in: tab, demand: demand, request: firstPlan.primary,
+        loader.configure(capture: first, in: tab, demand: .init(fitPixels: 768), request: firstPlan.primary,
                          quick: firstPlan.quick, using: media, priority: .preview, isReference: false)
         _ = try await media.image(for: firstPlan.primary, priority: .preview)
         await Task.yield()
         #expect(loader.rendered?.captureID == last.id)
+        tab.choose(first.id, extending: false, toggling: false)
+        loader.accept(first, in: tab, using: media)
+        #expect(loader.rendered?.request == firstPlan.primary, "A stale view must not change the next Fit size.")
         loader.suspend()
         #expect(loader.rendered == nil && loader.quickPreview == nil && loader.failure == nil)
     }

@@ -52,6 +52,7 @@ struct Result: Codable {
     let frames: [Sample]
     let inputs: [Input]
     let templates: [Int: [UInt8]]
+    let calibrationStarted: UInt64
     let firstViewportAXMS: Double
     let residentSamples: [UInt64]
     let accessibility: [String]
@@ -78,7 +79,7 @@ func key(_ pid: Int32, _ code: CGKeyCode, repeating: Bool = false, flags: CGEven
         let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
         event.flags = flags
         if repeating && down { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
-        event.post(tap: .cghidEventTap)
+        event.postToPid(pid)
     }
 }
 func resident(_ pid: Int32) -> UInt64 {
@@ -101,7 +102,7 @@ func waitUntil(_ description: String, timeout: Duration = .seconds(12), _ predic
 @main struct Benchmark {
     @MainActor static func main() async throws {
         let arguments = CommandLine.arguments
-        guard arguments.count == 4, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else {
+        guard arguments.count == 4, AXIsProcessTrusted(), CGPreflightPostEventAccess(), CGPreflightScreenCaptureAccess() else {
             fatalError("Usage: gui-benchmark APP FIXTURES OUTPUT; Accessibility and Screen Recording required")
         }
         let configuration = NSWorkspace.OpenConfiguration()
@@ -140,7 +141,7 @@ func waitUntil(_ description: String, timeout: Duration = .seconds(12), _ predic
         }
         point.x += tileSize.width / 2; point.y += tileSize.height / 2
         for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+            CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)?.postToPid(pid)
         }
         try await waitUntil("first photo selection") {
             (ax(photo, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true
@@ -200,6 +201,7 @@ func waitUntil(_ description: String, timeout: Duration = .seconds(12), _ predic
         // Independent settled-pixel calibration in reverse order after the cold pass.
         try await Task.sleep(for: .milliseconds(400))
         templates[40] = recorder.samples.last?.pixels
+        let calibrationStarted = DispatchTime.now().uptimeNanoseconds
         for index in stride(from: 39, through: 0, by: -1) {
             key(pid, 123)
             try await Task.sleep(for: .milliseconds(350))
@@ -225,15 +227,16 @@ func waitUntil(_ description: String, timeout: Duration = .seconds(12), _ predic
             let heldEvent = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: true)!
             heldEvent.flags = []
             heldEvent.setIntegerValueField(.keyboardEventAutorepeat, value: index > 1 ? 1 : 0)
-            heldEvent.post(tap: .cghidEventTap)
+            heldEvent.postToPid(pid)
             try await Task.sleep(for: .milliseconds(index == 1 ? 550 : 35))
             memory.append(resident(pid))
         }
-        CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: false)?.post(tap: .cghidEventTap)
+        CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: false)?.postToPid(pid)
         try await Task.sleep(for: .seconds(1))
         let result = Result(app: arguments[1], pid: pid, window: window.windowID,
                             windowSize: [streamConfiguration.width, streamConfiguration.height], frames: recorder.samples,
-                            inputs: inputs, templates: templates, firstViewportAXMS: firstViewportAXMS, residentSamples: memory, accessibility: texts(app))
+                            inputs: inputs, templates: templates, calibrationStarted: calibrationStarted,
+                            firstViewportAXMS: firstViewportAXMS, residentSamples: memory, accessibility: texts(app))
         try await stream.stopCapture()
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         try encoder.encode(result).write(to: URL(filePath: arguments[3]))
