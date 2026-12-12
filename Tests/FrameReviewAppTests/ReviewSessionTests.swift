@@ -270,6 +270,57 @@ struct ReviewSessionTests {
         #expect(checkpointed)
     }
 
+    @Test func observationIncludesChangesInTheSameTurnAsRegistration() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let photos = try makePhotos(["First.jpg"], in: root)
+        let workspace = testWorkspace(supportDirectory: support)
+        let tabs = FolderTabsStore()
+        let tab = ReviewTab(lease: FolderLease(photos))
+        tabs.append(tab)
+        let sessions = ReviewSessionStore(restored: [], folderTabs: tabs, persistence: workspace.store)
+        sessions.observe(tab)
+        tab.filenameQuery = "First"
+
+        let file = support.appending(path: "ReviewSessions.json")
+        let checkpointed = await eventually {
+            guard let data = try? Data(contentsOf: file),
+                  let saved = try? JSONDecoder().decode([SavedReviewSession].self, from: data) else { return false }
+            return saved.first?.query == "First"
+        }
+        #expect(checkpointed)
+        let reopened = FolderLease(photos)
+        #expect(sessions.session(for: reopened)?.query == "First")
+    }
+
+    @Test func closingDuringAQueuedWriteSavesTheLatestSessionAndSkipsProvisionalTabs() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let workspace = testWorkspace(supportDirectory: support)
+        let tab = ReviewTab(lease: FolderLease(try makePhotos(["A.jpg"], in: root)))
+        let provisional = ReviewTab(lease: FolderLease(try makePhotos([], in: root, name: "Ingest")))
+        provisional.isProvisionalIngestTab = true
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.append(provisional)
+        tab.filenameQuery = "Before"
+        let before = tab.reviewSession
+        #expect(workspace.flushReviewSessions() != nil)
+        tab.filenameQuery = "After"
+        let after = tab.reviewSession
+        workspace.close(tab)
+        let write = try #require(workspace.flushReviewSessions())
+        await write.value
+        #expect(workspace.flushReviewSessions() == nil)
+
+        let file = WorkspaceStateFile(url: support.appending(path: "ReviewSessions.json"), name: "folder review sessions")
+        let saved = try JSONDecoder().decode([SavedReviewSession].self, from: Data(contentsOf: file.url))
+        let backup = try JSONDecoder().decode([SavedReviewSession].self, from: Data(contentsOf: file.backupURL))
+        #expect(saved == [after])
+        #expect(backup == [before])
+    }
+
     @Test func quitFlushIncludesAMarkWriteWhenTheSessionHasNotChanged() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -285,7 +336,7 @@ struct ReviewSessionTests {
         workspace.togglePick(surfaceMode: .grid)
         #expect(workspace.flushReviewSessions() == nil)
         let writes = try #require(workspace.flushPendingSaves())
-        await writes.value
+        #expect(await writes.value)
 
         let state = try JSONDecoder().decode(
             SavedWorkspace.self, from: Data(contentsOf: support.appending(path: "Workspace.json"))

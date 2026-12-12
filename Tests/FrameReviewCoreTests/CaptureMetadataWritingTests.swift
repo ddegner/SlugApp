@@ -17,6 +17,8 @@ struct CaptureMetadataWritingTests {
             let edit = XMPPatch(rating: .clear, label: .clear, caption: .set(" and friends"),
                                 captionPlacement: .append, keywords: .append(["editorial"]))
             let plan = try await store.planCaptureWrite(edit, to: capture, policy: policy)
+            let targets = (policy.embedsRAW ? [raw] : []) + (policy.embedsJPEG ? [jpeg] : [])
+            #expect(plan.mode == .sidecar(targets: targets))
             try await store.validate(plan)
             let saved = try await store.applyCaptureSidecar(plan)
             #expect(saved.snapshot.metadata.caption == "Canonical and friends")
@@ -27,7 +29,6 @@ struct CaptureMetadataWritingTests {
             #expect(try Data(contentsOf: raw.url) == originalRAW)
             #expect(try Data(contentsOf: jpeg.url) == originalJPEG)
 
-            let targets = (policy.embedsRAW ? [raw] : []) + (policy.embedsJPEG ? [jpeg] : [])
             #expect(saved.projections.map(\.image) == targets)
             var current = capture
             for projection in saved.projections {
@@ -59,7 +60,10 @@ struct CaptureMetadataWritingTests {
             let store = XMPStore()
             let xmp = try Data(contentsOf: capture.sidecar)
             let plan = try await store.planCaptureWrite(XMPPatch(headline: .set("New headline")), to: capture, policy: policy)
-            let projections = try #require(plan.imageOnlyProjections)
+            guard case .embedImages(let projections) = plan.mode else {
+                Issue.record("Expected an image-only edit")
+                return
+            }
             #expect(projections.map(\.image.kind) == (policy.embedsJPEG ? [.raw, .raster] : [.raw]))
             var current = capture
             for projection in projections {
@@ -76,6 +80,21 @@ struct CaptureMetadataWritingTests {
             #expect(saved.snapshot.metadata.headline == "New headline")
             #expect(saved.snapshot.metadata.caption == "Canonical")
             #expect(try Data(contentsOf: capture.sidecar) == xmp)
+        }
+    }
+
+    @Test func emptyImageOnlyEditStillChecksTheSidecarVersion() async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let plan = try await store.planCaptureWrite(XMPPatch(), to: capture, policy: .rawAndJPEG)
+            #expect(plan.mode == .verifyImageOnly)
+            await #expect(throws: XMPStoreError.requiresAuthoritativeEmbedding(capture.primary.url.pathExtension)) {
+                try await store.applyCaptureSidecar(plan)
+            }
+            _ = try await store.apply(XMPPatch(rating: .set(3)), to: capture.sidecar, expected: plan.expectedVersion)
+            await #expect(throws: XMPStoreError.conflict) {
+                try await store.readVerifiedImageOnlySave(plan, capture: capture, original: capture)
+            }
         }
     }
 

@@ -5,7 +5,32 @@ import Foundation
 import SQLite3
 import os
 
-public struct RenameRecipe: Sendable {
+/// The number belongs to a capture. Every companion uses the same offset.
+public struct FilenameSequence: Equatable, Sendable {
+    public let start: Int
+    public let digits: Int
+
+    public init(start: Int, digits: Int) {
+        self.start = start
+        self.digits = digits
+    }
+
+    public init?(_ text: String) {
+        let width = text.utf8.count
+        guard (1...12).contains(width), text.utf8.allSatisfy({ (48...57).contains($0) }),
+              let start = Int(text) else { return nil }
+        self.init(start: start, digits: width)
+    }
+
+    public func number(at offset: Int = 0) throws -> String {
+        let (number, overflow) = start.addingReportingOverflow(offset)
+        guard !overflow, number >= 0, (1...12).contains(digits) else { throw FileOperationError.invalidRecipe }
+        let text = String(number)
+        return String(repeating: "0", count: max(0, digits - text.count)) + text
+    }
+}
+
+public struct RenameRecipe: Equatable, Sendable {
     public let prefix: String
     public let start: Int
     public let padding: Int
@@ -28,15 +53,13 @@ public struct RenameRecipe: Sendable {
             guard name.utf8.count <= Int(NAME_MAX) else { throw FileOperationError.invalidRecipe }
             return name
         }
-        let (sequence, overflow) = start.addingReportingOverflow(groupOffset)
-        guard !overflow, sequence >= 0, (1...12).contains(padding),
-              !prefix.hasPrefix("."), !prefix.contains("/"), !prefix.contains(":"), !prefix.utf8.contains(0),
+        let number = try FilenameSequence(start: start, digits: padding).number(at: groupOffset)
+        guard !prefix.hasPrefix("."), !prefix.contains("/"), !prefix.contains(":"), !prefix.utf8.contains(0),
               !fileExtension.contains("/"), !fileExtension.contains(":"), !fileExtension.utf8.contains(0) else {
             throw FileOperationError.invalidRecipe
         }
-        let digits = String(sequence)
         let suffix = fileExtension.isEmpty ? "" : ".\(fileExtension)"
-        let name = prefix + String(repeating: "0", count: max(0, padding - digits.count)) + digits + suffix
+        let name = prefix + number + suffix
         guard name.utf8.count <= Int(NAME_MAX) else { throw FileOperationError.invalidRecipe }
         return name
     }
@@ -4192,19 +4215,6 @@ private final class JobDirectory {
 
     static let maximumCompanionSuffixUnits = PhotoFile.Kind.extensions.map { $0.utf16.count }.max() ?? 0
 
-    private static let caseSensitiveExtensions = PhotoFile.Kind.extensions.flatMap { suffix in
-        suffix.reduce([""]) { prefixes, character in
-            let lower = String(character)
-            let upper = lower.uppercased()
-            if upper == lower { return prefixes.map { $0 + lower } }
-            return prefixes.flatMap { [$0 + lower, $0 + upper] }
-        }
-    }
-
-    var companionExtensions: [String] {
-        caseSensitive ? Self.caseSensitiveExtensions : PhotoFile.Kind.extensions
-    }
-
     convenience init(url: URL, writable: Bool) throws {
         guard url.isFileURL else { throw FileOperationError.unavailable(url, "Choose a local folder.") }
         let resolved = url.resolvingSymlinksInPath()
@@ -4379,7 +4389,7 @@ private final class JobDirectory {
         } else {
             let ownSuffix = caseSensitive ? name.pathExtension : name.pathExtension.lowercased()
             let prefix = basename + "."
-            for suffix in companionExtensions {
+            for suffix in PhotoFile.Kind.companionExtensions(caseSensitive: caseSensitive) {
                 let candidate = prefix + suffix
                 if suffix == ownSuffix, matches(candidate, leaf) { continue }
                 try visit(candidate)

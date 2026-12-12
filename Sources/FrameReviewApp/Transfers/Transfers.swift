@@ -1,7 +1,6 @@
 import Darwin
 import Foundation
 import FrameReviewCore
-import Observation
 import os
 
 enum TransferPurpose: String {
@@ -105,280 +104,6 @@ final class TransferProgressMailbox: Sendable {
     }
 }
 
-struct RenameTemplate: Codable, Equatable {
-    var prefix: String
-    var number: String
-
-    func recipe(on date: Date, in timeZone: TimeZone, slug: String) throws -> RenameRecipe {
-        guard (1...12).contains(number.count), number.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let start = Int(number) else { throw CopyPhotoPatternError.invalidSequence }
-        let expanded = try CopyPhotoOptions(slug: slug).expandedPrefix(prefix, on: date, in: timeZone)
-        return RenameRecipe(prefix: expanded, start: start, padding: number.count)
-    }
-}
-
-struct RenameFilenameExample: Identifiable, Equatable {
-    let source: URL
-    let destination: String
-
-    var id: URL { source }
-}
-
-@MainActor @Observable
-final class TransferDraft: Identifiable {
-    let id = UUID()
-    let purpose: TransferPurpose
-    // An accepted Ingest retains its draft after the setup window closes.
-    var windowPresentationID: UUID? = UUID()
-    var isStartingIngest: Bool { purpose == .ingest && windowPresentationID == nil }
-    var source: FolderLease?
-    var primary: FolderLease?
-    var backup: FolderLease?
-    var groups: [[URL]] = []
-    let renameCaptures: [PhotoCapture]
-    var inlineRenameStem: String?
-    var renameWindow = ReviewWindow.contactSheet
-    var prefix: String
-    // Resolve date tokens once so a draft checked after midnight matches its displayed example.
-    let namingDate = Date()
-    let namingTimeZone = TimeZone.current
-    var renameNumber = "0001"
-    var renameSlug = ""
-    var optionsExpanded = false
-    var plan: FileJob?
-    fileprivate var reviewedRenameRecipe: RenameRecipe?
-    var error: String?
-    var copyOptions = CopyPhotoOptions()
-    var enteredCopyPath: String?
-    let canCopyToSource: Bool
-    private(set) var copyCaptures: [PhotoCapture]
-    private let copyCapturePositions: [String: Int]
-    var copyPreview: PhotoCopyPreview?
-    var reviewedCopyCaptures: [PhotoCapture]?
-    var reviewedCopyWritePolicy: MetadataWritePolicy?
-    var copyTemplateGPSFields: Set<IPTCField> = []
-    var copyTemplateLocationWarning: String?
-    var waitingForCopyMetadata = false
-    @ObservationIgnored var copyMetadataWait: Task<Void, Never>?
-    var previewCaptionTemplateName: String?
-    var previewCaptionTemplateHasChanges = false
-    var committing = false
-    var ingestOptions = IngestOptions()
-    var ingestSources: [IngestSourceEntry] = []
-    var ingestFolderChoices: [FolderLease] = []
-    var ingestMountedVolumes: [IngestMountedVolume] = []
-    /// A listed card the app can't read yet. One grant of /Volumes covers every card.
-    var ingestCardsNeedAccess = false
-    var ingestPreview: IngestPreview?
-    var ingestSample: IngestSample?
-    var ingestPreparationProgress: JobStatus.Count?
-    var ingestNotice: String?
-    var ingestStartFeedback: IngestStartFeedback?
-    var ingestDestinationWarning: IngestStartFeedback?
-    @ObservationIgnored var ingestDestinationCheck: Task<Void, Never>?
-    var ingestGPSOverride: Bool?
-    var ingestLocationOverrides = IngestLocationOverrides()
-    var ingestLocationExamples = IngestLocationExamples()
-    /// The numbers the current plan hands out, kept so the next ingest can continue from them.
-    var ingestSequenceNumbers: IngestSequenceNumbers?
-    /// The card whose insertion opened Ingest.
-    var ingestTriggerCard: URL?
-    /// Changes when a template load or undo replaces the metadata fields, so they redraw.
-    var ingestTemplateRevision = 0
-    var reverseGeocodesGPS: Bool {
-        get { ingestGPSOverride ?? (ingestGPSAvailability == .available || !ingestLocationOverrides.requestedGPS.isEmpty) }
-        set { ingestGPSOverride = newValue }
-    }
-    var ingestGPSResult: IngestPlaceResults?
-    var ingestLocationSummary = IngestLocationSummary()
-    @ObservationIgnored var ingestGPSLookup: Task<Void, Never>?
-    @ObservationIgnored var ingestScans: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored var ingestHistoryWork: [UUID: (route: IngestHistoryRoute, task: Task<Void, Never>)] = [:]
-    @ObservationIgnored var ingestSourceWork: [UUID: (reads: IngestSourceReads, candidates: Set<String>, task: Task<Void, Never>)] = [:]
-    private var previewRequest: UUID?
-    @ObservationIgnored private var previewTask: Task<Void, Never>?
-
-    var preparing: Bool { previewRequest != nil }
-    var rename: Bool { purpose == .rename }
-    var renameTemplate: RenameTemplate {
-        get { RenameTemplate(prefix: prefix, number: renameNumber) }
-        set {
-            prefix = newValue.prefix
-            renameNumber = newValue.number
-            invalidatePlan()
-        }
-    }
-
-    func renameRecipe() throws -> RenameRecipe {
-        if let inlineRenameStem { return RenameRecipe(prefix: "", exactStem: inlineRenameStem) }
-        return try renameTemplate.recipe(on: namingDate, in: namingTimeZone, slug: renameSlug)
-    }
-
-    var renameIssue: String? {
-        do {
-            let recipe = try renameRecipe()
-            if let first = renameCaptures.first {
-                _ = try recipe.filename(groupOffset: 0, extension: first.primary.url.pathExtension)
-            }
-            return nil
-        } catch { return error.localizedDescription }
-    }
-
-    var renameExamples: [RenameFilenameExample] {
-        guard let recipe = try? renameRecipe() else { return [] }
-        return renameCaptures.prefix(2).enumerated().flatMap { offset, capture in
-            let primary = capture.primary
-            var files = [primary]
-            if primary.kind == .raw, let raster = capture.raster { files.append(raster) }
-            return files.compactMap { file -> RenameFilenameExample? in
-                guard let destination = try? recipe.filename(groupOffset: offset, extension: file.url.pathExtension) else {
-                    return nil
-                }
-                return RenameFilenameExample(source: file.url, destination: destination)
-            }
-        }
-    }
-
-    fileprivate func matchesRenameRecipe(_ recipe: RenameRecipe) -> Bool {
-        guard let current = try? renameRecipe() else { return false }
-        return current.prefix == recipe.prefix && current.start == recipe.start && current.padding == recipe.padding
-            && current.exactStem == recipe.exactStem
-    }
-
-    var copyDestinationRoot: FolderLease? {
-        copyOptions.destination.usesFolderPicker ? primary : source
-    }
-
-    var copyNeedsDestinationReconnect: Bool {
-        copyOptions.destination == .chosenFolder && copyOptions.chosenFolderPath != nil && primary == nil
-    }
-
-    var qualifies: Bool {
-        guard !preparing, !committing else { return false }
-        if rename { return !renameCaptures.isEmpty }
-        if purpose == .copyPhotos {
-            return !copyCaptures.isEmpty && copyDestinationRoot != nil && enteredCopyPath == nil
-        }
-        if purpose == .ingest, !ingestSources.isEmpty {
-            let needsNewMetadata = !ingestOptions.incremental || (!checkingIngestHistory
-                && incomingIngestSources.contains { !$0.captures.isEmpty }
-                && !ingestSources.contains { $0.history?.problem != nil })
-            return primary != nil
-                && (ingestOptions.backupPath == nil || backup != nil)
-                && (!needsNewMetadata || ingestOptions.metadata.validationError == nil)
-                && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
-                && ingestSources.contains { !$0.captures.isEmpty }
-        }
-        return !groups.isEmpty && primary != nil
-    }
-
-    init(purpose: TransferPurpose, prefix: String, renameCaptures: [PhotoCapture] = [],
-         copyCaptures: [PhotoCapture] = [], canCopyToSource: Bool = false) {
-        self.purpose = purpose
-        self.prefix = prefix
-        self.renameCaptures = renameCaptures
-        self.copyCaptures = copyCaptures
-        self.canCopyToSource = canCopyToSource
-        copyCapturePositions = Dictionary(copyCaptures.enumerated().map { ($0.element.id, $0.offset) },
-                                          uniquingKeysWith: { first, _ in first })
-    }
-
-    func advanceCopyMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        guard let index = copyCapturePositions[id] else { return }
-        let capture = copyCaptures[index]
-        let updated = update(capture)
-        if updated != capture { copyCaptures[index] = updated }
-    }
-
-    func preparePreview(
-        onFinish: @escaping @MainActor () -> Void = {},
-        _ operation: @escaping @MainActor (UUID) async throws -> Void
-    ) -> Task<Void, Never> {
-        invalidatePlan()
-        let request = UUID()
-        previewRequest = request
-        let task = Task {
-            defer {
-                if previewRequest == request {
-                    previewTask = nil
-                    previewRequest = nil
-                    ingestPreparationProgress = nil
-                }
-                onFinish()
-            }
-            do {
-                try Task.checkCancellation()
-                try await operation(request)
-            } catch {
-                if isCurrentPreview(request) { self.error = error.localizedDescription }
-            }
-        }
-        previewTask = task
-        return task
-    }
-
-    func isCurrentPreview(_ request: UUID) -> Bool {
-        previewRequest == request && !Task.isCancelled
-    }
-
-    func cancelPreview() {
-        previewTask?.cancel()
-        previewTask = nil
-        previewRequest = nil
-        ingestPreparationProgress = nil
-        if !committing { waitingForCopyMetadata = false }
-    }
-
-    func invalidatePlan() {
-        cancelPreview()
-        cancelIngestDestinationCheck()
-        plan = nil
-        reviewedRenameRecipe = nil
-        copyPreview = nil
-        reviewedCopyCaptures = nil
-        reviewedCopyWritePolicy = nil
-        copyTemplateGPSFields = []
-        copyTemplateLocationWarning = nil
-        ingestPreview = nil
-        ingestSample = nil
-        ingestNotice = nil
-        ingestStartFeedback = nil
-        ingestLocationSummary = IngestLocationSummary()
-        ingestSequenceNumbers = nil
-        previewCaptionTemplateName = nil
-        previewCaptionTemplateHasChanges = false
-        error = nil
-    }
-
-    func cancelIngestScans() {
-        for task in ingestScans.values { task.cancel() }
-        ingestScans.removeAll()
-        for work in ingestHistoryWork.values { work.task.cancel() }
-        ingestHistoryWork.removeAll()
-        for work in ingestSourceWork.values { work.task.cancel() }
-        ingestSourceWork.removeAll()
-        cancelIngestDestinationCheck()
-        cancelIngestGPSLookup()
-    }
-
-    func cancelIngestDestinationCheck() {
-        ingestDestinationCheck?.cancel()
-        ingestDestinationCheck = nil
-        ingestDestinationWarning = nil
-    }
-
-    func cancelIngestSourceWork(_ id: UUID) {
-        ingestScans.removeValue(forKey: id)?.cancel()
-        ingestHistoryWork.removeValue(forKey: id)?.task.cancel()
-        ingestSourceWork.removeValue(forKey: id)?.task.cancel()
-    }
-
-    func cancelIngestGPSLookup() {
-        ingestGPSLookup?.cancel()
-        ingestGPSLookup = nil
-    }
-}
-
 extension Workspace {
     var canBeginIngest: Bool {
         !isQuitting && !transferReconnectIsKey && dialog?.isStartingIngest != true && (dialog?.purpose == .ingest
@@ -387,13 +112,13 @@ extension Workspace {
 
     func beginIngest(card: URL? = nil) {
         guard canBeginIngest else { return }
-        if let draft = dialog, draft.purpose == .ingest {
+        if let draft = ingestDraft {
             if let window = transferWindow(for: draft) { window.makeKeyAndOrderFront(nil) }
             else { presentTransferWindow?(.ingest) }
             return
         }
         guard dialog == nil, !runningTransfer, !hasReviewModal, !exports.isWorking, captureOneCatalogStatus == nil else { return }
-        let draft = TransferDraft(purpose: .ingest, prefix: saved.renamePrefix)
+        let draft = IngestDraft()
         var options = manualIngestDefaults
         draft.ingestLocationOverrides = IngestLocationOverrides.extract(from: &options.metadata)
         draft.ingestOptions = options
@@ -405,8 +130,10 @@ extension Workspace {
     }
 
     func beginRename(in window: ReviewWindow? = nil) {
-        guard !hasReviewModal, canRename, let tab = activeTab else { return }
-        let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix, renameCaptures: currentSelection)
+        guard !hasReviewModal, let tab = activeTab else { return }
+        let selection = tab.selectedVisibleCaptures
+        guard renameProblem(for: selection, in: tab) == nil else { return }
+        let draft = RenameDraft(prefix: saved.renamePrefix, renameCaptures: selection)
         draft.source = tab.lease
         draft.renameNumber = saved.renameNumber ?? "0001"
         draft.renameSlug = draft.folderSlug
@@ -463,7 +190,7 @@ extension Workspace {
                     throw FileOperationError.changedRenameSelection(capture.primary.url)
                 }
                 if let block = renameDraftBlock(for: current) { throw HandoffAdmissionError(reason: block) }
-                let draft = TransferDraft(purpose: .rename, prefix: saved.renamePrefix, renameCaptures: [current])
+                let draft = RenameDraft(prefix: saved.renamePrefix, renameCaptures: [current])
                 draft.inlineRenameStem = stem
                 draft.source = tab.lease
                 transferWorkflow.draft = draft
@@ -481,8 +208,8 @@ extension Workspace {
         }
     }
 
-    func chooseDestination(_ draft: TransferDraft, backup: Bool = false) {
-        guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return }
+    func chooseDestination(_ draft: IngestDraft, backup: Bool = false) {
+        guard canEditTransferDraft(draft) else { return }
         let title = backup ? "Choose a destination on a second APFS volume" : "Choose an APFS destination folder"
         pickFolder(title, transferDraft: draft) { [weak self, weak draft] url in
             guard let self, let draft, canEditTransferDraft(draft) else { return }
@@ -510,28 +237,17 @@ extension Workspace {
             return nil
         }
         guard draft.qualifies else { return nil }
-        if draft.purpose == .copyPhotos {
+        switch draft {
+        case let draft as CopyDraft:
             return previewCopyPhotos(draft, operations: operations, collisionOverride: copyCollisionOverride,
                                      copyWhenReady: copyWhenReady)
-        }
-        if draft.purpose == .ingest, !draft.ingestSources.isEmpty {
-            return previewIngest(draft, operations: operations)
-        }
-        if draft.rename { return previewRename(draft, operations: operations) }
-        let groups = draft.groups
-        let source = draft.source
-        let primary = draft.primary
-        let backup = draft.backup
-        return draft.preparePreview { request in
-            defer { withExtendedLifetime([source, primary, backup]) {} }
-            guard let primary else { return }
-            let result = try await operations.previewCopy(groups: groups, primary: primary.url, backup: backup?.url)
-            guard draft.isCurrentPreview(request) else { return }
-            draft.plan = result
+        case let draft as IngestDraft: return previewIngest(draft, operations: operations)
+        case let draft as RenameDraft: return previewRename(draft, operations: operations)
+        default: return nil
         }
     }
 
-    private func previewRename(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
+    private func previewRename(_ draft: RenameDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, !isQuitting, let source = draft.source else { return nil }
         if let block = draft.renameCaptures.lazy.compactMap({ self.renameDraftBlock(for: $0) }).first {
             draft.error = block
@@ -548,32 +264,30 @@ extension Workspace {
             defer { withExtendedLifetime(source) {} }
             let result = try await operations.previewRename(captures: captures, recipe: recipe)
             guard draft.isCurrentPreview(request), self.dialog === draft, draft.source === source,
-                  draft.matchesRenameRecipe(recipe) else { return }
-            draft.reviewedRenameRecipe = recipe
-            draft.plan = result
+                  (try? draft.renameRecipe()) == recipe else { return }
+            draft.review = ReviewedRename(job: result, recipe: recipe)
         }
     }
 
     @discardableResult
     func commitTransfer(_ draft: TransferDraft, activatingIngestIfUnchanged revision: UUID? = nil) -> Task<Void, Never>? {
-        guard let operations, !isQuitting, !runningTransfer, !exports.isWorking, !draft.committing, !hasTransferPicker(for: draft),
+        guard dialog === draft, let operations, !isQuitting, !runningTransfer, !exports.isWorking, !draft.committing, !hasTransferPicker(for: draft),
               transferCommitTask == nil, captureOneCatalogStatus == nil else { return nil }
-        if draft.purpose == .copyPhotos { return commitCopyPhotos(draft, operations: operations) }
+        guard draft.hasReview else { return nil }
+        if let copy = draft as? CopyDraft { return commitCopyPhotos(copy, operations: operations) }
         guard metadataPending.isEmpty else {
             draft.error = "Wait for the current metadata saves to finish, then start the transfer."
             return nil
         }
-        if draft.purpose == .ingest, draft.ingestPreview != nil {
-            return commitIngest(draft, operations: operations, activationRevision: revision ?? ingestTabActivationRevision)
-        }
-        if draft.rename { return commitRename(draft, operations: operations) }
-        guard let job = draft.plan else { return nil }
-        return startConfirmedTransfer(draft, job: job)
+        if let rename = draft as? RenameDraft { return commitRename(rename, operations: operations) }
+        guard let ingest = draft as? IngestDraft else { return nil }
+        return commitIngest(ingest, operations: operations, activationRevision: revision ?? ingestTabActivationRevision)
     }
 
-    private func commitRename(_ draft: TransferDraft, operations: FileOperations) -> Task<Void, Never>? {
-        guard dialog === draft, !draft.preparing, let recipe = draft.reviewedRenameRecipe,
-              draft.matchesRenameRecipe(recipe), let job = draft.plan, let source = draft.source else { return nil }
+    private func commitRename(_ draft: RenameDraft, operations: FileOperations) -> Task<Void, Never>? {
+        guard dialog === draft, !draft.preparing, let review = draft.review,
+              (try? draft.renameRecipe()) == review.recipe, let source = draft.source else { return nil }
+        let job = review.job
         if let block = draft.renameCaptures.lazy.compactMap({ self.renameDraftBlock(for: $0) }).first {
             draft.error = block
             return nil
@@ -632,9 +346,9 @@ extension Workspace {
             draft.error = block
             return nil
         }
-        let leases = [draft.source, draft.primary, draft.backup].compactMap { $0 } + draft.ingestSources.map(\.lease)
+        let leases = [draft.source, draft.primary, draft.backup].compactMap { $0 } + ((draft as? IngestDraft)?.ingestSources.map(\.lease) ?? [])
         if draft.rename { jobLeases[job.id] = leases }
-        if draft.rename, draft.inlineRenameStem == nil {
+        if let draft = draft as? RenameDraft, draft.inlineRenameStem == nil {
             saved.renameNumber = draft.renameNumber
             saved.renamePrefix = draft.prefix
             saveWorkspace()
@@ -1138,7 +852,7 @@ extension Workspace {
     }
 
     func stopTransfer() {
-        dialog?.copyMetadataWait?.cancel()
+        copyDraft?.copyMetadataWait?.cancel()
         guard let transferTask, !transferStopRequested else { return }
         transferWorkflow.stopRequested = true
         if let currentJobSummary {

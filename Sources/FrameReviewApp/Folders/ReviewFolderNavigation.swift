@@ -79,7 +79,6 @@ extension Workspace {
                 access.remember(lease, asRecent: false)
                 access.setFavorite(true, at: lease.url)
             }
-            syncReferences()
         }
     }
 
@@ -88,13 +87,11 @@ extension Workspace {
         pickFolders("Add Browse Folder", prompt: "Add", multiple: true, allowingNewFolders: false) { [weak self] urls in
             guard let self else { return }
             for lease in urls.compactMap(FolderLease.droppedFolder) { access.addBrowseFolder(lease) }
-            syncReferences()
         }
     }
 
     func removeBrowseFolder(_ reference: FolderReference) {
         access.removeBrowseFolder(reference)
-        syncReferences()
     }
 
     func setBrowseFolderFavorite(_ favorite: Bool, _ folder: FolderReference, within root: FolderReference) {
@@ -206,12 +203,10 @@ extension Workspace {
 
     func moveFavorites(_ paths: [String], before target: String?) {
         access.moveFavorites(paths, before: target)
-        syncReferences()
     }
 
     func moveBrowseFolders(_ paths: [String], before target: String?) {
         access.moveBrowseFolders(paths, before: target)
-        syncReferences()
     }
 
     func isSidebarFolderUnavailable(_ tab: ReviewTab) -> Bool {
@@ -224,7 +219,6 @@ extension Workspace {
 
     func setFolderFavorite(_ favorite: Bool, at url: URL) {
         access.setFavorite(favorite, at: url)
-        syncReferences()
     }
 
     func folderIncludesSubfolders(at url: URL) -> Bool {
@@ -276,7 +270,6 @@ extension Workspace {
         folderReconnectProblems = folderReconnectProblems.filter { path, _ in
             !URL(filePath: path, directoryHint: .isDirectory).pathComponents.starts(with: components)
         }
-        syncReferences()
         browseFolderRevision += 1
     }
 

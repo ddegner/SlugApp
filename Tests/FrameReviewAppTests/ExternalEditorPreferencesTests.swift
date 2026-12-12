@@ -164,7 +164,7 @@ struct ExternalEditorPreferencesTests {
         workspace.pickFolders("Folder", prompt: "Choose", onCancel: { canceledFolderPicker = true }) { _ in
             Issue.record("An editor picker must exclude other file pickers.")
         }
-        #expect(canceledFolderPicker && workspace.lastPicker == nil)
+        #expect(canceledFolderPicker && workspace.folderPicker == nil)
 
         workspace.cancelExternalEditorPicker(canceled)
         #expect(!workspace.hasReviewModal && workspace.canChooseExternalEditor)

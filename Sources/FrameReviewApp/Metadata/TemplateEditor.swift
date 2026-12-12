@@ -1,5 +1,4 @@
-import AppKit
-import Combine
+import Foundation
 import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -53,7 +52,7 @@ struct TemplateEditor: View {
         }
     }
 
-    @Bindable var workspace: Workspace
+    let workspace: Workspace
     @Environment(\.dismiss) private var dismiss
     @State private var editingFields = false
     @State private var tabNavigation = IngestTabNavigation()
@@ -135,10 +134,7 @@ struct TemplateEditor: View {
             .onChange(of: editing.draft) { resetFeedback() }
             .onChange(of: slug) { resetFeedback() }
             .onChange(of: sequence) { resetFeedback() }
-            .alert(prompt?.title ?? "", isPresented: Binding(
-                get: { prompt != nil },
-                set: { if !$0 { prompt = nil } }
-            ), presenting: prompt) { prompt in
+            .alert(prompt?.title ?? "", item: $prompt) { prompt in
                 promptActions(prompt)
             } message: { prompt in
                 promptMessage(prompt)

@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import Foundation
 import FrameReviewCore
 import Observation
@@ -21,11 +20,6 @@ enum ReviewLatencyProfile {
 enum ReviewWindow: String {
     case contactSheet = "review"
     case preview = "preview"
-}
-
-struct HandoffAdmissionError: LocalizedError {
-    let reason: String
-    var errorDescription: String? { reason }
 }
 
 @MainActor @Observable
@@ -89,14 +83,10 @@ final class Workspace {
     @ObservationIgnored private let usesTargetedFolderRefresh: Bool
 
     @ObservationIgnored let folderTabs = FolderTabsStore()
+    @ObservationIgnored private let reviewSessions: ReviewSessionStore
     var tabs: [ReviewTab] { folderTabs.tabs }
     let sidebarRoots: SidebarRootStore
     let browser: FolderBrowserState
-    @ObservationIgnored var folderBrowserSnapshots: [String: FolderReviewSnapshot] = [:]
-    @ObservationIgnored var folderBrowserSuspended: Set<UUID> = []
-    @ObservationIgnored var folderBrowserUsage: [UUID: UInt64] = [:]
-    @ObservationIgnored var folderBrowserUsageCounter: UInt64 = 0
-    @ObservationIgnored var browserRestorationStarted = false
     var activeID: UUID? { folderTabs.activeID }
     @ObservationIgnored var ingestTabActivationRevision = UUID()
 
@@ -105,8 +95,8 @@ final class Workspace {
             lastPresentedPreviewTarget = nil
             previewMarkNotice = nil
             if let previous = tabs.first(where: { $0.id == previousID }) { suspendFolderBrowserContext(previous) }
-            if let tab = activeTab { touchFolderBrowserContext(tab) }
             if let tab = activeTab {
+                browser.touch(tab)
                 // A parent Contact Sheet and an open subfolder can contain the same captures.
                 if tab.completedOnce, tab.canReviewPhotos, tab.scope.filtersByTag || tab.usesFolderReviewMarks {
                     tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
@@ -114,9 +104,9 @@ final class Workspace {
                 synchronizeCustomSort(in: tab)
             }
     }
-    var recents: [FolderReference] = []
-    var favorites: [FolderReference] = []
-    var browseFolders: [FolderReference] = []
+    var recents: [FolderReference] { access.recent }
+    var favorites: [FolderReference] { access.favorites }
+    var browseFolders: [FolderReference] { access.browseFolders }
     var browseFolderRevision = 0
     let folderObservationBudget = FolderObservationBudget()
     var folderReconnectProblems: [String: String] = [:]
@@ -150,7 +140,6 @@ final class Workspace {
             }
         }
     }
-    private(set) var handoffAdmissionCaptureIDs: Set<String> = []
     var sidecarWriteProblems: [String: (revision: String, message: String)] = [:]
     var draftCheckpointError: String? { draftStore.checkpointError }
     var metadataPending: Set<String> { marksStore.pendingIDs }
@@ -271,11 +260,7 @@ final class Workspace {
     @ObservationIgnored weak var jobLogWindow: NSWindow?
     private(set) var transferReconnectKeyRevision = 0
     var transferReconnectRequest: TransferReconnectRequest?
-    private var transferWindow: NSWindow? { transferWorkflow.window }
-    @ObservationIgnored private var reviewNotifications: Set<AnyCancellable> = []
-    @ObservationIgnored private var reviewFolderCheckTask: Task<Void, Never>?
-    @ObservationIgnored private var reviewFolderCheckInFlight = false
-    @ObservationIgnored private var nextViewportCheck = 0
+    @ObservationIgnored let folderMonitor = ReviewFolderMonitor()
 
     var toolbarVisibility: [ReviewWindow: Bool] = [:]
     @ObservationIgnored var sidecarOnlyJPEGRevisions: [URL: String] = [:]
@@ -298,16 +283,10 @@ final class Workspace {
     }
     @ObservationIgnored var focusedMetadataTask: Task<Void, Never>?
     var focusedMetadataRequest: FocusedMetadataRequest?
-    var lastPicker: NSOpenPanel? {
-        didSet {
-            if oldValue !== lastPicker { transferPickerDraftID = nil }
-        }
-    }
-    private var transferPickerDraftID: UUID?
+    var folderPicker: FolderPicker?
 
     var hasReviewModal: Bool {
-        let hasWorkflowPicker = transferPickerDraftID != nil && transferPickerDraftID == dialog?.id
-        let hasReviewPicker = lastPicker != nil && !hasWorkflowPicker
+        let hasReviewPicker = folderPicker.map { $0.draftID == nil || $0.draftID != dialog?.id } ?? false
         return selectionMetadataState.departure != nil || editorialDiscardRequest != nil || externalEditorPicker != nil
             || folderRenameInProgress || dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker
             || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil || pairedJPEGImport != nil
@@ -315,7 +294,7 @@ final class Workspace {
     }
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
-        !hasReviewModal && window !== transferWindow && window !== jobLogWindow
+        !hasReviewModal && window !== transferWorkflow.window && window !== jobLogWindow
             && window.attachedSheet == nil
             && window.sheetParent == nil && NSApp?.modalWindow == nil
     }
@@ -324,62 +303,6 @@ final class Workspace {
         (window === contactSheetWindow || window === previewWindow) && permitsReviewInteraction(in: window)
     }
 
-    func registerTransferWindow(_ window: NSWindow, for draft: TransferDraft) {
-        guard dialog === draft, draft.windowPresentationID != nil, draft.purpose.window != nil else { return }
-        transferWorkflow.window = window
-    }
-
-    func transferWindow(for draft: TransferDraft) -> NSWindow? {
-        dialog === draft && draft.windowPresentationID != nil ? transferWindow : nil
-    }
-
-    func fitIngestWindow(for draft: TransferDraft, overflow: CGFloat) {
-        guard draft.purpose == .ingest, !draft.committing, overflow > 2,
-              let window = transferWindow(for: draft), !window.inLiveResize,
-              let usable = window.screen?.visibleFrame else { return }
-        var frame = window.frame
-        let newHeight = min(frame.height + overflow.rounded(.up), usable.height)
-        guard newHeight > frame.height else { return }
-        frame.origin.y = max(usable.minY, min(frame.maxY, usable.maxY) - newHeight)
-        frame.size.height = newHeight
-        window.setFrame(frame, display: true)
-    }
-
-    func hasTransferPicker(for draft: TransferDraft) -> Bool {
-        transferPickerDraftID == draft.id
-    }
-
-    func canEditTransferDraft(_ draft: TransferDraft) -> Bool {
-        dialog === draft && draft.windowPresentationID != nil && !isQuitting
-            && !draft.preparing && !draft.committing && !hasTransferPicker(for: draft)
-            && draft.plan == nil && draft.copyPreview == nil && draft.ingestPreview == nil
-    }
-
-    func registerTransferPicker(_ picker: NSOpenPanel, for draft: TransferDraft) -> NSWindow? {
-        guard lastPicker == nil, externalEditorPicker == nil, canEditTransferDraft(draft), let window = transferWindow(for: draft),
-              window.isVisible, window.attachedSheet == nil else { return nil }
-        lastPicker = picker
-        transferPickerDraftID = draft.id
-        return window
-    }
-
-    func finishFolderPicker(_ picker: NSOpenPanel, for draft: TransferDraft?) -> Bool {
-        guard lastPicker === picker, transferPickerDraftID == draft?.id else { return false }
-        lastPicker = nil
-        return draft.map(canEditTransferDraft) ?? true
-    }
-
-    func cancelTransferDraft(_ draft: TransferDraft, closeNativeWindow: Bool = true) {
-        guard !draft.committing else { return }
-        finishTransferDraft(draft, closeNativeWindow: closeNativeWindow)
-    }
-
-    func finishTransferDraft(_ draft: TransferDraft, closeNativeWindow: Bool = true) {
-        guard dialog === draft, !hasTransferPicker(for: draft) else { return }
-        let window = closeNativeWindow ? transferWindow(for: draft) : nil
-        transferWorkflow.draft = nil
-        window?.close()
-    }
     @ObservationIgnored var writeTask: Task<Void, Never>?
     @ObservationIgnored private var tagWriteRevision = 0
     @ObservationIgnored private var savedTagWriteRevision = 0
@@ -388,12 +311,6 @@ final class Workspace {
     @ObservationIgnored var arrangementWrites: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var pendingArrangements: [String: ReviewArrangement] = [:]
     @ObservationIgnored var arrangementUndoWrites: [String: [(ReviewHistoryAction, ReviewArrangementChange)]] = [:]
-    @ObservationIgnored private var reviewSessions: [SavedReviewSession]
-    @ObservationIgnored private var reviewSessionsDirty = false
-    @ObservationIgnored private var reviewSessionSaveTimer: Task<Void, Never>?
-    @ObservationIgnored private var reviewSessionWrite: Task<Void, Never>?
-    @ObservationIgnored private var reviewSessionWriteRevision = 0
-    @ObservationIgnored private var reviewSessionSaveError: String?
 
     var activeTab: ReviewTab? { tabs.first { $0.id == activeID } }
     var activeFolderIsFavorite: Bool {
@@ -401,111 +318,7 @@ final class Workspace {
         return favorites.contains { $0.path == tab.lease.url.path }
     }
     var focusedCapture: PhotoCapture? { activeTab?.focused }
-    var currentSelection: [PhotoCapture] {
-        guard let tab = activeTab, tab.canReviewPhotos else { return [] }
-        let visible = tab.visible
-        return tab.selection.compactMap { tab.position[$0] }.sorted().map { visible[$0] }
-    }
-    var canHandoff: Bool {
-        guard canOpenHandoff else { return false }
-        let selection = currentSelection
-        return !selection.isEmpty && selection.allSatisfy { deliveryHandoffBlock(for: $0) == nil }
-    }
-
-    var canBeginDelivery: Bool {
-        guard canOpenHandoff else { return false }
-        let selection = currentSelection
-        return !selection.isEmpty && selection.allSatisfy { !$0.hasAmbiguousCompanions && transferBlock(for: $0) == nil }
-    }
-
-    private var canOpenHandoff: Bool {
-        dialog == nil && activeTab?.isLoading == false && !runningTransfer && !exports.isWorking
-            && captureOneCatalogStatus == nil
-    }
-
-    func handoffBlock(for capture: PhotoCapture) -> String? {
-        if capture.hasAmbiguousCompanions { return "Resolve the file companions for \(capture.filename)." }
-        if !metadataRecoveryTabIDs.isEmpty,
-           tabs.contains(where: { metadataRecoveryTabIDs.contains($0.id) && $0.byID[capture.id] != nil }) {
-            return Self.metadataInspectionMessage
-        }
-        if marksStore.entry(for: capture.id).isPending { return "Wait for the metadata save for \(capture.filename)." }
-        if interruptedSidecarWrites[capture.id] != nil { return "\(capture.filename). \(InterruptedSidecarWrite.message)" }
-        if let block = imageOnlyRecoveryBlock(for: capture) { return block }
-        if draftStore.session(for: capture.id).draft?.isDirty == true { return "Save the metadata draft for \(capture.filename) first." }
-        if let error = marksStore.entry(for: capture.id).error { return "\(capture.filename). \(error)" }
-        return transferBlock(for: capture)
-    }
-
-    func deliveryHandoffBlock(for capture: PhotoCapture) -> String? {
-        if selectionMetadataWriteInProgress(for: capture) {
-            return "Wait for the metadata save for \(capture.filename)."
-        }
-        if let block = selectionHandoffBlock(for: capture) { return block }
-        if editorialPastes[capture.id] != nil { return "Save the metadata paste for \(capture.filename) first." }
-        return handoffBlock(for: capture)
-    }
-
-    func awaitMetadataForDelivery(_ captures: [PhotoCapture]) async throws {
-        try Task.checkCancellation()
-        if !metadataRecoveryTasks.isEmpty {
-            let ids = Set(captures.map(\.id))
-            for tab in tabs where ids.contains(where: { tab.byID[$0] != nil }) {
-                await metadataRecoveryTasks[tab.id]?.value
-            }
-        }
-        await awaitSelectionMetadataWrites(for: captures)
-        try Task.checkCancellation()
-        try await flushMetadataAutosaves(for: captures)
-        try Task.checkCancellation()
-    }
-
-    func needsDeliveryMetadataWait(for captures: [PhotoCapture]) -> Bool {
-        captures.contains {
-            marksStore.entry(for: $0.id).isPending || draftStore.session(for: $0.id).draft?.isDirty == true
-                || selectionMetadataWriteInProgress(for: $0)
-        }
-    }
-
-    func advanceHandoffMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        if let reviewed = transferWorkflow.pendingInlineRename, reviewed.id == id {
-            transferWorkflow.pendingInlineRename = update(reviewed)
-        }
-        dialog?.advanceCopyMetadataCapture(id, updating: update)
-        exports.draft?.advanceMetadataCapture(id, updating: update)
-    }
-
-    func admitHandoff(_ captures: [PhotoCapture], copyPlan: PhotoCopyPreview? = nil) throws {
-        if let copyPlan, let block = copyPlanBlock(for: copyPlan) {
-            throw HandoffAdmissionError(reason: block)
-        }
-        if let block = captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
-            throw HandoffAdmissionError(reason: block)
-        }
-        handoffAdmissionCaptureIDs = Set(captures.map(\.id))
-    }
-
-    func releaseHandoffAdmission() {
-        handoffAdmissionCaptureIDs.removeAll()
-    }
-
-    var canRename: Bool { renameSelectionProblem == nil }
-
-    var renameSelectionProblem: String? {
-        guard let tab = activeTab else { return "Select photos to rename." }
-        return renameProblem(for: currentSelection, in: tab)
-    }
-
-    func renameProblem(for captures: [PhotoCapture], in tab: ReviewTab) -> String? {
-        guard !captures.isEmpty else { return "Select photos to rename." }
-        guard tab.canWrite else { return "Rename requires a writable local APFS folder." }
-        guard canOpenHandoff else { return "Wait for the current operation to finish before renaming." }
-        return captures.lazy.compactMap { self.renameDraftBlock(for: $0) }.first
-    }
-
-    func renameDraftBlock(for capture: PhotoCapture) -> String? {
-        tagSaveIssue ?? deliveryHandoffBlock(for: capture)
-    }
+    var currentSelection: [PhotoCapture] { activeTab?.selectedVisibleCaptures ?? [] }
 
     init(
         supportDirectory: URL? = nil,
@@ -554,12 +367,12 @@ final class Workspace {
         marksStore.replaceLocalMarks(configuration.marks)
         configuration.marks = [:]
         saved = configuration
-        reviewSessions = Array(restoredSessions.value.prefix(48))
         workspaceRecoveryNotices = [restoredState.notice, restoredSessions.notice].compactMap { $0 }
         store = WorkspaceStore(
             workspaceFile: stateFile, reviewSessionsFile: sessionsFile, draftsURL: draftsURL,
             workspaceWriteBlock: restoredState.writeBlock, reviewSessionsWriteBlock: restoredSessions.writeBlock
         )
+        reviewSessions = ReviewSessionStore(restored: restoredSessions.value, folderTabs: folderTabs, persistence: store)
         shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"))
         arrangementStore = ReviewArrangementStore(support: support)
         jobLog = JobLog(fileURL: support.appending(path: "Jobs.log"))
@@ -599,13 +412,10 @@ final class Workspace {
         }
         memoryPressureObserver = ReviewMemoryPressureObserver(media: media)
         templateLibrary.changed = { [weak self] in self?.saveWorkspace() }
-        transferWorkflow.draftChanged = { [weak self] previous, current in
+        transferWorkflow.presentDraft = { [weak self] current in
             guard let self else { return }
-            if previous !== current {
-                transferWorkflow.window = nil
-                if let role = current?.purpose.window { presentTransferWindow?(role) }
-            }
-            if current?.purpose == .rename, current?.inlineRenameStem == nil,
+            if let role = current.purpose.window { presentTransferWindow?(role) }
+            if let current = current as? RenameDraft, current.inlineRenameStem == nil,
                contactSheetWindow?.isVisible != true || keyReviewWindow == .preview { showGrid() }
         }
         transferWorkflow.reservationsLoaded = { [weak self] in
@@ -618,18 +428,11 @@ final class Workspace {
             self?.handleReviewHistoryShortcut(direction, in: window) == true
         }
         marksStore.writesReleased = { [weak self] ids in self?.reviewWritesReleased(ids) }
-        syncReferences()
         if let problem = sidebarRoots.persistenceProblem ?? browser.persistenceProblem { notice = problem }
     }
 
     isolated deinit {
         footerIssuesTask?.cancel()
-    }
-
-    func syncReferences() {
-        recents = access.recent
-        favorites = access.favorites
-        browseFolders = access.browseFolders
     }
 
     func savePreferences() {
@@ -798,7 +601,7 @@ final class Workspace {
                 if tagSaveIssue == nil { notice = workspaceSaveError }
                 return false
             }
-            let sessionsError = reviewSessionsDirty ? reviewSessionSaveError ?? "Couldn’t save folder review sessions." : nil
+            let sessionsError = reviewSessions.unsavedError
             if let sessionsError, store.reviewSessionsWriteBlock == nil {
                 notice = sessionsError
                 return false
@@ -818,122 +621,7 @@ final class Workspace {
 
     func flushMetadataDrafts() -> Task<Bool, Never>? { draftStore.flushCheckpoint() }
 
-    private func observeReviewSession(_ tab: ReviewTab) {
-        withObservationTracking {
-            _ = tab.reviewSession
-            _ = tab.layoutGeneration
-        } onChange: { [weak self, weak tab] in
-            Task { @MainActor in
-                guard let self, let tab, self.tabs.contains(where: { $0 === tab }) else { return }
-                self.observeReviewSession(tab)
-                self.scheduleReviewSessionSave()
-            }
-        }
-    }
-
-    private func scheduleReviewSessionSave() {
-        guard reviewSessionSaveTimer == nil else { return }
-        reviewSessionSaveTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(450)) }
-            catch { return }
-            self?.reviewSessionSaveTimer = nil
-            _ = self?.flushReviewSessions()
-        }
-    }
-
-    func flushReviewSessions() -> Task<Void, Never>? {
-        reviewSessionSaveTimer?.cancel()
-        reviewSessionSaveTimer = nil
-        for tab in tabs { rememberReviewSession(tab) }
-        return writeReviewSessions()
-    }
-
-    private func rememberReviewSession(_ tab: ReviewTab) {
-        guard !tab.isProvisionalIngestTab else { return }
-        let snapshot = tab.reviewSession
-        if let index = reviewSessions.firstIndex(where: { $0.folderPath == snapshot.folderPath }) {
-            guard reviewSessions[index] != snapshot else { return }
-            reviewSessions.remove(at: index)
-        }
-        reviewSessions.insert(snapshot, at: 0)
-        if reviewSessions.count > 48 { reviewSessions.removeLast() }
-        reviewSessionsDirty = true
-    }
-
-    private func writeReviewSessions() -> Task<Void, Never>? {
-        guard reviewSessionsDirty else { return reviewSessionWrite }
-        let snapshot = reviewSessions
-        let previous = reviewSessionWrite
-        reviewSessionsDirty = false
-        reviewSessionWriteRevision += 1
-        let revision = reviewSessionWriteRevision
-        let writer = Task { [weak self, store] in
-            await previous?.value
-            defer {
-                if self?.reviewSessionWriteRevision == revision { self?.reviewSessionWrite = nil }
-            }
-            do {
-                try await store.saveReviewSessions(snapshot)
-                if self?.reviewSessionWriteRevision == revision { self?.reviewSessionSaveError = nil }
-            } catch {
-                if self?.reviewSessionWriteRevision == revision {
-                    self?.reviewSessionsDirty = true
-                    self?.reviewSessionSaveError = "Couldn’t save folder review sessions. \(error.localizedDescription)"
-                }
-                Logger(subsystem: "com.degner.framereview", category: "Review")
-                    .error("Could not save folder review sessions. \(error.localizedDescription)")
-            }
-        }
-        reviewSessionWrite = writer
-        return writer
-    }
-
-    func pickFolder(
-        _ title: String, prompt: String = "Choose Folder", profile: FolderOpenProfile? = nil,
-        transferDraft: TransferDraft? = nil,
-        onChoice: @escaping @MainActor (URL) -> Void
-    ) {
-        pickFolders(title, prompt: prompt, profile: profile, transferDraft: transferDraft) { urls in
-            if let first = urls.first { onChoice(first) }
-        }
-    }
-
-    func pickFolders(
-        _ title: String, prompt: String, startingAt: URL? = nil, multiple: Bool = false,
-        allowingNewFolders: Bool = true, message: String? = nil,
-        profile: FolderOpenProfile? = nil, transferDraft: TransferDraft? = nil, onCancel: (@MainActor () -> Void)? = nil,
-        onChoice: @escaping @MainActor ([URL]) -> Void
-    ) {
-        guard lastPicker == nil, externalEditorPicker == nil else { onCancel?(); return }
-        let picker = NSOpenPanel()
-        picker.title = title
-        picker.prompt = prompt
-        picker.directoryURL = startingAt
-        picker.canChooseDirectories = true
-        picker.canChooseFiles = false
-        picker.allowsMultipleSelection = multiple
-        picker.canCreateDirectories = allowingNewFolders
-        if let message { picker.message = message }
-        let presentingWindow: NSWindow?
-        if let transferDraft {
-            guard let owner = registerTransferPicker(picker, for: transferDraft) else { onCancel?(); return }
-            presentingWindow = owner
-        } else {
-            presentingWindow = nil
-            lastPicker = picker
-        }
-        let finish: @Sendable (NSApplication.ModalResponse) -> Void = { [weak self, weak picker] response in
-            MainActor.assumeIsolated {
-                guard let self, let picker, self.finishFolderPicker(picker, for: transferDraft) else { return }
-                if response == .OK { profile?.record(.pickerAccepted) }
-                let urls = picker.urls
-                if response == .OK, !urls.isEmpty { onChoice(urls) }
-                else { onCancel?() }
-            }
-        }
-        if let presentingWindow { picker.beginSheetModal(for: presentingWindow, completionHandler: finish) }
-        else { picker.begin(completionHandler: finish) }
-    }
+    func flushReviewSessions() -> Task<Void, Never>? { reviewSessions.flush() }
 
     func openFolder() {
         openFolder(fromSidebar: false)
@@ -1156,19 +844,7 @@ final class Workspace {
         if let folders = saved.foldersIncludingSubfolders {
             saved.foldersIncludingSubfolders = Set(folders.map { relocatedFolderPath($0) ?? $0 })
         }
-        reviewSessions = reviewSessions.map { session in
-            let path = relocatedFolderPath(session.folderPath) ?? session.folderPath
-            var position = session.position
-            if let id = position?.captureID { position?.captureID = relocatedID(id) }
-            return SavedReviewSession(folderPath: path, scope: session.scope, sort: session.sort, reverse: session.reverse,
-                                      enabledRatings: session.enabledRatings, enabledColors: session.enabledColors,
-                                      query: session.query, position: position,
-                                      selectedIDs: session.selectedIDs.map { Set($0.map(relocatedID)) },
-                                      customSortSlot: session.customSortSlot, findSelectsMatches: session.findSelectsMatches,
-                                      referenceID: session.referenceID.map(relocatedID), viewportY: session.viewportY)
-        }
-        reviewSessionsDirty = true
-        _ = writeReviewSessions()
+        reviewSessions.relocate(folderPath: relocatedFolderPath, captureID: relocatedID)
         for opened in tabs {
             opened.selection = Set(opened.selection.map(relocatedID))
             if let focus = opened.focus { opened.focus = relocatedID(focus) }
@@ -1195,11 +871,9 @@ final class Workspace {
             } else { scan(opened) }
         }
         sidebarRoots.relocate(from: source, to: destination)
-        browser.relocate(from: source, to: destination)
-        relocateFolderBrowserSnapshots(from: source, to: destination, remapID: relocatedID)
+        browser.relocate(from: source, to: destination, remapID: relocatedID)
         if !markKeys.isEmpty { saveTagChanges() } else { saveWorkspace() }
         browseFolderRevision += 1
-        syncReferences()
     }
 
     func openDroppedFolders(_ leases: [FolderLease]) {
@@ -1261,7 +935,6 @@ final class Workspace {
                 } else {
                     scan(existing)
                 }
-                syncReferences()
             } else if activateTab {
                 activate(existing, recordsBrowserVisit: false)
             }
@@ -1270,11 +943,12 @@ final class Workspace {
             else { suspendFolderBrowserContext(existing) }
             return
         }
-        let session = folderBrowserSnapshots[lease.url.path]?.session ?? reviewSessions.first { $0.folderPath == lease.url.path }
+        let snapshot = browser.snapshot(for: lease.url)
+        let session = snapshot?.session ?? reviewSessions.session(for: lease)
         let tab = ReviewTab(lease: lease, session: session, includesSubfolders: folderIncludesSubfolders(at: lease.url))
         tab.isProvisionalIngestTab = provisionalIngest
         attachPlannedIngestSlots(to: tab)
-        if let snapshot = folderBrowserSnapshots[lease.url.path] { snapshot.restore(in: tab) }
+        if let snapshot { snapshot.restore(in: tab) }
         else if !restoringPosition { tab.cancelPendingReviewPosition() }
         tab.previewTargetChanged = { [weak self, weak tab] in
             guard let self, self.activeTab === tab else { return }
@@ -1283,17 +957,16 @@ final class Workspace {
         tab.folderOpenProfile = profile
         folderTabs.append(tab)
         if activateTab { folderTabs.activate(tab.id) }
-        observeReviewSession(tab)
+        reviewSessions.observe(tab)
         watchFolder(in: tab)
         scan(tab)
         if activateTab, recordsBrowserVisit { recordExternalFolderVisit(lease) }
         if !activateTab { suspendFolderBrowserContext(tab) }
         trimFolderBrowserContexts()
-        syncReferences()
     }
 
     func watchFolder(in tab: ReviewTab) {
-        guard !folderBrowserSuspended.contains(tab.id) else {
+        guard !browser.isSuspended(tab) else {
             tab.watcher = nil
             return
         }
@@ -1374,15 +1047,12 @@ final class Workspace {
 
     func releaseFolderBrowserContext(_ tab: ReviewTab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-        if !tab.isProvisionalIngestTab {
-            folderBrowserSnapshots[tab.lease.url.path] = FolderReviewSnapshot(tab)
-        }
+        browser.release(tab)
         discardSelectionMetadata(in: tab.id)
         editorialPastes = editorialPastes.filter { $0.value.tabID != tab.id || marksStore.entry(for: $0.key).isPending }
         cancelMetadataEmbedding(for: tab)
         finishMetadataAutosaves(in: tab)
-        rememberReviewSession(tab)
-        _ = writeReviewSessions()
+        reviewSessions.saveBeforeClosing(tab)
         tab.pendingFolderRefresh = nil
         tab.scanTask?.cancel()
         tab.debounce?.cancel()
@@ -1394,8 +1064,6 @@ final class Workspace {
         tab.watcher = nil
         metadataRecoveryTabs.remove(tab.id)
         folderTabs.remove(at: index)
-        folderBrowserSuspended.remove(tab.id)
-        folderBrowserUsage[tab.id] = nil
         if activeID == tab.id {
             cancelSidebarFolderOpen()
             folderTabs.activate(nil)
@@ -1456,7 +1124,7 @@ final class Workspace {
 
     func reviewVolumeDidMount(at volume: URL) {
         invalidateBrowseFolders(on: volume)
-        for tab in reviewTabs(on: volume) where tab.isDriveDisconnected && tab.canScanCurrentLease() && !folderBrowserSuspended.contains(tab.id) {
+        for tab in reviewTabs(on: volume) where tab.isDriveDisconnected && tab.canScanCurrentLease() && !browser.isSuspended(tab) {
             watchFolder(in: tab)
             scan(tab)
         }
@@ -1562,108 +1230,16 @@ final class Workspace {
     }
 
     func startReviewMonitoring() {
-        guard reviewNotifications.isEmpty else { return }
+        guard !folderMonitor.isMonitoring else { return }
         monitorJobActivity()
         monitorFooterIssues()
-        let center = NSWorkspace.shared.notificationCenter
-        Publishers.Merge3(
-            NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification),
-            center.publisher(for: NSWorkspace.didMountNotification),
-            center.publisher(for: NSWorkspace.didUnmountNotification)
-        )
-        .receive(on: DispatchQueue.main)
-        .sink { [weak self] event in
-            guard let self else { return }
-            let volume = event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
-            if event.name == NSWorkspace.didUnmountNotification, let volume { reviewVolumeDidUnmount(at: volume) }
-            if let draft = dialog, draft.purpose == .ingest { refreshIngestMountedVolumes(draft) }
-            if let url = volume {
-                if event.name == NSWorkspace.didMountNotification {
-                    reviewVolumeDidMount(at: url)
-                    openIngestForMountedCard(at: url)
-                }
-                if event.name == NSWorkspace.didUnmountNotification {
-                    if let draft = dialog, draft.purpose == .ingest { ingestVolumeDidUnmount(at: url, in: draft) }
-                }
-            }
-            recheckAfterActivation()
-            if event.name == NSApplication.didBecomeActiveNotification { startReviewFolderChecks() }
-        }
-        .store(in: &reviewNotifications)
-        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.reviewFolderCheckTask?.cancel()
-                self?.reviewFolderCheckTask = nil
-            }
-            .store(in: &reviewNotifications)
+        folderMonitor.start(for: self)
         windowRouter.startMonitoring()
-        if NSApp?.isActive == true { startReviewFolderChecks() }
         refreshHistory()
     }
 
-    private func startReviewFolderChecks() {
-        guard reviewFolderCheckTask == nil else { return }
-        reviewFolderCheckTask = Task(priority: .utility) { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(2), tolerance: .milliseconds(250)) }
-                catch { return }
-                guard let self else { return }
-                await checkVisibleReviewFolder()
-            }
-        }
-    }
-
-    private func checkVisibleReviewFolder() async {
-        guard NSApp?.isActive == true, let tab = activeTab, canCheckReviewFolder(tab) else { return }
-        let windows = [(contactSheetWindow, false), (previewWindow, true)].filter { window, _ in
-            window?.isVisible == true && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true
-        }
-        guard !windows.isEmpty else { return }
-        let captures = windows.flatMap { window, isPreview -> [PhotoCapture] in
-            if isPreview {
-                return ((previewSession?.filmstripVisibleIDs ?? []).compactMap { tab.byID[$0] }
-                    + [tab.focused, tab.pinned].compactMap { $0 })
-            }
-            return GridSurface.find(in: window?.contentView, for: tab)?.owner?.capturesInViewport() ?? []
-        }
-        await checkReviewFolder(in: tab, visible: captures)
-    }
-
-    private func canCheckReviewFolder(_ tab: ReviewTab) -> Bool {
-        activeID == tab.id && !isQuitting && !tab.includesSubfolders && tab.canReviewPhotos && tab.scanDirectoryRevision != nil
-            && !tab.isRenaming && !tab.isLoading && tab.scanTask == nil && tab.pendingFolderRefresh == nil
-    }
-
-    func checkReviewFolder(in tab: ReviewTab, visible: [PhotoCapture]) async {
-        guard !reviewFolderCheckInFlight, canCheckReviewFolder(tab), let revision = tab.scanDirectoryRevision else { return }
-        reviewFolderCheckInFlight = true
-        defer { reviewFolderCheckInFlight = false }
-        let lease = tab.lease
-        var seen: Set<String> = []
-        let priority = [tab.focused, tab.pinned].compactMap { $0 }.filter { seen.insert($0.id).inserted }
-        let viewport = visible.filter { seen.insert($0.id).inserted }
-        // A large display may expose more tiles. Rotate through them over successive checks.
-        let count = min(viewport.count, 64 - priority.count)
-        let start = nextViewportCheck
-        let captures = priority + (0..<count).map { viewport[(start + $0) % viewport.count] }
-        nextViewportCheck = viewport.isEmpty ? 0 : (start + count) % viewport.count
-        let check = Task.detached(priority: .utility) {
-            defer { withExtendedLifetime(lease) {} }
-            return try? PhotoLibrary.reviewChanges(in: lease.url, since: revision, checking: captures)
-        }
-        let change = await withTaskCancellationHandler {
-            await check.value
-        } onCancel: {
-            check.cancel()
-        }
-        guard !Task.isCancelled, let change, canCheckReviewFolder(tab),
-              tab.lease === lease, tab.scanDirectoryRevision == revision else { return }
-        scheduleRefresh(tab, change: change)
-    }
-
     func scheduleRefresh(_ tab: ReviewTab, change: FolderEvents.Change = .fullScan, immediately: Bool = false) {
-        guard !folderBrowserSuspended.contains(tab.id), !tab.isRenaming, !tab.isDriveDisconnected, tabs.contains(where: { $0.id == tab.id }) else { return }
+        guard !browser.isSuspended(tab), !tab.isRenaming, !tab.isDriveDisconnected, tabs.contains(where: { $0.id == tab.id }) else { return }
         tab.pendingFolderRefresh = tab.pendingFolderRefresh?.including(change) ?? change
         if immediately {
             startFolderRefresh(tab)
@@ -1695,7 +1271,7 @@ final class Workspace {
     }
 
     private func startFolderRefresh(_ tab: ReviewTab) {
-        guard !folderBrowserSuspended.contains(tab.id), !tab.isRenaming, tabs.contains(where: { $0.id == tab.id }), let change = tab.pendingFolderRefresh else { return }
+        guard !browser.isSuspended(tab), !tab.isRenaming, tabs.contains(where: { $0.id == tab.id }), let change = tab.pendingFolderRefresh else { return }
         tab.debounce?.cancel()
         tab.debounce = nil
         guard tab.scanTask == nil else { return }
@@ -1917,21 +1493,20 @@ final class Workspace {
         loadFocusedMetadata()
     }
 
+    @concurrent nonisolated private static func captureDates(
+        for captures: [PhotoCapture], lease: FolderLease
+    ) async -> [String: Date] {
+        defer { withExtendedLifetime(lease) {} }
+        return await PhotoLibrary.captureDatesConcurrently(for: captures, usesFileCreationFallback: true)
+    }
+
     private func loadCaptureDates(_ tab: ReviewTab) {
         let new = tab.captures.filter { tab.datedRevisions[$0.id] != $0.primary.revision }
         guard !new.isEmpty else { return }
         tab.dateTask?.cancel()
         let lease = tab.lease
-        tab.dateTask = Task { [weak self, weak tab] in
-            let worker = Task.detached(priority: .utility) {
-                defer { withExtendedLifetime(lease) {} }
-                return await PhotoLibrary.captureDatesConcurrently(for: new, usesFileCreationFallback: true)
-            }
-            let dates = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: {
-                worker.cancel()
-            }
+        tab.dateTask = Task(priority: .utility) { [weak self, weak tab] in
+            let dates = await Self.captureDates(for: new, lease: lease)
             guard !Task.isCancelled, let self, let tab else { return }
             tab.dateTask = nil
             let previousFocus = tab.focus

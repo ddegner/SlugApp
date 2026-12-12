@@ -62,7 +62,7 @@ extension Workspace {
         guard !hasReviewModal, !isQuitting, captureOneCatalogStatus == nil else { return false }
         return !currentSelection.isEmpty
     }
-    var canChooseExternalEditor: Bool { lastPicker == nil && !hasReviewModal && !isQuitting }
+    var canChooseExternalEditor: Bool { folderPicker == nil && !hasReviewModal && !isQuitting }
 
     var externalEditor: ExternalEditorSelection? {
         let url: URL?

@@ -150,6 +150,23 @@ struct JobLogTests {
         }
     }
 
+    @Test func snapshotIncludesCompletionWaitingInTheNextBatch() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path, limits: .init(pending: 10, entries: 12, bytes: 20_000,
+                                                         coalescingMilliseconds: 10_000))
+            let id = UUID()
+            log.record(.init(jobID: id, workflow: .saveMetadata, severity: .error,
+                             step: "Needs attention", message: "Embedding interrupted."))
+            await log.flush()
+            log.record(.init(jobID: id, workflow: .saveMetadata, step: "Done", message: "Embedded and verified."))
+            let snapshot = await log.snapshot(matching: .init(jobID: id))
+            #expect(snapshot.entries.map(\.step) == ["Done", "Needs attention"])
+            #expect(snapshot.currentErrors(since: .distantPast).isEmpty)
+            let reopened = await JobLog(fileURL: path).snapshot()
+            #expect(reopened.entries.map(\.id) == snapshot.entries.map(\.id))
+        }
+    }
+
     @Test func pendingResultWarningResolvesOnCompletion() async throws {
         try await withLogPath { path in
             let log = JobLog(fileURL: path)
@@ -166,6 +183,35 @@ struct JobLogTests {
             #expect(await log.footerSummary(since: start).occurrences.isEmpty)
             #expect(await log.snapshot().entries.count == 2)
         }
+    }
+
+    @MainActor @Test func jobObservationFollowsReplacementsAndReleasesTheWorkspace() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        weak var released: Workspace?
+        do {
+            let workspace = testWorkspace(supportDirectory: root)
+            released = workspace
+            func waitForVisibleIDs(_ ids: Set<UUID>) async throws {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+                while workspace.jobActivityClock.visibleIDs != ids && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                try #require(workspace.jobActivityClock.visibleIDs == ids)
+            }
+            let first = JobStatus(id: UUID(), workflow: .ingest, phase: .preparing)
+            workspace.dropJobStatus = first
+            workspace.monitorJobActivity()
+            #expect(workspace.jobActivityClock.visibleIDs == [first.id])
+            for _ in 0..<3 {
+                let next = JobStatus(id: UUID(), workflow: .saveMetadata, phase: .running)
+                workspace.dropJobStatus = next
+                try await waitForVisibleIDs([next.id])
+            }
+            workspace.dropJobStatus = nil
+            try await waitForVisibleIDs([])
+        }
+        #expect(released == nil)
     }
 
     @MainActor @Test func activityClockDelaysCopyAndExportButShowsIngestAndMetadataImmediately() {

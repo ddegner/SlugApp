@@ -29,10 +29,10 @@ struct ReviewFocusHardeningTests {
         }
         try #require(window.makeFirstResponder(first))
         let tab = try event("\t", key: 48, in: window)
-        workspace.lastPicker = NSOpenPanel()
+        workspace.folderPicker = FolderPicker(panel: NSOpenPanel())
         #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
         #expect(first.currentEditor() === window.firstResponder)
-        workspace.lastPicker = nil
+        workspace.folderPicker = nil
         workspace.folderRenameInProgress = true
         #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
         workspace.folderRenameInProgress = false
@@ -114,7 +114,7 @@ struct ReviewFocusHardeningTests {
         try #require(window.makeFirstResponder(choice))
         #expect(coordinator.actualTarget(in: window) == .metadata(identity))
         var commands: [ShortcutCommand] = []
-        workspace.reviewShortcutSurfaces.update(window: .contactSheet, kind: .metadata, owner: owner, actions: [
+        workspace.reviewShortcutSurfaces.update(window: .contactSheet, owner: owner, actions: [
             .saveAndNext: ReviewCommandAction(isEnabled: true) { commands.append(.saveAndNext) },
             .copyMetadata: ReviewCommandAction(isEnabled: true) { commands.append(.copyMetadata) }
         ], acceptsTextEditingShortcuts: true)

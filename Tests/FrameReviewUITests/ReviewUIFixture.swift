@@ -77,20 +77,6 @@ final class ReviewUIFixture {
         try await wait { self.preview.title.hasPrefix(String(Self.filename(index).dropLast(4))) }
     }
 
-    var focusedText: (value: String, selection: String?)? {
-        var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString,
-                                            &focused) == .success,
-              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-        let element = focused as! AXUIElement
-        var value: CFTypeRef?
-        var selection: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success,
-              let string = value as? String else { return nil }
-        AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selection)
-        return (string, selection as? String)
-    }
-
     var deliveredInput: [[String: String]] {
         guard let data = try? Data(contentsOf: root.appending(path: "input-events.json")) else { return [] }
         if let records = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] { return records }
@@ -104,11 +90,14 @@ final class ReviewUIFixture {
         try? FileManager.default.removeItem(at: temporaryDirectory)
     }
 
-    func wait(timeout: Duration = .seconds(8), _ predicate: () -> Bool) async throws {
+    func wait(
+        timeout: Duration = .seconds(8), file: StaticString = #filePath, line: UInt = #line,
+        _ predicate: () -> Bool
+    ) async throws {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while !predicate() {
             guard ContinuousClock.now < deadline else {
-                XCTFail("Timed out waiting for UI condition\n" + app.debugDescription)
+                XCTFail("Timed out waiting for UI condition", file: file, line: line)
                 throw CocoaError(.userCancelled)
             }
             try await Task.sleep(for: .milliseconds(10))

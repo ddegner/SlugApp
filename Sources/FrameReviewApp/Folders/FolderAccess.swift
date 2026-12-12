@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Observation
 import UniformTypeIdentifiers
 import os
 
@@ -139,45 +140,37 @@ struct BrowseFolderObservation: Sendable {
     func cancel() { watcher.cancel() }
 }
 
-@MainActor
+@MainActor @Observable
 final class FolderAccess {
+    private enum ListKey: String, CaseIterable {
+        case authorizedFolders, reviewFolders, favoriteFolders, browseFolders
+    }
+
     private let defaults: UserDefaults
+
+    // Views observe these lists independently. Authorization and edits always read the latest saved grants.
+    private(set) var recent: [FolderReference] = []
+    private(set) var favorites: [FolderReference] = []
+    private(set) var browseFolders: [FolderReference] = []
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         migrateBrowseFoldersToFavorites()
+        recent = load(.reviewFolders)
+        favorites = load(.favoriteFolders)
+        browseFolders = load(.browseFolders)
     }
 
     private func migrateBrowseFoldersToFavorites() {
         let migrationKey = "reviewBrowseFoldersMigratedToFavorites"
         guard !defaults.bool(forKey: migrationKey) else { return }
         // Leave unreadable data intact and retry after it is recovered.
-        func decoded(_ key: String) -> [FolderReference]? {
-            guard let data = defaults.data(forKey: key) else { return [] }
-            return try? JSONDecoder().decode([FolderReference].self, from: data)
-        }
-        guard let favorites = decoded("favoriteFolders"), let browse = decoded("browseFolders") else { return }
-        var merged: [FolderReference] = []
-        var indices: [String: Int] = [:]
-        for reference in favorites + browse {
-            let path = reference.url.standardizedFileURL.path
-            if let index = indices[path] {
-                if merged[index].bookmark == nil, reference.bookmark != nil {
-                    merged[index] = FolderReference(path: path, bookmark: reference.bookmark)
-                }
-            } else {
-                indices[path] = merged.count
-                merged.append(FolderReference(path: path, bookmark: reference.bookmark))
-            }
-        }
-        if merged != favorites { save(merged, key: "favoriteFolders") }
+        guard let favorites = decoded(.favoriteFolders), let browse = decoded(.browseFolders) else { return }
+        let merged = Self.normalized(favorites + browse)
+        if merged != favorites { save(merged, key: .favoriteFolders) }
         // Keep the legacy store as a backup. The marker prevents removed Favorites from returning.
         defaults.set(true, forKey: migrationKey)
     }
-
-    var recent: [FolderReference] { load("reviewFolders") }
-    var favorites: [FolderReference] { load("favoriteFolders") }
-    var browseFolders: [FolderReference] { load("browseFolders") }
 
     func authorize(_ url: URL, asRecent: Bool = false) -> FolderLease {
         let lease = FolderLease(url)
@@ -189,20 +182,20 @@ final class FolderAccess {
         let path = recordedPath ?? lease.url.path
         let renewed = try? lease.bookmarkData()
         // A destination opened through its parent's scope may be unable to renew its own bookmark.
-        let previousRecent = renewed == nil ? recent.first { $0.path == path }?.bookmark : nil
-        let savedBookmark = renewed ?? load("authorizedFolders").first { $0.path == path }?.bookmark
-            ?? previousRecent ?? favorites.first { $0.path == path }?.bookmark
-            ?? browseFolders.first { $0.path == path }?.bookmark
+        let previousRecent = renewed == nil ? load(.reviewFolders).first { $0.path == path }?.bookmark : nil
+        let savedBookmark = renewed ?? load(.authorizedFolders).first { $0.path == path }?.bookmark
+            ?? previousRecent ?? load(.favoriteFolders).first { $0.path == path }?.bookmark
+            ?? load(.browseFolders).first { $0.path == path }?.bookmark
         let reference = FolderReference(path: path, bookmark: savedBookmark)
-        upsert(reference, in: "authorizedFolders", limit: 100)
-        if renewed != nil { replaceSavedReference(at: path, with: reference, in: "browseFolders") }
+        upsert(reference, in: .authorizedFolders, limit: 100)
+        if renewed != nil { replaceSavedReference(at: path, with: reference, in: .browseFolders) }
         if asRecent {
             let recentReference = FolderReference(path: path, bookmark: renewed ?? previousRecent ?? savedBookmark)
-            upsert(recentReference, in: "reviewFolders", limit: 16)
-            var savedFavorites = favorites
+            upsert(recentReference, in: .reviewFolders, limit: 16)
+            var savedFavorites = load(.favoriteFolders)
             if renewed != nil, let index = savedFavorites.firstIndex(where: { $0.path == path }) {
                 savedFavorites[index] = reference
-                save(savedFavorites, key: "favoriteFolders")
+                save(savedFavorites, key: .favoriteFolders)
             }
         }
     }
@@ -211,8 +204,9 @@ final class FolderAccess {
         let url = reference.url
         // Descendants and relocated history entries may carry only a path. Reuse an exact
         // saved grant before asking an ancestor for access; removing a sidebar root keeps grants.
+        let path = url.standardizedFileURL.path
         let known = reference.bookmark == nil
-            ? (load("authorizedFolders") + recent + favorites + browseFolders).first { $0.path == url.standardizedFileURL.path && $0.bookmark != nil }
+            ? ListKey.allCases.lazy.flatMap { self.load($0) }.first { $0.path == path && $0.bookmark != nil }
             : nil
         let reference = known ?? reference
         let resolved = try await Task.detached(priority: .userInitiated) { () throws -> (FolderLease?, Data?) in
@@ -249,7 +243,7 @@ final class FolderAccess {
         do { return try await open(reference) }
         catch {
             guard let bookmark = reference.bookmark else { throw error }
-            let known = load("authorizedFolders").first { $0.path == reference.path }
+            let known = load(.authorizedFolders).first { $0.path == reference.path }
             let lease = try await Task.detached(priority: .userInitiated) {
                 let (lease, _) = try Self.resolveBookmark(bookmark)
                 let originalMatches = Self.originalBookmarkMatches(bookmark, reference: reference)
@@ -336,9 +330,9 @@ final class FolderAccess {
         func covers(_ path: String, under root: String) -> Bool {
             path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
         }
-        let authorizations = load("authorizedFolders")
+        let authorizations = load(.authorizedFolders)
         let remembered = Set(authorizations.map(\.path))
-        let candidates = (authorizations + browseFolders.filter { !remembered.contains($0.path) })
+        let candidates = (authorizations + load(.browseFolders).filter { !remembered.contains($0.path) })
             .sorted { $0.path.count > $1.path.count }.map { reference in
             (reference, URL(filePath: reference.path, directoryHint: .isDirectory).resolvingSymlinksInPath().path)
         }
@@ -420,62 +414,62 @@ final class FolderAccess {
 
     func setFavorite(_ favorite: Bool, at url: URL) {
         let path = url.standardizedFileURL.path
-        var items = favorites
+        var items = load(.favoriteFolders)
         guard favorite != items.contains(where: { $0.path == path }) else { return }
         if !favorite {
             items.removeAll { $0.path == path }
-            save(items, key: "favoriteFolders")
+            save(items, key: .favoriteFolders)
         } else {
-            let records = load("authorizedFolders")
+            let records = load(.authorizedFolders)
             let reference = records.first { $0.path == path } ?? FolderReference(path: path, bookmark: nil)
             // Adding a favorite must also retain locations imported from the legacy Browse section.
-            save([reference] + items, key: "favoriteFolders")
+            save([reference] + items, key: .favoriteFolders)
         }
     }
 
     func addBrowseFolder(_ lease: FolderLease) {
         remember(lease, asRecent: false)
-        var roots = browseFolders
+        var roots = load(.browseFolders)
         guard !roots.contains(where: { $0.path == lease.url.path }) else { return }
-        let reference = load("authorizedFolders").first { $0.path == lease.url.path }
+        let reference = load(.authorizedFolders).first { $0.path == lease.url.path }
             ?? FolderReference(path: lease.url.path, bookmark: nil)
         roots.append(reference)
-        save(roots, key: "browseFolders")
+        save(roots, key: .browseFolders)
     }
 
     func removeBrowseFolder(_ reference: FolderReference) {
-        save(browseFolders.filter { $0.path != reference.path }, key: "browseFolders")
+        save(load(.browseFolders).filter { $0.path != reference.path }, key: .browseFolders)
     }
 
     func moveFavorites(_ paths: [String], before target: String?) {
-        var items = favorites
+        var items = load(.favoriteFolders)
         guard items.moveSidebarItems(paths, before: target, by: \.path) else { return }
-        save(items, key: "favoriteFolders")
+        save(items, key: .favoriteFolders)
     }
 
     func moveBrowseFolders(_ paths: [String], before target: String?) {
-        var items = browseFolders
+        var items = load(.browseFolders)
         guard items.moveSidebarItems(paths, before: target, by: \.path) else { return }
-        save(items, key: "browseFolders")
+        save(items, key: .browseFolders)
     }
 
     func reconnectBrowseFolder(_ reference: FolderReference, lease: FolderLease) {
-        guard browseFolders.contains(where: { $0.path == reference.path }) else { return }
+        guard load(.browseFolders).contains(where: { $0.path == reference.path }) else { return }
         remember(lease, asRecent: false, recordedPath: reference.path)
     }
 
     func refreshSavedBookmark(_ reference: FolderReference, at path: String, bookmark: Data?) {
         guard let bookmark else { return }
         let updated = FolderReference(path: path, bookmark: bookmark)
-        upsert(updated, in: "authorizedFolders", limit: 100)
-        replaceSavedReference(at: reference.path, with: updated, in: "reviewFolders")
-        replaceSavedReference(at: reference.path, with: updated, in: "favoriteFolders")
-        replaceSavedReference(at: reference.path, with: updated, in: "browseFolders")
+        upsert(updated, in: .authorizedFolders, limit: 100)
+        replaceSavedReference(at: reference.path, with: updated, in: .reviewFolders)
+        replaceSavedReference(at: reference.path, with: updated, in: .favoriteFolders)
+        replaceSavedReference(at: reference.path, with: updated, in: .browseFolders)
     }
 
     func relocateReferences(from old: URL, into new: FolderLease) {
         let prefix = old.path + "/"
-        for key in ["authorizedFolders", "reviewFolders", "favoriteFolders", "browseFolders"] {
+        for key in ListKey.allCases {
             let entries = load(key)
             var usedPaths = Set<String>()
             let updated = entries.map { reference in
@@ -488,7 +482,7 @@ final class FolderAccess {
         }
     }
 
-    private func replaceSavedReference(at path: String, with item: FolderReference, in key: String) {
+    private func replaceSavedReference(at path: String, with item: FolderReference, in key: ListKey) {
         var items = load(key)
         if item.path != path { items.removeAll { $0.path == item.path } }
         guard let index = items.firstIndex(where: { $0.path == path }) else { return }
@@ -496,17 +490,24 @@ final class FolderAccess {
         save(items, key: key)
     }
 
-    private func upsert(_ item: FolderReference, in key: String, limit: Int) {
+    private func upsert(_ item: FolderReference, in key: ListKey, limit: Int) {
         let previous = load(key).filter { $0.id != item.id }
         save([item] + Array(previous.prefix(limit - 1)), key: key)
     }
 
-    private func load(_ key: String) -> [FolderReference] {
-        guard let data = defaults.data(forKey: key) else { return [] }
-        guard let decoded = try? JSONDecoder().decode([FolderReference].self, from: data) else { return [] }
+    private func decoded(_ key: ListKey) -> [FolderReference]? {
+        guard let data = defaults.data(forKey: key.rawValue) else { return [] }
+        return try? JSONDecoder().decode([FolderReference].self, from: data)
+    }
+
+    private func load(_ key: ListKey) -> [FolderReference] {
+        Self.normalized(decoded(key) ?? [])
+    }
+
+    private static func normalized(_ items: [FolderReference]) -> [FolderReference] {
         var normalized: [FolderReference] = []
         var indices: [String: Int] = [:]
-        for reference in decoded {
+        for reference in items {
             let path = reference.url.standardizedFileURL.path
             if let index = indices[path] {
                 if normalized[index].bookmark == nil, reference.bookmark != nil {
@@ -520,8 +521,15 @@ final class FolderAccess {
         return normalized
     }
 
-    private func save(_ items: [FolderReference], key: String) {
-        defaults.set(try? JSONEncoder().encode(items), forKey: key)
+    private func save(_ items: [FolderReference], key: ListKey) {
+        guard let data = try? JSONEncoder().encode(items) else { return }
+        defaults.set(data, forKey: key.rawValue)
+        switch key {
+        case .authorizedFolders: break
+        case .reviewFolders: recent = Self.normalized(items)
+        case .favoriteFolders: favorites = Self.normalized(items)
+        case .browseFolders: browseFolders = Self.normalized(items)
+        }
     }
 }
 

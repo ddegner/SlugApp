@@ -22,6 +22,11 @@ enum MetadataTemplateField: Hashable, Codable, Identifiable, CaseIterable {
 
     var id: Self { self }
 
+    var gpsField: IPTCField? {
+        guard case .iptc(let field) = self, IngestLocationOverrides.fields.contains(where: { $0.0 == field }) else { return nil }
+        return field
+    }
+
     var title: String {
         switch self {
         case .common(let field): field.title

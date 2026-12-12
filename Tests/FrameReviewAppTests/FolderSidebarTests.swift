@@ -1,6 +1,8 @@
 import Foundation
+import Observation
 import SwiftUI
 import Testing
+import os
 @testable import FrameReviewApp
 
 @MainActor
@@ -87,6 +89,41 @@ struct FolderSidebarTests {
         #expect(workspace.favorites.isEmpty)
     }
 
+    @Test func sidebarObservesBookmarkRenewalAndOnlyTheListsThatChanged() throws {
+        let fixture = try FolderFixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let url = try fixture.makeFolder("Favorites")
+        let recentChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = workspace.recents
+        } onChange: {
+            recentChanged.withLock { $0 = true }
+        }
+        workspace.access.setFavorite(true, at: url)
+        let original = try #require(workspace.favorites.first)
+        let favoriteChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = workspace.favorites
+        } onChange: {
+            favoriteChanged.withLock { $0 = true }
+        }
+
+        workspace.access.refreshSavedBookmark(original, at: original.path, bookmark: nil)
+        #expect(!favoriteChanged.withLock { $0 })
+        let bookmark = Data([1, 2, 3])
+        workspace.access.refreshSavedBookmark(original, at: original.path, bookmark: bookmark)
+        #expect(favoriteChanged.withLock { $0 })
+        #expect(workspace.favorites == [FolderReference(path: original.path, bookmark: bookmark)])
+        #expect(workspace.favorites == FolderAccess(defaults: fixture.defaults).favorites)
+        #expect(!recentChanged.withLock { $0 })
+
+        workspace.access.remember(FolderLease(url), asRecent: true)
+        #expect(recentChanged.withLock { $0 })
+        #expect(workspace.recents.map(\.path) == [original.path])
+        #expect(workspace.recents == FolderAccess(defaults: fixture.defaults).recent)
+    }
+
     @Test func browsingAnIngestRootOpensOnlyTheChosenChild() async throws {
         let fixture = try FolderFixture()
         defer { fixture.remove() }
@@ -102,7 +139,6 @@ struct FolderSidebarTests {
         try Data([1]).write(to: folder.appending(path: "Loose.JPG"))
         try FileManager.default.createSymbolicLink(at: folder.appending(path: "Link"), withDestinationURL: outside)
         workspace.access.addBrowseFolder(FolderLease(folder))
-        workspace.syncReferences()
         let root = try #require(workspace.browseFolders.first)
 
         let children = try await workspace.browseFolderChildren(root, within: root)

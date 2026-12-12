@@ -1,0 +1,117 @@
+import Foundation
+import FrameReviewCore
+
+struct HandoffAdmissionError: LocalizedError {
+    let reason: String
+    var errorDescription: String? { reason }
+}
+
+extension Workspace {
+    var handoffAdmissionCaptureIDs: Set<String> { transferWorkflow.admittedCaptureIDs }
+
+    var canHandoff: Bool {
+        guard canOpenHandoff else { return false }
+        let selection = currentSelection
+        return !selection.isEmpty && selection.allSatisfy { deliveryHandoffBlock(for: $0) == nil }
+    }
+
+    var deliverySelection: [PhotoCapture]? {
+        guard canOpenHandoff else { return nil }
+        let selection = currentSelection
+        guard !selection.isEmpty, selection.allSatisfy({
+            !$0.hasAmbiguousCompanions && transferBlock(for: $0) == nil
+        }) else { return nil }
+        return selection
+    }
+
+    var canBeginDelivery: Bool { deliverySelection != nil }
+
+    private var canOpenHandoff: Bool {
+        dialog == nil && activeTab?.isLoading == false && !runningTransfer && !exports.isWorking
+            && captureOneCatalogStatus == nil
+    }
+
+    func handoffBlock(for capture: PhotoCapture) -> String? {
+        if capture.hasAmbiguousCompanions { return "Resolve the file companions for \(capture.filename)." }
+        if !metadataRecoveryTabIDs.isEmpty,
+           tabs.contains(where: { metadataRecoveryTabIDs.contains($0.id) && $0.byID[capture.id] != nil }) {
+            return Self.metadataInspectionMessage
+        }
+        if marksStore.entry(for: capture.id).isPending { return "Wait for the metadata save for \(capture.filename)." }
+        if interruptedSidecarWrites[capture.id] != nil { return "\(capture.filename). \(InterruptedSidecarWrite.message)" }
+        if let block = imageOnlyRecoveryBlock(for: capture) { return block }
+        if draftStore.session(for: capture.id).draft?.isDirty == true { return "Save the metadata draft for \(capture.filename) first." }
+        if let error = marksStore.entry(for: capture.id).error { return "\(capture.filename). \(error)" }
+        return transferBlock(for: capture)
+    }
+
+    func deliveryHandoffBlock(for capture: PhotoCapture) -> String? {
+        if selectionMetadataWriteInProgress(for: capture) {
+            return "Wait for the metadata save for \(capture.filename)."
+        }
+        if let block = selectionHandoffBlock(for: capture) { return block }
+        if editorialPastes[capture.id] != nil { return "Save the metadata paste for \(capture.filename) first." }
+        return handoffBlock(for: capture)
+    }
+
+    func awaitMetadataForDelivery(_ captures: [PhotoCapture]) async throws {
+        try Task.checkCancellation()
+        if !metadataRecoveryTasks.isEmpty {
+            let ids = Set(captures.map(\.id))
+            for tab in tabs where ids.contains(where: { tab.byID[$0] != nil }) {
+                await metadataRecoveryTasks[tab.id]?.value
+            }
+        }
+        await awaitSelectionMetadataWrites(for: captures)
+        try Task.checkCancellation()
+        try await flushMetadataAutosaves(for: captures)
+        try Task.checkCancellation()
+    }
+
+    func needsDeliveryMetadataWait(for captures: [PhotoCapture]) -> Bool {
+        captures.contains {
+            marksStore.entry(for: $0.id).isPending || draftStore.session(for: $0.id).draft?.isDirty == true
+                || selectionMetadataWriteInProgress(for: $0)
+        }
+    }
+
+    func advanceHandoffMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        if let reviewed = transferWorkflow.pendingInlineRename, reviewed.id == id {
+            transferWorkflow.pendingInlineRename = update(reviewed)
+        }
+        copyDraft?.advanceCopyMetadataCapture(id, updating: update)
+        exports.draft?.advanceMetadataCapture(id, updating: update)
+    }
+
+    func admitHandoff(_ captures: [PhotoCapture], copyPlan: PhotoCopyPreview? = nil) throws {
+        if let copyPlan, let block = copyPlanBlock(for: copyPlan) {
+            throw HandoffAdmissionError(reason: block)
+        }
+        if let block = captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
+            throw HandoffAdmissionError(reason: block)
+        }
+        transferWorkflow.admit(captures)
+    }
+
+    func releaseHandoffAdmission() {
+        transferWorkflow.releaseAdmission()
+    }
+
+    var canRename: Bool { renameSelectionProblem == nil }
+
+    var renameSelectionProblem: String? {
+        guard let tab = activeTab else { return "Select photos to rename." }
+        return renameProblem(for: currentSelection, in: tab)
+    }
+
+    func renameProblem(for captures: [PhotoCapture], in tab: ReviewTab) -> String? {
+        guard !captures.isEmpty else { return "Select photos to rename." }
+        guard tab.canWrite else { return "Rename requires a writable local APFS folder." }
+        guard canOpenHandoff else { return "Wait for the current operation to finish before renaming." }
+        return captures.lazy.compactMap { self.renameDraftBlock(for: $0) }.first
+    }
+
+    func renameDraftBlock(for capture: PhotoCapture) -> String? {
+        tagSaveIssue ?? deliveryHandoffBlock(for: capture)
+    }
+}

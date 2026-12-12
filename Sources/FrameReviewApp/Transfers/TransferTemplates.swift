@@ -12,7 +12,9 @@ extension TransferDraft {
         }
         return name
     }
+}
 
+extension CopyDraft {
     func copyTemplate(_ stored: CopyPhotoOptions) -> CopyPhotoOptions {
         var options = stored.copyOnly
         if options.slug.isEmpty { options.slug = folderSlug }
@@ -27,7 +29,7 @@ extension TransferDraft {
 
     func folderName(for options: CopyPhotoOptions) throws -> String {
         guard let name = try options.destinationSubfolder(on: namingDate, timeZone: namingTimeZone) else {
-            throw CopyPhotoPatternError.missingSubfolder
+            throw TransferNamingError.missingSubfolder
         }
         return name
     }
@@ -53,7 +55,9 @@ extension TransferDraft {
         }
         return choices
     }
+}
 
+extension RenameDraft {
     func renameTemplates(_ saved: [RenameTemplate]) -> [RenameTemplate] {
         var choices = saved
         for prefix in ["", "{slug}_", "{date}_{slug}_"] where !choices.contains(where: { $0.prefix == prefix }) {
@@ -77,7 +81,7 @@ extension CopyPhotoOptions {
 }
 
 extension Workspace {
-    func saveDestinationTemplate(_ draft: TransferDraft) {
+    func saveDestinationTemplate(_ draft: CopyDraft) {
         guard canEditTransferDraft(draft), draft.copyIssue == nil, draft.copyDestinationRoot != nil else { return }
         let options = draft.storedCopyOptions.copyOnly
         var presets = saved.copyPhotoPresets ?? []
@@ -91,7 +95,7 @@ extension Workspace {
         saveWorkspace()
     }
 
-    func saveRenameTemplate(_ draft: TransferDraft) {
+    func saveRenameTemplate(_ draft: RenameDraft) {
         guard canEditTransferDraft(draft), draft.renameIssue == nil else { return }
         var templates = saved.renameTemplates ?? []
         if let index = templates.firstIndex(where: { $0.prefix == draft.prefix }) {

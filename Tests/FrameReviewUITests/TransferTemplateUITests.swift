@@ -55,6 +55,8 @@ final class TransferTemplateUITests: XCTestCase {
         try await fixture.wait { path.exists }
         path.typeKey(.rightArrow, modifierFlags: .command)
         path.typeText("/Child")
+        let expectedParent = fixture.root.appending(path: "Child").standardizedFileURL.path
+        XCTAssertEqual(path.value as? String, expectedParent)
         path.typeKey(.return, modifierFlags: [])
         let folder = window.textFields["Folder Name"]
         folder.click()
@@ -65,6 +67,8 @@ final class TransferTemplateUITests: XCTestCase {
         slug.click()
         slug.typeKey("a", modifierFlags: .command)
         slug.typeText("Story")
+        XCTAssertEqual(path.value as? String, expectedParent)
+        XCTAssertTrue(window.buttons["Copy"].isEnabled)
         let save = window.links["Save Template"]
         try await fixture.wait { save.exists && save.isHittable }
         capture(window, "Copy template")

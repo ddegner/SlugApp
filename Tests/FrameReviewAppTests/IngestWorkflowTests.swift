@@ -63,7 +63,7 @@ struct IngestWorkflowTests {
 
         workspace.selectAll()
         workspace.beginCopyPhotos()
-        let copy = try #require(workspace.dialog)
+        let copy = try #require(workspace.copyDraft)
         workspace.setCopyPhotoOptions(.init(destination: .chooseEachTime, applyTemplate: true, captionTemplateID: preset.id), for: copy)
         copy.primary = FolderLease(copies)
         await (try #require(workspace.previewTransfer(copy))).value
@@ -72,7 +72,7 @@ struct IngestWorkflowTests {
         #expect(workspace.currentJob?.isComplete == true)
 
         workspace.beginIngest()
-        let ingest = try #require(workspace.dialog)
+        let ingest = try #require(workspace.ingestDraft)
         ingest.primary = FolderLease(fixture.destination)
         #expect(workspace.loadIngestTemplate(.named(preset.id), defaultLayout: .standard, in: ingest))
         workspace.addIngestFolders([FolderLease(fixture.review)], to: ingest)
@@ -121,12 +121,12 @@ struct IngestWorkflowTests {
         #expect(preset.template.hasStoredValues)
         workspace.selectAll()
         workspace.beginCopyPhotos()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.copyDraft)
         workspace.setCopyPhotoOptions(.init(destination: .chooseEachTime, applyTemplate: true, captionTemplateID: preset.id), for: draft)
         draft.primary = FolderLease(copies)
         await (try #require(workspace.previewTransfer(draft))).value
-        #expect(draft.copyTemplateGPSFields == [.country])
-        #expect(draft.copyTemplateLocationWarning?.contains(lookupAllowed ? "Country (1)" : "Country (2)") == true)
+        #expect(draft.review?.gpsFields == [.country])
+        #expect(draft.review?.locationWarning?.contains(lookupAllowed ? "Country (1)" : "Country (2)") == true)
         await (try #require(workspace.commitTransfer(draft), Comment(rawValue: draft.error ?? "Copy review unavailable"))).value
         await workspace.transferTask?.value
         let copied = try await workspace.metadata.read(copies.appending(path: "GPS.xmp")).metadata
@@ -160,7 +160,7 @@ struct IngestWorkflowTests {
         template.editTemplateIPTC(.text("{original} {capturedate} {sequence} {ingestsequence}"), for: .instructions)
         let preset = try workspace.saveNamedCaptionTemplate(template, named: "Assignment")
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(
             folderPattern: usesSlugInNames ? "{slug}" : "Delivery",
@@ -206,7 +206,7 @@ struct IngestWorkflowTests {
         let (workspace, _) = try await fixture.open()
         workspace.preferences.automaticLocationLookupEnabled = false
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(filenamePattern: "Existing")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -237,7 +237,7 @@ struct IngestWorkflowTests {
         let (workspace, _) = try await fixture.open()
         workspace.preferences.automaticLocationLookupEnabled = false
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(folderPattern: "{datesort}_{slug}", slug: "Assignment")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -262,7 +262,7 @@ struct IngestWorkflowTests {
         _ = try fixture.write("Frame.JPG", under: card, contents: "photo")
         let (workspace, _) = try await fixture.open()
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
 
         func expectBlocked(_ field: IngestStartField, sourceLocation: SourceLocation = #_sourceLocation) {
             #expect(workspace.startIngest(draft) == nil, sourceLocation: sourceLocation)
@@ -338,7 +338,7 @@ struct IngestWorkflowTests {
         )
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.ingestOptions = IngestOptions()
         let defaults = try #require(workspace.ingestMetadataRules(for: draft).patch)
         #expect(defaults.creator == .set("Creator"))
@@ -419,7 +419,7 @@ struct IngestWorkflowTests {
 
     @Test func paddedFilenameSequenceSetsStartAndWidthForBothVariables() throws {
         let day = try Date.ISO8601FormatStyle().parse("2026-11-04T12:00:00Z")
-        let parsed = try #require(IngestOptions.parseFilenameSequence("005"))
+        let parsed = try #require(FilenameSequence("005"))
         #expect(parsed.start == 5)
         #expect(parsed.digits == 3)
 
@@ -441,16 +441,51 @@ struct IngestWorkflowTests {
 
     @Test func paddedFilenameSequenceRejectsInvalidInputAndPreservesZero() throws {
         for value in ["", " 005", "005 ", "+5", "-5", "1.5", "００５", "٠٠٥", "0000000000001", "\(Int.max)0"] {
-            #expect(IngestOptions.parseFilenameSequence(value) == nil, "Expected invalid photo number: \(value)")
+            #expect(FilenameSequence(value) == nil, "Expected invalid photo number: \(value)")
         }
 
-        let zero = try #require(IngestOptions.parseFilenameSequence("0000"))
+        let zero = try #require(FilenameSequence("0000"))
         #expect(zero.start == 0)
         #expect(zero.digits == 4)
-        let maxPadding = try #require(IngestOptions.parseFilenameSequence("000000000001"))
+        let maxPadding = try #require(FilenameSequence("000000000001"))
         #expect(maxPadding.start == 1)
         #expect(maxPadding.digits == 12)
-        #expect(IngestOptions.parseFilenameSequence(String(Int.max)) == nil)
+        #expect(FilenameSequence(String(Int.max)) == nil)
+    }
+
+    @Test(arguments: ["policy", "destination", "slug"])
+    func changedIngestSettingsDiscardTheEntirePlanBeforeWriting(_ change: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let original = try fixture.write("A.NEF", under: card, contents: "raw")
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        draft.primary = FolderLease(fixture.destination)
+        workspace.setIngestOptions(IngestOptions(slug: "First", filenamePattern: "{slug}_{sequence}"), in: draft)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        try await #require(workspace.previewTransfer(draft)).value
+        try #require(draft.ingestPreview?.items.isEmpty == false)
+        let before = workspace.saved.ingestOptions
+        switch change {
+        case "policy":
+            workspace.preferences.metadataWriteMode = workspace.preferences.metadataWriteMode == .sidecar ? .sidecarAndJPEG : .sidecar
+        case "destination":
+            draft.primary = FolderLease(try fixture.folder("Second"))
+        default:
+            draft.ingestOptions.slug = "Second"
+        }
+        #expect(workspace.commitTransfer(draft) == nil)
+        #expect(draft.review == nil)
+        #expect(draft.error?.contains("settings changed") == true)
+        #expect(workspace.saved.ingestOptions == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
+        #expect(try Data(contentsOf: original) == Data("raw".utf8))
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
     }
 
     @Test func editedSlugReplansIngestNamesAndKeepsCompanionsTogether() async throws {
@@ -465,7 +500,7 @@ struct IngestWorkflowTests {
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         var options = IngestOptions(folderPattern: "{datesort}_{slug}", slug: "First Edit",
                                     filenamePattern: "{datesort}_{slug}_{sequence}", sequenceDigits: 3)
@@ -522,7 +557,7 @@ struct IngestWorkflowTests {
 
         let (workspace, _) = try await fixture.open()
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         let primary = FolderLease(fixture.destination)
         draft.primary = primary
         draft.ingestOptions = IngestOptions(
@@ -536,11 +571,8 @@ struct IngestWorkflowTests {
         #expect(try IngestNamingSection.example(for: draft, on: ingestDate, timeZone: local).get()
                 == "Pictures/2024/2024-02-29/Desk_007/A_0001_20240229_\(ingestDay).NEF")
         let operations = try #require(workspace.operations)
-        let preview = try await workspace.planIngest(
-            sources: draft.ingestSources, options: draft.ingestOptions, patch: nil, date: ingestDate,
-            primary: primary, backup: nil, operations: operations
-        )
-        draft.ingestPreview = preview
+        try await #require(workspace.previewIngest(draft, operations: operations, on: ingestDate)).value
+        let preview = try #require(draft.ingestPreview)
         let pairGroup = preview.items.filter { $0.group == 0 }
         #expect(pairGroup.count == 3)
         #expect(Set(pairGroup.map { $0.source.resolvingSymlinksInPath().path })
@@ -605,7 +637,7 @@ struct IngestWorkflowTests {
         let legacy = workspace.access.authorize(fixture.destination)
         workspace.saved.defaultIngestDestination = FolderReference(path: legacy.url.path, bookmark: try legacy.bookmarkData())
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         let destination = workspace.access.authorize(latest)
         draft.primary = destination
         workspace.setIngestOptions(IngestOptions(primaryPath: destination.url.path), in: draft)
@@ -636,7 +668,7 @@ struct IngestWorkflowTests {
         workspace.saved.ingestOptions = IngestOptions(primaryPath: primaryLease.url.path, backupPath: backup.path)
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         let backupLease = draft.backup
         #expect((backupLease != nil) == connected)
         #expect(draft.ingestOptions.backupPath == backup.path)
@@ -699,7 +731,7 @@ struct IngestWorkflowTests {
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(folderPattern: "Unconfirmed", incremental: true)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -724,7 +756,7 @@ struct IngestWorkflowTests {
         _ = workspace.templateLibrary.saveCurrentCaptionTemplate(CaptionTemplate(caption: "Current template"))
         let named = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Reviewed ingest"), named: "Desk")
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         workspace.setIngestOptions(IngestOptions(), in: draft)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -740,7 +772,7 @@ struct IngestWorkflowTests {
         _ = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Later ingest"), named: "Renamed desk")
         await planning.value
         let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest review unavailable"))
-        #expect(draft.previewCaptionTemplateName == "Desk")
+        #expect(draft.review?.template.name == "Desk")
 
         try workspace.deleteNamedCaptionTemplate(named.id)
         let committing = try #require(workspace.commitTransfer(draft))
@@ -762,7 +794,7 @@ struct IngestWorkflowTests {
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         let opened = draft.ingestTemplateState
         let commercial = try #require(IngestMetadataPresets.templates.first { $0.name == "Commercial" })
 
@@ -822,7 +854,7 @@ struct IngestWorkflowTests {
         defer { workspace.tabs.forEach(workspace.close) }
         let named = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Desk caption"), named: "Desk")
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
@@ -830,7 +862,7 @@ struct IngestWorkflowTests {
         workspace.setIngestOptions(IngestOptions(), in: draft)
         #expect(workspace.loadIngestTemplate(.named(named.id), defaultLayout: .standard, in: draft))
         await (try #require(workspace.previewTransfer(draft))).value
-        #expect(draft.previewCaptionTemplateName == "Desk")
+        #expect(draft.review?.template.name == "Desk")
         var options = draft.ingestOptions
         options.metadata.setApplied(false, for: .common(.caption))
         workspace.setIngestOptions(options, in: draft)
@@ -843,8 +875,8 @@ struct IngestWorkflowTests {
 
         await (try #require(workspace.previewTransfer(draft))).value
         let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest review unavailable"))
-        #expect(draft.previewCaptionTemplateName == "Desk")
-        #expect(draft.previewCaptionTemplateHasChanges == apply)
+        #expect(draft.review?.template.name == "Desk")
+        #expect(draft.review?.template.hasChanges == apply)
         await (try #require(workspace.commitTransfer(draft))).value
         await workspace.transferTask?.value
 
@@ -879,7 +911,7 @@ struct IngestWorkflowTests {
         _ = workspace.templateLibrary.saveCurrentCaptionTemplate(template)
         let named = useNamedTemplate ? try workspace.saveNamedCaptionTemplate(template, named: "Desk") : nil
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
@@ -891,8 +923,8 @@ struct IngestWorkflowTests {
         let planning = try #require(workspace.previewTransfer(draft))
         await planning.value
         let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest review unavailable"))
-        #expect(draft.previewCaptionTemplateName == (named?.name ?? "Current Template"))
-        #expect(!draft.previewCaptionTemplateHasChanges)
+        #expect(draft.review?.template.name == (named?.name ?? "Current Template"))
+        #expect(draft.review?.template.hasChanges == false)
         #expect(!FileManager.default.fileExists(atPath: preview.primary.appending(path: "Frame.xmp").path))
 
         let committing = try #require(workspace.commitTransfer(draft))
@@ -939,7 +971,7 @@ struct IngestWorkflowTests {
         workspace.presentReviewWindow = { presentations.append($0) }
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(folderPattern: "Assignment", filenamePattern: "Copy-{original}")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -1076,7 +1108,7 @@ struct IngestWorkflowTests {
         var presentations: [ReviewWindow] = []
         workspace.presentReviewWindow = { presentations.append($0) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(folderPattern: "{datesort}_Desk", filenamePattern: "{original}")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -1130,7 +1162,7 @@ struct IngestWorkflowTests {
             #expect(presentations == (changesTabsBeforeFirst ? [] : [.contactSheet]))
             #expect(workspace.sidebarRoots.roots.filter { $0.path == folders[0].path }.count == 1)
             if changesTabsBeforeFirst {
-                #expect(workspace.folderBrowserSuspended.contains(firstTab.id))
+                #expect(workspace.browser.isSuspended(firstTab))
                 #expect(firstTab.captures.isEmpty)
             }
             workspace.activate(firstTab)
@@ -1151,7 +1183,7 @@ struct IngestWorkflowTests {
             #expect(workspace.runningTransfer)
             #expect(!FileManager.default.fileExists(atPath: folders[2].appending(path: "Delta.JPG").path))
             #expect(try Data(contentsOf: folders[1].appending(path: "Charlie.JPG")) == Data(contentsOf: card.appending(path: "Charlie.JPG")))
-            #expect(workspace.folderBrowserSuspended.contains(secondTab.id))
+            #expect(workspace.browser.isSuspended(secondTab))
             #expect(secondTab.captures.isEmpty)
             #expect(workspace.sidebarRoots.roots.filter { $0.path == folders[1].path }.count == 1)
             #expect(workspace.activeID == firstTab.id)
@@ -1172,7 +1204,7 @@ struct IngestWorkflowTests {
             let thirdTab = try #require(workspace.tabs.first { $0.lease.url.path == folders[2].path })
             #expect(workspace.runningTransfer)
             #expect(try Data(contentsOf: folders[2].appending(path: "Delta.JPG")) == Data(contentsOf: card.appending(path: "Delta.JPG")))
-            #expect(workspace.folderBrowserSuspended.contains(thirdTab.id))
+            #expect(workspace.browser.isSuspended(thirdTab))
             #expect(thirdTab.captures.isEmpty)
             #expect(thirdTab.plannedIngestSlots.map(\.filename) == ["Delta.JPG", "Echo.JPG"])
             #expect(workspace.sidebarRoots.roots.filter { $0.path == folders[2].path }.count == 1)
@@ -1212,7 +1244,7 @@ struct IngestWorkflowTests {
             workspace.activate(tab)
             while let scan = tab.scanTask { await scan.value }
             #expect(tab.visible.count == expectedCount)
-            #expect(!workspace.folderBrowserSuspended.contains(tab.id))
+            #expect(!workspace.browser.isSuspended(tab))
             if folder == folders[0] {
                 let selected = try #require(tab.focused)
                 #expect(selected.filename == "Bravo.JPG")
@@ -1243,7 +1275,7 @@ struct IngestWorkflowTests {
         })
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(folderPattern: "{datesort}_Desk")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -1307,7 +1339,7 @@ struct IngestWorkflowTests {
         workspace.presentReviewWindow = { presentations.append($0) }
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(folderPattern: "Assignment")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -1350,7 +1382,7 @@ struct IngestWorkflowTests {
             workspace.tabs.forEach(workspace.close)
         }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(folderPattern: "Assignment", filenamePattern: "{original}")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -1406,7 +1438,7 @@ struct IngestWorkflowTests {
         defer { workspace.tabs.forEach(workspace.close) }
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.backup = FolderLease(backup)
         draft.ingestOptions = IngestOptions(folderPattern: "Assignment")
@@ -1523,7 +1555,7 @@ struct IngestWorkflowTests {
 
         func ingest(_ card: URL) async throws -> Set<String> {
             workspace.beginIngest()
-            let draft = try #require(workspace.dialog)
+            let draft = try #require(workspace.ingestDraft)
             draft.primary = FolderLease(fixture.destination)
             workspace.addIngestFolders([FolderLease(card)], to: draft)
             for task in draft.ingestScans.values { await task.value }
@@ -1562,9 +1594,9 @@ struct IngestWorkflowTests {
             metadata: CaptionTemplate(caption: "First selection")
         )
 
-        func plan(_ update: (inout IngestOptions) -> Void = { _ in }) async throws -> TransferDraft {
+        func plan(_ update: (inout IngestOptions) -> Void = { _ in }) async throws -> IngestDraft {
             workspace.beginIngest()
-            let draft = try #require(workspace.dialog)
+            let draft = try #require(workspace.ingestDraft)
             draft.primary = FolderLease(fixture.destination)
             update(&draft.ingestOptions)
             workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -1630,7 +1662,7 @@ struct IngestWorkflowTests {
         )
 
         firstWorkspace.beginIngest()
-        let first = try #require(firstWorkspace.dialog)
+        let first = try #require(firstWorkspace.ingestDraft)
         first.primary = FolderLease(fixture.destination)
         #expect(!first.ingestOptions.incremental)
         firstWorkspace.addIngestFolders([FolderLease(card)], to: first)
@@ -1650,7 +1682,7 @@ struct IngestWorkflowTests {
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.preferences.automaticLocationLookupEnabled = false
         workspace.beginIngest()
-        let repeated = try #require(workspace.dialog)
+        let repeated = try #require(workspace.ingestDraft)
         repeated.primary = FolderLease(laterDestination)
         workspace.rememberIngestSetting(\.incremental, true, in: repeated)
         repeated.ingestOptions.filenamePattern = "Another Name_{slug}_{sequence}"
@@ -1682,7 +1714,7 @@ struct IngestWorkflowTests {
         workspace.preferences.automaticLocationLookupEnabled = false
         workspace.preferences.metadataWriteMode = .sidecar
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(
             filenamePattern: "Frame_{sequence}", sequenceStart: 7, incremental: true,
@@ -1721,7 +1753,7 @@ struct IngestWorkflowTests {
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.preferences.automaticLocationLookupEnabled = false
         workspace.beginIngest()
-        let first = try #require(workspace.dialog)
+        let first = try #require(workspace.ingestDraft)
         first.primary = FolderLease(fixture.destination)
         first.ingestOptions = IngestOptions(folderPattern: "Original", incremental: true)
         workspace.addIngestFolders([FolderLease(card)], to: first)
@@ -1735,7 +1767,7 @@ struct IngestWorkflowTests {
         #expect(interrupted.failedCount == 1)
 
         workspace.beginIngest()
-        let repeated = try #require(workspace.dialog)
+        let repeated = try #require(workspace.ingestDraft)
         repeated.primary = FolderLease(fixture.destination)
         repeated.ingestOptions = IngestOptions(folderPattern: "Original", filenamePattern: "{original}_Revised", incremental: true)
         workspace.addIngestFolders([FolderLease(card)], to: repeated)
@@ -1777,7 +1809,7 @@ struct IngestWorkflowTests {
         defer { workspace.tabs.forEach(workspace.close) }
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         var template = CaptionTemplate(caption: "Ingested for the editor", headline: "Assignment", iptc: [
             .locationCreated: .set(.records([IPTCRecord(fields: [.locationCity: .text("Boston")])]))
@@ -1862,7 +1894,7 @@ struct IngestWorkflowTests {
         )
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         #expect(draft.ingestOptions.incremental)
         #expect(draft.primary?.url.path == destination.url.path)
         #expect(workspace.startIngest(draft) == nil)
@@ -1885,7 +1917,7 @@ struct IngestWorkflowTests {
         }
 
         workspace.beginIngest()
-        let next = try #require(workspace.dialog)
+        let next = try #require(workspace.ingestDraft)
         workspace.addIngestFolders([FolderLease(card)], to: next)
         for scan in next.ingestScans.values { await scan.value }
         await (try #require(workspace.startIngest(next))).value
@@ -1904,7 +1936,7 @@ struct IngestWorkflowTests {
         workspace.cancelTransferDraft(next)
         #expect(workspace.dialog == nil)
         workspace.beginIngest()
-        let reopened = try #require(workspace.dialog)
+        let reopened = try #require(workspace.ingestDraft)
         #expect(!reopened.ingestOptions.incremental)
         #expect(reopened.ingestOptions.resetsSequenceDaily)
         #expect(reopened.ingestOptions.folderPattern == "Delivery")
@@ -1921,7 +1953,7 @@ struct IngestWorkflowTests {
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(folderPattern: "Cancelled")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -1966,7 +1998,7 @@ struct IngestWorkflowTests {
         workspace.preferences.metadataWriteMode = .sidecar
         let destination = workspace.access.authorize(fixture.destination)
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = destination
         draft.ingestOptions = IngestOptions(folderPattern: "Delivery", incremental: true)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -2010,7 +2042,7 @@ struct IngestWorkflowTests {
         }
 
         workspace.beginIngest()
-        let rerun = try #require(workspace.dialog)
+        let rerun = try #require(workspace.ingestDraft)
         #expect(!rerun.reverseGeocodesGPS)
         #expect(rerun.ingestOptions.incremental)
         workspace.addIngestFolders([FolderLease(card)], to: rerun)
@@ -2049,7 +2081,7 @@ struct IngestWorkflowTests {
                                                to: namedSidecar, expected: original.version)
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions.metadata.editTemplateText("Portrait in {city}, {state}", for: .caption)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -2173,7 +2205,7 @@ struct IngestWorkflowTests {
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.preferences.metadataWriteMode = .sidecar
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         // Prepare the local reports without launching the draft's automatic lookup before injection.
         draft.ingestSources = [try await Workspace.scanIngestSource(FolderLease(card), includesGPS: true)]
@@ -2244,7 +2276,7 @@ struct IngestWorkflowTests {
         workspace.saved.ingestOptions = prior
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         #expect(draft.ingestLocationOverrides.city == "Paris")
         #expect(draft.ingestLocationOverrides.change(for: .city) == .set("Paris"))
         #expect(draft.ingestLocationOverrides.change(for: .stateOrProvince) == .unchanged)
@@ -2280,7 +2312,7 @@ struct IngestWorkflowTests {
         let originalBytes = try Data(contentsOf: originalSidecar)
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         var overrides = IngestLocationOverrides()
         overrides.edit("Replacement City", for: .city)
         overrides.edit("   ", for: .city)
@@ -2346,7 +2378,7 @@ struct IngestWorkflowTests {
         let sourceBytes = try Data(contentsOf: source)
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
@@ -2401,7 +2433,7 @@ struct IngestWorkflowTests {
         let originalBytes = existingPlace ? try Data(contentsOf: sourceSidecar) : nil
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
@@ -2439,7 +2471,7 @@ struct IngestWorkflowTests {
         else { #expect(!FileManager.default.fileExists(atPath: sourceSidecar.path)) }
 
         workspace.beginIngest()
-        let next = try #require(workspace.dialog)
+        let next = try #require(workspace.ingestDraft)
         #expect(next.ingestLocationOverrides.city == "Montréal")
         #expect(next.ingestLocationOverrides.stateOrProvince == "Quebec")
         #expect(next.ingestLocationOverrides.country == "Canada")
@@ -2454,7 +2486,7 @@ struct IngestWorkflowTests {
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         let source = try await Workspace.scanIngestSource(FolderLease(card))
         draft.ingestSources = [source]
         workspace.prepareIngestSources(draft)
@@ -2481,7 +2513,7 @@ struct IngestWorkflowTests {
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.preferences.metadataWriteMode = .sidecar
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
 
         let completed = try await Workspace.scanIngestSource(FolderLease(card), includesGPS: true)
@@ -2537,7 +2569,7 @@ struct IngestWorkflowTests {
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         #expect(draft.ingestGPSAvailability == .noSources)
 
         workspace.addIngestFolders([FolderLease(geotagged)], to: draft)
@@ -2590,7 +2622,7 @@ struct IngestWorkflowTests {
         let noLookup = try workspace.saveNamedCaptionTemplate(template, named: "Without GPS",
                                                             ingestReverseGeocodesGPS: false)
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         #expect(workspace.loadIngestTemplate(.named(imported.id), defaultLayout: .standard, in: draft))
         #expect(!draft.reverseGeocodesGPS)
         #expect(workspace.loadIngestTemplate(.named(old.id), defaultLayout: .standard, in: draft))
@@ -2651,7 +2683,7 @@ struct IngestWorkflowTests {
         }
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = options
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -2690,7 +2722,7 @@ struct IngestWorkflowTests {
         let (workspace, originalTab) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         draft.ingestOptions = IngestOptions(folderPattern: "Delivery")
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -2728,7 +2760,7 @@ struct IngestWorkflowTests {
         #expect(workspace.currentSelection.map(\.filename) == ["Retain.JPG"])
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         _ = workspace.access.authorize(fixture.review)
         workspace.chooseIngestFolders(draft, startingAt: fixture.review)
@@ -2761,7 +2793,7 @@ struct IngestWorkflowTests {
         #expect(lease.url.path == card.standardizedFileURL.path)
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         workspace.chooseIngestFolders(draft, startingAt: card)
         #expect(!workspace.hasTransferPicker(for: draft))
         #expect(draft.ingestSources.map { $0.lease.url.path } == [card.standardizedFileURL.path])
@@ -2780,7 +2812,7 @@ struct IngestWorkflowTests {
         defer { workspace.tabs.forEach(workspace.close) }
 
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         let choices = [first.url, second.url]
         workspace.addIngestFolders([first, second], to: draft)
@@ -2811,7 +2843,7 @@ struct IngestWorkflowTests {
 
         workspace.cancelTransferDraft(draft)
         workspace.beginIngest()
-        let next = try #require(workspace.dialog)
+        let next = try #require(workspace.ingestDraft)
         #expect(next.ingestFolderChoices.isEmpty)
         #expect(next.ingestSources.isEmpty)
         workspace.cancelTransferDraft(next)
@@ -2831,7 +2863,7 @@ struct IngestWorkflowTests {
         workspace.startReviewMonitoring()
         await workspace.historyTask?.value
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         workspace.addIngestFolders([FolderLease(cardFolder), FolderLease(other)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
@@ -2882,7 +2914,7 @@ struct IngestWorkflowTests {
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
         let source = FolderLease(card)
         workspace.addIngestFolders([source], to: draft)

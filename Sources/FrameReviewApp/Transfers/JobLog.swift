@@ -261,6 +261,8 @@ final class JobLog: @unchecked Sendable {
     func snapshot(matching query: JobLogQuery = .init()) async -> JobLogSnapshot {
         await withCheckedContinuation { continuation in
             queue.async {
+                // An explicit read must see a completion recorded since the last batch.
+                self.drain()
                 var error = self.writingError
                 do { try self.file.loadIfNeeded() }
                 catch let failure { error = failure.localizedDescription }

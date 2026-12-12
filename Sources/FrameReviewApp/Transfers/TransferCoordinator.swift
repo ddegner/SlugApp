@@ -7,13 +7,21 @@ final class TransferCoordinator {
     var pendingInlineRename: PhotoCapture?
     var draft: TransferDraft? {
         didSet {
-            if oldValue !== draft { oldValue?.cancelIngestScans(); oldValue?.cancelPreview() }
-            draftChanged?(oldValue, draft)
+            guard oldValue !== draft else { return }
+            oldValue?.cancelPendingWork()
+            window = nil
+            if let draft { presentDraft?(draft) }
         }
     }
     var reservations: [UUID: TransferReservation]? {
         didSet { if oldValue == nil, reservations != nil { reservationsLoaded?() } }
     }
+    // A handoff freezes its reviewed captures while a job is admitted to the journal.
+    private(set) var admittedCaptureIDs: Set<String> = []
+
+    func admit(_ captures: [PhotoCapture]) { admittedCaptureIDs = Set(captures.map(\.id)) }
+    func releaseAdmission() { admittedCaptureIDs.removeAll() }
+
     var isRunning = false
     var stopRequested = false
     var liveProgress: LiveTransferProgress?
@@ -24,6 +32,12 @@ final class TransferCoordinator {
     @ObservationIgnored var commitTask: Task<Void, Never>?
     @ObservationIgnored var ingestGrid: IngestGridSession?
     @ObservationIgnored weak var window: NSWindow?
-    @ObservationIgnored var draftChanged: ((TransferDraft?, TransferDraft?) -> Void)?
+    @ObservationIgnored var presentDraft: ((TransferDraft) -> Void)?
     @ObservationIgnored var reservationsLoaded: (() -> Void)?
+}
+
+extension Workspace {
+    var ingestDraft: IngestDraft? { dialog as? IngestDraft }
+    var copyDraft: CopyDraft? { dialog as? CopyDraft }
+    var renameDraft: RenameDraft? { dialog as? RenameDraft }
 }

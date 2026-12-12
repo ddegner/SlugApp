@@ -36,7 +36,7 @@ struct IngestOptionsView: View {
     }
 
     let workspace: Workspace
-    let draft: TransferDraft
+    let draft: IngestDraft
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: IngestFocus?
@@ -191,7 +191,7 @@ private struct IngestRouteLayout: Layout {
 
 struct IngestDestinationSection: View {
     let workspace: Workspace
-    let draft: TransferDraft
+    let draft: IngestDraft
     let highlightedField: IngestStartField?
     @Environment(\.colorScheme) private var colorScheme
 

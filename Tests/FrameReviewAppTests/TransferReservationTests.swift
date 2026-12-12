@@ -32,7 +32,7 @@ struct TransferReservationTests {
         workspace.saveWorkspace()
 
         workspace.beginRename()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.renameDraft)
         draft.prefix = "Renamed_"
         await workspace.previewTransfer(draft)?.value
         try #require(draft.plan != nil)
@@ -111,7 +111,7 @@ struct TransferReservationTests {
         tab.focus = first.id
 
         workspace.beginRename()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.renameDraft)
         draft.prefix = "Select_"
         await workspace.previewTransfer(draft)?.value
         let plan = try #require(draft.plan)
@@ -309,9 +309,9 @@ struct TransferReservationTests {
         #expect(workspace.canWriteMetadata(for: completed, in: tab))
         #expect(workspace.canHandoff)
 
-        let copy = TransferDraft(purpose: .ingest, prefix: "")
-        copy.plan = try await service.previewCopy(groups: [[movedRAW.primary.url]], primary: destination)
-        workspace.commitTransfer(copy)
+        let copy = IngestDraft()
+        let blockedPlan = try await service.previewCopy(groups: [[movedRAW.primary.url]], primary: destination)
+        workspace.startConfirmedTransfer(copy, job: blockedPlan)
         #expect(copy.error?.contains("the Log") == true)
         #expect(workspace.transferTask == nil)
         #expect(try await Set(service.jobs().map(\.id)) == [plan.id, olderCopy.id])

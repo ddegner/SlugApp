@@ -2,15 +2,12 @@ import SwiftUI
 
 struct CopyPhotoOptionsView: View {
     let workspace: Workspace
-    @Bindable var draft: TransferDraft
+    @Bindable var draft: CopyDraft
+    let templates: TransferTemplateChoices<CopyPhotoOptions>
     @FocusState private var enteringPath: Bool
 
     private var options: Binding<CopyPhotoOptions> {
         Binding(get: { draft.copyOptions }, set: { workspace.setCopyPhotoOptions($0, for: draft) })
-    }
-
-    private var parentPath: String {
-        draft.enteredCopyPath ?? draft.copyDestinationRoot?.url.path ?? draft.copyOptions.chosenFolderPath ?? ""
     }
 
     private var patterns: [String] {
@@ -23,16 +20,14 @@ struct CopyPhotoOptionsView: View {
     }
 
     var body: some View {
-        let templates = draft.copyTemplates(workspace.saved.copyPhotoPresets ?? [])
-        let name = (try? draft.folderName(for: draft.copyOptions)) ?? draft.copyOptions.subfolderPattern
+        let parentPath = draft.copyParentPath
         VStack(alignment: .leading, spacing: 11) {
             TransferTemplatePicker(
                 action: "copy", symbol: "folder.fill", detail: parentPath.isEmpty ? "Choose Folder…" : parentPath,
-                result: name, expanded: $draft.optionsExpanded,
-                titles: templates.map(title), selected: templates.firstIndex(of: draft.copyOptions)
-            ) { index in
+                result: folderName(draft.copyOptions), expanded: $draft.optionsExpanded,
+                templates: templates, title: title
+            ) { template in
                 draft.enteredCopyPath = nil
-                let template = templates[index]
                 workspace.setCopyPhotoOptions(template, for: draft, retryDestination: true)
                 if draft.copyDestinationRoot == nil || draft.copyIssue != nil { draft.optionsExpanded = true }
             }
@@ -76,11 +71,14 @@ struct CopyPhotoOptionsView: View {
         }
     }
 
+    private func folderName(_ template: CopyPhotoOptions) -> String {
+        (try? draft.folderName(for: template)) ?? template.subfolderPattern
+    }
+
     private func title(_ template: CopyPhotoOptions) -> String {
         let parent = template.destination.usesFolderPicker
             ? template.chosenFolderPath ?? "Choose Folder…" : draft.source?.url.path ?? "Current Folder"
-        let name = (try? draft.folderName(for: template)) ?? template.subfolderPattern
-        return (parent == "/" ? "/" : parent + "/") + name
+        return (parent == "/" ? "/" : parent + "/") + folderName(template)
     }
 
     private var pathRow: some View {
@@ -99,12 +97,9 @@ struct CopyPhotoOptionsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Edit the parent path · \(parentPath)")
+                    .help("Edit the parent path · \(draft.copyParentPath)")
                 } else {
-                    TextField("Parent folder", text: Binding(
-                        get: { parentPath },
-                        set: { draft.enteredCopyPath = $0; draft.invalidatePlan() }
-                    ))
+                    TextField("Parent folder", text: $draft.copyParentPath)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
                     .focused($enteringPath)
@@ -134,7 +129,7 @@ struct CopyPhotoOptionsView: View {
     }
 
     private func editPath() {
-        draft.enteredCopyPath = parentPath
+        draft.enteredCopyPath = draft.copyParentPath
         enteringPath = true
     }
 

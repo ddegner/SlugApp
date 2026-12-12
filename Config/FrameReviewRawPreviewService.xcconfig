@@ -1,3 +1,5 @@
+#include "Version.xcconfig"
+
 ARCHS = arm64
 MACOSX_DEPLOYMENT_TARGET = 27.0
 CODE_SIGN_STYLE = Manual
@@ -10,8 +12,6 @@ GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_FILE = Config/FrameReviewRawPreviewService-Info.plist
 PRODUCT_BUNDLE_IDENTIFIER = com.degner.framereview.raw-preview
 PRODUCT_NAME = FrameReviewRawPreviewService
-CURRENT_PROJECT_VERSION = 3
-MARKETING_VERSION = 0.1.2
 SKIP_INSTALL = YES
 CLANG_CXX_LANGUAGE_STANDARD = c++17
 HEADER_SEARCH_PATHS = $(inherited) $(DERIVED_FILE_DIR)/LibRaw/LibRaw-0.22.3

@@ -181,7 +181,6 @@ extension Workspace {
         tab.isProvisionalIngestTab = false
         access.remember(tab.lease, asRecent: true)
         _ = sidebarRoots.add(folderReference(for: tab.lease))
-        syncReferences()
     }
 
     private func ingestGridTab(at path: String) -> ReviewTab? {

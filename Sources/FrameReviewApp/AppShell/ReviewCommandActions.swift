@@ -3,6 +3,11 @@ import FrameReviewCore
 import Observation
 import SwiftUI
 
+struct ReviewCommandState: Equatable {
+    let isEnabled: Bool
+    let isChecked: Bool
+}
+
 @MainActor
 struct ReviewCommandAction {
     let isEnabled: Bool
@@ -15,69 +20,57 @@ struct ReviewCommandAction {
         self.perform = perform
     }
 
-    var presentation: [Bool] { [isEnabled, isChecked] }
+    var presentation: ReviewCommandState { .init(isEnabled: isEnabled, isChecked: isChecked) }
+
+    static func toggle(_ binding: Binding<Bool>, isEnabled: Bool = true) -> Self {
+        Self(isEnabled: isEnabled, isChecked: binding.wrappedValue) { binding.wrappedValue.toggle() }
+    }
 
     static let unavailable = Self(isEnabled: false, perform: {})
 }
 
 @MainActor @Observable
 final class ReviewShortcutSurfaces {
-    enum Kind: Hashable {
-        case canvas, metadata
-    }
-
+    // Each window has one metadata editor. Its shortcuts take precedence over the scene's commands.
     private struct Registration {
         let owner: UUID
         let actions: [ShortcutCommand: ReviewCommandAction]
         let acceptsTextEditingShortcuts: Bool
-        let revealDetails: (() -> Void)?
     }
 
-    @ObservationIgnored private var registrations: [ReviewWindow: [Kind: Registration]] = [:]
+    @ObservationIgnored private var registrations: [ReviewWindow: Registration] = [:]
     @ObservationIgnored private var refreshScheduled = false
     private var revision = 0
 
-    func update(window: ReviewWindow, kind: Kind, owner: UUID, actions: [ShortcutCommand: ReviewCommandAction],
-                acceptsTextEditingShortcuts: Bool = false, revealDetails: (() -> Void)? = nil) {
-        let previous = registrations[window]?[kind]
-        registrations[window, default: [:]][kind] = Registration(
-            owner: owner, actions: actions, acceptsTextEditingShortcuts: acceptsTextEditingShortcuts,
-            revealDetails: revealDetails
+    func update(window: ReviewWindow, owner: UUID, actions: [ShortcutCommand: ReviewCommandAction],
+                acceptsTextEditingShortcuts: Bool) {
+        let previous = registrations[window]
+        registrations[window] = Registration(
+            owner: owner, actions: actions, acceptsTextEditingShortcuts: acceptsTextEditingShortcuts
         )
         if previous?.actions.mapValues(\.presentation) != actions.mapValues(\.presentation)
-            || previous?.acceptsTextEditingShortcuts != acceptsTextEditingShortcuts
-            || (previous?.revealDetails == nil) != (revealDetails == nil) {
+            || previous?.acceptsTextEditingShortcuts != acceptsTextEditingShortcuts {
             scheduleRefresh()
         }
     }
 
-    func remove(window: ReviewWindow, kind: Kind, owner: UUID) {
-        guard registrations[window]?[kind]?.owner == owner else { return }
-        registrations[window]?[kind] = nil
+    func remove(window: ReviewWindow, owner: UUID) {
+        guard registrations[window]?.owner == owner else { return }
+        registrations[window] = nil
         scheduleRefresh()
     }
 
     func action(_ command: ShortcutCommand, in window: ReviewWindow) -> ReviewCommandAction? {
         _ = revision
-        return registrations[window]?[.metadata]?.actions[command]
-            ?? registrations[window]?[.canvas]?.actions[command]
-    }
-
-    func isChecked(_ command: ShortcutCommand, in window: ReviewWindow) -> Bool {
-        action(command, in: window)?.isChecked == true
+        return registrations[window]?.actions[command]
     }
 
     func acceptsMetadataTextShortcuts(in window: ReviewWindow, owner: UUID? = nil) -> Bool {
         _ = revision
-        guard let registration = registrations[window]?[.metadata],
+        guard let registration = registrations[window],
               owner == nil || registration.owner == owner
         else { return false }
         return registration.acceptsTextEditingShortcuts
-    }
-
-    func revealDetails(in window: ReviewWindow) -> (() -> Void)? {
-        _ = revision
-        return registrations[window]?[.canvas]?.revealDetails
     }
 
     private func scheduleRefresh() {
@@ -94,19 +87,16 @@ final class ReviewShortcutSurfaces {
 struct ReviewShortcutRegistration: NSViewRepresentable {
     let workspace: Workspace
     let window: ReviewWindow
-    let kind: ReviewShortcutSurfaces.Kind
     let actions: [ShortcutCommand: ReviewCommandAction]
-    var acceptsTextEditingShortcuts = false
-    var revealDetails: (() -> Void)? = nil
+    let acceptsTextEditingShortcuts: Bool
 
     func makeNSView(context: Context) -> RegistrationView {
-        RegistrationView(workspace: workspace, role: window, kind: kind)
+        RegistrationView(workspace: workspace, role: window)
     }
 
     func updateNSView(_ view: RegistrationView, context: Context) {
         view.actions = actions
         view.acceptsTextEditingShortcuts = acceptsTextEditingShortcuts
-        view.revealDetails = revealDetails
         view.registerIfAttached()
     }
 
@@ -117,17 +107,14 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
     final class RegistrationView: NSView {
         private weak var workspace: Workspace?
         private let role: ReviewWindow
-        private let kind: ReviewShortcutSurfaces.Kind
         private let owner = UUID()
         private var keyMonitor: Any?
         var actions: [ShortcutCommand: ReviewCommandAction] = [:]
         var acceptsTextEditingShortcuts = false
-        var revealDetails: (() -> Void)?
 
-        init(workspace: Workspace, role: ReviewWindow, kind: ReviewShortcutSurfaces.Kind) {
+        init(workspace: Workspace, role: ReviewWindow) {
             self.workspace = workspace
             self.role = role
-            self.kind = kind
             super.init(frame: .zero)
         }
 
@@ -143,10 +130,9 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
         func registerIfAttached() {
             guard window != nil else { return }
             workspace?.reviewShortcutSurfaces.update(
-                window: role, kind: kind, owner: owner, actions: actions,
-                acceptsTextEditingShortcuts: acceptsTextEditingShortcuts, revealDetails: revealDetails
+                window: role, owner: owner, actions: actions, acceptsTextEditingShortcuts: acceptsTextEditingShortcuts
             )
-            if kind == .metadata, keyMonitor == nil {
+            if keyMonitor == nil {
                 keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                     self?.routeMetadataTextShortcut(event) == true ? nil : event
                 }
@@ -156,7 +142,7 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
         func unregister() {
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             keyMonitor = nil
-            workspace?.reviewShortcutSurfaces.remove(window: role, kind: kind, owner: owner)
+            workspace?.reviewShortcutSurfaces.remove(window: role, owner: owner)
         }
 
         private func routeMetadataTextShortcut(_ event: NSEvent) -> Bool {
@@ -360,7 +346,7 @@ extension Workspace {
             }
         case .focusCaption:
             guard canReview, capture != nil || currentSelection.count > 1,
-                  let revealDetails = windowCommands(for: window)?.revealDetails ?? reviewShortcutSurfaces.revealDetails(in: window)
+                  let revealDetails = windowCommands(for: window)?.revealDetails
             else { return .unavailable }
             return action {
                 revealDetails()
@@ -369,7 +355,7 @@ extension Workspace {
         case .copyMetadata:
             return action(canCopyEditorialMetadata) { self.copyEditorialMetadata() }
         case .pasteMetadata:
-            guard let revealDetails = windowCommands(for: window)?.revealDetails ?? reviewShortcutSurfaces.revealDetails(in: window) else { return .unavailable }
+            guard let revealDetails = windowCommands(for: window)?.revealDetails else { return .unavailable }
             return action(canPasteEditorialMetadata) {
                 revealDetails()
                 self.pasteEditorialMetadata()

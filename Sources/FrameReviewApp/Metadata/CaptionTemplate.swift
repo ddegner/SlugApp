@@ -211,6 +211,31 @@ struct CaptionTemplate: Codable, Equatable {
         }
     }
 
+    enum BatchFieldRule {
+        case useGPS, keepIncoming, useAssignmentValue, clear
+    }
+
+    var allowsBatchGPS: Bool {
+        !isApplied(.iptc(.locationCreated)) && ingestPreservedFields?.contains(.iptc(.locationCreated)) != true
+    }
+
+    mutating func setBatchRule(_ rule: BatchFieldRule, for field: MetadataTemplateField) {
+        // A replacement rule must retire the request, even after the field is unchecked.
+        if rule != .useGPS, let gps = field.gpsField { setTemplateGPS(false, for: gps) }
+        switch rule {
+        case .useGPS:
+            guard allowsBatchGPS, let gps = field.gpsField else { return }
+            setTemplateGPS(true, for: gps)
+        case .keepIncoming:
+            keepIncomingInIngest(true, for: field)
+        case .useAssignmentValue:
+            keepIncomingInIngest(false, for: field)
+            setApplied(true, for: field)
+        case .clear:
+            clearIngestField(field)
+        }
+    }
+
     mutating func setTemplateGPS(_ enabled: Bool, for field: IPTCField) {
         var requested = ingestRequestedGPSFields ?? []
         var disabled = ingestDisabledGPSFields ?? []

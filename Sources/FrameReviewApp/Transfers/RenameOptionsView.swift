@@ -2,10 +2,10 @@ import SwiftUI
 
 struct RenameOptionsView: View {
     let workspace: Workspace
-    @Bindable var draft: TransferDraft
+    @Bindable var draft: RenameDraft
+    let templates: TransferTemplateChoices<RenameTemplate>
 
     var body: some View {
-        let templates = draft.renameTemplates(workspace.saved.renameTemplates ?? [])
         let examples = draft.renameExamples
         let name = draft.renameCaptures.first?.filename ?? ""
         let count = draft.renameCaptures.count
@@ -13,10 +13,9 @@ struct RenameOptionsView: View {
             TransferTemplatePicker(
                 action: "rename", symbol: "pencil.line", detail: "\(count) selected · \(name)",
                 result: examples.first?.destination ?? "", expanded: $draft.optionsExpanded,
-                titles: templates.map { draft.example(for: $0) ?? $0.prefix + $0.number },
-                selected: templates.firstIndex(of: draft.renameTemplate)
-            ) { index in
-                draft.renameTemplate = templates[index]
+                templates: templates, title: { draft.example(for: $0) ?? $0.prefix + $0.number }
+            ) { template in
+                draft.renameTemplate = template
             }
             .contextMenu {
                 if workspace.saved.renameTemplates?.contains(draft.renameTemplate) == true {
@@ -28,7 +27,7 @@ struct RenameOptionsView: View {
             }
             if draft.optionsExpanded {
                 HStack(spacing: 9) {
-                    TransferNameField(title: "Prefix", pattern: $draft.prefix, choices: templates.map(\.prefix).filter { !$0.isEmpty })
+                    TransferNameField(title: "Prefix", pattern: $draft.prefix, choices: templates.values.map(\.prefix).filter { !$0.isEmpty })
                     TextField("Start", text: $draft.renameNumber)
                         .textFieldStyle(.plain)
                         .monospacedDigit()

@@ -45,36 +45,6 @@ private struct BrowserFolderMove {
     }
 }
 
-/// A lightweight visit snapshot can outlive an inactive folder's scanning context.
-struct FolderReviewSnapshot {
-    var session: SavedReviewSession
-    var selection: Set<String>
-    var reference: String?
-    var anchor: String?
-    var viewport: CGFloat?
-    var mode: ReviewMode
-    var comparisonIsVertical: Bool
-
-    @MainActor init(_ tab: ReviewTab) {
-        session = tab.reviewSession
-        selection = tab.selection
-        reference = tab.reference
-        anchor = tab.anchor
-        viewport = tab.contactSheetViewportY
-        mode = tab.mode
-        comparisonIsVertical = tab.comparisonIsVertical
-    }
-
-    @MainActor func restore(in tab: ReviewTab) {
-        tab.selection = selection
-        tab.reference = reference
-        tab.anchor = anchor
-        tab.contactSheetViewportY = viewport
-        tab.mode = mode
-        tab.comparisonIsVertical = comparisonIsVertical
-    }
-}
-
 extension Workspace {
     func folderReference(for lease: FolderLease) -> FolderReference {
         let known = recents.first { $0.path == lease.url.path }
@@ -93,7 +63,6 @@ extension Workspace {
     }
 
     func recordExternalFolderVisit(_ lease: FolderLease, addsRoot: Bool = true) {
-        browserRestorationStarted = true
         if addsRoot { _ = sidebarRoots.add(folderReference(for: lease)) }
         let location = browserLocation(for: lease)
         browser.commit(location, origin: .external)
@@ -213,7 +182,6 @@ extension Workspace {
                 return
             }
             access.remember(lease, asRecent: true)
-            syncReferences()
             let renewed = favorites.first { $0.path == reference.path } ?? folderReference(for: lease)
             browseFolderRevision += 1
             requestFolderNavigation(FolderBrowserLocation(reference: renewed, authorization: renewed),
@@ -255,9 +223,7 @@ extension Workspace {
     }
 
     func restoreFolderBrowserIfNeeded() {
-        guard !browserRestorationStarted else { return }
-        browserRestorationStarted = true
-        guard activeTab == nil, browser.requestID == nil, let location = browser.lastLocation else { return }
+        guard let location = browser.takeRestorationLocation(), activeTab == nil else { return }
         requestFolderNavigation(location, origin: .restoration, history: .restore)
     }
 
@@ -277,7 +243,6 @@ extension Workspace {
                                           resolve: resolve, onFailure: onFailure)
         }
         if deferSelectionMetadataDeparture(resume: resumeNavigation) { return }
-        browserRestorationStarted = true
         cancelSidebarFolderOpen()
         let request = browser.beginRequest(location)
         let existing = tabs.first { $0.lease.url.path == location.reference.path }
@@ -369,7 +334,6 @@ extension Workspace {
         browser.commit(resolved, origin: origin, history: history)
         revealCurrentBrowserFolder()
         trimFolderBrowserContexts()
-        syncReferences()
     }
 
     private func prepareBrowserFolderMove(_ proposed: BrowserFolderMove) async throws -> BrowserFolderMove {
@@ -439,16 +403,8 @@ extension Workspace {
         sidebarRoots.reveal(current.reference.url, in: root)
     }
 
-    func touchFolderBrowserContext(_ tab: ReviewTab) {
-        folderBrowserUsageCounter &+= 1
-        folderBrowserUsage[tab.id] = folderBrowserUsageCounter
-    }
-
     func suspendFolderBrowserContext(_ tab: ReviewTab) {
-        if !tab.isProvisionalIngestTab {
-            folderBrowserSnapshots[tab.lease.url.path] = FolderReviewSnapshot(tab)
-        }
-        folderBrowserSuspended.insert(tab.id)
+        browser.suspend(tab)
         tab.pendingFolderRefresh = nil
         tab.scanTask?.cancel()
         tab.debounce?.cancel()
@@ -466,8 +422,7 @@ extension Workspace {
     }
 
     func resumeFolderBrowserContext(_ tab: ReviewTab) {
-        touchFolderBrowserContext(tab)
-        guard folderBrowserSuspended.remove(tab.id) != nil else { return }
+        guard browser.resume(tab) else { return }
         watchFolder(in: tab)
         // Events were suspended while away; refresh through the existing revision-aware scanner.
         if tab.scanTask != nil { tab.pendingFolderRefresh = .fullScan }
@@ -485,37 +440,10 @@ extension Workspace {
                 focusedMetadataWrites[capture.id] != nil || marksStore.entry(for: capture.id).isPending
                     || draftStore.session(for: capture.id).draft?.isDirty == true
             }
-        }.sorted { folderBrowserUsage[$0.id, default: 0] < folderBrowserUsage[$1.id, default: 0] }
-        for tab in clean.prefix(max(0, clean.count - 16)) {
-            folderBrowserSnapshots[tab.lease.url.path] = FolderReviewSnapshot(tab)
+        }
+        for tab in browser.contextsToEvict(from: clean) {
             releaseFolderBrowserContext(tab)
         }
-        let retained = Set(([browser.current].compactMap { $0 } + browser.backHistory + browser.forwardHistory).map { $0.reference.path })
-            .union(tabs.map { $0.lease.url.path })
-        folderBrowserSnapshots = folderBrowserSnapshots.filter { retained.contains($0.key) }
-    }
-
-    func relocateFolderBrowserSnapshots(from source: URL, to destination: URL, remapID: (String) -> String) {
-        var relocated: [String: FolderReviewSnapshot] = [:]
-        for (path, value) in folderBrowserSnapshots {
-            var snapshot = value
-            snapshot.selection = Set(snapshot.selection.map(remapID))
-            snapshot.reference = snapshot.reference.map(remapID)
-            snapshot.anchor = snapshot.anchor.map(remapID)
-            let old = source.standardizedFileURL.pathComponents
-            let components = URL(filePath: path).standardizedFileURL.pathComponents
-            let next = components.starts(with: old)
-                ? components.dropFirst(old.count).reduce(destination.standardizedFileURL) { $0.appending(path: $1) }.path : path
-            let session = snapshot.session
-            let position = session.position.map { ReviewPosition(captureID: remapID($0.captureID), index: $0.index) }
-            snapshot.session = SavedReviewSession(folderPath: next, scope: session.scope, sort: session.sort,
-                                                 reverse: session.reverse, enabledRatings: session.enabledRatings,
-                                                 enabledColors: session.enabledColors, query: session.query,
-                                                 position: position, selectedIDs: session.selectedIDs.map { Set($0.map(remapID)) },
-                                                 customSortSlot: session.customSortSlot, findSelectsMatches: session.findSelectsMatches,
-                                                 referenceID: session.referenceID.map(remapID), viewportY: session.viewportY)
-            relocated[next] = snapshot
-        }
-        folderBrowserSnapshots = relocated
+        browser.trimSnapshots(openTabs: tabs)
     }
 }

@@ -1,10 +1,6 @@
 import FrameReviewCore
 import SwiftUI
 
-extension FocusedValues {
-    @Entry var previewFilmstrip: Binding<Bool>?
-}
-
 struct PreviewWindowView: View {
     let workspace: Workspace
     @Environment(\.colorScheme) private var colorScheme
@@ -179,26 +175,18 @@ struct PreviewWindowView: View {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 if workspace.previewMarkNotice == notice { workspace.previewMarkNotice = nil }
             }
-            .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: folders, details: details))
-            .focusedSceneValue(\.previewFilmstrip, filmstrip)
-            .focusedSceneValue(\.previewFilmstripPosition, $filmstripPosition)
-            .focusedSceneValue(
-                \.reviewLayoutCommands,
-                ReviewLayoutCommands(
-                    panelsAreHidden: panelsAreHidden, togglePanels: togglePanels, resetLayout: resetLayout
-                ))
     }
 
     private func shortcutActions(
         _ content: PreviewContent?, folders: Binding<Bool>, details: Binding<Bool>, filmstrip: Binding<Bool>
     ) -> [ShortcutCommand: ReviewCommandAction] {
         var actions = content?.shortcutActions ?? [:]
-        actions[.toggleFolders] = .init(isEnabled: true) { folders.wrappedValue.toggle() }
-        actions[.toggleDetails] = .init(isEnabled: true) { details.wrappedValue.toggle() }
-        actions[.toggleFilmstrip] = .init(isEnabled: content != nil) { filmstrip.wrappedValue.toggle() }
-        actions[.filmstripBottom] = .init(isEnabled: true) { filmstripPosition = .bottom }
-        actions[.filmstripLeft] = .init(isEnabled: true) { filmstripPosition = .left }
-        actions[.togglePanels] = .init(isEnabled: true, perform: togglePanels)
+        actions[.toggleFolders] = .toggle(folders)
+        actions[.toggleDetails] = .toggle(details)
+        actions[.toggleFilmstrip] = .toggle(filmstrip, isEnabled: content != nil)
+        actions[.filmstripBottom] = .init(isEnabled: true, isChecked: filmstripPosition == .bottom) { filmstripPosition = .bottom }
+        actions[.filmstripLeft] = .init(isEnabled: true, isChecked: filmstripPosition == .left) { filmstripPosition = .left }
+        actions[.togglePanels] = .init(isEnabled: true, isChecked: panelsAreHidden, perform: togglePanels)
         actions[.resetLayout] = .init(isEnabled: true, perform: resetLayout)
         actions[.editCustomSorts] = .init(isEnabled: content != nil) {
             workspace.customSortEditorWindow = .preview

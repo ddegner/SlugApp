@@ -108,12 +108,58 @@ struct FolderBrowserStateTests {
         #expect(restored.backHistory.isEmpty && restored.forwardHistory.isEmpty)
         #expect(restored.lastLocation == child)
         #expect(restored.lastLocation?.authorization?.bookmark == Data([1, 2, 3]))
-        restored.commit(try #require(restored.lastLocation), origin: .restoration, history: .restore)
+        let location = try #require(restored.takeRestorationLocation())
+        #expect(restored.takeRestorationLocation() == nil)
+        restored.commit(location, origin: .restoration, history: .restore)
         #expect(restored.current == child)
         #expect(SidebarRootStore(defaults: fixture.defaults).roots.isEmpty)
         restored.clear()
         #expect(restored.current == nil && restored.lastLocation == nil)
         #expect(FolderBrowserState(defaults: fixture.defaults).lastLocation == nil)
+    }
+
+    @Test func cancelledNavigationTakesPrecedenceOverStartupRestoration() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let saved = fixture.location("Saved")
+        FolderBrowserState(defaults: fixture.defaults).commit(saved, origin: .external)
+        let browser = FolderBrowserState(defaults: fixture.defaults)
+        browser.beginRequest(fixture.location("Another"))
+        browser.cancelRequest()
+        #expect(browser.takeRestorationLocation() == nil)
+        #expect(browser.lastLocation == saved)
+    }
+
+    @Test func aReleasedSnapshotFollowsForwardHistoryUntilANewVisitReplacesIt() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let browser = FolderBrowserState(defaults: fixture.defaults)
+        let first = fixture.location("First")
+        let next = FolderBrowserLocation(reference: FolderReference(path: fixture.root.path, bookmark: nil))
+        let tab = ReviewTab(lease: FolderLease(fixture.root))
+        tab.selection = ["selected"]
+        tab.reference = "pinned"
+        tab.anchor = "anchor"
+        browser.commit(first, origin: .external)
+        browser.commit(next, origin: .external)
+        browser.release(tab)
+        browser.commit(first, origin: .history, history: .back)
+        browser.trimSnapshots(openTabs: [])
+        #expect(browser.snapshot(for: fixture.root)?.anchor == "anchor")
+
+        let moved = fixture.root.deletingLastPathComponent().appending(path: "Moved")
+        browser.relocate(from: fixture.root, to: moved) { "moved-\($0)" }
+        let snapshot = try #require(browser.snapshot(for: moved))
+        #expect(browser.snapshot(for: fixture.root) == nil)
+        #expect(snapshot.session.folderPath == moved.path)
+        #expect(snapshot.session.referenceID == "moved-pinned")
+        #expect(snapshot.reference == "moved-pinned")
+        #expect(snapshot.selection == ["moved-selected"])
+        #expect(snapshot.anchor == "moved-anchor")
+
+        browser.commit(fixture.location("New visit"), origin: .external)
+        browser.trimSnapshots(openTabs: [])
+        #expect(browser.snapshot(for: moved) == nil)
     }
 
     @Test func relocationUpdatesHistoryAndSelectionAndDropsAnOutgrownAuthorization() throws {

@@ -25,11 +25,12 @@ enum FolderHistoryMove: Sendable {
     case visit, back, forward, restore
 }
 
-/// Browser history is separate from both the sidebar catalog and cached review contexts.
+/// Owns folder navigation and transient review state. Only the last location is persisted here.
 @MainActor @Observable
 final class FolderBrowserState {
     static let lastLocationKey = "reviewFolderBrowserLastLocation"
     static let historyLimit = 100
+    private static let inactiveContextLimit = 16
 
     private(set) var current: FolderBrowserLocation?
     var preferredSelection: FolderBrowserOrigin?
@@ -42,6 +43,11 @@ final class FolderBrowserState {
     private(set) var persistenceProblem: String?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var permitsPersistence = true
+    @ObservationIgnored private var restorationPending = true
+    @ObservationIgnored private var snapshots: [String: FolderReviewSnapshot] = [:]
+    @ObservationIgnored private var suspended: Set<UUID> = []
+    @ObservationIgnored private var lastUse: [UUID: UInt64] = [:]
+    @ObservationIgnored private var usageCounter: UInt64 = 0
 
     var backDestination: FolderBrowserLocation? { backHistory.last }
     var forwardDestination: FolderBrowserLocation? { forwardHistory.last }
@@ -62,8 +68,15 @@ final class FolderBrowserState {
         }
     }
 
+    func takeRestorationLocation() -> FolderBrowserLocation? {
+        guard restorationPending else { return nil }
+        restorationPending = false
+        return lastLocation
+    }
+
     @discardableResult
     func beginRequest(_ location: FolderBrowserLocation) -> UUID {
+        restorationPending = false
         let id = UUID()
         requestID = id
         pendingLocation = location
@@ -103,6 +116,7 @@ final class FolderBrowserState {
         case .restore:
             clearHistory()
         }
+        restorationPending = false
         current = location
         preferredSelection = origin
         error = nil
@@ -126,7 +140,7 @@ final class FolderBrowserState {
         persistLastLocation()
     }
 
-    func relocate(from source: URL, to destination: URL) {
+    func relocate(from source: URL, to destination: URL, remapID: (String) -> String = { $0 }) {
         current = current.map { Self.relocated($0, from: source, to: destination) }
         lastLocation = lastLocation.map { Self.relocated($0, from: source, to: destination) }
         backHistory = backHistory.map { Self.relocated($0, from: source, to: destination) }
@@ -143,6 +157,16 @@ final class FolderBrowserState {
                 break
             }
         }
+        var relocated: [String: FolderReviewSnapshot] = [:]
+        for (path, var snapshot) in snapshots {
+            let next = Self.relocated(path, from: source, to: destination) ?? path
+            snapshot.session = snapshot.session.relocated(to: next, remapID: remapID)
+            snapshot.selection = Set(snapshot.selection.map(remapID))
+            snapshot.reference = snapshot.reference.map(remapID)
+            snapshot.anchor = snapshot.anchor.map(remapID)
+            relocated[next] = snapshot
+        }
+        snapshots = relocated
         persistLastLocation()
     }
 
@@ -184,5 +208,100 @@ final class FolderBrowserState {
         let old = source.standardizedFileURL.pathComponents
         guard components.starts(with: old) else { return nil }
         return components.dropFirst(old.count).reduce(destination.standardizedFileURL) { $0.appending(path: $1, directoryHint: .isDirectory) }.path
+    }
+}
+
+extension FolderBrowserState {
+    func snapshot(for folder: URL) -> FolderReviewSnapshot? {
+        snapshots[folder.path]
+    }
+
+    private func remember(_ tab: ReviewTab) {
+        guard !tab.isProvisionalIngestTab else { return }
+        snapshots[tab.lease.url.path] = FolderReviewSnapshot(tab)
+    }
+
+    func touch(_ tab: ReviewTab) {
+        usageCounter &+= 1
+        lastUse[tab.id] = usageCounter
+    }
+
+    func isSuspended(_ tab: ReviewTab) -> Bool {
+        suspended.contains(tab.id)
+    }
+
+    func suspend(_ tab: ReviewTab) {
+        remember(tab)
+        suspended.insert(tab.id)
+    }
+
+    /// A previously suspended tab needs a fresh scan, even when its folder hasn't changed.
+    func resume(_ tab: ReviewTab) -> Bool {
+        touch(tab)
+        return suspended.remove(tab.id) != nil
+    }
+
+    func release(_ tab: ReviewTab) {
+        remember(tab)
+        suspended.remove(tab.id)
+        lastUse[tab.id] = nil
+    }
+
+    /// Active tabs and tabs with pending work are excluded from the budget by the caller.
+    func contextsToEvict(from candidates: [ReviewTab]) -> ArraySlice<ReviewTab> {
+        let excess = candidates.count - Self.inactiveContextLimit
+        guard excess > 0 else { return [] }
+        return candidates.sorted { lastUse[$0.id, default: 0] < lastUse[$1.id, default: 0] }.prefix(excess)
+    }
+
+    func trimSnapshots(openTabs: [ReviewTab]) {
+        var retained = Set(openTabs.map { $0.lease.url.path })
+        if let current { retained.insert(current.reference.path) }
+        retained.formUnion(backHistory.map { $0.reference.path })
+        retained.formUnion(forwardHistory.map { $0.reference.path })
+        snapshots = snapshots.filter { retained.contains($0.key) }
+    }
+}
+
+/// A lightweight visit snapshot can outlive an inactive folder's scanning context.
+struct FolderReviewSnapshot {
+    var session: SavedReviewSession
+    var selection: Set<String>
+    var reference: String?
+    var anchor: String?
+    var viewport: CGFloat?
+    var mode: ReviewMode
+    var comparisonIsVertical: Bool
+
+    @MainActor init(_ tab: ReviewTab) {
+        session = tab.reviewSession
+        selection = tab.selection
+        reference = tab.reference
+        anchor = tab.anchor
+        viewport = tab.contactSheetViewportY
+        mode = tab.mode
+        comparisonIsVertical = tab.comparisonIsVertical
+    }
+
+    @MainActor func restore(in tab: ReviewTab) {
+        tab.selection = selection
+        tab.reference = reference
+        tab.anchor = anchor
+        tab.contactSheetViewportY = viewport
+        tab.mode = mode
+        tab.comparisonIsVertical = comparisonIsVertical
+    }
+}
+
+extension SavedReviewSession {
+    func relocated(to path: String, remapID: (String) -> String) -> SavedReviewSession {
+        SavedReviewSession(
+            folderPath: path, scope: scope, sort: sort, reverse: reverse,
+            enabledRatings: enabledRatings, enabledColors: enabledColors, query: query,
+            position: position.map { ReviewPosition(captureID: remapID($0.captureID), index: $0.index) },
+            selectedIDs: selectedIDs.map { Set($0.map(remapID)) },
+            customSortSlot: customSortSlot, findSelectsMatches: findSelectsMatches,
+            referenceID: referenceID.map(remapID), viewportY: viewportY
+        )
     }
 }

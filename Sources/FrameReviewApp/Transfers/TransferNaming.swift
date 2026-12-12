@@ -1,0 +1,114 @@
+import Darwin
+import Foundation
+import FrameReviewCore
+
+/// One renderer for previews and planned paths. Only Ingest supplies capture-specific aliases.
+struct TransferNaming: Sendable {
+    enum Target {
+        case folderOrPrefix
+        case ingestFolder
+        case filename(original: String, offset: Int)
+    }
+
+    let slug: String
+    var sequenceStart = 1
+    var sequenceDigits = 4
+
+    func sequenceValue(at offset: Int) throws -> String {
+        do {
+            return try FilenameSequence(start: sequenceStart, digits: sequenceDigits).number(at: offset)
+        } catch {
+            throw TransferNamingError.invalidSequence
+        }
+    }
+
+    func render(
+        _ pattern: String, for target: Target, on date: Date, timeZone: TimeZone,
+        additionalVariable: (String) throws -> String? = { _ in nil }
+    ) throws -> String {
+        var remainder = pattern[...]
+        var result = ""
+        while let opening = remainder.firstIndex(where: { $0 == "{" || $0 == "}" }) {
+            guard remainder[opening] == "{",
+                  let closing = remainder[opening...].firstIndex(of: "}") else {
+                throw TransferNamingError.unbalancedBraces
+            }
+            result += remainder[..<opening]
+            let name = String(remainder[remainder.index(after: opening)..<closing])
+            guard let value = try namingValue(name, on: date, target: target, timeZone: timeZone)
+                ?? additionalVariable(name) else {
+                throw TransferNamingError.unknownVariable(name)
+            }
+            result += value
+            remainder = remainder[remainder.index(after: closing)...]
+        }
+        result += remainder
+        guard !result.isEmpty, result != ".", result != "..", !result.contains("/"), !result.contains(":"),
+              result.rangeOfCharacter(from: .controlCharacters) == nil, result.utf8.count <= Int(NAME_MAX) else {
+            throw TransferNamingError.invalidName
+        }
+        return result
+    }
+
+    private func namingValue(
+        _ name: String, on date: Date, target: Target, timeZone: TimeZone
+    ) throws -> String? {
+        switch name {
+        case "slug":
+            let trimmedSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedSlug.isEmpty else { throw TransferNamingError.missingSlug }
+            return trimmedSlug
+        case "date":
+            let day = Self.day(date, in: timeZone)
+            // Existing Copy folders and Rename prefixes use a compact date.
+            if case .folderOrPrefix = target { return day.replacingOccurrences(of: "-", with: "") }
+            return day
+        case "original":
+            guard case .filename(let original, _) = target else {
+                throw TransferNamingError.filenameVariableInSubfolder(name)
+            }
+            return original
+        case "sequence":
+            switch target {
+            case .folderOrPrefix: throw TransferNamingError.filenameVariableInSubfolder(name)
+            case .ingestFolder: return try sequenceValue(at: 0)
+            case .filename(_, let offset): return try sequenceValue(at: offset)
+            }
+        default:
+            return nil
+        }
+    }
+
+    static func day(_ date: Date, in timeZone: TimeZone) -> String {
+        Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day().dateSeparator(.dash).format(date)
+    }
+}
+
+enum TransferNamingError: LocalizedError {
+    case missingSubfolder
+    case unbalancedBraces
+    case unknownVariable(String)
+    case filenameVariableInSubfolder(String)
+    case missingSlug
+    case invalidSequence
+    case invalidName
+
+    var errorDescription: String? {
+        switch self {
+        case .missingSubfolder:
+            "Enter a name for the destination subfolder."
+        case .unbalancedBraces:
+            "Put matching braces around each name variable."
+        case .unknownVariable(let name):
+            "“{\(name)}” is an unknown name variable."
+        case .filenameVariableInSubfolder(let name):
+            "“{\(name)}” can only be used in filenames."
+        case .missingSlug:
+            "Enter a slug to use “{slug}”."
+        case .invalidSequence:
+            "Use a nonnegative sequence start and between 1 and 12 digits."
+        case .invalidName:
+            "The pattern must make a valid single filename or folder name."
+        }
+    }
+}

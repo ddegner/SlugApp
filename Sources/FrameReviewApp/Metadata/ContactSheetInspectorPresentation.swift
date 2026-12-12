@@ -57,7 +57,7 @@ final class ContactSheetInspectorPresentation {
     @ObservationIgnored private let wait: @MainActor () async throws -> Void
     @ObservationIgnored private var tabID: UUID?
     @ObservationIgnored private var observationID = UUID()
-    @ObservationIgnored private var read: (() -> InspectorPresentationSnapshot?)?
+    @ObservationIgnored private var observation: ObservationTracking.Token?
     @ObservationIgnored private var next: InspectorPresentationSnapshot?
     @ObservationIgnored private(set) var pending: Task<Void, Never>?
 
@@ -68,18 +68,26 @@ final class ContactSheetInspectorPresentation {
         self.wait = wait
     }
 
-    func deferUpdates(for tab: UUID, read: @escaping () -> InspectorPresentationSnapshot?) {
+    func deferUpdates(for tab: UUID, read: @escaping @MainActor () -> InspectorPresentationSnapshot?) {
         guard tabID != tab else { return }
         resumeLiveUpdates()
+        // Present the first frame before continuous observation starts on the next actor turn.
         guard let initial = read() else { return }
         tabID = tab
-        self.read = read
         snapshot = initial
-        next = snapshot
+        next = initial
         #if FRAME_REVIEW_PROFILE_PREVIEW
         ReviewLatencyProfile.record("contact_inspector_deferred", index: initial.profileIndex)
         #endif
-        observe(observationID)
+        observation = withContinuousObservation(options: .didSet) { [weak self, id = observationID] _ in
+            // A queued callback can outlive its token, even when reopening the same tab.
+            guard let self, observationID == id else { return }
+            guard let current = read() else {
+                resumeLiveUpdates()
+                return
+            }
+            schedule(current, read: read)
+        }
     }
 
     func resumeLiveUpdates() {
@@ -87,8 +95,8 @@ final class ContactSheetInspectorPresentation {
         pending?.cancel()
         pending = nil
         observationID = UUID()
+        observation = nil
         tabID = nil
-        read = nil
         next = nil
         snapshot = nil
         #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -105,25 +113,21 @@ final class ContactSheetInspectorPresentation {
         snapshot(for: tab) == nil && current == capture
     }
 
-    private func observe(_ id: UUID) {
-        guard observationID == id, let read else { return }
-        let latest = withObservationTracking {
-            read()
-        } onChange: { [weak self] in
-            Task { @MainActor in self?.observe(id) }
-        }
-        guard let current = latest else {
-            resumeLiveUpdates()
-            return
-        }
+    private func schedule(
+        _ current: InspectorPresentationSnapshot, read: @escaping @MainActor () -> InspectorPresentationSnapshot?
+    ) {
         guard current != next else { return }
         next = current
         pending?.cancel()
-        pending = nil
-        guard current != snapshot else { return }
         pending = Task(priority: .utility) { [weak self, wait] in
+            // Compare outside observation so publishing a snapshot cannot trigger another read.
+            guard !Task.isCancelled, let displayed = self?.snapshot else { return }
+            guard displayed != current else {
+                self?.pending = nil
+                return
+            }
             do { try await wait() } catch { return }
-            guard let self, !Task.isCancelled, observationID == id else { return }
+            guard let self, !Task.isCancelled else { return }
             pending = nil
             guard let latest = read() else {
                 resumeLiveUpdates()

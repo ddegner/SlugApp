@@ -139,7 +139,7 @@ struct InlineNameEditorTests {
         let (workspace, tab) = await fixture.open()
         defer { workspace.close(tab) }
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
 
         let forms: [AnyView] = [
             AnyView(IngestFormHost(workspace: workspace, draft: draft).frame(width: 680)),
@@ -168,7 +168,7 @@ struct InlineNameEditorTests {
 
     private struct IngestFormHost: View {
         let workspace: Workspace
-        let draft: TransferDraft
+        let draft: IngestDraft
         @FocusState private var focus: IngestFocus?
 
         var body: some View {

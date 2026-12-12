@@ -147,7 +147,7 @@ struct IngestTemplateState: Equatable {
     var locations: IngestLocationOverrides
 }
 
-extension TransferDraft {
+extension IngestDraft {
     var ingestTemplateState: IngestTemplateState {
         .init(choice: ingestOptions.template, metadata: ingestOptions.metadata,
               layout: ingestOptions.metadataLayout, locations: ingestLocationOverrides)
@@ -160,7 +160,7 @@ struct IngestLocationExamples: Equatable, Sendable {
     var country: [String] = []
 }
 
-extension TransferDraft {
+extension IngestDraft {
     var ingestGPSAvailability: IngestGPSAvailability {
         if ingestSources.isEmpty { return .noSources }
         let incoming = incomingIngestSources
@@ -175,7 +175,7 @@ extension TransferDraft {
 }
 
 extension Workspace {
-    func wantsIngestLocationLookup(_ draft: TransferDraft) -> Bool {
+    func wantsIngestLocationLookup(_ draft: IngestDraft) -> Bool {
         preferences.automaticLocationLookupEnabled && draft.ingestGPSOverride != false
     }
 
@@ -185,19 +185,19 @@ extension Workspace {
         savePreferences()
         if !enabled { geoapifySession = nil }
         guard let draft = dialog, !draft.committing else { return }
-        if draft.purpose == .copyPhotos, draft.copyOptions.applyTemplate {
+        if let draft = draft as? CopyDraft, draft.copyOptions.applyTemplate {
             let template = try? copyMetadataTemplate(for: draft.copyOptions)
-            if !draft.copyTemplateGPSFields.isEmpty || template.map({ !MetadataTemplatePreparation($0).requestedGPSFields.isEmpty }) == true {
+            if draft.review?.gpsFields.isEmpty == false || template.map({ !MetadataTemplatePreparation($0).requestedGPSFields.isEmpty }) == true {
                 draft.invalidatePlan()
             }
         }
-        guard draft.purpose == .ingest else { return }
+        guard let draft = draft as? IngestDraft else { return }
         draft.invalidatePlan()
         prepareIngestSources(draft)
         refreshIngestGPSLocations(draft)
     }
 
-    func ingestLocationExamples(for draft: TransferDraft) -> IngestLocationExamples {
+    func ingestLocationExamples(for draft: IngestDraft) -> IngestLocationExamples {
         guard preferences.automaticLocationLookupEnabled else { return IngestLocationExamples() }
         let examples = draft.ingestLocationExamples
         guard examples != IngestLocationExamples(),
@@ -207,14 +207,14 @@ extension Workspace {
         return IngestLocationExamples()
     }
 
-    func setIngestLocationOverrides(_ overrides: IngestLocationOverrides, in draft: TransferDraft) {
+    func setIngestLocationOverrides(_ overrides: IngestLocationOverrides, in draft: IngestDraft) {
         guard canEditTransferDraft(draft), overrides != draft.ingestLocationOverrides else { return }
         draft.ingestLocationOverrides = overrides
         draft.invalidatePlan()
         prepareIngestSources(draft)
     }
 
-    func setIngestReverseGeocoding(_ enabled: Bool, in draft: TransferDraft) {
+    func setIngestReverseGeocoding(_ enabled: Bool, in draft: IngestDraft) {
         guard preferences.automaticLocationLookupEnabled, canEditTransferDraft(draft), draft.ingestGPSOverride != enabled else { return }
         draft.reverseGeocodesGPS = enabled
         draft.invalidatePlan()
@@ -223,7 +223,7 @@ extension Workspace {
     }
 
     func refreshIngestGPSLocations(
-        _ draft: TransferDraft,
+        _ draft: IngestDraft,
         configuredOnlineKey: @escaping @Sendable () throws -> String? = { try GeoapifySettings.configuredAPIKey() }
     ) {
         draft.cancelIngestGPSLookup()

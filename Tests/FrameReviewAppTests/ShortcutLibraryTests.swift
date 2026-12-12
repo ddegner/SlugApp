@@ -189,10 +189,10 @@ struct ShortcutLibraryTests {
             var gridInvocations = 0
             var previewInvocations = 0
             let surfaces = workspace.reviewShortcutSurfaces
-            surfaces.update(window: .contactSheet, kind: .metadata, owner: gridEditor, actions: [
+            surfaces.update(window: .contactSheet, owner: gridEditor, actions: [
                 .copyMetadata: ReviewCommandAction(isEnabled: true) { gridInvocations += 1 },
             ], acceptsTextEditingShortcuts: true)
-            surfaces.update(window: .preview, kind: .metadata, owner: previewEditor, actions: [
+            surfaces.update(window: .preview, owner: previewEditor, actions: [
                 .copyMetadata: ReviewCommandAction(isEnabled: true) { previewInvocations += 1 },
             ], acceptsTextEditingShortcuts: true)
 
@@ -210,9 +210,16 @@ struct ShortcutLibraryTests {
             workspace.folderRenameInProgress = true
             #expect(!workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: previewEditor))
             workspace.folderRenameInProgress = false
-            surfaces.remove(window: .preview, kind: .metadata, owner: previewEditor)
+            let replacement = UUID()
+            surfaces.update(window: .preview, owner: replacement, actions: [
+                .copyMetadata: ReviewCommandAction(isEnabled: true) { previewInvocations += 1 },
+            ], acceptsTextEditingShortcuts: true)
+            surfaces.remove(window: .preview, owner: previewEditor)
             #expect(!workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: previewEditor))
-            #expect(previewInvocations == 1)
+            #expect(workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: replacement))
+            surfaces.remove(window: .preview, owner: replacement)
+            #expect(!workspace.handleMetadataEditorShortcut(copy, in: preview, role: .preview, owner: replacement))
+            #expect(previewInvocations == 2)
         }
     }
 
@@ -226,7 +233,7 @@ struct ShortcutLibraryTests {
             try #require(window.makeFirstResponder(editor))
             let owner = UUID()
             var advances = 0
-            workspace.reviewShortcutSurfaces.update(window: .contactSheet, kind: .metadata, owner: owner, actions: [
+            workspace.reviewShortcutSurfaces.update(window: .contactSheet, owner: owner, actions: [
                 .saveAndNext: ReviewCommandAction(isEnabled: true) { advances += 1 },
                 .saveAndPrevious: ReviewCommandAction(isEnabled: true) { advances -= 1 },
             ], acceptsTextEditingShortcuts: true)

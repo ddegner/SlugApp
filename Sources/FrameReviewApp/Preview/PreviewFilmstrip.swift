@@ -19,6 +19,7 @@ struct PreviewFilmstrip: View {
     @State private var geometryCache = FilmstripGeometryCache()
     @State private var measuredRevision = 0
     @State private var centersFocus = true
+    @State private var clickedID: PhotoCapture.ID?
     @State private var leadingAnchor: (id: String, offset: CGFloat)?
 
     var body: some View {
@@ -56,6 +57,9 @@ struct PreviewFilmstrip: View {
                                 loads: isVisible && !isResizing && workspace.previewPresentation.isActive,
                                 selected: tab.selection.contains(capture.id),
                                 choose: { opensReference, modifiers in
+                                    // Select immediately, but keep the off-center tile under
+                                    // the pointer so a second click hits the same filename.
+                                    if tab.focus != capture.id { clickedID = capture.id }
                                     focus.wrappedValue = .filmstrip
                                     FrozenMenuTarget(workspace: workspace, tab: tab, capture: capture)
                                         .choosePreviewFrame(opensReference: opensReference, modifiers: modifiers)
@@ -114,9 +118,18 @@ struct PreviewFilmstrip: View {
                     center(geometry, viewport: proxy.size)
                 }
             }
-            .onChange(of: tab.focus, initial: true) { _, _ in
+            .onChange(of: tab.focus, initial: true) { _, current in
+                if clickedID != current { clickedID = nil }
                 centersFocus = true
                 center(geometry, viewport: proxy.size)
+            }
+            .task(id: clickedID) {
+                guard let clickedID else { return }
+                do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) }
+                catch { return }
+                guard self.clickedID == clickedID else { return }
+                self.clickedID = nil
+                if centersFocus, tab.focus == clickedID { center(geometry, viewport: proxy.size) }
             }
             .onChange(of: workspace.previewPresentation.readyTarget) { _, target in
                 guard let capture = tab.focused, target == PreviewMarkTarget(tab: tab, capture: capture) else { return }
@@ -208,7 +221,7 @@ struct PreviewFilmstrip: View {
     }
 
     private func center(_ geometry: OriginalAspectGeometry, viewport: CGSize) {
-        guard isVisible, !isResizing, let id = tab.focus, let index = tab.position[id],
+        guard isVisible, !isResizing, let id = tab.focus, id != clickedID, let index = tab.position[id],
             let rect = geometry.frame(at: index)
         else { return }
         let padding = Self.endPadding(
@@ -348,7 +361,8 @@ private struct PreviewFilmstripTile: View, Equatable {
                 PhotoContextMenu(actions: PhotoContextActions(workspace: workspace, tab: tab, capture: capture))
             }
         }
-        .accessibilityElement(children: .ignore)
+        // Keep a single photo button until the inline editor needs its own focus.
+        .accessibilityElement(children: renameSession == nil ? .ignore : .contain)
         .accessibilityLabel(capture.filename)
         .accessibilityValue(PhotoAccessibilityDescription(
             filename: capture.filename, format: capture.formatLabel, selected: selected,

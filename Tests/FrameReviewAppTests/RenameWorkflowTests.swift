@@ -81,6 +81,37 @@ struct RenameWorkflowTests {
         else { #expect(tab.focused?.storageStem == name) }
     }
 
+    @Test func copyAndRenameFreezeVisibleOrderForSparseDenseAndCompleteSelections() async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        for index in 1...6 { _ = try fixture.photo("Keep_\(index).JPG") }
+        _ = try fixture.photo("Other.JPG")
+        let workspace = fixture.workspace
+        let tab = await fixture.open()
+        await workspace.metadataRecoveryTasks[tab.id]?.value
+        tab.filenameQuery = "Keep_"
+        tab.reverse = true
+        tab.updateVisible(marks: [:], ratings: [:])
+        let hidden = try #require(tab.captures.first { $0.filename == "Other.JPG" })
+        let visible = tab.visible.map(\.id)
+        try #require(visible.count == 6)
+
+        for offsets in [[1], [0, 2, 4, 5], Array(visible.indices)] {
+            let expected = offsets.map { visible[$0] }
+            tab.selection = Set(expected + [hidden.id])
+            workspace.beginCopyPhotos()
+            let copy = try #require(workspace.copyDraft)
+            workspace.cancelTransferDraft(copy)
+            workspace.beginRename()
+            let rename = try #require(workspace.renameDraft)
+            tab.selection = [hidden.id]
+            #expect(workspace.currentSelection.isEmpty)
+            #expect(copy.copyCaptures.map(\.id) == expected)
+            #expect(rename.renameCaptures.map(\.id) == expected)
+            workspace.cancelTransferDraft(rename)
+        }
+    }
+
     @Test func setupUsesVisibleSelectionAndRealExtensionsBeforeCheckingCompanions() async throws {
         let fixture = try RenameFixture()
         defer { fixture.remove() }
@@ -94,7 +125,7 @@ struct RenameWorkflowTests {
         tab.updateVisible(marks: [:], ratings: [:])
 
         fixture.workspace.beginRename()
-        let draft = try #require(fixture.workspace.dialog)
+        let draft = try #require(fixture.workspace.renameDraft)
         #expect(!draft.preparing)
         #expect(draft.plan == nil)
         #expect(draft.renameCaptures.map(\.filename) == [raw.lastPathComponent, next.lastPathComponent])
@@ -127,7 +158,7 @@ struct RenameWorkflowTests {
         tab.selection = Set(tab.captures.map(\.id))
         let workspace = fixture.workspace
         workspace.beginRename()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.renameDraft)
         #expect(!draft.optionsExpanded)
         draft.renameTemplate = RenameTemplate(prefix: "{date}_{slug}_", number: "007")
         draft.renameSlug = "Story"
@@ -231,7 +262,7 @@ struct RenameWorkflowTests {
         let tab = await fixture.open()
         tab.selection = Set(tab.captures.map(\.id))
         fixture.workspace.beginRename()
-        let first = try #require(fixture.workspace.dialog)
+        let first = try #require(fixture.workspace.renameDraft)
         first.prefix = "Old_"
         let checking = try #require(fixture.workspace.previewTransfer(first))
         first.prefix = "New_"
@@ -268,7 +299,7 @@ struct RenameWorkflowTests {
         let tab = await fixture.open()
         tab.selection = Set(tab.captures.map(\.id))
         fixture.workspace.beginRename()
-        let draft = try #require(fixture.workspace.dialog)
+        let draft = try #require(fixture.workspace.renameDraft)
         draft.prefix = "Renamed_"
         let original = try #require(draft.renameCaptures.first?.files.first { $0.url.lastPathComponent == name })
         let bytes = try Data(contentsOf: original.url)
@@ -298,7 +329,7 @@ struct RenameWorkflowTests {
         let tab = await fixture.open()
         tab.selection = Set(tab.captures.map(\.id))
         fixture.workspace.beginRename()
-        let draft = try #require(fixture.workspace.dialog)
+        let draft = try #require(fixture.workspace.renameDraft)
         draft.prefix = "Renamed_"
         let checking = try #require(fixture.workspace.previewTransfer(draft))
         await checking.value
@@ -359,7 +390,7 @@ struct RenameWorkflowTests {
         while let scan = tab.scanTask { await scan.value }
 
         workspace.beginRename()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.renameDraft)
         draft.prefix = "Renamed_"
         await workspace.previewTransfer(draft)?.value
         try #require(draft.plan != nil)
@@ -408,7 +439,7 @@ struct RenameWorkflowTests {
         let capture = try #require(tab.captures.first)
         tab.choose(capture.id, extending: false, toggling: false)
         workspace.beginRename()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.renameDraft)
         draft.prefix = "Renamed_"
         await workspace.previewTransfer(draft)?.value
         await workspace.commitTransfer(draft)?.value
@@ -464,27 +495,28 @@ struct RenameWorkflowTests {
 
         if purpose == .ingest {
             workspace.beginIngest()
+            let ingest = try #require(workspace.ingestDraft)
+            ingest.ingestOptions.filenamePattern = "Preserve_"
+            ingest.ingestOptions.slug = "Field"
         } else {
             workspace.beginCopyPhotos()
+            let copy = try #require(workspace.copyDraft)
+            copy.copyOptions.filenamePattern = "Preserve_"
+            copy.copyOptions.subfolderPattern = "Selects"
         }
         let openDraft = try #require(workspace.dialog)
-        openDraft.prefix = "Preserve_"
-        if purpose == .ingest {
-            openDraft.ingestOptions.slug = "Field"
-        } else {
-            openDraft.copyOptions.subfolderPattern = "Selects"
-        }
 
         #expect(!workspace.canStartInlinePhotoRename)
         let blocked = workspace.renamePhotoInline(capture, stem: "Renamed", in: tab)
         #expect(blocked == nil)
         #expect(workspace.dialog === openDraft)
         #expect(openDraft.purpose == purpose)
-        #expect(openDraft.prefix == "Preserve_")
         if purpose == .ingest {
-            #expect(openDraft.ingestOptions.slug == "Field")
+            #expect(workspace.ingestDraft?.ingestOptions.filenamePattern == "Preserve_")
+            #expect(workspace.ingestDraft?.ingestOptions.slug == "Field")
         } else {
-            #expect(openDraft.copyOptions.subfolderPattern == "Selects")
+            #expect(workspace.copyDraft?.copyOptions.filenamePattern == "Preserve_")
+            #expect(workspace.copyDraft?.copyOptions.subfolderPattern == "Selects")
         }
         #expect(workspace.displayedJobStatus?.workflow == .rename)
         #expect(workspace.displayedJobStatus?.phase == .failed)
@@ -530,8 +562,8 @@ struct RenameWorkflowTests {
 
         let task = try #require(workspace.renamePhotoInline(capture, stem: "Renamed", in: tab))
         workspace.beginIngest()
-        let ingestDraft = try #require(workspace.dialog)
-        ingestDraft.prefix = "DuringWait_"
+        let ingestDraft = try #require(workspace.ingestDraft)
+        ingestDraft.ingestOptions.filenamePattern = "DuringWait_"
         ingestDraft.ingestOptions.slug = "Hold"
 
         gate.resumeAll()
@@ -539,7 +571,7 @@ struct RenameWorkflowTests {
 
         #expect(workspace.dialog === ingestDraft)
         #expect(ingestDraft.purpose == .ingest)
-        #expect(ingestDraft.prefix == "DuringWait_")
+        #expect(ingestDraft.ingestOptions.filenamePattern == "DuringWait_")
         #expect(ingestDraft.ingestOptions.slug == "Hold")
         #expect(workspace.displayedJobStatus?.workflow == .rename)
         #expect(workspace.displayedJobStatus?.phase == .failed)

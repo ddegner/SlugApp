@@ -503,6 +503,9 @@ struct MetadataBackgroundWritesTests {
             #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
             #expect(workspace.interruptedMetadataEmbeddings.isEmpty)
             let log = await workspace.jobLog.snapshot(matching: .init())
+            let captionEvents = log.entries.filter { $0.jobID == caption.id }
+            #expect(captionEvents.first?.step == "Done")
+            #expect(captionEvents.contains { $0.severity == .error })
             #expect(log.currentErrors(since: .distantPast).isEmpty)
         }
     }

@@ -21,6 +21,10 @@ struct InspectorHistogram: Equatable, Sendable {
         }
     }
 
+    @concurrent static func compute(_ thumbnail: ReviewImage) async -> Self? {
+        Self(image: thumbnail.image, source: thumbnail.source)
+    }
+
     init?(image: CGImage, source: ReviewImageSource) {
         guard !Task.isCancelled, let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let scale = min(1, Double(Self.maximumSampleSide) / Double(max(image.width, image.height)))
@@ -99,7 +103,7 @@ struct InspectorHistogramProvider<Content: View>: View {
         )
         let state = finished?.work == work ? finished?.state ?? .loading : .loading
         content(state)
-            .task(id: isPaneVisible ? work : nil) {
+            .task(id: isPaneVisible ? work : nil, priority: .utility) {
                 guard isPaneVisible, finished?.work != work else { return }
                 defer { withExtendedLifetime(lease) {} }
                 do {
@@ -128,14 +132,7 @@ struct InspectorHistogramProvider<Content: View>: View {
             }
         }
         try Task.checkCancellation()
-        let worker = Task.detached(priority: .utility) {
-            InspectorHistogram(image: thumbnail.image, source: thumbnail.source)
-        }
-        let histogram = await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
+        let histogram = await InspectorHistogram.compute(thumbnail)
         try Task.checkCancellation()
         return histogram.map(InspectorHistogramState.available) ?? .unavailable
     }

@@ -4,7 +4,7 @@ import SwiftUI
 /// The filename inputs and their live example, with patterns under Naming Options.
 struct IngestNamingSection: View {
     let workspace: Workspace
-    let draft: TransferDraft
+    let draft: IngestDraft
     var focus: FocusState<IngestFocus?>.Binding
     @Binding var isExpanded: Bool
     let highlightedField: IngestStartField?
@@ -109,7 +109,7 @@ struct IngestNamingSection: View {
 
     /// The first photo's folder and name, with placeholders for values that aren't ready.
     static func example(
-        for draft: TransferDraft, on date: Date = .now, timeZone: TimeZone = .current
+        for draft: IngestDraft, on date: Date = .now, timeZone: TimeZone = .current
     ) -> Result<String, any Error> {
         if let sample = draft.ingestSample { return .success(sample.relativeName) }
         var options = draft.ingestOptions
@@ -256,7 +256,7 @@ private struct IngestSequenceField: View {
                 if focus.wrappedValue != .sequence { text = value }
             }
             .onChange(of: text) { _, text in
-                guard let parsed = IngestOptions.parseFilenameSequence(text),
+                guard let parsed = FilenameSequence(text),
                       IngestOptions.formatSequence(parsed.start, digits: parsed.digits) != value else { return }
                 commit(parsed.start, parsed.digits)
             }

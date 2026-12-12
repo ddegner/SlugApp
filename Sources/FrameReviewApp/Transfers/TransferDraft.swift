@@ -1,0 +1,315 @@
+import Foundation
+import FrameReviewCore
+import Observation
+
+struct RenameTemplate: Codable, Equatable {
+    var prefix: String
+    var number: String
+
+    func recipe(on date: Date, in timeZone: TimeZone, slug: String) throws -> RenameRecipe {
+        guard let sequence = FilenameSequence(number) else {
+            throw TransferNamingError.invalidSequence
+        }
+        let expanded = prefix.isEmpty ? "" : try TransferNaming(slug: slug).render(
+            prefix, for: .folderOrPrefix, on: date, timeZone: timeZone
+        )
+        return RenameRecipe(prefix: expanded, start: sequence.start, padding: sequence.digits)
+    }
+}
+
+struct RenameFilenameExample: Identifiable, Equatable {
+    let source: URL
+    let destination: String
+
+    var id: URL { source }
+}
+
+/// Coordinates presentation and cancellable planning. Each workflow owns its
+/// editable inputs and the only kind of review it can commit.
+@MainActor @Observable
+class TransferDraft: Identifiable {
+    let id = UUID()
+    let purpose: TransferPurpose
+    var windowPresentationID: UUID? = UUID()
+    var isStartingIngest: Bool { purpose == .ingest && windowPresentationID == nil }
+    var source: FolderLease?
+    var primary: FolderLease?
+    var backup: FolderLease?
+    // Capture one instant for Copy and Rename so examples and plans agree across midnight.
+    let namingDate = Date()
+    let namingTimeZone = TimeZone.current
+    var optionsExpanded = false
+    var error: String?
+    var committing = false
+    private var previewRequest: UUID?
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
+
+    var preparing: Bool { previewRequest != nil }
+    var rename: Bool { purpose == .rename }
+    var hasReview: Bool { false }
+    var setupIssue: String? { nil }
+    var qualifies: Bool { !preparing && !committing }
+
+    fileprivate init(purpose: TransferPurpose) { self.purpose = purpose }
+
+    func preparePreview(
+        onFinish: @escaping @MainActor () -> Void = {},
+        _ operation: @escaping @MainActor (UUID) async throws -> Void
+    ) -> Task<Void, Never> {
+        invalidatePlan()
+        let request = UUID()
+        previewRequest = request
+        let task = Task {
+            defer {
+                if previewRequest == request {
+                    previewTask = nil
+                    previewRequest = nil
+                    previewDidFinish()
+                }
+                onFinish()
+            }
+            do {
+                try Task.checkCancellation()
+                try await operation(request)
+            } catch {
+                if isCurrentPreview(request) { self.error = error.localizedDescription }
+            }
+        }
+        previewTask = task
+        return task
+    }
+
+    func isCurrentPreview(_ request: UUID) -> Bool {
+        previewRequest == request && !Task.isCancelled
+    }
+
+    func cancelPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        previewRequest = nil
+        previewDidFinish()
+    }
+
+    fileprivate func previewDidFinish() {}
+
+    func invalidatePlan() {
+        cancelPreview()
+        error = nil
+    }
+
+    func cancelPendingWork() { cancelPreview() }
+}
+
+@Observable final class RenameDraft: TransferDraft {
+    let renameCaptures: [PhotoCapture]
+    var inlineRenameStem: String?
+    var renameWindow = ReviewWindow.contactSheet
+    var prefix: String
+    var renameNumber = "0001"
+    var renameSlug = ""
+    var review: ReviewedRename?
+    var plan: FileJob? { review?.job }
+    override var hasReview: Bool { review != nil }
+    override var setupIssue: String? { renameIssue }
+    override var qualifies: Bool { super.qualifies && !renameCaptures.isEmpty }
+
+    init(prefix: String = "", renameCaptures: [PhotoCapture] = []) {
+        self.prefix = prefix
+        self.renameCaptures = renameCaptures
+        super.init(purpose: .rename)
+    }
+
+    override func invalidatePlan() {
+        super.invalidatePlan()
+        review = nil
+    }
+
+    var renameTemplate: RenameTemplate {
+        get { RenameTemplate(prefix: prefix, number: renameNumber) }
+        set {
+            prefix = newValue.prefix
+            renameNumber = newValue.number
+            invalidatePlan()
+        }
+    }
+
+    func renameRecipe() throws -> RenameRecipe {
+        if let inlineRenameStem { return RenameRecipe(prefix: "", exactStem: inlineRenameStem) }
+        return try renameTemplate.recipe(on: namingDate, in: namingTimeZone, slug: renameSlug)
+    }
+
+    var renameIssue: String? {
+        do {
+            let recipe = try renameRecipe()
+            if let first = renameCaptures.first {
+                _ = try recipe.filename(groupOffset: 0, extension: first.primary.url.pathExtension)
+            }
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
+    var renameExamples: [RenameFilenameExample] {
+        guard let recipe = try? renameRecipe() else { return [] }
+        return renameCaptures.prefix(2).enumerated().flatMap { offset, capture in
+            let primary = capture.primary
+            var files = [primary]
+            if primary.kind == .raw, let raster = capture.raster { files.append(raster) }
+            return files.compactMap { file -> RenameFilenameExample? in
+                guard let destination = try? recipe.filename(groupOffset: offset, extension: file.url.pathExtension) else {
+                    return nil
+                }
+                return RenameFilenameExample(source: file.url, destination: destination)
+            }
+        }
+    }
+}
+
+@Observable final class CopyDraft: TransferDraft {
+    var copyOptions = CopyPhotoOptions()
+    var enteredCopyPath: String?
+    let canCopyToSource: Bool
+    private(set) var copyCaptures: [PhotoCapture]
+    private let copyCapturePositions: [String: Int]
+    var waitingForCopyMetadata = false
+    @ObservationIgnored var copyMetadataWait: Task<Void, Never>?
+    var review: ReviewedCopy?
+    var copyPreview: PhotoCopyPreview? { review?.preview }
+    override var hasReview: Bool { review != nil }
+    override var setupIssue: String? { copyIssue }
+    override var qualifies: Bool {
+        super.qualifies && !copyCaptures.isEmpty && copyDestinationRoot != nil && enteredCopyPath == nil
+    }
+
+    init(copyCaptures: [PhotoCapture] = [], canCopyToSource: Bool = false) {
+        self.copyCaptures = copyCaptures
+        self.canCopyToSource = canCopyToSource
+        copyCapturePositions = Dictionary(copyCaptures.enumerated().map { ($0.element.id, $0.offset) },
+                                          uniquingKeysWith: { first, _ in first })
+        super.init(purpose: .copyPhotos)
+    }
+
+    var copyDestinationRoot: FolderLease? {
+        copyOptions.destination.usesFolderPicker ? primary : source
+    }
+
+    var copyParentPath: String {
+        get { enteredCopyPath ?? copyDestinationRoot?.url.path ?? copyOptions.chosenFolderPath ?? "" }
+        set {
+            // TextField can send its final value again on blur after Return resolved the folder.
+            guard newValue != copyParentPath else { return }
+            enteredCopyPath = newValue
+            invalidatePlan()
+        }
+    }
+
+    var copyNeedsDestinationReconnect: Bool {
+        copyOptions.destination == .chosenFolder && copyOptions.chosenFolderPath != nil && primary == nil
+    }
+
+    func advanceCopyMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        guard let index = copyCapturePositions[id] else { return }
+        let capture = copyCaptures[index]
+        let updated = update(capture)
+        if updated != capture { copyCaptures[index] = updated }
+    }
+
+    override func cancelPreview() {
+        super.cancelPreview()
+        if !committing { waitingForCopyMetadata = false }
+    }
+
+    override func invalidatePlan() {
+        super.invalidatePlan()
+        review = nil
+    }
+}
+
+@Observable final class IngestDraft: TransferDraft {
+    var ingestOptions = IngestOptions()
+    var ingestSources: [IngestSourceEntry] = []
+    var ingestFolderChoices: [FolderLease] = []
+    var ingestMountedVolumes: [IngestMountedVolume] = []
+    /// A listed card the app can't read yet. One grant of /Volumes covers every card.
+    var ingestCardsNeedAccess = false
+    var ingestSample: IngestSample?
+    var ingestPreparationProgress: JobStatus.Count?
+    var ingestNotice: String?
+    var ingestStartFeedback: IngestStartFeedback?
+    var ingestDestinationWarning: IngestStartFeedback?
+    @ObservationIgnored var ingestDestinationCheck: Task<Void, Never>?
+    var ingestGPSOverride: Bool?
+    var ingestLocationOverrides = IngestLocationOverrides()
+    var ingestLocationExamples = IngestLocationExamples()
+    /// The card whose insertion opened Ingest.
+    var ingestTriggerCard: URL?
+    /// Changes when a template load or undo replaces the metadata fields, so they redraw.
+    var ingestTemplateRevision = 0
+    var reverseGeocodesGPS: Bool {
+        get { ingestGPSOverride ?? (ingestGPSAvailability == .available || !ingestLocationOverrides.requestedGPS.isEmpty) }
+        set { ingestGPSOverride = newValue }
+    }
+    var ingestGPSResult: IngestPlaceResults?
+    @ObservationIgnored var ingestGPSLookup: Task<Void, Never>?
+    @ObservationIgnored var ingestScans: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var ingestHistoryWork: [UUID: (route: IngestHistoryRoute, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored var ingestSourceWork: [UUID: (reads: IngestSourceReads, candidates: Set<String>, task: Task<Void, Never>)] = [:]
+    var review: ReviewedIngest?
+    var ingestPreview: IngestPreview? { review?.preview }
+    override var hasReview: Bool { review != nil }
+
+    init() { super.init(purpose: .ingest) }
+
+    override var qualifies: Bool {
+        guard super.qualifies, !ingestSources.isEmpty else { return false }
+        let needsNewMetadata = !ingestOptions.incremental || (!checkingIngestHistory
+            && incomingIngestSources.contains { !$0.captures.isEmpty }
+            && !ingestSources.contains { $0.history?.problem != nil })
+        return primary != nil
+            && (ingestOptions.backupPath == nil || backup != nil)
+            && (!needsNewMetadata || ingestOptions.metadata.validationError == nil)
+            && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
+            && ingestSources.contains { !$0.captures.isEmpty }
+    }
+
+    fileprivate override func previewDidFinish() {
+        ingestPreparationProgress = nil
+    }
+
+    override func invalidatePlan() {
+        super.invalidatePlan()
+        cancelIngestDestinationCheck()
+        review = nil
+        ingestSample = nil
+        ingestNotice = nil
+        ingestStartFeedback = nil
+    }
+
+    override func cancelPendingWork() {
+        super.cancelPendingWork()
+        for task in ingestScans.values { task.cancel() }
+        ingestScans.removeAll()
+        for work in ingestHistoryWork.values { work.task.cancel() }
+        ingestHistoryWork.removeAll()
+        for work in ingestSourceWork.values { work.task.cancel() }
+        ingestSourceWork.removeAll()
+        cancelIngestDestinationCheck()
+        cancelIngestGPSLookup()
+    }
+
+    func cancelIngestDestinationCheck() {
+        ingestDestinationCheck?.cancel()
+        ingestDestinationCheck = nil
+        ingestDestinationWarning = nil
+    }
+
+    func cancelIngestSourceWork(_ id: UUID) {
+        ingestScans.removeValue(forKey: id)?.cancel()
+        ingestHistoryWork.removeValue(forKey: id)?.task.cancel()
+        ingestSourceWork.removeValue(forKey: id)?.task.cancel()
+    }
+
+    func cancelIngestGPSLookup() {
+        ingestGPSLookup?.cancel()
+        ingestGPSLookup = nil
+    }
+}

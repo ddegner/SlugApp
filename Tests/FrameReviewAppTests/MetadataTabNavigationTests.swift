@@ -19,7 +19,7 @@ struct MetadataTabNavigationTests {
         }
         let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
         _ = workspace.access.authorize(root)
-        let draft = TransferDraft(purpose: .ingest, prefix: "")
+        let draft = IngestDraft()
         draft.ingestOptions = IngestOptions(slug: "Test Slug", filenamePattern: usesSlug ? "{slug}" : "{sequence}",
                                            sequenceStart: 37, sequenceDigits: 5)
         if !drivesAppearAfterOpening { draft.ingestMountedVolumes = drives }
@@ -89,7 +89,7 @@ struct MetadataTabNavigationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = testWorkspace(supportDirectory: root)
         workspace.beginIngest()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.ingestDraft)
         draft.ingestOptions = IngestOptions(
             slug: "Test Slug", filenamePattern: "{slug}",
             template: hasSelection ? .named(IngestMetadataPresets.freelance.id) : nil,

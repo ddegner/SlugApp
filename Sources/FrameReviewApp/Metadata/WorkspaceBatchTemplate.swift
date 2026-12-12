@@ -256,7 +256,7 @@ extension Workspace {
             throw BatchTemplateReviewError("Select frames and enable the fields to apply.")
         }
         if let error = batchScopeIssue(tab, lease: lease, selection: selection, captures: captures) { throw error }
-        let changed = try await batchChangedGroups(captures)
+        let changed = try await Self.batchChangedGroups(captures)
         if let capture = captures.first(where: { changed.contains($0.id) }) {
             throw BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
         }
@@ -264,11 +264,11 @@ extension Workspace {
         var templateNumbers: [String: String] = prior?.review.templateNumbers ?? [:]
         if case .template(_, let preparation, _, let start) = edit {
             if prior == nil, preparation.requiredVariables.contains("sequence") {
-                let recipe = RenameRecipe(prefix: "", start: start, padding: 5)
+                let sequence = FilenameSequence(start: start, digits: 5)
                 let (_, overflow) = start.addingReportingOverflow(captures.count - 1)
                 guard start >= 0, !overflow else { throw BatchTemplateReviewError("Enter a valid starting sequence.") }
                 for (offset, capture) in captures.enumerated() {
-                    templateNumbers[capture.id] = try recipe.filename(groupOffset: offset, extension: "")
+                    templateNumbers[capture.id] = try sequence.number(at: offset)
                 }
             }
             templatePlaces = try await prepareMetadataTemplatePlaces(preparation, for: captures, retaining: prior?.review.templatePlaces)
@@ -401,7 +401,7 @@ extension Workspace {
         let captures = review.targets.map(\.capture)
         var preflight: [String: BatchTemplateResult.Outcome] = [:]
         do {
-            let changed = try await batchChangedGroups(captures)
+            let changed = try await Self.batchChangedGroups(captures)
             for capture in captures where changed.contains(capture.id) {
                 preflight[capture.id] = .init(capture, .conflict, "The photo or its companions changed.")
             }
@@ -542,13 +542,8 @@ extension Workspace {
         return nil
     }
 
-    private func batchChangedGroups(_ captures: [PhotoCapture]) async throws -> Set<String> {
-        let task = Task.detached(priority: .utility) { try PhotoLibrary.changedCaptureGroups(captures) }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
+    @concurrent nonisolated private static func batchChangedGroups(_ captures: [PhotoCapture]) async throws -> Set<String> {
+        try PhotoLibrary.changedCaptureGroups(captures)
     }
 
     private func batchFailure(

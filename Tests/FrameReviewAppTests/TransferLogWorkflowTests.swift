@@ -72,7 +72,7 @@ struct TransferLogWorkflowTests {
             BEGIN SELECT RAISE(ABORT, 'Fixture rejected initial journal write'); END;
             """, nil, nil, nil) == SQLITE_OK)
 
-        let draft = TransferDraft(purpose: .ingest, prefix: "")
+        let draft = IngestDraft()
         let run = try #require(workspace.startConfirmedTransfer(draft, job: plan))
         #expect(workspace.currentJobSummary == nil)
         await run.value
@@ -136,9 +136,8 @@ struct TransferLogWorkflowTests {
 
         switch setupPurpose {
         case .ingest: workspace.beginIngest()
-        case .copyPhotos, .rename:
-            let purpose = try #require(setupPurpose)
-            workspace.transferWorkflow.draft = TransferDraft(purpose: purpose, prefix: "")
+        case .copyPhotos: workspace.transferWorkflow.draft = CopyDraft()
+        case .rename: workspace.transferWorkflow.draft = RenameDraft()
         case nil: workspace.exports.activity = .sending(UUID(), stopRequested: false)
         }
         let setup = workspace.dialog
@@ -185,7 +184,7 @@ struct TransferLogWorkflowTests {
 
         func ingest(into subfolder: String) async throws -> FileJob {
             workspace.beginIngest()
-            let draft = try #require(workspace.dialog)
+            let draft = try #require(workspace.ingestDraft)
             draft.primary = FolderLease(fixture.output)
             draft.ingestOptions = IngestOptions(folderPattern: subfolder)
             workspace.addIngestFolders([FolderLease(fixture.source)], to: draft)

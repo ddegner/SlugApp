@@ -224,26 +224,33 @@ final class ReviewInteractionUITests: XCTestCase {
         let divider = preview.descendants(matching: .any).matching(
             NSPredicate(format: "label == %@", "Details divider")).firstMatch
         let dividerStart = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        dividerStart.press(forDuration: 0.1, thenDragTo: dividerStart.withOffset(CGVector(dx: -380, dy: 0)))
+        dividerStart.click(forDuration: 0.25, thenDragTo: dividerStart.withOffset(CGVector(dx: -380, dy: 0)),
+                           withVelocity: .slow, thenHoldForDuration: 0.35)
         let headline = preview.textViews["Headline"]
         try await fixture.wait { headline.frame.minX > caption.frame.maxX }
         XCTAssertTrue(caption.debugDescription.contains("Keyboard Focused"))
 
         func title(_ name: String) -> XCUIElement { preview.staticTexts["inspector-field-title-" + name] }
+        func toggleSection(_ name: String) {
+            // The accessibility frame includes the heading. Target the native chevron.
+            let leading = preview.disclosureTriangles[name].coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            leading.withOffset(CGVector(dx: 26, dy: 0)).click()
+        }
         func move(_ name: String, before target: String) {
-            title(name).coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(
-                forDuration: 0.2, thenDragTo: title(target).coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.05)))
+            let start = title(name).coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+            let destination = title(target).coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.05))
+            start.click(forDuration: 0.25, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.35)
         }
         move("Headline", before: "Caption")
         try await fixture.wait { title("Headline").frame.minX < title("Caption").frame.minX }
         XCTAssertFalse(preview.textFields["Credit"].exists)
-        preview.disclosureTriangles["Extended Metadata"].click()
+        toggleSection("Extended Metadata")
         try await fixture.wait { title("Credit").exists && title("Copyright").exists }
         move("Copyright", before: "Credit")
         try await fixture.wait { title("Copyright").frame.minY < title("Credit").frame.minY }
-        preview.disclosureTriangles["Extended Metadata"].click()
+        toggleSection("Extended Metadata")
         try await fixture.wait { !preview.textFields["Credit"].exists }
-        preview.disclosureTriangles["Photo Info"].click()
+        toggleSection("Photo Info")
         try await fixture.wait { title("ISO").exists && title("Aperture").exists }
         move("ISO", before: "Aperture")
         try await fixture.wait { title("ISO").frame.minY < title("Aperture").frame.minY }
@@ -514,7 +521,7 @@ final class ReviewInteractionUITests: XCTestCase {
         let first = tile(1)
         let other = tile(2)
         let original = fixture.root.appending(path: ReviewUIFixture.filename(1))
-        let stem = original.deletingPathExtension().lastPathComponent
+        let editor = window.textFields["Filename"]
         let newStem = "Frame_Renamed"
         let renamed = fixture.root.appending(path: newStem).appendingPathExtension(original.pathExtension)
         func filenameBadge() -> XCUICoordinate {
@@ -523,7 +530,7 @@ final class ReviewInteractionUITests: XCTestCase {
 
         try await fixture.wait { first.isHittable && other.isHittable }
         filenameBadge().click()
-        XCTAssertNotEqual(fixture.focusedText?.value, original.lastPathComponent)
+        XCTAssertFalse(editor.exists)
         if inPreview {
             other.click()
             try await fixture.expectPhoto(2)
@@ -536,16 +543,17 @@ final class ReviewInteractionUITests: XCTestCase {
         for finish in [Finish.escape, .blur, .submit] {
             try await fixture.wait { first.isHittable }
             filenameBadge().doubleClick()
-            try await fixture.wait { fixture.focusedText?.selection == stem }
-            XCTAssertEqual(fixture.focusedText?.value, original.lastPathComponent)
+            try await fixture.wait { editor.exists && editor.value as? String == original.lastPathComponent }
+            // Send keys to the app without clicking the editor. This only produces the
+            // expected filename if it already has focus and selected exactly the stem.
             fixture.app.typeText(newStem)
-            try await fixture.wait { fixture.focusedText?.value == renamed.lastPathComponent }
+            try await fixture.wait { editor.exists && editor.value as? String == renamed.lastPathComponent }
             switch finish {
             case .escape: fixture.app.typeKey(.escape, modifierFlags: [])
             case .blur: other.click()
             case .submit: fixture.app.typeKey(.return, modifierFlags: [])
             }
-            try await fixture.wait { fixture.focusedText?.value != renamed.lastPathComponent }
+            try await fixture.wait { !editor.exists }
             if finish == .submit {
                 try await fixture.wait { FileManager.default.fileExists(atPath: renamed.path) }
                 XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))

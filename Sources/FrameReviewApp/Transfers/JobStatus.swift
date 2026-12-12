@@ -138,6 +138,15 @@ final class ReviewJobActivityClock {
     private(set) var visibleIDs = Set<UUID>()
     @ObservationIgnored private var deadlines: [UUID: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var wake: Task<Void, Never>?
+    @ObservationIgnored private var observation: ObservationTracking.Token?
+
+    func observe(_ active: @escaping @MainActor () -> [JobStatus]) {
+        // Publish immediately. The initial observation callback runs on the next actor turn.
+        update(active: active())
+        observation = withContinuousObservation(options: .didSet) { [weak self] _ in
+            self?.update(active: active())
+        }
+    }
 
     func update(active: [JobStatus], now: ContinuousClock.Instant = .now) {
         let ids = Set(active.map(\.id))
@@ -147,7 +156,8 @@ final class ReviewJobActivityClock {
             deadlines[status.id] = now.advanced(by: status.showsProgressImmediately ? .zero : .milliseconds(500))
         }
         let ready = Set(deadlines.compactMap { $0.value <= now ? $0.key : nil })
-        if ready != visibleIDs { visibleIDs = ready }
+        // Observation compares the sets on assignment. Avoid tracking our own output.
+        visibleIDs = ready
         guard previous != deadlines || wake == nil else { return }
         wake?.cancel()
         wake = nil
@@ -180,12 +190,7 @@ extension Workspace {
     }
 
     func monitorJobActivity() {
-        let statuses = withObservationTracking {
-            activeJobStatuses()
-        } onChange: { [weak self] in
-            Task { @MainActor in self?.monitorJobActivity() }
-        }
-        jobActivityClock.update(active: statuses)
+        jobActivityClock.observe { [weak self] in self?.activeJobStatuses() ?? [] }
     }
 
     private func activeJobStatuses(includingBriefMetadataJobs: Bool = false) -> [JobStatus] {
@@ -204,7 +209,7 @@ extension Workspace {
         }
         if runningTransfer, let summary = currentJobSummary {
             statuses.append(.transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running))
-        } else if let draft = dialog, draft.isStartingIngest {
+        } else if let draft = ingestDraft, draft.isStartingIngest {
             statuses.append(JobStatus(id: draft.id, workflow: .ingest, phase: .preparing,
                                       progress: draft.committing ? nil : draft.ingestPreparationProgress,
                                       destination: draft.primary?.url.path,

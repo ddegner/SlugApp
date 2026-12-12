@@ -5,7 +5,7 @@ import SwiftUI
 /// Cards first, then drives and folders. The list is one Tab stop: arrow keys move and Space checks.
 struct IngestSourcesSection: View {
     let workspace: Workspace
-    let draft: TransferDraft
+    let draft: IngestDraft
     var focus: FocusState<IngestFocus?>.Binding
     let highlightedField: IngestStartField?
     let revealChoice: (String) -> Void

@@ -37,8 +37,8 @@ struct WorkspaceView: View {
 
     var body: some View {
         let canvasActions: [ShortcutCommand: ReviewCommandAction] = [
-            .toggleFolders: ReviewCommandAction(isEnabled: true) { showsSources.toggle() },
-            .toggleDetails: ReviewCommandAction(isEnabled: true) { details.wrappedValue.toggle() },
+            .toggleFolders: .toggle($showsSources),
+            .toggleDetails: .toggle(details),
             .resetLayout: ReviewCommandAction(isEnabled: true, perform: resetLayout),
             .editCustomSorts: ReviewCommandAction(isEnabled: workspace.activeTab?.canReviewPhotos == true) {
                 workspace.customSortEditorWindow = .contactSheet
@@ -80,10 +80,6 @@ struct WorkspaceView: View {
         .onDisappear {
             workspace.clearWindowCommands(commandContext, for: .contactSheet)
         }
-        .focusedSceneValue(\.reviewSidePanes, ReviewSidePaneBindings(folders: $showsSources, details: details))
-        .focusedSceneValue(\.reviewLayoutCommands, ReviewLayoutCommands(
-            panelsAreHidden: false, togglePanels: nil, resetLayout: resetLayout
-        ))
         .onChange(of: workspace.filenameFindRequest) { _, request in
             guard let tabID = workspace.activeID else { return }
             filenameFocus = (tabID, request)
@@ -842,7 +838,7 @@ struct SettingsView: View {
                         set: workspace.setAutomaticLocationLookup
                     )
                 ) {
-                    if let draft = workspace.dialog, draft.purpose == .ingest {
+                    if let draft = workspace.ingestDraft {
                         workspace.refreshIngestGPSLocations(draft)
                     }
                 }

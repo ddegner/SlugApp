@@ -18,54 +18,67 @@ struct TransferDestinationPath: View {
 
 struct TransferSheet: View {
     let workspace: Workspace
-    @Bindable var draft: TransferDraft
+    let draft: TransferDraft
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
-            if draft.purpose == .ingest {
-                VStack(alignment: .leading, spacing: 15) {
-                    IngestOptionsView(workspace: workspace, draft: draft).disabled(draft.committing)
-                    feedback
-                    Divider()
-                    HStack {
-                        cancel
-                        Spacer()
-                        ingestActions
-                    }
-                }
-                .padding(22)
-                .background {
-                    if colorScheme == .light { Color.primary.opacity(0.04) }
-                }
-            } else if draft.plan != nil || (draft.copyPreview != nil && !draft.committing) {
-                review
-            } else {
-                setup
+            if let draft = draft as? IngestDraft {
+                ingest(draft)
+            } else if let draft = draft as? RenameDraft {
+                rename(draft)
+            } else if let draft = draft as? CopyDraft {
+                copy(draft)
             }
         }
         .interactiveDismissDisabled(draft.committing)
     }
 
-    private var setup: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Group {
-                if draft.rename {
-                    RenameOptionsView(workspace: workspace, draft: draft)
-                } else {
-                    CopyPhotoOptionsView(workspace: workspace, draft: draft)
-                }
+    @ViewBuilder private func rename(_ draft: RenameDraft) -> some View {
+        if let plan = draft.plan {
+            review(title: "Rename Files") { planSummary(plan, count: draft.renameCaptures.count) }
+        } else {
+            let templates = TransferTemplateChoices(draft, saved: workspace.saved.renameTemplates)
+            setup(saveTitle: templates.saveTitle, save: { workspace.saveRenameTemplate(draft) }) {
+                RenameOptionsView(workspace: workspace, draft: draft, templates: templates)
             }
-            .disabled(draft.preparing || draft.committing)
-            .onSubmit { submit() }
-            feedback
+        }
+    }
+
+    @ViewBuilder private func copy(_ draft: CopyDraft) -> some View {
+        if let copy = draft.review, !draft.committing {
+            let present = copy.preview.alreadyPresentFileCount
+            let complete = copy.canCommit && present == copy.preview.items.count
+            review(title: complete ? "Finish Copy" : "Copy Photos", canCommit: copy.canCommit) {
+                copySummary(copy, present: present)
+            }
+        } else {
+            let templates = TransferTemplateChoices(draft, saved: workspace.saved.copyPhotoPresets)
+            setup(saveTitle: templates.saveTitle, save: { workspace.saveDestinationTemplate(draft) },
+                  waitingForMetadata: draft.waitingForCopyMetadata) {
+                CopyPhotoOptionsView(workspace: workspace, draft: draft, templates: templates)
+            }
+        }
+    }
+
+    private func setup(
+        saveTitle: LocalizedStringKey?, save: @escaping () -> Void, waitingForMetadata: Bool = false,
+        @ViewBuilder options: () -> some View
+    ) -> some View {
+        let issue = draft.hasReview ? nil : draft.setupIssue
+        let ready = draft.qualifies && issue == nil
+        return VStack(alignment: .leading, spacing: 14) {
+            options()
+                .disabled(draft.preparing || draft.committing)
+                .onSubmit { submit() }
+            feedback(issue: issue)
             if draft.optionsExpanded { Divider() }
             HStack(spacing: 8) {
                 if draft.preparing || draft.committing {
                     ProgressView().controlSize(.small)
-                        .accessibilityLabel(draft.waitingForCopyMetadata ? "Saving metadata" : "Checking files")
-                } else if draft.optionsExpanded && draft.qualifies && setupIssue == nil {
-                    templateAction
+                        .accessibilityLabel(waitingForMetadata ? "Saving metadata" : "Checking files")
+                } else if draft.optionsExpanded, ready, let saveTitle {
+                    Button(saveTitle, action: save).buttonStyle(.link)
                 }
                 Spacer()
                 cancel
@@ -77,7 +90,7 @@ struct TransferSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!draft.qualifies || setupIssue != nil)
+                    .disabled(!ready)
                 }
             }
         }
@@ -87,33 +100,9 @@ struct TransferSheet: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var setupIssue: String? {
-        draft.rename ? draft.renameIssue : draft.copyIssue
-    }
-
     private func submit() {
-        guard workspace.canEditTransferDraft(draft), draft.qualifies, setupIssue == nil else { return }
+        guard workspace.canEditTransferDraft(draft), draft.qualifies, draft.setupIssue == nil else { return }
         workspace.previewTransfer(draft, copyWhenReady: !draft.rename)
-    }
-
-    @ViewBuilder private var templateAction: some View {
-        if draft.rename {
-            let choices = draft.renameTemplates(workspace.saved.renameTemplates ?? [])
-            if !choices.contains(draft.renameTemplate) {
-                let update = choices.contains { $0.prefix == draft.prefix }
-                Button(update ? "Update Template" : "Save Template") {
-                    workspace.saveRenameTemplate(draft)
-                }.buttonStyle(.link)
-            }
-        } else {
-            let choices = draft.copyTemplates(workspace.saved.copyPhotoPresets ?? [])
-            if !choices.contains(draft.copyOptions) {
-                let update = choices.contains { $0.sameDestination(as: draft.copyOptions) }
-                Button(update ? "Update Template" : "Save Template") {
-                    workspace.saveDestinationTemplate(draft)
-                }.buttonStyle(.link)
-            }
-        }
     }
 
     private var cancel: some View {
@@ -124,24 +113,20 @@ struct TransferSheet: View {
         .disabled(draft.committing)
     }
 
-    @ViewBuilder private var feedback: some View {
+    @ViewBuilder private func feedback(issue: String? = nil, notice: String? = nil) -> some View {
         if let error = draft.error {
             Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-        } else if let notice = draft.ingestNotice {
+        } else if let notice {
             Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary)
-        } else if draft.purpose != .ingest, draft.plan == nil, draft.copyPreview == nil, let issue = setupIssue {
+        } else if let issue {
             Text(issue).font(.callout).foregroundStyle(.secondary)
         }
     }
 
-    private var review: some View {
+    private func review(title: String, canCommit: Bool = true, @ViewBuilder summary: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 15) {
-            if let preview = draft.copyPreview {
-                copySummary(preview)
-            } else if let plan = draft.plan {
-                planSummary(plan)
-            }
-            feedback
+            summary()
+            feedback()
             Divider()
             HStack {
                 cancel
@@ -151,18 +136,34 @@ struct TransferSheet: View {
                     draft.invalidatePlan()
                     draft.optionsExpanded = true
                 }.disabled(draft.committing)
-                Button(commitTitle) { workspace.commitTransfer(draft) }
+                Button(title) { workspace.commitTransfer(draft) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(draft.committing || draft.copyPreview?.items.isEmpty == true
-                        || draft.copyPreview?.nameConflicts.isEmpty == false)
+                    .disabled(draft.committing || !canCommit)
             }
         }
         .padding(22)
         .frame(width: 560)
     }
 
-    private var ingestActions: some View {
+    private func ingest(_ draft: IngestDraft) -> some View {
+        VStack(alignment: .leading, spacing: 15) {
+            IngestOptionsView(workspace: workspace, draft: draft).disabled(draft.committing)
+            feedback(notice: draft.ingestNotice)
+            Divider()
+            HStack {
+                cancel
+                Spacer()
+                ingestActions(draft)
+            }
+        }
+        .padding(22)
+        .background {
+            if colorScheme == .light { Color.primary.opacity(0.04) }
+        }
+    }
+
+    private func ingestActions(_ draft: IngestDraft) -> some View {
         Group {
             if draft.preparing {
                 ProgressView().controlSize(.small).accessibilityLabel("Preparing ingest")
@@ -182,22 +183,11 @@ struct TransferSheet: View {
         }
     }
 
-    private var commitTitle: String {
-        switch draft.purpose {
-        case .ingest: return "Start"
-        case .rename: return "Rename Files"
-        case .copyPhotos:
-            if let preview = draft.copyPreview, !preview.items.isEmpty, preview.nameConflicts.isEmpty,
-               preview.alreadyPresentFileCount == preview.items.count { return "Finish Copy" }
-            return "Copy Photos"
-        }
-    }
-
-    private func copySummary(_ preview: PhotoCopyPreview) -> some View {
+    private func copySummary(_ copy: ReviewedCopy, present: Int) -> some View {
+        let preview = copy.preview
         let skipped = preview.skippedGroups.count
-        let present = preview.alreadyPresentFileCount
         let toCopy = preview.items.count - present
-        let names = preview.skippedGroups.prefix(5).compactMap { draft.reviewedCopyCaptures?[$0].filename }
+        let names = preview.skippedGroups.prefix(5).map { copy.captures[$0].filename }
         return VStack(alignment: .leading, spacing: 8) {
             Text(preview.destination.path)
                 .lineLimit(2).truncationMode(.middle)
@@ -206,7 +196,7 @@ struct TransferSheet: View {
             Text(copyFileCounts(present: present, toCopy: toCopy))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if !preview.nameConflicts.isEmpty { copyConflicts(preview.nameConflicts) }
+            if !preview.nameConflicts.isEmpty { copyConflicts(preview.nameConflicts, captures: copy.captures) }
             if skipped > 0 {
                 Text("\(skipped) \(skipped == 1 ? "capture has" : "captures have") a name conflict and will be skipped.")
                     .foregroundStyle(.orange)
@@ -265,7 +255,7 @@ struct TransferSheet: View {
         .help(item.destination.path)
     }
 
-    private func copyConflicts(_ conflicts: [PhotoCopyNameConflict]) -> some View {
+    private func copyConflicts(_ conflicts: [PhotoCopyNameConflict], captures: [PhotoCapture]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 let count = conflicts.count
@@ -285,7 +275,7 @@ struct TransferSheet: View {
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(draft.reviewedCopyCaptures?[conflict.group].filename ?? "").font(.callout.weight(.medium))
+                                Text(captures[conflict.group].filename).font(.callout.weight(.medium))
                                 Text(conflict.reason.localizedDescription).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -298,9 +288,8 @@ struct TransferSheet: View {
         }
     }
 
-    private func planSummary(_ plan: FileJob) -> some View {
-        let count = draft.renameCaptures.count
-        return VStack(alignment: .leading, spacing: 8) {
+    private func planSummary(_ plan: FileJob, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Rename \(count) \(count == 1 ? "photo" : "photos") · \(plan.items.count) \(plan.items.count == 1 ? "file" : "files")")
                 .font(.headline)
             ScrollView {

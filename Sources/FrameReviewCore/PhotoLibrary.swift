@@ -18,6 +18,19 @@ public struct PhotoFile: Codable, Hashable, Sendable {
 
         static let extensions = kindsByExtension.keys.sorted()
 
+        private static let caseSensitiveExtensions = extensions.flatMap { suffix in
+            suffix.reduce([""]) { prefixes, character in
+                let lower = String(character)
+                let upper = lower.uppercased()
+                if upper == lower { return prefixes.map { $0 + lower } }
+                return prefixes.flatMap { [$0 + lower, $0 + upper] }
+            }
+        }
+
+        static func companionExtensions(caseSensitive: Bool) -> [String] {
+            caseSensitive ? caseSensitiveExtensions : extensions
+        }
+
         public static func from(extension ext: String) -> Self? {
             kindsByExtension[ext.lowercased()]
         }
@@ -275,14 +288,6 @@ public enum FolderScanMilestone: Sendable {
 
 public enum PhotoLibrary {
     static let signposter = OSSignposter(subsystem: "com.degner.framereview", category: "Library")
-    private static let caseSensitiveExtensions = PhotoFile.Kind.extensions.flatMap { suffix in
-        suffix.reduce([""]) { prefixes, character in
-            let lower = String(character)
-            let upper = lower.uppercased()
-            if upper == lower { return prefixes.map { $0 + lower } }
-            return prefixes.flatMap { [$0 + lower, $0 + upper] }
-        }
-    }
 
     /// Checks the directory entry and the supplied files without enumerating or decoding anything.
     public static func reviewChanges(
@@ -530,7 +535,7 @@ public enum PhotoLibrary {
 
         let sensitivity = fpathconf(descriptor, _PC_CASE_SENSITIVE)
         let caseSensitive = sensitivity == -1 ? caseSensitiveNames(at: directory) : sensitivity != 0
-        let suffixes = caseSensitive ? caseSensitiveExtensions : PhotoFile.Kind.extensions
+        let suffixes = PhotoFile.Kind.companionExtensions(caseSensitive: caseSensitive)
         let base = stem.precomposedStringWithCanonicalMapping
         let parentPath = directory.path
         var members: [PhotoFile] = []

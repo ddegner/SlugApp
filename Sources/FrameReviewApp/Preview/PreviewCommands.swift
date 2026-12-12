@@ -11,9 +11,9 @@ extension FocusedValues {
 struct ReviewWindowCommandRegistration: Equatable {
     let tabID: UUID?
     let sessionID: ObjectIdentifier?
-    let presentation: [ShortcutCommand: [Bool]]
+    let presentation: [ShortcutCommand: ReviewCommandState]
 
-    init(tabID: UUID?, sessionID: ObjectIdentifier? = nil, presentation: [ShortcutCommand: [Bool]]) {
+    init(tabID: UUID?, sessionID: ObjectIdentifier? = nil, presentation: [ShortcutCommand: ReviewCommandState]) {
         self.tabID = tabID
         self.sessionID = sessionID
         self.presentation = presentation
@@ -22,7 +22,7 @@ struct ReviewWindowCommandRegistration: Equatable {
 
 @MainActor @Observable
 final class ReviewWindowCommandContext {
-    private(set) var presentation: [ShortcutCommand: [Bool]] = [:]
+    private(set) var presentation: [ShortcutCommand: ReviewCommandState] = [:]
     @ObservationIgnored private var actions: [ShortcutCommand: ReviewCommandAction] = [:]
     @ObservationIgnored var revealDetails: (() -> Void)?
 

@@ -40,25 +40,22 @@ enum InspectorSelectionMark<Value: Equatable>: Equatable {
     }
 }
 
-struct MetadataInspector: View {
-    private static let chromeInset: CGFloat = 8
-
-    private enum Field: Hashable {
-        case metadata(InspectorMetadataField)
-        case iptc(IPTCEditTarget)
-
-        var inspectorField: InspectorField {
-            switch self {
-            case .metadata(let field): .metadata(field)
-            case .iptc(let target): .iptc(target.field)
-            }
+private extension ReviewFieldIdentity {
+    var inspectorField: InspectorField {
+        switch self {
+        case .metadata(let field): .metadata(field)
+        case .iptc(let target): .iptc(target.field)
         }
     }
+}
+
+struct MetadataInspector: View {
+    private static let chromeInset: CGFloat = 8
 
     private struct FieldFocus: Hashable {
         let tabID: UUID
         let captureID: String
-        let field: Field
+        let field: ReviewFieldIdentity
     }
 
     private struct KeywordEdit {
@@ -136,7 +133,7 @@ struct MetadataInspector: View {
         }
         .background {
             ReviewShortcutRegistration(workspace: workspace, window: surfaceMode == .grid ? .contactSheet : .preview,
-                                       kind: .metadata, actions: metadataShortcutActions(
+                                       actions: metadataShortcutActions(
                                            snapshot, editingSelection: editingSelection, session: session
                                        ),
                                        acceptsTextEditingShortcuts: isPaneVisible && (editingSelection
@@ -166,13 +163,7 @@ struct MetadataInspector: View {
         .onChange(of: currentPhotoInfo, initial: true) { _, info in
             if let info { previousPhotoInfo = info }
         }
-        .onChange(of: scope) { _, _ in
-            focusedField = nil
-            focusedIPTC = nil
-            focusedGroupField = nil
-            focusedGroupIPTC = nil
-            focusRestoration = nil
-        }
+        .onChange(of: scope) { resetFieldFocus() }
         .onChange(of: workspace.captionFocusRequest?.token, initial: true) { _, _ in
             guard workspace.captionFocusRequest?.window == reviewWindow else { return }
             revealsCaption = true
@@ -192,11 +183,7 @@ struct MetadataInspector: View {
         }
         .onChange(of: isPaneVisible) { _, visible in
             if !visible {
-                focusedField = nil
-                focusedIPTC = nil
-                focusedGroupField = nil
-                focusedGroupIPTC = nil
-                focusRestoration = nil
+                resetFieldFocus()
                 revealsCaption = false
                 sectionDrag.cancel()
             }
@@ -278,6 +265,14 @@ struct MetadataInspector: View {
     }
 
     private var reviewWindow: ReviewWindow { surfaceMode == .grid ? .contactSheet : .preview }
+
+    private func resetFieldFocus() {
+        focusedField = nil
+        focusedIPTC = nil
+        focusedGroupField = nil
+        focusedGroupIPTC = nil
+        focusRestoration = nil
+    }
 
     private var captionFocusReady: UUID? {
         guard isPaneVisible, revealsCaption, let request = workspace.captionFocusRequest,
@@ -833,7 +828,8 @@ struct MetadataInspector: View {
             .help("Separate keywords with commas. Put a keyword in double quotes to include a comma.")
     }
 
-    private func edit(_ capture: PhotoCapture, _ field: Field, _ path: WritableKeyPath<XMPMetadata, String?>) -> Binding<String> {
+    private func edit(_ capture: PhotoCapture, _ field: ReviewFieldIdentity,
+                      _ path: WritableKeyPath<XMPMetadata, String?>) -> Binding<String> {
         Binding(
             get: {
                 _ = workspace.draftStore.session(for: capture.id).field(for: field.inspectorField).value
@@ -880,7 +876,7 @@ struct MetadataInspector: View {
         }
     }
 
-    private func fieldFocus(_ field: Field, in capture: PhotoCapture) -> FieldFocus {
+    private func fieldFocus(_ field: ReviewFieldIdentity, in capture: PhotoCapture) -> FieldFocus {
         FieldFocus(tabID: tab.id, captureID: capture.id, field: field)
     }
 

@@ -81,7 +81,7 @@ struct MetadataTemplatePreparation: Sendable {
     func inputIssue(slug: String) -> String? {
         if let compatibilityIssue { return compatibilityIssue }
         if requiredVariables.contains("slug"), slug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return CopyPhotoPatternError.missingSlug.localizedDescription
+            return TransferNamingError.missingSlug.localizedDescription
         }
         return nil
     }

@@ -157,6 +157,27 @@ struct JPEGEmbeddingTests {
         #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
     }
 
+    @Test func emptyJPEGEditVerifiesMetadataWithoutWritingAnImageSidecarOrReceipt() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpeg = try fixture.makeJPEG("A.jpg")
+        let original = try Data(contentsOf: jpeg)
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .jpeg)
+        defer { workspace.close(tab) }
+        let capture = try #require(tab.captures.first)
+        let plan = try await workspace.metadata.planCaptureWrite(XMPPatch(), to: capture, policy: .jpeg)
+        #expect(plan.mode == .verifyImageOnly)
+        let (result, pending) = try await workspace.commitCaptureMetadata(plan, for: capture, in: tab, lease: tab.lease)
+        #expect(result.snapshot.metadata.caption == "Embedded caption")
+        #expect(result.imageOnlyCapture == capture)
+        #expect(!result.imageFilesChanged)
+        #expect(pending == nil)
+        #expect(capture.primary.isCurrent())
+        #expect(try Data(contentsOf: jpeg) == original)
+        #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+    }
+
     @Test(arguments: [false, true])
     func strictBatchMarkRejectsPairWithoutPrimaryTargetOrAnOverridingSidecar(paired: Bool) async throws {
         let fixture = try Fixture()
@@ -194,7 +215,10 @@ struct JPEGEmbeddingTests {
         first.setMetadataDraft(draft, for: capture.id)
         if let checkpoint = first.flushMetadataDrafts() { #expect(await checkpoint.value) }
         let plan = try await first.metadata.planCaptureWrite(XMPPatch(headline: .set("Journaled headline")), to: capture, policy: .jpeg)
-        let pending = try #require(plan.imageOnlyProjections)
+        guard case .embedImages(let pending) = plan.mode else {
+            Issue.record("Expected a JPEG embedding plan")
+            return
+        }
         let projection = try #require(pending.first)
         let record = PendingMetadataEmbedding(id: UUID(), folder: tab.lease.url, captureID: capture.id,
                                              previousSidecarVersion: plan.expectedVersion, expectedImages: [capture.primary],
@@ -266,7 +290,7 @@ struct JPEGEmbeddingTests {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
         let template = try CaptionTemplate(importing: XMPPatch(caption: .set("Assignment caption")))
         workspace.beginIngest()
-        let ingest = try #require(workspace.dialog)
+        let ingest = try #require(workspace.ingestDraft)
         ingest.primary = FolderLease(destination)
         ingest.backup = backup.map { FolderLease($0) }
         ingest.ingestOptions = IngestOptions(backupPath: backup?.path, metadata: template)
@@ -282,7 +306,7 @@ struct JPEGEmbeddingTests {
         _ = workspace.templateLibrary.saveCurrentCaptionTemplate(template)
         workspace.selectAll()
         workspace.beginCopyPhotos()
-        let copy = try #require(workspace.dialog)
+        let copy = try #require(workspace.copyDraft)
         workspace.setCopyPhotoOptions(CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Copied",
                                                        applyTemplate: true), for: copy)
         try await #require(workspace.previewTransfer(copy)).value
@@ -526,7 +550,7 @@ struct JPEGEmbeddingTests {
         let ingestFolder = fixture.root.appending(path: "Ingested", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: ingestFolder, withIntermediateDirectories: false)
         workspace.beginIngest()
-        let ingest = try #require(workspace.dialog)
+        let ingest = try #require(workspace.ingestDraft)
         ingest.primary = FolderLease(ingestFolder)
         ingest.ingestOptions = IngestOptions(metadata: template)
         workspace.addIngestFolders([FolderLease(fixture.photos)], to: ingest)
@@ -556,7 +580,7 @@ struct JPEGEmbeddingTests {
         _ = workspace.templateLibrary.saveCurrentCaptionTemplate(template)
         workspace.selectAll()
         workspace.beginCopyPhotos()
-        let copy = try #require(workspace.dialog)
+        let copy = try #require(workspace.copyDraft)
         workspace.setCopyPhotoOptions(CopyPhotoOptions(
             destination: .sourceSubfolder, subfolderPattern: "Copied", applyTemplate: true
         ), for: copy)

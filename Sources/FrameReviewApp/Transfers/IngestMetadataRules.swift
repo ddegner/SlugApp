@@ -62,7 +62,7 @@ struct IngestMetadataRules {
 }
 
 extension Workspace {
-    func addIngestAssignmentField(_ field: MetadataTemplateField, in draft: TransferDraft) {
+    func addIngestAssignmentField(_ field: MetadataTemplateField, in draft: IngestDraft) {
         var state = draft.ingestTemplateState
         state.layout.setSection(.assignment, for: field)
         state.metadata.keepIncomingInIngest(false, for: field)
@@ -79,7 +79,7 @@ extension Workspace {
         _ = setIngestTemplateState(state, in: draft)
     }
 
-    func removeIngestAssignmentField(_ field: MetadataTemplateField, in draft: TransferDraft) {
+    func removeIngestAssignmentField(_ field: MetadataTemplateField, in draft: IngestDraft) {
         var state = draft.ingestTemplateState
         state.layout.setSection(nil, for: field)
         state.metadata.removeIngestField(field)

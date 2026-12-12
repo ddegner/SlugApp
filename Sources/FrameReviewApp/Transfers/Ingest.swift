@@ -96,7 +96,7 @@ private struct IngestSourceIdentity: Equatable, Sendable {
     }
 }
 
-extension TransferDraft {
+extension IngestDraft {
     var ingestHistoryRoute: IngestHistoryRoute? {
         guard ingestOptions.incremental else { return nil }
         return IngestHistoryRoute(primary: primary?.url, backup: backup?.url)
@@ -175,8 +175,8 @@ extension Workspace {
     }
 
     /// Keep a window setting for the next ingest even if this one is cancelled.
-    func rememberIngestSetting(_ setting: WritableKeyPath<IngestOptions, Bool>, _ value: Bool, in draft: TransferDraft) {
-        guard draft.purpose == .ingest, canEditTransferDraft(draft), draft.ingestOptions[keyPath: setting] != value else { return }
+    func rememberIngestSetting(_ setting: WritableKeyPath<IngestOptions, Bool>, _ value: Bool, in draft: IngestDraft) {
+        guard canEditTransferDraft(draft), draft.ingestOptions[keyPath: setting] != value else { return }
         draft.ingestOptions[keyPath: setting] = value
         draft.invalidatePlan()
         prepareIngestSources(draft)
@@ -205,7 +205,7 @@ extension Workspace {
         }
     }
 
-    func refreshIngestMountedVolumes(_ draft: TransferDraft) {
+    func refreshIngestMountedVolumes(_ draft: IngestDraft) {
         Task { [weak self, weak draft] in
             let volumes = await Task.detached(priority: .utility) {
                 let keys: [URLResourceKey] = [
@@ -232,7 +232,7 @@ extension Workspace {
     }
 
     /// Check the card that opened Ingest, or the only card, when the app can already read it.
-    private func checkLikelyIngestCard(in draft: TransferDraft) {
+    private func checkLikelyIngestCard(in draft: IngestDraft) {
         guard draft.ingestSources.isEmpty, canEditTransferDraft(draft) else { return }
         let cards = draft.ingestMountedVolumes.filter { $0.kind == .card }
         let trigger = draft.ingestTriggerCard.map { $0.standardizedFileURL.path }
@@ -252,8 +252,8 @@ extension Workspace {
     }
 
     /// Ask once for /Volumes, then check the card that asked, if any.
-    func allowAccessToAllCards(_ draft: TransferDraft, adding card: URL? = nil) {
-        guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return }
+    func allowAccessToAllCards(_ draft: IngestDraft, adding card: URL? = nil) {
+        guard canEditTransferDraft(draft) else { return }
         pickFolders(
             "Allow Access to All Cards", prompt: "Allow", startingAt: Self.cardsFolder, allowingNewFolders: false,
             message: "Click Allow to let Frame Review read every card you connect. You won’t be asked again.",
@@ -272,8 +272,8 @@ extension Workspace {
         }
     }
 
-    func chooseIngestFolders(_ draft: TransferDraft, startingAt volume: URL? = nil) {
-        guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return }
+    func chooseIngestFolders(_ draft: IngestDraft, startingAt volume: URL? = nil) {
+        guard canEditTransferDraft(draft) else { return }
         if let volume, let lease = authorizedIngestVolume(volume) {
             addIngestFolders([lease], to: draft)
             return
@@ -289,7 +289,7 @@ extension Workspace {
         }
     }
 
-    func addIngestFolders(_ leases: [FolderLease], to draft: TransferDraft) {
+    func addIngestFolders(_ leases: [FolderLease], to draft: IngestDraft) {
         guard dialog === draft, !draft.preparing, !draft.committing else { return }
         var overlapping: [String] = []
         for lease in leases {
@@ -315,7 +315,7 @@ extension Workspace {
         }
     }
 
-    func rescanIngestSource(_ id: UUID, in draft: TransferDraft) {
+    func rescanIngestSource(_ id: UUID, in draft: IngestDraft) {
         guard dialog === draft, !draft.preparing, !draft.committing,
               let slot = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
         let lease = draft.ingestSources[slot].lease
@@ -350,7 +350,7 @@ extension Workspace {
         }
     }
 
-    private func checkIngestHistory(for source: IngestSourceEntry, route: IngestHistoryRoute, in draft: TransferDraft,
+    private func checkIngestHistory(for source: IngestSourceEntry, route: IngestHistoryRoute, in draft: IngestDraft,
                                     refresh: Bool) {
         guard refresh || source.history?.route != route, draft.ingestHistoryWork[source.id]?.route != route,
               let operations else { return }
@@ -378,9 +378,9 @@ extension Workspace {
     }
 
     /// The inventory is ready before the optional reads, which can follow edits to the draft.
-    func prepareIngestSources(_ draft: TransferDraft, locationNeeded: Bool? = nil, duringPreview: Bool = false,
+    func prepareIngestSources(_ draft: IngestDraft, locationNeeded: Bool? = nil, duringPreview: Bool = false,
                               refreshFailedHistory: Bool = false) {
-        guard dialog === draft, draft.purpose == .ingest, !draft.committing,
+        guard dialog === draft, !draft.committing,
               !draft.preparing || duringPreview else { return }
         if locationNeeded == nil { checkIngestDestinations(draft) }
         let needsLocation = (locationNeeded ?? true) && wantsIngestLocationLookup(draft)
@@ -523,7 +523,7 @@ extension Workspace {
         }
     }
 
-    func ingestVolumeDidUnmount(at volume: URL, in draft: TransferDraft) {
+    func ingestVolumeDidUnmount(at volume: URL, in draft: IngestDraft) {
         guard dialog === draft, volume.isFileURL else { return }
         let path = volume.standardizedFileURL.pathComponents
         let resolved = IngestDirectorySnapshot(volume)?.url.pathComponents ?? path
@@ -541,7 +541,7 @@ extension Workspace {
         }
     }
 
-    private func invalidateIngestSources(_ indices: [Int], in draft: TransferDraft, problem: String) {
+    private func invalidateIngestSources(_ indices: [Int], in draft: IngestDraft, problem: String) {
         guard !indices.isEmpty else { return }
         draft.invalidatePlan()
         for index in indices {
@@ -555,12 +555,12 @@ extension Workspace {
         checkIngestDestinations(draft)
     }
 
-    private func invalidateChangedIngestSource(_ id: UUID, in draft: TransferDraft) {
+    private func invalidateChangedIngestSource(_ id: UUID, in draft: IngestDraft) {
         guard let index = draft.ingestSources.firstIndex(where: { $0.id == id }) else { return }
         invalidateIngestSources([index], in: draft, problem: IngestInputError.changedSource(id).localizedDescription)
     }
 
-    func removeIngestSource(_ id: UUID, in draft: TransferDraft) {
+    func removeIngestSource(_ id: UUID, in draft: IngestDraft) {
         guard canEditTransferDraft(draft) else { return }
         draft.cancelIngestSourceWork(id)
         draft.ingestSources.removeAll { $0.id == id }
@@ -570,13 +570,13 @@ extension Workspace {
         refreshIngestGPSLocations(draft)
     }
 
-    func selectIngestFolder(_ url: URL, in draft: TransferDraft) {
+    func selectIngestFolder(_ url: URL, in draft: IngestDraft) {
         guard canEditTransferDraft(draft),
               let lease = draft.ingestFolderChoices.first(where: { $0.url.path == url.path }) else { return }
         addIngestFolders([lease], to: draft)
     }
 
-    func setIngestOptions(_ options: IngestOptions, in draft: TransferDraft) {
+    func setIngestOptions(_ options: IngestOptions, in draft: IngestDraft) {
         let changedIncremental = options.incremental != draft.ingestOptions.incremental
         draft.ingestOptions = options
         draft.invalidatePlan()
@@ -584,7 +584,7 @@ extension Workspace {
         if changedIncremental { refreshIngestGPSLocations(draft) }
     }
 
-    func restoreIngestDestinations(in draft: TransferDraft) {
+    func restoreIngestDestinations(in draft: IngestDraft) {
         func authorized(_ path: String?) -> FolderLease? {
             guard let path else { return nil }
             if let grant = saved.lastIngestDestinations?.first(where: { $0.path == path })
@@ -598,8 +598,8 @@ extension Workspace {
         draft.backup = authorized(draft.ingestOptions.backupPath)
     }
 
-    func removeIngestDestination(backup: Bool, from draft: TransferDraft) {
-        guard draft.purpose == .ingest, canEditTransferDraft(draft),
+    func removeIngestDestination(backup: Bool, from draft: IngestDraft) {
+        guard canEditTransferDraft(draft),
               draft.backup != nil || draft.ingestOptions.backupPath != nil else { return }
         if !backup {
             draft.primary = draft.backup
@@ -613,9 +613,9 @@ extension Workspace {
     }
 
     /// While the form is editable, project names and capacity without rendering metadata or hashing files.
-    func checkIngestDestinations(_ draft: TransferDraft) {
+    func checkIngestDestinations(_ draft: IngestDraft) {
         draft.cancelIngestDestinationCheck()
-        guard dialog === draft, draft.purpose == .ingest, !draft.preparing, !draft.committing,
+        guard dialog === draft, !draft.preparing, !draft.committing,
               !draft.isStartingIngest, let primary = draft.primary else { return }
         let backup = draft.backup
         let inventory = draft.ingestSources
@@ -633,7 +633,7 @@ extension Workspace {
                     && (!options.usesCaptureDate || sources.allSatisfy { $0.captureDates.count == $0.captures.count })
                 let worker = Task.detached(priority: .utility) {
                     try Task.checkCancellation()
-                    let groups = hasNames ? try Self.makeIngestGroups(
+                    let groups = hasNames ? try await Self.makeIngestGroups(
                         sources, options: options, metadata: .init(patch: nil), date: Date(), writePolicy: .default, locations: nil
                     ).0 : []
                     let bytes = hasInventory
@@ -667,8 +667,8 @@ extension Workspace {
     }
 
     @discardableResult
-    func startIngest(_ draft: TransferDraft) -> Task<Void, Never>? {
-        guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return nil }
+    func startIngest(_ draft: IngestDraft) -> Task<Void, Never>? {
+        guard canEditTransferDraft(draft) else { return nil }
         let options = draft.ingestOptions
         if let feedback = ingestStartFeedback(for: draft, options: options) {
             draft.error = nil
@@ -692,7 +692,7 @@ extension Workspace {
         return task
     }
 
-    private func acceptIngestStart(_ draft: TransferDraft) {
+    private func acceptIngestStart(_ draft: IngestDraft) {
         guard !draft.isStartingIngest else { return }
         let window = transferWindow(for: draft)
         draft.windowPresentationID = nil
@@ -703,11 +703,11 @@ extension Workspace {
         }
     }
 
-    private func ingestHistoryNeedsReview(_ draft: TransferDraft) -> Bool {
+    private func ingestHistoryNeedsReview(_ draft: IngestDraft) -> Bool {
         draft.checkingIngestHistory || (draft.ingestOptions.incremental && draft.ingestSources.contains { $0.history?.problem != nil })
     }
 
-    private func ingestStartFeedback(for draft: TransferDraft, options: IngestOptions) -> IngestStartFeedback? {
+    private func ingestStartFeedback(for draft: IngestDraft, options: IngestOptions) -> IngestStartFeedback? {
         guard !draft.ingestSources.isEmpty else {
             return .init(field: .sources, message: "Choose an ingest source.")
         }
@@ -756,7 +756,7 @@ extension Workspace {
     }
 
     func previewIngest(
-        _ draft: TransferDraft, operations: FileOperations, startWhenReady: Bool = false
+        _ draft: IngestDraft, operations: FileOperations, startWhenReady: Bool = false, on date: Date = Date()
     ) -> Task<Void, Never>? {
         guard let primary = draft.primary, dialog === draft else { return nil }
         let activationRevision = ingestTabActivationRevision
@@ -772,7 +772,6 @@ extension Workspace {
         let mayGeocode = startWhenReady && wantsIngestLocationLookup(draft)
         prepareIngestSources(draft, locationNeeded: mayGeocode, refreshFailedHistory: true)
         let pendingHistory = initialSources.compactMap { draft.ingestHistoryWork[$0.id]?.task }
-        let date = Date()
         if !mayGeocode { draft.cancelIngestGPSLookup() }
         return draft.preparePreview(onFinish: { [weak self, weak draft] in
             guard startWhenReady, let self, let draft, self.dialog === draft, draft.isStartingIngest else { return }
@@ -850,24 +849,21 @@ extension Workspace {
                 guard draft.isCurrentPreview(request), self.dialog === draft, draft.ingestOptions == options,
                       draft.ingestLocationOverrides.trimmed == locationOverrides,
                       draft.primary === primary, draft.backup === backup else { return }
-                draft.ingestLocationSummary = locationSummary
-                draft.ingestSequenceNumbers = sequenceNumbers
                 if preview.items.isEmpty {
                     draft.ingestNotice = "No new captures to ingest. \(preview.skippedCaptureCount.formatted()) already ingested."
                 }
                 if startWhenReady, preview.items.isEmpty {
                     return
                 }
-                draft.ingestPreview = preview
-                draft.previewCaptionTemplateName = metadataName
-                draft.previewCaptionTemplateHasChanges = rules.preparation.hasWork
+                draft.review = ReviewedIngest(
+                    preview: preview, sequences: sequenceNumbers, primary: primary, backup: backup,
+                    options: options, writePolicy: writePolicy, overrides: locationOverrides,
+                    template: .init(name: metadataName, hasChanges: rules.preparation.hasWork),
+                    metadataVariables: metadataVariables, locations: locationSummary
+                )
                 if startWhenReady {
                     await self.commitTransfer(draft, activatingIngestIfUnchanged: activationRevision)?.value
-                    if self.dialog === draft {
-                        draft.ingestPreview = nil
-                        draft.previewCaptionTemplateName = nil
-                        draft.previewCaptionTemplateHasChanges = false
-                    }
+                    if self.dialog === draft { draft.review = nil }
                 }
             } catch IngestInputError.changedSource(let id) {
                 guard draft.isCurrentPreview(request), self.dialog === draft else { return }
@@ -916,16 +912,16 @@ extension Workspace {
 
     var ingestCreatorDefaults: CaptionTemplate { saved.creatorDefaults ?? CaptionTemplate() }
 
-    func ingestMetadataRules(for draft: TransferDraft) -> IngestMetadataRules {
+    func ingestMetadataRules(for draft: IngestDraft) -> IngestMetadataRules {
         IngestMetadataRules(assignment: draft.ingestOptions.metadata, defaults: ingestCreatorDefaults,
                             locations: draft.ingestLocationOverrides.trimmed)
     }
 
-    func ingestMetadataVariables(for draft: TransferDraft) -> Set<String> {
+    func ingestMetadataVariables(for draft: IngestDraft) -> Set<String> {
         ingestMetadataRules(for: draft).preparation.referencedVariables
     }
 
-    func previewIngestSample(_ draft: TransferDraft) async throws -> IngestSample? {
+    func previewIngestSample(_ draft: IngestDraft) async throws -> IngestSample? {
         guard dialog === draft, !draft.preparing, !draft.committing, let operations, let primary = draft.primary,
               let source = draft.incomingIngestSources.first(where: { !$0.captures.isEmpty }),
               let capture = source.captures.first else { return nil }
@@ -937,14 +933,9 @@ extension Workspace {
         let writePolicy = preferences.metadataWriteMode
         var input = source
         input.captures = [capture]
-        let sampleSource = input
-        let worker = Task.detached(priority: .utility) {
-            try Self.makeIngestGroups([sampleSource], options: options, metadata: rules.preparation, date: date,
-                                     writePolicy: writePolicy, locations: locations).0.first
-        }
-        let group = try await withTaskCancellationHandler {
-            try await worker.value
-        } onCancel: { worker.cancel() }
+        let group = try await Self.makeIngestGroups(
+            [input], options: options, metadata: rules.preparation, date: date, writePolicy: writePolicy, locations: locations
+        ).0.first
         try Task.checkCancellation()
         defer { withExtendedLifetime([source.lease, primary, backup].compactMap { $0 }) {} }
         guard let group, let sample = try await operations.previewIngestSample(
@@ -973,7 +964,7 @@ extension Workspace {
     /// go to the location fields, which apply to every photo in the ingest.
     @discardableResult
     func loadIngestTemplate(
-        _ choice: IngestTemplateChoice, defaultLayout: MetadataTemplateLayout, in draft: TransferDraft
+        _ choice: IngestTemplateChoice, defaultLayout: MetadataTemplateLayout, in draft: IngestDraft
     ) -> Bool {
         guard let preset = ingestTemplate(choice) else { return false }
         var options = draft.ingestOptions
@@ -985,8 +976,8 @@ extension Workspace {
     }
 
     @discardableResult
-    func setIngestTemplateState(_ state: IngestTemplateState, in draft: TransferDraft) -> Bool {
-        guard draft.purpose == .ingest, canEditTransferDraft(draft) else { return false }
+    func setIngestTemplateState(_ state: IngestTemplateState, in draft: IngestDraft) -> Bool {
+        guard canEditTransferDraft(draft) else { return false }
         var options = draft.ingestOptions
         options.template = state.choice
         options.metadata = state.metadata
@@ -1000,14 +991,14 @@ extension Workspace {
     }
 
     /// Save the fields as shown, including City, State and Country, as a named template.
-    func saveIngestTemplate(named name: String, from draft: TransferDraft) throws {
+    func saveIngestTemplate(named name: String, from draft: IngestDraft) throws {
         guard canEditTransferDraft(draft) else { return }
         let template = draft.ingestLocationOverrides.storing(in: draft.ingestOptions.metadata)
         let preset = try saveNamedCaptionTemplate(template, named: name, ingestLayout: draft.ingestOptions.metadataLayout)
         draft.ingestOptions.template = .named(preset.id)
     }
 
-    func deleteIngestTemplate(_ preset: CaptionTemplatePreset, from draft: TransferDraft) throws {
+    func deleteIngestTemplate(_ preset: CaptionTemplatePreset, from draft: IngestDraft) throws {
         guard canEditTransferDraft(draft) else { return }
         try deleteNamedCaptionTemplate(preset.id)
         if draft.ingestOptions.template == .named(preset.id) { draft.ingestOptions.template = nil }
@@ -1069,19 +1060,11 @@ extension Workspace {
             }
         }
         try Task.checkCancellation()
-        let selected = incoming
-        let worker = Task.detached(priority: .utility) {
-            try Self.checkIngestSources(sources, captures: !skipped.isEmpty || locations != nil || metadata.needsPlace)
-            let plan = try Self.makeIngestGroups(selected, options: options, metadata: metadata, date: date,
-                                                 writePolicy: writePolicy, locations: locations)
-            guard !plan.0.isEmpty || !skipped.isEmpty else { throw IngestInputError.noMatchingFiles }
-            return plan
-        }
-        let (groups, locationSummary, sequenceNumbers) = try await withTaskCancellationHandler {
-            try await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
+        try await Self.recheckIngestSources(sources, captures: !skipped.isEmpty || locations != nil || metadata.needsPlace)
+        let (groups, locationSummary, sequenceNumbers) = try await Self.makeIngestGroups(
+            incoming, options: options, metadata: metadata, date: date, writePolicy: writePolicy, locations: locations
+        )
+        guard !groups.isEmpty || !skipped.isEmpty else { throw IngestInputError.noMatchingFiles }
         try Task.checkCancellation()
         let preview = try await operations.previewIngest(
             groups: groups, primary: primary.url, backup: backup?.url,
@@ -1089,13 +1072,14 @@ extension Workspace {
             renamesNewConflicts: options.incremental, date: date,
             onCheckingCaptures: onCheckingCaptures
         )
-        try await recheckIngestSources(sources)
+        try await Self.recheckIngestSources(sources)
         return (preview, locationSummary, sequenceNumbers)
     }
 
-    private func recheckIngestSources(_ sources: [IngestSourceEntry], captures: Bool = false) async throws {
-        let worker = Task.detached(priority: .utility) { try Self.checkIngestSources(sources, captures: captures) }
-        try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    @concurrent nonisolated private static func recheckIngestSources(
+        _ sources: [IngestSourceEntry], captures: Bool = false
+    ) async throws {
+        try checkIngestSources(sources, captures: captures)
         try Task.checkCancellation()
     }
 
@@ -1103,7 +1087,7 @@ extension Workspace {
         _ preview: IngestPreview, sources: [IngestSourceEntry], finish: IngestFinishAction?,
         operations: FileOperations, validate: @MainActor () throws -> Void
     ) async throws -> FileJob {
-        try await recheckIngestSources(sources, captures: preview.skippedCaptureCount > 0)
+        try await Self.recheckIngestSources(sources, captures: preview.skippedCaptureCount > 0)
         try validate()
         if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
             throw HandoffAdmissionError(reason: block)
@@ -1123,18 +1107,24 @@ extension Workspace {
         }
     }
 
-    func commitIngest(_ draft: TransferDraft, operations: FileOperations, activationRevision: UUID) -> Task<Void, Never>? {
-        guard dialog === draft, let preview = draft.ingestPreview, !preview.items.isEmpty,
-              let primary = draft.primary else { return nil }
+    private static let ingestOptionsChanged = "Ingest settings changed. Start Ingest again."
+
+    func commitIngest(_ draft: IngestDraft, operations: FileOperations, activationRevision: UUID) -> Task<Void, Never>? {
+        guard dialog === draft, let review = draft.review, !review.preview.items.isEmpty else { return nil }
+        guard review.matches(draft, policy: preferences.metadataWriteMode) else {
+            draft.invalidatePlan()
+            draft.error = Self.ingestOptionsChanged
+            return nil
+        }
+        let preview = review.preview
+        let primary = review.primary
         if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
             draft.error = block
             return nil
         }
-        let options = draft.ingestOptions
-        let sequenceNumbers = draft.ingestSequenceNumbers
         let sources = draft.ingestSources
-        let backup = draft.backup
-        let locationSummary = draft.ingestLocationSummary
+        let backup = review.backup
+        let locationSummary = review.locations
         draft.committing = true
         draft.error = nil
         let task = Task {
@@ -1146,6 +1136,10 @@ extension Workspace {
                 let job = try await confirmPreparedIngest(preview, sources: sources, finish: .openFirst,
                                                          operations: operations) {
                     guard self.dialog === draft, draft.ingestPreview != nil else { throw CancellationError() }
+                    guard review.matches(draft, policy: self.preferences.metadataWriteMode) else {
+                        draft.invalidatePlan()
+                        throw HandoffAdmissionError(reason: Self.ingestOptionsChanged)
+                    }
                 }
                 guard job.items.contains(where: { $0.role == .primary }) else {
                     throw FileOperationError.noFiles
@@ -1177,11 +1171,11 @@ extension Workspace {
                                  affectedPath: first?.destination.path ?? locationSummary.firstUnresolvedPath,
                                  attention: .untilAcknowledged)
                 }
-                var next = sequenceNumbers?.recorded(in: options) ?? options
-                next.metadata = draft.ingestLocationOverrides.storing(in: next.metadata)
+                var next = review.sequences.recorded(in: review.options)
+                next.metadata = review.overrides.storing(in: next.metadata)
                 next.primaryPath = primary.url.path
                 next.backupPath = backup?.url.path
-                if next.usesIngestNumber(for: ingestMetadataVariables(for: draft)), next.ingestNumber < Int.max {
+                if next.usesIngestNumber(for: review.metadataVariables), next.ingestNumber < Int.max {
                     next.ingestNumber += 1
                 }
                 saved.ingestOptions = next
@@ -1251,7 +1245,7 @@ extension Workspace {
         }
     }
 
-    private func ingestSourceOverlaps(_ lease: FolderLease, in draft: TransferDraft) -> Bool {
+    private func ingestSourceOverlaps(_ lease: FolderLease, in draft: IngestDraft) -> Bool {
         let path = lease.url.resolvingSymlinksInPath().pathComponents
         return draft.ingestSources.contains {
             let existing = $0.lease.url.resolvingSymlinksInPath().pathComponents
@@ -1259,10 +1253,11 @@ extension Workspace {
         }
     }
 
-    nonisolated private static func makeIngestGroups(
+    @concurrent nonisolated private static func makeIngestGroups(
         _ sources: [IngestSourceEntry], options: IngestOptions, metadata: MetadataTemplatePreparation, date: Date,
         writePolicy: MetadataWritePolicy, locations: IngestPlaceResults?
-    ) throws -> ([IngestGroup], IngestLocationSummary, IngestSequenceNumbers) {
+    ) async throws -> ([IngestGroup], IngestLocationSummary, IngestSequenceNumbers) {
+        try Task.checkCancellation()
         let run = MetadataTemplateRun(date: date, slug: options.slug,
                                       ingestSequence: IngestOptions.formatSequence(options.ingestNumber, digits: options.ingestNumberDigits))
         let timeZone = run.timeZone

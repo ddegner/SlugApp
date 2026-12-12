@@ -42,7 +42,7 @@ struct FolderRefreshTests {
         let offscreen = try #require(tab.captures.first { $0.primary.url == offscreenURL })
         let directoryRevision = try #require(tab.scanDirectoryRevision)
         #expect(workspace.drafts[focused.id]?.value.caption == "Before")
-        await workspace.checkReviewFolder(in: tab, visible: [visible])
+        await workspace.folderMonitor.check(tab, in: workspace, visible: [visible])
         #expect(tab.scanTask == nil)
         #expect(tab.pendingFolderRefresh == nil)
 
@@ -60,13 +60,13 @@ struct FolderRefreshTests {
         try file.close()
         #expect(try PhotoLibrary.reviewChanges(in: photos, since: directoryRevision, checking: [focused, visible])
             == .files(["A.xmp", "B.JPG"]))
-        await workspace.checkReviewFolder(in: tab, visible: [visible])
+        await workspace.folderMonitor.check(tab, in: workspace, visible: [visible])
         await (try #require(tab.scanTask)).value
         await workspace.focusedMetadataTask?.value
         #expect(tab.byID[visible.id]?.primary.revision != visible.primary.revision)
         #expect(tab.byID[offscreen.id]?.primary.revision == offscreen.primary.revision)
         #expect(workspace.drafts[focused.id]?.value.caption == "After!")
-        await workspace.checkReviewFolder(in: tab, visible: [offscreen])
+        await workspace.folderMonitor.check(tab, in: workspace, visible: [offscreen])
         await (try #require(tab.scanTask)).value
         #expect(tab.byID[offscreen.id]?.primary.revision != offscreen.primary.revision)
 
@@ -76,7 +76,7 @@ struct FolderRefreshTests {
         workspace.scheduleRefresh(tab, change: .files(["A.JPG"]))
         await (try #require(tab.scanTask)).value
         #expect(tab.captures.map(\.filename) == ["A.JPG", "B.JPG", "C.JPG"])
-        await workspace.checkReviewFolder(in: tab, visible: [])
+        await workspace.folderMonitor.check(tab, in: workspace, visible: [])
         await (try #require(tab.debounce)).value
         await tab.scanTask?.value
         #expect(tab.captures.map(\.filename) == ["A.JPG", "B.JPG", "D.JPG"])
@@ -625,7 +625,7 @@ struct FolderRefreshTests {
         tab.reference = selected.id
 
         workspace.beginRename()
-        let draft = try #require(workspace.dialog)
+        let draft = try #require(workspace.renameDraft)
         draft.prefix = "Renamed_"
         await workspace.previewTransfer(draft)?.value
         try #require(draft.plan != nil)

@@ -201,7 +201,6 @@ extension EnvironmentValues {
 
 extension FocusedValues {
     @Entry var reviewToolbarWindow: ReviewWindow?
-    @Entry var reviewSidePanes: ReviewSidePaneBindings?
 }
 
 enum ReviewSidePane: CaseIterable {
@@ -227,15 +226,6 @@ enum ReviewSidePane: CaseIterable {
         "\(visible ? "Hide" : "Show") \(title)"
     }
 
-}
-
-struct ReviewSidePaneBindings {
-    let folders: Binding<Bool>
-    let details: Binding<Bool>
-
-    subscript(pane: ReviewSidePane) -> Binding<Bool> {
-        pane == .folders ? folders : details
-    }
 }
 
 struct ReviewSidePaneToggle: View {
@@ -548,10 +538,10 @@ struct ReviewComparisonMenu: View {
 struct ReviewToolbarCommands: Commands {
     let workspace: Workspace
     @FocusedValue(\.reviewToolbarWindow) private var reviewWindow
-    @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetLayout = ReviewToolbarLayout.standard
-    @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewLayout = ReviewToolbarLayout.compact
-    @AppStorage(ReviewWindow.contactSheet.toolbarSizeKey) private var contactSheetSize = ReviewToolbarSize.small
-    @AppStorage(ReviewWindow.preview.toolbarSizeKey) private var previewSize = ReviewToolbarSize.small
+    @Binding var contactSheetLayout: ReviewToolbarLayout
+    @Binding var previewLayout: ReviewToolbarLayout
+    @Binding var contactSheetSize: ReviewToolbarSize
+    @Binding var previewSize: ReviewToolbarSize
 
     private var toolbar: NSToolbar? {
         guard let window = NSApp?.keyWindow, workspace.permitsReviewCommands(in: window) else { return nil }

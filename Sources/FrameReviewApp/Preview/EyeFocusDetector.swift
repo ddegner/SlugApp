@@ -5,23 +5,16 @@ enum EyeFocusDetector {
     private static let maximumSampleSide = 1_792
 
     /// Returns the eye location in the viewer's upper-left normalized coordinate space.
-    static func locate(in image: CGImage) async throws -> CGPoint? {
-        let worker = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            guard let sample = detectionImage(image) else { throw DetectionError.sampleUnavailable }
-            try Task.checkCancellation()
+    @concurrent static func locate(in image: CGImage) async throws -> CGPoint? {
+        try Task.checkCancellation()
+        guard let sample = detectionImage(image) else { throw DetectionError.sampleUnavailable }
+        try Task.checkCancellation()
 
-            let faces = try await DetectFaceLandmarksRequest().perform(on: sample, orientation: .up)
-            try Task.checkCancellation()
+        let faces = try await DetectFaceLandmarksRequest().perform(on: sample, orientation: .up)
+        try Task.checkCancellation()
 
-            let imageSize = CGSize(width: sample.width, height: sample.height)
-            return faces.sorted(by: precedes).lazy.compactMap { eye(in: $0, imageSize: imageSize) }.first
-        }
-        return try await withTaskCancellationHandler {
-            try await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
+        let imageSize = CGSize(width: sample.width, height: sample.height)
+        return faces.sorted(by: precedes).lazy.compactMap { eye(in: $0, imageSize: imageSize) }.first
     }
 
     private static func detectionImage(_ image: CGImage) -> CGImage? {

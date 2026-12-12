@@ -1184,7 +1184,7 @@ struct ReviewWindowTests {
             #expect(!workspace.permitsReviewCommands(in: exportWindow))
 
             workspace.beginIngest()
-            let ingest = try #require(workspace.dialog)
+            let ingest = try #require(workspace.ingestDraft)
             ingest.ingestOptions.folderPattern = "Assignment"
             #expect(presentations == [.ingest])
             workspace.beginIngest()
@@ -1223,7 +1223,7 @@ struct ReviewWindowTests {
             #expect(workspace.canHandoff)
 
             workspace.beginCopyPhotos()
-            let copy = try #require(workspace.dialog)
+            let copy = try #require(workspace.copyDraft)
             #expect(copy.copyCaptures == [captures[1]])
             #expect(presentations == [.ingest, .ingest, .copyPhotos])
             #expect(tab.mode == .compare)
@@ -1303,19 +1303,19 @@ struct ReviewWindowTests {
             #expect(owner.closeRequests == 0)
 
             #expect(!workspace.finishFolderPicker(picker, for: nil))
-            #expect(workspace.lastPicker === picker)
+            #expect(workspace.folderPicker?.panel === picker)
             owner.openSheet = nil
             #expect(workspace.finishFolderPicker(picker, for: draft))
-            #expect(workspace.lastPicker == nil)
+            #expect(workspace.folderPicker == nil)
             #expect(workspace.canEditTransferDraft(draft))
             workspace.cancelTransferDraft(draft)
             #expect(workspace.dialog == nil)
             #expect(owner.closeRequests == 1)
 
-            workspace.lastPicker = picker
+            workspace.folderPicker = FolderPicker(panel: picker)
             #expect(!workspace.permitsReviewInteraction(in: preview))
             #expect(workspace.finishFolderPicker(picker, for: nil))
-            #expect(workspace.lastPicker == nil)
+            #expect(workspace.folderPicker == nil)
         }
     }
 
@@ -1332,10 +1332,10 @@ struct ReviewWindowTests {
             workspace.registerTransferWindow(owner, for: original)
             try #require(workspace.registerTransferPicker(picker, for: original) === owner)
 
-            let replacement = TransferDraft(purpose: .copyPhotos, prefix: "")
+            let replacement = CopyDraft()
             workspace.transferWorkflow.draft = replacement
             #expect(!workspace.finishFolderPicker(picker, for: original))
-            #expect(workspace.lastPicker == nil)
+            #expect(workspace.folderPicker == nil)
             #expect(!workspace.hasTransferPicker(for: original))
             #expect(workspace.dialog === replacement)
             workspace.cancelTransferDraft(replacement)
@@ -2046,16 +2046,25 @@ struct ReviewWindowTests {
                 try await Task.sleep(for: .milliseconds(20))
             }
             try #require(grid.visibleItems().count == captures.count)
-            // Let the initial viewport rating read pass settle before asserting direct rating updates.
-            try await Task.sleep(for: .milliseconds(250))
+            // This test injects store values directly, outside the normal write-generation guard.
+            // Establish the initial disk version before changing the marks.
+            await workspace.loadViewportReviewMarks(captures, in: tab)
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.ratingVersions[captures[0].id] != nil)
 
             workspace.marksStore.setLocalMark(LocalMark(picked: true, label: .red), for: captures[0].id)
             workspace.marksStore.setRating(4, for: captures[0].id)
             workspace.marksStore.setPortableLabel("Red", for: captures[0].id)
             workspace.select(captures[1].id, surfaceMode: .grid)
 
-            for _ in 0..<10 {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
                 window.contentView?.layoutSubtreeIfNeeded()
+                let tiles = grid.visibleItems().compactMap { $0 as? PhotoTile }
+                let first = tiles.first { $0.captureID == captures[0].id }
+                let second = tiles.first { $0.captureID == captures[1].id }
+                if (first?.view.accessibilityValue() as? String)?.contains("4 stars") == true,
+                   (second?.view.accessibilityValue() as? String)?.hasPrefix("Selected,") == true { break }
                 try await Task.sleep(for: .milliseconds(20))
             }
 
@@ -2418,6 +2427,49 @@ struct ReviewWindowTests {
         #expect(window.firstResponder === grid)
     }
 
+    @Test func previewCommandsReflectPanelVisibilityAndFilmstripPosition() async throws {
+        try await withReview { workspace, tab, _ in
+            tab.mode = .preview
+            let host = NSHostingController(rootView: PreviewWindowView(workspace: workspace))
+            let window = NSWindow(contentViewController: host)
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 1120, height: 720))
+            window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+            window.orderBack(nil)
+            defer { window.close() }
+
+            @MainActor func settle() async {
+                for _ in 0..<8 {
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    await Task.yield()
+                }
+            }
+            await settle()
+            let commands = try #require(workspace.windowCommands(for: .preview))
+            #expect(commands.presentation[.toggleDetails]?.isChecked == true)
+            #expect(commands.presentation[.toggleFilmstrip]?.isChecked == true)
+            #expect(commands.presentation[.filmstripBottom]?.isChecked == true)
+            #expect(!workspace.reviewCommandAction(.togglePanels, surfaceMode: .grid).isEnabled)
+
+            workspace.reviewCommandAction(.filmstripLeft, surfaceMode: .preview).perform()
+            await settle()
+            #expect(commands.presentation[.filmstripLeft]?.isChecked == true)
+            #expect(commands.presentation[.filmstripBottom]?.isChecked == false)
+            workspace.reviewCommandAction(.togglePanels, surfaceMode: .preview).perform()
+            await settle()
+            #expect(commands.presentation[.togglePanels]?.isChecked == true)
+            #expect(commands.presentation[.toggleDetails]?.isChecked == false)
+            #expect(commands.presentation[.toggleFilmstrip]?.isChecked == false)
+
+            workspace.reviewCommandAction(.toggleDetails, surfaceMode: .preview).perform()
+            await settle()
+            #expect(commands.presentation[.togglePanels]?.isChecked == false)
+            #expect(commands.presentation[.toggleDetails]?.isChecked == true)
+            #expect(commands.presentation[.toggleFilmstrip]?.isChecked == true)
+            #expect(commands.presentation[.filmstripLeft]?.isChecked == true)
+        }
+    }
+
     @Test func contactSheetUsesUnifiedReviewWindowCommandContextWithMetadataPrecedenceAndCleanup() async throws {
         let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
@@ -2453,12 +2505,17 @@ struct ReviewWindowTests {
 
             let activeContext = try #require(workspace.windowCommands(for: .contactSheet))
             // Canvas layout commands and revealDetails route through ReviewWindowCommandContext.
+            #expect(activeContext.presentation[.toggleDetails]?.isChecked == false)
             let toggleDetails = workspace.reviewCommandAction(.toggleDetails, surfaceMode: .grid)
             #expect(toggleDetails.isEnabled)
             toggleDetails.perform()
             #expect(workspace.preferences.showInspector)
+            await settle()
+            #expect(activeContext.presentation[.toggleDetails]?.isChecked == true)
 
             workspace.preferences.showInspector = false
+            await settle()
+            #expect(activeContext.presentation[.toggleDetails]?.isChecked == false)
             let focusCaption = workspace.reviewCommandAction(.focusCaption, surfaceMode: .grid)
             #expect(focusCaption.isEnabled)
             focusCaption.perform()
@@ -2486,14 +2543,14 @@ struct ReviewWindowTests {
             let metadataOwner = UUID()
             var metadataSaveRan = false
             workspace.reviewShortcutSurfaces.update(
-                window: .contactSheet, kind: .metadata, owner: metadataOwner,
+                window: .contactSheet, owner: metadataOwner,
                 actions: [.toggleDetails: ReviewCommandAction(isEnabled: true) { metadataSaveRan = true }],
                 acceptsTextEditingShortcuts: true
             )
             let shadowed = workspace.reviewCommandAction(.toggleDetails, surfaceMode: .grid)
             shadowed.perform()
             #expect(metadataSaveRan)
-            workspace.reviewShortcutSurfaces.remove(window: .contactSheet, kind: .metadata, owner: metadataOwner)
+            workspace.reviewShortcutSurfaces.remove(window: .contactSheet, owner: metadataOwner)
 
             // Clearing a non-matching context must leave the active Contact Sheet context intact.
             let staleContext = ReviewWindowCommandContext()

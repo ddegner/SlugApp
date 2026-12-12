@@ -61,7 +61,11 @@ struct FrameReviewApp: App {
         }
         .commands {
             ToolbarCommands()
-            ReviewToolbarCommands(workspace: workspace)
+            ReviewToolbarCommands(
+                workspace: workspace,
+                contactSheetLayout: $contactSheetToolbarLayout, previewLayout: $previewToolbarLayout,
+                contactSheetSize: $contactSheetToolbarSize, previewSize: $previewToolbarSize
+            )
             ReviewCommands(workspace: workspace, menuFocus: workspace.windowRouter)
         }
 
@@ -333,11 +337,11 @@ private struct PhotoReviewDialogs: ViewModifier {
 
     private var renameDraft: Binding<TransferDraft?> {
         Binding(get: {
-            guard let draft = workspace.dialog, draft.purpose == .rename, draft.renameWindow == role,
+            guard let draft = workspace.renameDraft, draft.renameWindow == role,
                   draft.inlineRenameStem == nil else { return nil }
             return draft
         }, set: { draft in
-            if draft == nil, let current = workspace.dialog, current.purpose == .rename, current.renameWindow == role {
+            if draft == nil, let current = workspace.renameDraft, current.renameWindow == role {
                 workspace.cancelTransferDraft(current)
             }
         })

@@ -113,6 +113,51 @@ struct ReviewTabTests {
         }
     }
 
+    @Test func restartingInspectorDeferralOnTheSameTabRetiresThePreviousReader() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            try #require(captures.count == 3)
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent("Support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            let clock = InspectorPresentationTestClock()
+            let presentation = ContactSheetInspectorPresentation { try await clock.wait() }
+            defer { presentation.resumeLiveUpdates(); clock.cancelAll() }
+
+            var oldReads = 0
+            presentation.deferUpdates(for: tab.id) {
+                oldReads += 1
+                return InspectorPresentationSnapshot(workspace: workspace, tab: tab)
+            }
+            #expect(oldReads == 1)
+            tab.choose(captures[1].id, extending: false, toggling: false)
+            let oldTick = try await clock.next()
+            let oldTimer = try #require(presentation.pending)
+
+            // Leave a change queued as the preview loses and regains focus in one turn.
+            tab.choose(captures[2].id, extending: false, toggling: false)
+            presentation.resumeLiveUpdates()
+            let finalOldReads = oldReads
+            presentation.deferUpdates(for: tab.id) {
+                InspectorPresentationSnapshot(workspace: workspace, tab: tab)
+            }
+            #expect(presentation.snapshot?.capture == captures[2])
+            oldTick.resume()
+            await oldTimer.value
+            #expect(oldTimer.isCancelled)
+
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            let newTick = try await clock.next()
+            let newTimer = try #require(presentation.pending)
+            #expect(presentation.snapshot?.capture == captures[2])
+            newTick.resume()
+            await newTimer.value
+            #expect(presentation.snapshot?.capture == captures[0])
+            #expect(oldReads == finalOldReads)
+        }
+    }
+
     @Test func switchesBetweenUnfilteredAndFilteredViews() async throws {
         try await withFolder { root in
             let captures = try await scan(root)

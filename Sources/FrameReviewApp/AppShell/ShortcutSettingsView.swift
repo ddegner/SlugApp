@@ -83,7 +83,7 @@ struct ShortcutSettingsView: View {
             }
             .modifier(ReviewWindowSurface())
         }
-        .alert(prompt?.title ?? "", isPresented: presentsPrompt, presenting: prompt) { request in
+        .alert(prompt?.title ?? "", item: $prompt) { request in
             Button("Cancel", role: .cancel) {}
             switch request {
             case .reassign(let assignment, _):
@@ -243,10 +243,6 @@ struct ShortcutSettingsView: View {
             }
         }
         .disabled(isFileOperationActive)
-    }
-
-    private var presentsPrompt: Binding<Bool> {
-        Binding(get: { prompt != nil }, set: { if !$0 { prompt = nil } })
     }
 
     private func requestName(_ action: NameRequest.Action) {

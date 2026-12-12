@@ -2,6 +2,25 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Shared transfer workflows in 0.1.3 (4)
+
+Compared with `65496c0`, the serial Swift run added 22 cases. It reported 1,371 passes, 45 skips and no failures. No previously running case was skipped. Two disposable APFS volumes enabled eight additional checks, including backup failure and recovery. Independent SHA-256 reads matched all 64 source files to both destinations. A separate incremental Ingest copied 100 generated groups with JPEG, XMP and placeholder NEF files. Repeating it left all 300 source and output files byte-identical and kept one job and the same counters. Physical card behavior and camera decoding require separate fixtures.
+
+The following medians are in milliseconds. Runs alternated the checkpoint and this build on the same machine. Rename used the debug app module and 1,000 selected captures with 2,002 files. The Release benchmark used generated JPEG folders and separate copy fixtures. Copy totals include planning, confirmation and execution.
+
+| Operation | Pairs | Checkpoint | 0.1.3 |
+| --- | ---: | ---: | ---: |
+| Open Rename with all selected | 30 | 4.90 | 2.21 |
+| Check Rename plan | 30 | 187.65 | 189.58 |
+| Scan 2,000 captures | 9 | 45.61 | 46.65 |
+| Scan 10,000 captures | 9 | 234.24 | 195.98 |
+| Copy 1,000 matching groups | 9 | 2,713.46 | 2,552.41 |
+| Copy 24 groups with numbered conflicts | 9 | 710.66 | 739.99 |
+
+Opening Rename was faster in every pair. File checks, scans, and copies varied under concurrent system load. These measurements cover the underlying operations and exclude time to display pixels. Every scan decoded all 24 viewport requests and both 40-image sequences. Each Rename review left all original files untouched and the journal empty.
+
+The native UI suite and focused reruns passed 27 distinct cases. The runner skipped low-level timed event injection. The tests covered typing and reopening a saved Copy destination, incremental Ingest to a different destination, and editing an off-center filmstrip filename with Escape, focus loss, and Return. The filename tests send keys to the app and check the complete result including its original extension. A separate native editor test checks the selected text range.
+
 ## Batch Template window
 
 The native mouse tests dragged Headline ahead of Caption in both Batch Template and Ingest. In Batch Template the same run removed a populated Title, searched for Credit, added it and typed a value. Tab and Shift-Tab followed the new order after leaving edit mode. The test saved the template, switched to Blank Template and reloaded the saved one. The new order and Credit survived. After Apply, the XMP sidecar contained the caption, headline and credit and omitted the removed title. [Field state tests](../Tests/FrameReviewAppTests/CaptionTemplateFieldStateTests.swift) checked that removed values, explicit clears and GPS requests did not reach the write and that Ingest loaded the saved assignment order.

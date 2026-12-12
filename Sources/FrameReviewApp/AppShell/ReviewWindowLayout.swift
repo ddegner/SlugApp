@@ -1,17 +1,6 @@
 import AppKit
 import SwiftUI
 
-struct ReviewLayoutCommands {
-    let panelsAreHidden: Bool
-    let togglePanels: (() -> Void)?
-    let resetLayout: () -> Void
-}
-
-extension FocusedValues {
-    @Entry var reviewLayoutCommands: ReviewLayoutCommands?
-    @Entry var previewFilmstripPosition: Binding<FilmstripPosition>?
-}
-
 struct PreviewWindowFrameRegistration: NSViewRepresentable {
     let workspace: Workspace
 

@@ -8,7 +8,7 @@ struct IngestMetadataSection: View {
     }
 
     let workspace: Workspace
-    let draft: TransferDraft
+    let draft: IngestDraft
     var focus: FocusState<IngestFocus?>.Binding
     let highlightedField: IngestStartField?
 
@@ -175,7 +175,7 @@ struct IngestMetadataSection: View {
 
     /// Undo puts back the fields a template load replaced. Redo loads them again.
     private static func registerUndo(
-        restoring state: IngestTemplateState, workspace: Workspace, draft: TransferDraft, undoManager: UndoManager?
+        restoring state: IngestTemplateState, workspace: Workspace, draft: IngestDraft, undoManager: UndoManager?
     ) {
         guard let undoManager else { return }
         undoManager.registerUndo(withTarget: draft) { draft in

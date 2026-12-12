@@ -324,11 +324,11 @@ extension Workspace {
         let journal = metadataEmbeddingJournal
         let previousVersion = plan.expectedVersion
         let superseded = old.map { ($0.supersededReceipts ?? []).union([$0.id]) }
-        if let projections = plan.imageOnlyProjections {
-            if projections.isEmpty {
-                let verified = try await metadata.readVerifiedImageOnlySave(plan, capture: capture, original: capture)
-                return (verified, nil)
-            }
+        switch plan.mode {
+        case .verifyImageOnly:
+            let verified = try await metadata.readVerifiedImageOnlySave(plan, capture: capture, original: capture)
+            return (verified, nil)
+        case .embedImages(let projections):
             let record = PendingMetadataEmbedding(id: id, folder: folder, captureID: capture.id,
                                                   previousSidecarVersion: previousVersion,
                                                   expectedImages: images, remaining: projections,
@@ -350,6 +350,8 @@ extension Workspace {
             } catch {
                 throw ImageOnlyMetadataWriteFailure(problem: error.localizedDescription, publicationPossible: outcome.capture != capture)
             }
+        case .sidecar:
+            break
         }
         let pending: @Sendable ([CaptureMetadataProjection]) -> PendingMetadataEmbedding = { projections in
             PendingMetadataEmbedding(id: id, folder: folder, captureID: capture.id,

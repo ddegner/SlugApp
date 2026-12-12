@@ -253,15 +253,27 @@ struct FolderBrowserNavigationTests {
         first.anchor = two.id
         first.reverse = true
         first.contactSheetViewportY = 178
-        for index in 0..<20 {
+        let secondFolder = try fixture.folder("Second", photos: ["Frame.JPG"])
+        workspace.addTab(FolderLease(secondFolder))
+        await navigation(in: workspace)
+        let second = try #require(workspace.activeTab)
+        for index in 0..<19 {
+            if index == 14 {
+                // This old context should survive the next eviction because it was just used.
+                workspace.activate(second)
+                await navigation(in: workspace)
+            }
             let folder = try fixture.folder("Visit \(index)", photos: ["Frame.JPG"])
             workspace.addTab(FolderLease(folder))
             await navigation(in: workspace)
         }
-        #expect(workspace.tabs.count <= 17)
+        #expect(workspace.tabs.count == 17)
+        #expect(workspace.tabs.contains { $0 === second })
+        #expect(workspace.browser.isSuspended(second))
         #expect(!workspace.tabs.contains { $0 === first })
+        #expect(!workspace.browser.isSuspended(first))
         #expect(first.watcher == nil && first.scanTask == nil && first.debounce == nil && first.dateTask == nil)
-        #expect(workspace.folderBrowserSnapshots[firstFolder.path] != nil)
+        #expect(workspace.browser.snapshot(for: firstFolder) != nil)
         let rootCount = workspace.sidebarRoots.roots.count
         workspace.requestFolderNavigation(fixture.location(firstFolder), origin: .history)
         await navigation(in: workspace)

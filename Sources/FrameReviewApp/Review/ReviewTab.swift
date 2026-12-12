@@ -549,6 +549,17 @@ final class ReviewTab: Identifiable {
         return next.id
     }
 
+    /// Freeze the visible order used by Copy, Rename, export, and metadata handoffs.
+    var selectedVisibleCaptures: [PhotoCapture] {
+        guard canReviewPhotos, !selection.isEmpty else { return [] }
+        let visible = self.visible
+        let selected = selection
+        // Select All can share the projection, even if the selection also includes hidden captures.
+        if selected.count >= visible.count, visible.allSatisfy({ selected.contains($0.id) }) { return visible }
+        if selected.count > visible.count / 2 { return visible.filter { selected.contains($0.id) } }
+        return selected.compactMap { position[$0] }.sorted().map { visible[$0] }
+    }
+
     var visibleSelectionIDs: Set<String> {
         // Position is an index rebuilt alongside the observed visible layout.
         _ = layoutGeneration

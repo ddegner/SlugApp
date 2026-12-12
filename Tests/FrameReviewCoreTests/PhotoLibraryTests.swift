@@ -600,6 +600,17 @@ struct PhotoLibraryTests {
         }
     }
 
+    @Test func companionLookupsIncludeMixedCaseOnlyOnCaseSensitiveVolumes() {
+        let common = PhotoFile.Kind.companionExtensions(caseSensitive: false)
+        let exact = PhotoFile.Kind.companionExtensions(caseSensitive: true)
+        #expect(common == PhotoFile.Kind.extensions)
+        #expect(Set(exact.map { $0.lowercased() }) == Set(common))
+        #expect(Set(exact).count == exact.count)
+        #expect(exact.contains("jPeG"))
+        #expect(exact.contains("Cr3"))
+        #expect(exact.contains("XmP"))
+    }
+
     @Test func pairsMediaAndKeepsCompanionsWithinEachFolder() async throws {
         try await withLibrary { root in
             let subfolder = root.appendingPathComponent("DCIM")

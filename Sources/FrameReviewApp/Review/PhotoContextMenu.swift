@@ -198,9 +198,7 @@ struct PhotoContextActions {
     }
 
     private func pasteMetadata() {
-        let revealDetails = workspace.windowCommands(for: window)?.revealDetails
-            ?? workspace.reviewShortcutSurfaces.revealDetails(in: window)
-        revealDetails?()
+        workspace.windowCommands(for: window)?.revealDetails?()
         Task { @MainActor in
             if captures.count == 1 { await workspace.focusedMetadataTask?.value }
             guard targetsAreCurrent, frozen.isStillFocused(capture),

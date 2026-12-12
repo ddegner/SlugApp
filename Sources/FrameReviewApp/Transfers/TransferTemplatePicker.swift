@@ -7,16 +7,42 @@ extension View {
     }
 }
 
+/// An exact match is checked in the menu. Only a changed or new template needs a save button.
+@MainActor
+struct TransferTemplateChoices<Template: Equatable> {
+    let values: [Template]
+    let selectedIndex: Int?
+    let saveTitle: LocalizedStringKey?
+
+    init(_ draft: RenameDraft, saved: [RenameTemplate]?) where Template == RenameTemplate {
+        self.init(draft.renameTemplates(saved ?? []), current: draft.renameTemplate) { $0.prefix == $1.prefix }
+    }
+
+    init(_ draft: CopyDraft, saved: [CopyPhotoPreset]?) where Template == CopyPhotoOptions {
+        self.init(draft.copyTemplates(saved ?? []), current: draft.copyOptions) { $0.sameDestination(as: $1) }
+    }
+
+    private init(_ values: [Template], current: Template, matches: (Template, Template) -> Bool) {
+        self.values = values
+        selectedIndex = values.firstIndex(of: current)
+        if selectedIndex != nil {
+            saveTitle = nil
+        } else {
+            saveTitle = values.contains { matches($0, current) } ? "Update Template" : "Save Template"
+        }
+    }
+}
+
 /// Keep the disclosure and the template menu separate so choosing a preset never opens the form.
-struct TransferTemplatePicker: View {
+struct TransferTemplatePicker<Template: Equatable>: View {
     let action: String
     let symbol: String
     let detail: String
     let result: String
     @Binding var expanded: Bool
-    let titles: [String]
-    let selected: Int?
-    let choose: (Int) -> Void
+    let templates: TransferTemplateChoices<Template>
+    let title: (Template) -> String
+    let choose: (Template) -> Void
     @State private var hovering = false
     @FocusState private var focused: Bool
 
@@ -52,14 +78,15 @@ struct TransferTemplatePicker: View {
             .help(detail + "\n" + result + "\n⇧⌘D")
             Divider().frame(height: 33)
             Menu {
-                ForEach(titles.indices, id: \.self) { index in
+                ForEach(templates.values.enumerated(), id: \.offset) { index, template in
+                    let name = title(template)
                     Button {
-                        choose(index)
+                        choose(template)
                     } label: {
-                        if index == selected {
-                            Label(titles[index], systemImage: "checkmark")
+                        if index == templates.selectedIndex {
+                            Label(name, systemImage: "checkmark")
                         } else {
-                            Text(verbatim: titles[index])
+                            Text(verbatim: name)
                         }
                     }
                     .keyboardShortcut(shortcut(index))
@@ -70,15 +97,15 @@ struct TransferTemplatePicker: View {
                     .frame(width: 40, height: 52).contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 44)
-            .disabled(titles.isEmpty)
+            .disabled(templates.values.isEmpty)
             .accessibilityLabel("Choose \(action) template")
             .help("Choose \(action) template")
         }
         .transferField()
         .background {
             // SwiftUI menus only register their key equivalents while open.
-            ForEach(titles.indices.prefix(5), id: \.self) { index in
-                Button("") { choose(index) }
+            ForEach(templates.values.prefix(5).enumerated(), id: \.offset) { index, template in
+                Button("") { choose(template) }
                     .keyboardShortcut(shortcut(index))
                     .buttonStyle(.plain)
                     .focusable(false)

@@ -324,7 +324,10 @@ struct QualifiedRAWCompatibilityTests {
         let capture = try await scanCapture(folder)
         let patch = XMPPatch(rating: .set(5), label: .clear, headline: .set("Recovered RAW headline"))
         let plan = try await store.planCaptureWrite(patch, to: capture, policy: .raw)
-        let projections = try #require(plan.imageOnlyProjections)
+        guard case .embedImages(let projections) = plan.mode else {
+            Issue.record("Expected a RAW embedding plan")
+            return
+        }
         #expect(projections.count == 1)
         let projection = try #require(projections.first)
         let failureToSaveIntent = XMPStoreError.io("Persist RAW recovery intent", EIO)

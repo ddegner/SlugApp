@@ -28,6 +28,26 @@ flowchart LR
 
 `FolderTabsStore`, `TransferCoordinator`, `CaptionTemplateLibrary`, `CaptureOneDelivery`, and `ExportWorkflow` own feature state. `Workspace` composes these services and coordinates operations that cross selection, metadata, and delivery boundaries. Read-only snapshot forwarding supports the remaining projection and persistence callers.
 
+`FolderAccess` publishes recent, favorite, and browse folders separately. Grant changes read the latest saved bookmarks. `FolderBrowserState` owns back and forward history, visit snapshots, and eviction order. The workspace excludes active tabs and pending edits before applying the limit of 16 inactive contexts.
+
+`ReviewSessionStore` persists up to 48 folder sessions in write order. Closing a tab or quitting flushes pending changes. Provisional Ingest tabs stay out of the saved sessions. `ReviewFolderMonitor` handles volume notifications in order and polls visible windows only while the app is active.
+
+## Transfer behavior
+
+`TransferCoordinator` keeps one active draft. Replacing it cancels pending checks. Each draft pairs its review with the settings used to prepare it. Editing invalidates that review in one step. Once accepted, the journal owns the job independently of its setup window.
+
+Copy and Rename freeze the selected captures in visible order when setup opens. Filters exclude hidden selections. Select All reuses the visible array. Changing the selection in another window cannot alter the open draft.
+
+| Workflow | What the draft owns | When work starts |
+| --- | --- | --- |
+| Ingest | Source inventory, destination checks, location choices, incremental history, and sequence counters | Start checks the sources and destinations again. The next numbers are saved after launch. |
+| Copy | Selected captures, component choices, destination, and metadata policy | Copy proceeds directly for a clean plan. Conflicts return to review. |
+| Rename | Original selection, prefix, starting number, and exact filename for inline edits | Batch Rename requires review. Inline edits keep their single-file behavior. |
+
+`TransferNaming` expands saved patterns and validates each path component. `FilenameSequence` formats one number per capture across all companions. For compatibility, Copy subfolders and Rename prefixes use compact dates. Ingest keeps its capture-date aliases, folder number, and optional daily counters. Copy and Rename use the same template choices for the picker, checkmark, and Save or Update action.
+
+Batch Template routes both field menus through `CaptionTemplate.setBatchRule`. Explicitly clearing a field also removes its GPS request. Metadata writes distinguish sidecar publication, verification without changes, and required image embedding.
+
 ## Source groups
 
 | Group | Responsibility |
@@ -47,7 +67,7 @@ Escape first belongs to composition, completion, or an active dialog. An unclaim
 
 Tab and Shift-Tab follow the fields currently displayed, then wrap. Hiding a pane transfers focus only when that pane owns the responder. Ownership is checked before conditional content disappears. Folder arrows and letter navigation stay with the native outline.
 
-Filmstrip selection commits on release without waiting for a double-click timer. A double click adds its contextual action. A press cannot replay after a newer navigation, capture replacement, lease change, modal, or window deactivation. The native original-file drag adapter retains its five-point threshold and freezes the original batch membership.
+Filmstrip selection and loading start on release. For a click on a different photo, only scrolling to the center waits for the system double-click interval. This keeps the filename under the pointer for inline renaming. Keyboard navigation to a different photo cancels the pending scroll. A press cannot replay after a newer navigation, capture replacement, lease change, modal, or window deactivation. The native original-file drag adapter retains its five-point threshold and freezes the original batch membership.
 
 Pulling down at the top of the Contact Sheet reveals a SwiftUI drawer spanning the photo section, with an Up One Folder icon and subfolder icons. The drawer has its own listing lifecycle and keeps the native collection host alive while opening and closing.
 

@@ -121,7 +121,7 @@ extension Workspace {
         saved.creatorDefaults = template
         saved.creatorDefaultsOrder = fields
         saveWorkspace()
-        if let draft = dialog, draft.purpose == .ingest, canEditTransferDraft(draft) {
+        if let draft = ingestDraft, canEditTransferDraft(draft) {
             draft.invalidatePlan()
             prepareIngestSources(draft)
             refreshIngestGPSLocations(draft)

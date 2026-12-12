@@ -81,46 +81,37 @@ struct IngestOptions: Codable, Equatable {
     }
 
     static func formatSequence(_ number: Int, digits: Int) -> String {
-        (try? RenameRecipe(prefix: "", start: number, padding: digits).filename(groupOffset: 0, extension: "")) ?? String(number)
-    }
-
-    static func parseFilenameSequence(_ value: String) -> (start: Int, digits: Int)? {
-        let digits = value.utf8.count
-        guard (1...12).contains(digits), value.utf8.allSatisfy({ (48...57).contains($0) }),
-              let start = Int(value) else { return nil }
-        return (start, digits)
+        (try? FilenameSequence(start: number, digits: digits).number()) ?? String(number)
     }
 
     func folderComponents(on date: Date, timeZone: TimeZone = .current, captureDay: String? = nil) throws -> [String] {
         let pattern = folderPattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !pattern.isEmpty else { return [] }
         if pattern.contains("{original}") { throw IngestPatternError.filenameVariableInFolder("original") }
+        let naming = TransferNaming(slug: slug, sequenceStart: ingestNumber, sequenceDigits: ingestNumberDigits)
         return try pattern.split(separator: "/", omittingEmptySubsequences: false).map { component in
-            let renderer = CopyPhotoOptions(
-                filenamePattern: String(component), slug: slug,
-                sequenceStart: ingestNumber, sequenceDigits: ingestNumberDigits
-            )
-            guard let name = try renderer.outputStem(original: "", on: date, offset: 0, timeZone: timeZone, additionalVariable: {
+            let component = component.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !component.isEmpty else { throw IngestPatternError.invalidFolderPath }
+            return try naming.render(component, for: .ingestFolder, on: date, timeZone: timeZone) {
                 try additionalVariable($0, date: date, timeZone: timeZone, captureDay: captureDay, original: nil, sequence: nil)
-            }) else { throw IngestPatternError.invalidFolderPath }
-            return name
+            }
         }
     }
 
     func outputStem(
         original: String, on date: Date, sequence: Int, timeZone: TimeZone = .current, captureDay: String? = nil
     ) throws -> String? {
-        try CopyPhotoOptions(
-            filenamePattern: filenamePattern, slug: slug,
-            sequenceStart: sequence, sequenceDigits: sequenceDigits
-        ).outputStem(original: original, on: date, offset: 0, timeZone: timeZone) {
+        let pattern = filenamePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pattern.isEmpty else { return nil }
+        let naming = TransferNaming(slug: slug, sequenceStart: sequence, sequenceDigits: sequenceDigits)
+        return try naming.render(pattern, for: .filename(original: original, offset: 0), on: date, timeZone: timeZone) {
             try additionalVariable($0, date: date, timeZone: timeZone, captureDay: captureDay,
                                    original: original, sequence: sequence)
         }
     }
 
     static func day(_ date: Date, in timeZone: TimeZone) -> String {
-        Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day().dateSeparator(.dash).format(date)
+        TransferNaming.day(date, in: timeZone)
     }
 
     private static func uses(_ variables: [String], in pattern: String) -> Bool {

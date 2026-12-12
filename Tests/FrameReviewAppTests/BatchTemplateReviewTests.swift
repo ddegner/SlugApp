@@ -380,7 +380,7 @@ struct BatchTemplateReviewTests {
             workspace.discardSelectionMetadataEdits(in: session.scope)
 
             workspace.beginRename()
-            let draft = try #require(workspace.dialog)
+            let draft = try #require(workspace.renameDraft)
             draft.prefix = "Renamed_"
             try await #require(workspace.previewTransfer(draft)).value
             _ = try #require(draft.plan)

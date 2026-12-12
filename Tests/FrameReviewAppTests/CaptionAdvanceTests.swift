@@ -616,11 +616,11 @@ struct CaptionAdvanceTests {
             try incomingBytes.write(to: incoming)
 
             let operations = try #require(workspace.operations)
-            let ingest = TransferDraft(purpose: .ingest, prefix: "")
+            let ingest = IngestDraft()
             ingest.source = FolderLease(source)
             ingest.primary = FolderLease(primary)
-            ingest.plan = try await operations.previewCopy(groups: [[incoming]], primary: primary)
-            workspace.commitTransfer(ingest)
+            let plan = try await operations.previewCopy(groups: [[incoming]], primary: primary)
+            workspace.startConfirmedTransfer(ingest, job: plan)
             let transfer = try #require(workspace.transferTask)
 
             let captioning: Result<Void, any Error>
@@ -704,17 +704,16 @@ struct CaptionAdvanceTests {
             let lease = FolderLease(primary)
             let groups = captures.prefix(2).map { [$0.primary.url] }
             let operations = try #require(workspace.operations)
-            let ingest = TransferDraft(purpose: .ingest, prefix: "")
+            let ingest = IngestDraft()
             ingest.source = review.lease
             ingest.primary = lease
             let plan = try await operations.previewCopy(groups: groups, primary: primary)
-            ingest.plan = plan
             let firstItemID = try #require(plan.items.first?.id)
             if primaryAlreadyOpen {
                 workspace.addTab(lease)
                 workspace.activate(review)
             }
-            workspace.commitTransfer(ingest)
+            workspace.startConfirmedTransfer(ingest, job: plan)
             let transfer = try #require(workspace.transferTask)
 
             let whilePaused: Result<Void, any Error>
@@ -1105,10 +1104,15 @@ struct CaptionAdvanceTests {
             await second.scanTask?.value
             let other = try #require(second.captures.first)
             workspace.activate(tab)
+            // Returning to the folder starts a scan. Its recovery check must finish
+            // before the inspector can save the caption that this test will replay.
+            await tab.scanTask?.value
 
             try await editCaption("Replay this caption", for: photo, in: workspace)
+            try #require(workspace.canWriteMetadata(for: photo, in: tab))
             workspace.saveMetadata(photo)
-            await workspace.focusedMetadataWrites[photo.id]?.value
+            let write = try #require(workspace.focusedMetadataWrites[photo.id])
+            await write.value
             let saved = try Data(contentsOf: photo.sidecar)
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value

@@ -817,13 +817,26 @@ public struct MetadataProjectionRecipe: Codable, Equatable, Sendable {
 }
 
 public struct CaptureMetadataWritePlan: Sendable {
+    public enum Mode: Equatable, Sendable {
+        case sidecar(targets: [PhotoFile])
+        case verifyImageOnly
+        case embedImages([CaptureMetadataProjection])
+    }
+
     fileprivate let sidecarWrite: XMPSidecarWritePlan
-    fileprivate let targets: [PhotoFile]
-    fileprivate let strictProjections: [CaptureMetadataProjection]?
+    public let mode: Mode
 
     public var sidecar: URL { sidecarWrite.sidecar }
     public var expectedVersion: XMPVersion { sidecarWrite.expectedVersion }
-    public var imageOnlyProjections: [CaptureMetadataProjection]? { strictProjections }
+
+    @available(*, deprecated, message: "Switch on mode to distinguish sidecar writes, verification, and image embedding.")
+    public var imageOnlyProjections: [CaptureMetadataProjection]? {
+        switch mode {
+        case .sidecar: nil
+        case .verifyImageOnly: []
+        case .embedImages(let projections): projections
+        }
+    }
 }
 
 public enum PairedJPEGMetadataImportMode: String, CaseIterable, Identifiable, Sendable {
@@ -2956,25 +2969,25 @@ public actor XMPStore {
     private func captureWritePlan(
         _ sidecarWrite: XMPSidecarWritePlan, targets: [PhotoFile], capture: PhotoCapture, policy: MetadataWritePolicy
     ) throws -> CaptureMetadataWritePlan {
-        guard !policy.writesSidecar else {
-            return CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, targets: targets, strictProjections: nil)
+        if policy.writesSidecar {
+            return CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, mode: .sidecar(targets: targets))
         }
-        if let recipe = sidecarWrite.prepared?.projection, !recipe.isEmpty {
-            guard targets.contains(capture.primary) else {
-                throw XMPStoreError.requiresAuthoritativeEmbedding(capture.primary.url.pathExtension)
-            }
-            let directory = try Self.reviewedDirectory(for: sidecarWrite)
-            let contents = try directory.checked(sidecarWrite.expectedVersion)
-            try Self.validateEmbeddedAuthority(recipe, sidecar: XMPPacket(contents.data))
-            let projections = try targets.map { image in
-                _ = try Self.renderMetadataProjection(recipe, in: image.url, requiresWritableTarget: true,
-                                                      verifiesAuthority: image == capture.primary)
-                return CaptureMetadataProjection(image: image, sidecar: sidecarWrite.sidecar,
-                                                 sidecarVersion: sidecarWrite.expectedVersion, recipe: recipe)
-            }
-            return CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, targets: targets, strictProjections: projections)
+        guard let recipe = sidecarWrite.prepared?.projection, !recipe.isEmpty else {
+            return CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, mode: .verifyImageOnly)
         }
-        return CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, targets: targets, strictProjections: [])
+        guard targets.contains(capture.primary) else {
+            throw XMPStoreError.requiresAuthoritativeEmbedding(capture.primary.url.pathExtension)
+        }
+        let directory = try Self.reviewedDirectory(for: sidecarWrite)
+        let contents = try directory.checked(sidecarWrite.expectedVersion)
+        try Self.validateEmbeddedAuthority(recipe, sidecar: XMPPacket(contents.data))
+        let projections = try targets.map { image in
+            _ = try Self.renderMetadataProjection(recipe, in: image.url, requiresWritableTarget: true,
+                                                  verifiesAuthority: image == capture.primary)
+            return CaptureMetadataProjection(image: image, sidecar: sidecarWrite.sidecar,
+                                             sidecarVersion: sidecarWrite.expectedVersion, recipe: recipe)
+        }
+        return CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, mode: .embedImages(projections))
     }
 
     public func validate(_ plan: CaptureMetadataWritePlan) throws {
@@ -2988,7 +3001,7 @@ public actor XMPStore {
         _ plan: CaptureMetadataWritePlan, recordingChanges: MetadataChangeRecorder? = nil,
         beforeSidecarPublish: (@Sendable ([CaptureMetadataProjection]) throws -> Void)? = nil
     ) throws -> CaptureMetadataSidecarResult {
-        guard plan.strictProjections == nil else {
+        guard case .sidecar(let targets) = plan.mode else {
             throw XMPStoreError.requiresAuthoritativeEmbedding(plan.sidecarWrite.image?.url.pathExtension ?? "")
         }
         do {
@@ -3000,7 +3013,7 @@ public actor XMPStore {
         }
         func projections(for recipe: MetadataProjectionRecipe?, version: XMPVersion) -> [CaptureMetadataProjection] {
             guard let recipe, !recipe.isEmpty else { return [] }
-            return plan.targets.map {
+            return targets.map {
                 CaptureMetadataProjection(image: $0, sidecar: plan.sidecar, sidecarVersion: version, recipe: recipe)
             }
         }
@@ -3608,9 +3621,12 @@ public actor XMPStore {
     public func readVerifiedImageOnlySave(
         _ plan: CaptureMetadataWritePlan, capture: PhotoCapture, original: PhotoCapture
     ) throws -> CaptureMetadataSidecarResult {
-        guard let projections = plan.strictProjections, try !PhotoLibrary.captureGroupHasChanged(capture) else {
-            throw XMPStoreError.sourceChanged
+        let projections: [CaptureMetadataProjection] = switch plan.mode {
+        case .sidecar: throw XMPStoreError.sourceChanged
+        case .verifyImageOnly: []
+        case .embedImages(let images): images
         }
+        guard try !PhotoLibrary.captureGroupHasChanged(capture) else { throw XMPStoreError.sourceChanged }
         let review = try readReviewMetadata(for: capture, metadataReaderVersion: projections.first?.recipe.readerVersion ?? .current)
         guard review.snapshot.version == plan.expectedVersion, review.sidecarWriteError == nil else { throw XMPStoreError.conflict }
         var embedded: XMPSnapshot?

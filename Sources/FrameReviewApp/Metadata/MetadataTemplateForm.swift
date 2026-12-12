@@ -104,22 +104,7 @@ struct MetadataTemplateForm: View {
     @ViewBuilder
     private func fieldActions(_ field: MetadataTemplateField, in section: MetadataTemplateSection) -> some View {
         let kept = template.ingestPreservedFields?.contains(field) == true
-        Button(kept ? "Use Assignment Value" : "Keep Incoming") {
-            template.keepIncomingInIngest(!kept, for: field)
-            if kept { template.setApplied(true, for: field) }
-            ruleRevision += 1
-        }
-        Button("Clear") {
-            template.clearIngestField(field)
-            ruleRevision += 1
-        }
-        if case .iptc(let iptc) = field, IngestLocationOverrides.fields.contains(where: { $0.0 == iptc }) {
-            Button("Use GPS") {
-                template.setTemplateGPS(true, for: iptc)
-                ruleRevision += 1
-            }
-            .disabled(template.isApplied(.iptc(.locationCreated)) || template.ingestPreservedFields?.contains(.iptc(.locationCreated)) == true)
-        }
+        BatchFieldRuleActions(template: $template, field: field) { ruleRevision += 1 }
         if !kept && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
             Toggle("Append", isOn: Binding(
                 get: { template.templateKeywordAppends(field) },
@@ -134,6 +119,35 @@ struct MetadataTemplateForm: View {
                 if other == .savedDefaults { additionalExpanded = true }
             }
         }
+    }
+}
+
+private struct BatchFieldRuleActions: View {
+    @Binding var template: CaptionTemplate
+    let field: MetadataTemplateField
+    var gpsFirst = false
+    var onChange: () -> Void = {}
+
+    var body: some View {
+        let kept = template.ingestPreservedFields?.contains(field) == true
+        if gpsFirst { gpsAction }
+        Button(kept ? "Use Assignment Value" : "Keep Incoming") {
+            apply(kept ? .useAssignmentValue : .keepIncoming)
+        }
+        Button("Clear") { apply(.clear) }
+        if !gpsFirst { gpsAction }
+    }
+
+    @ViewBuilder private var gpsAction: some View {
+        if field.gpsField != nil {
+            Button("Use GPS") { apply(.useGPS) }
+                .disabled(!template.allowsBatchGPS)
+        }
+    }
+
+    private func apply(_ rule: CaptionTemplate.BatchFieldRule) {
+        template.setBatchRule(rule, for: field)
+        onChange()
     }
 }
 
@@ -256,16 +270,9 @@ struct MetadataTemplateFieldRow: View {
         field == .iptc(.supplementalCategories) && template.supplementalCategorySlotMode
     }
 
-    private var gpsField: IPTCField? {
-        guard offersGPS, case .iptc(let iptc) = field, IngestLocationOverrides.fields.contains(where: { $0.0 == iptc }) else { return nil }
-        return iptc
-    }
+    private var gpsField: IPTCField? { offersGPS ? field.gpsField : nil }
 
     private var usesGPS: Bool { gpsField.map { template.requestedGPSFields.contains($0) } == true }
-
-    private var canUseGPS: Bool {
-        !template.isApplied(.iptc(.locationCreated)) && template.ingestPreservedFields?.contains(.iptc(.locationCreated)) != true
-    }
 
     var body: some View {
         MetadataApplyField(
@@ -290,25 +297,16 @@ struct MetadataTemplateFieldRow: View {
         HStack {
             Text(field.title).font(.caption.weight(.semibold))
             if derived { Text("From location rules").font(.caption).foregroundStyle(.secondary) }
-            if let gpsField {
+            if gpsField != nil {
                 if usesGPS {
-                    Text(canUseGPS ? (lookupAllowed ? "Use GPS" : "GPS off in Settings") : "GPS paused")
+                    Text(template.allowsBatchGPS ? (lookupAllowed ? "Use GPS" : "GPS off in Settings") : "GPS paused")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if template.ingestPreservedFields?.contains(field) == true {
                     Text("Keep Incoming").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
                 Menu {
-                    Button("Use GPS") { template.setTemplateGPS(true, for: gpsField) }
-                        .disabled(!canUseGPS)
-                    Button("Keep Incoming") {
-                        template.setTemplateGPS(false, for: gpsField)
-                        template.keepIncomingInIngest(true, for: field)
-                    }
-                    Button("Clear") {
-                        template.setTemplateGPS(false, for: gpsField)
-                        template.clearIngestField(field)
-                    }
+                    BatchFieldRuleActions(template: $template, field: field, gpsFirst: true)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }

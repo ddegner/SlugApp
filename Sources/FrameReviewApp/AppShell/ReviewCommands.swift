@@ -7,11 +7,7 @@ struct ReviewCommands: Commands {
     let menuFocus: WindowRouter
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.reviewToolbarWindow) private var focusedReviewWindow
-    @FocusedValue(\.reviewSidePanes) private var reviewSidePanes
-    @FocusedValue(\.reviewLayoutCommands) private var reviewLayoutCommands
     @FocusedValue(\.reviewWindowCommands) private var windowCommands
-    @FocusedValue(\.previewFilmstrip) private var previewFilmstrip
-    @FocusedValue(\.previewFilmstripPosition) private var previewFilmstripPosition
 
     private var activeReviewWindow: ReviewWindow? {
         guard let key = NSApp?.keyWindow else { return nil }
@@ -111,7 +107,7 @@ struct ReviewCommands: Commands {
                 item(.actualSize)
             }
             if surfaceMode == .compare {
-                checked(.linkZoom, selected: windowCommands?.action(.linkZoom)?.isChecked == true)
+                checked(.linkZoom, selected: isChecked(.linkZoom))
                 item(.pinReference)
             }
             Divider()
@@ -119,15 +115,15 @@ struct ReviewCommands: Commands {
             sortMenu
         }
         CommandGroup(after: .sidebar) {
-            item(.toggleFolders, title: reviewSidePanes?[.folders].wrappedValue == true ? "Hide Folders" : "Show Folders")
-            item(.toggleDetails, title: reviewSidePanes?[.details].wrappedValue == true ? "Hide Details" : "Show Details")
-            item(.toggleFilmstrip, title: previewFilmstrip?.wrappedValue == true ? "Hide Filmstrip" : "Show Filmstrip")
+            item(.toggleFolders, title: ReviewSidePane.folders.actionTitle(visible: isChecked(.toggleFolders)))
+            item(.toggleDetails, title: ReviewSidePane.details.actionTitle(visible: isChecked(.toggleDetails)))
+            item(.toggleFilmstrip, title: isChecked(.toggleFilmstrip) ? "Hide Filmstrip" : "Show Filmstrip")
             Menu("Filmstrip Position") {
-                checked(.filmstripBottom, selected: previewFilmstripPosition?.wrappedValue == .bottom)
-                checked(.filmstripLeft, selected: previewFilmstripPosition?.wrappedValue == .left)
+                checked(.filmstripBottom, selected: isChecked(.filmstripBottom))
+                checked(.filmstripLeft, selected: isChecked(.filmstripLeft))
             }
             .disabled(activeReviewWindow != .preview)
-            item(.togglePanels, title: reviewLayoutCommands?.panelsAreHidden == true ? "Show Preview Panels" : "Hide Preview Panels")
+            item(.togglePanels, title: isChecked(.togglePanels) ? "Show Preview Panels" : "Hide Preview Panels")
             item(.resetLayout)
         }
         CommandMenu("Review") {
@@ -238,6 +234,10 @@ struct ReviewCommands: Commands {
     private var canUseReviewCommands: Bool {
         guard let window = NSApp?.keyWindow else { return false }
         return workspace.permitsReviewCommands(in: window)
+    }
+
+    private func isChecked(_ command: ShortcutCommand) -> Bool {
+        windowCommands?.presentation[command]?.isChecked == true
     }
 
     private func commandAction(_ command: ShortcutCommand) -> ReviewCommandAction {

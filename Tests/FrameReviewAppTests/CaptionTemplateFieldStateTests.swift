@@ -4,6 +4,50 @@ import Testing
 @testable import FrameReviewApp
 
 struct CaptionTemplateFieldStateTests {
+    @Test(arguments: [IPTCField.city, .stateOrProvince, .country])
+    func uncheckingBatchClearDoesNotRestoreGPS(_ location: IPTCField) throws {
+        var template = CaptionTemplate()
+        let field = MetadataTemplateField.iptc(location)
+        template.setBatchRule(.useGPS, for: field)
+        #expect(MetadataTemplatePreparation(template).requestedGPSFields == [location])
+
+        template.setBatchRule(.clear, for: field)
+        let cleared = MetadataTemplatePreparation(template)
+        #expect(cleared.patch.iptc[location] == .clear)
+        #expect(cleared.requestedGPSFields.isEmpty)
+
+        template.setTemplateFieldChecked(false, for: field)
+        #expect(!MetadataTemplatePreparation(template).hasWork)
+        let data = try JSONEncoder().encode(template)
+        let reopened = try JSONDecoder().decode(CaptionTemplate.self, from: data)
+        let result = MetadataTemplatePreparation(reopened)
+        #expect(result.patch.iptc[location] == nil)
+        #expect(result.requestedGPSFields.isEmpty)
+        #expect(!result.needsPlace)
+    }
+
+    @Test(arguments: [IPTCField.city, .stateOrProvince, .country])
+    func keepingIncomingRetiresBatchGPSUntilExplicitlyRequested(_ location: IPTCField) throws {
+        var template = CaptionTemplate()
+        let field = MetadataTemplateField.iptc(location)
+        template.setBatchRule(.useGPS, for: field)
+        template.setBatchRule(.keepIncoming, for: field)
+        let data = try JSONEncoder().encode(template)
+        var reopened = try JSONDecoder().decode(CaptionTemplate.self, from: data)
+        let kept = MetadataTemplatePreparation(reopened)
+        #expect(reopened.ingestRequestedGPSFields?.contains(location) != true)
+        #expect(kept.preservedFields == [location])
+        #expect(kept.requestedGPSFields.isEmpty)
+        #expect(kept.patch.iptc[location] == nil)
+
+        reopened.setBatchRule(.useAssignmentValue, for: field)
+        let assignment = MetadataTemplatePreparation(reopened)
+        #expect(assignment.preservedFields.isEmpty)
+        #expect(!assignment.hasWork)
+        reopened.setBatchRule(.useGPS, for: field)
+        #expect(MetadataTemplatePreparation(reopened).requestedGPSFields == [location])
+    }
+
     @Test func removingBatchFieldsExcludesValuesClearsAndGPSFromTheWrite() {
         var template = CaptionTemplate(caption: "Keep this caption", headline: "Remove")
         template.setTemplateFieldChecked(true, for: .common(.credit))
