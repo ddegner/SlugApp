@@ -53,6 +53,17 @@ struct FolderEventsTests {
         #expect(FolderEvents.classify([imageChange, rootChange], roots: roots) == .fullScan)
     }
 
+    @Test func completingHistoryReplayDoesNotTurnAFileChangeIntoARootRescan() {
+        let roots: Set<String> = ["/private/tmp/Photos"]
+        let history = FolderEvents.Event(
+            path: "/private/tmp/Photos",
+            flags: FSEventStreamEventFlags(kFSEventStreamEventFlagHistoryDone), fileID: nil
+        )
+        let photo = event("Arrival.JPG", kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile)
+        #expect(FolderEvents.classify([history], roots: roots) == nil)
+        #expect(FolderEvents.classify([photo, history], roots: roots) == .files(["Arrival.JPG"]))
+    }
+
     @Test func pendingFileChangesMergeAndAFullScanTakesPrecedence() {
         let first = FolderEvents.Change.files(["First.JPG", "Paired.ARW"])
         let second = FolderEvents.Change.files(["Paired.JPG", "Paired.ARW"])

@@ -36,6 +36,10 @@ Each capture has one active mark writer. Corrections replace the requested value
 
 `ReviewSessionStore` persists up to 48 folder sessions in write order. Closing a tab or quitting flushes pending changes. Provisional Ingest tabs stay out of the saved sessions. `ReviewFolderMonitor` handles volume notifications in order and polls visible windows only while the app is active.
 
+Each live tab captures a filesystem event ID before its scan. `ReviewFolderWatch` opens and closes the stream on a dedicated utility executor and replays changes since that ID. Replacing the watch cancels delivery immediately. The worker holds the folder lease until the native stream has closed.
+
+`ReviewActivityState` owns job outcomes, expiry, issues and acknowledgments. The closed footer observes the issue count separately from the details. The inspector observes whether a selection is empty, single or multiple before it asks for the visible IDs. Navigation within a single selection can update the title, photo actions and frame position independently.
+
 ## Transfer behavior
 
 `IngestVolumeDiscovery` combines a single inventory per open draft with ordered mount, rename and unmount events. One background probe classifies both listed and newly connected volumes. A card can open setup once per mount if the preference and current editing state allow it. Dismissing the window suppresses duplicate notifications until eject. Disconnecting invalidates pending access for that card, even when its replacement has the same path. Starting a transfer always requires an explicit action.

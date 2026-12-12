@@ -11,21 +11,11 @@ func elements(_ root: AXUIElement, depth: Int = 0) -> [AXUIElement] {
     guard depth < 18 else { return [] }
     return [root] + (ax(root, kAXChildrenAttribute) as? [AXUIElement] ?? []).flatMap { elements($0, depth: depth + 1) }
 }
-func label(_ e: AXUIElement) -> String {
-    [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { ax(e, $0) as? String }.joined(separator: " | ")
-}
-func rect(_ e: AXUIElement) -> CGRect {
-    var p = CGPoint.zero, s = CGSize.zero
-    if let v = ax(e, kAXPositionAttribute) { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
-    if let v = ax(e, kAXSizeAttribute) { AXValueGetValue(v as! AXValue, .cgSize, &s) }
-    return CGRect(origin: p, size: s)
-}
-func key(_ pid: Int32, _ code: CGKeyCode, flags: CGEventFlags = [], repeating: Bool = false) {
+func key(_ pid: Int32, _ code: CGKeyCode, flags: CGEventFlags = []) {
     for down in [true, false] {
         let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
         e.flags = flags
-        if repeating && down { e.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
-        e.post(tap: .cghidEventTap)
+        e.postToPid(pid)
     }
 }
 func type(_ pid: Int32, _ value: String) {
@@ -44,18 +34,12 @@ func type(_ pid: Int32, _ value: String) {
         start = end
     }
 }
-func click(_ e: AXUIElement, vertical: Double = 0.4) {
-    let r = rect(e), p = CGPoint(x: r.midX, y: r.minY + r.height * vertical)
-    for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
-        CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
-    }
-}
-
 @main struct CaptionBenchmark {
  @MainActor static func main() async throws {
   let a=CommandLine.arguments
   guard a.count==4,AXIsProcessTrusted(),CGPreflightPostEventAccess() else{fatalError("Usage: caption-benchmark APP DISPOSABLE_FIXTURES OUTPUT; trusted input required")}
   let cfg=NSWorkspace.OpenConfiguration();cfg.createsNewApplicationInstance=true;cfg.arguments=["-ApplePersistenceIgnoreState","YES"]
+  cfg.environment = ["FRAME_REVIEW_UI_SIDECAR": "YES"]
   let app=try await NSWorkspace.shared.open([URL(filePath:a[2])],withApplicationAt:URL(filePath:a[1]),configuration:cfg)
   defer{app.terminate()};app.activate();let pid=app.processIdentifier,ui=AXUIElementCreateApplication(app.processIdentifier)
   var rows:[[String:Any]]=[]
@@ -76,7 +60,7 @@ func click(_ e: AXUIElement, vertical: Double = 0.4) {
   }
   try await wait("first contact sheet tile"){elements(ui).contains{(ax($0,kAXDescriptionAttribute)as?String)?.hasPrefix("Frame_000001.jpg")==true}}
   guard let tile=elements(ui).first(where:{(ax($0,kAXDescriptionAttribute)as?String)?.hasPrefix("Frame_000001.jpg")==true})else{fatalError("Missing first tile")}
-  click(tile)
+  AXUIElementPerformAction(tile, kAXPressAction as CFString)
   try await wait("first photo selection"){(ax(tile,kAXValueAttribute)as?String)?.hasPrefix("Selected")==true}
   key(pid,15,flags:.maskCommand)
   try await wait("Preview"){title()=="Frame_000001"}

@@ -1,5 +1,7 @@
 import Foundation
 import FrameReviewCore
+import Observation
+import os
 import Testing
 @testable import FrameReviewApp
 
@@ -85,6 +87,98 @@ struct JobStatusTests {
         #expect(workspace.displayedJobStatus?.phase == .needsAttention)
     }
 
+    @Test func footerTracksActiveProgressSeparatelyFromCompletedJobs() async {
+        let (workspace, root) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let progressChanged = OSAllocatedUnfairLock(initialState: false)
+        let issuesChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = workspace.footerProgress } onChange: {
+            progressChanged.withLock { $0 = true }
+        }
+        withObservationTracking {
+            _ = workspace.reviewActivity.issueCount
+            _ = workspace.reviewActivity.issues
+        } onChange: {
+            issuesChanged.withLock { $0 = true }
+        }
+
+        let success = JobStatus(id: UUID(), workflow: .copyPhotos, phase: .done)
+        workspace.showJobOutcome(success)
+        #expect(workspace.displayedJobStatus == success)
+        workspace.dismissJobOutcome(success.id)
+        #expect(!issuesChanged.withLock { $0 })
+
+        workspace.showJobOutcome(JobStatus(id: UUID(), workflow: .export, phase: .failed))
+        #expect(issuesChanged.withLock { $0 })
+        #expect(!progressChanged.withLock { $0 })
+        let active = JobStatus(id: UUID(), workflow: .saveMetadata, phase: .running)
+        workspace.dropJobStatus = active
+        #expect(progressChanged.withLock { $0 })
+        #expect(workspace.footerProgress == active)
+        await workspace.jobLog.flush()
+    }
+
+    @Test func issueCountIgnoresReplacementsAndAcknowledgmentOnlyCoversDisplayedOccurrences() {
+        let job = JobStatus(id: UUID(), workflow: .captureOneCatalog, phase: .awaitingVerification)
+        let activity = ReviewActivityState(restored: [job])
+        let restored = activity.issues
+        #expect(restored.map(\.id) == [job.id])
+        let countChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = activity.issueCount } onChange: {
+            countChanged.withLock { $0 = true }
+        }
+
+        let event = JobLogEvent(jobID: job.id, workflow: job.workflow, severity: .warning,
+                                step: job.phase.title, message: "Verify again.", attention: .untilJobCompletes)
+        activity.show(job, event: event)
+        #expect(activity.issues.map(\.id) == [event.id])
+        let detailsChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = activity.issues } onChange: {
+            detailsChanged.withLock { $0 = true }
+        }
+        // The log catches up with the immediate warning without changing the displayed group.
+        activity.apply(.init(occurrences: [event], storageError: nil))
+        activity.acknowledge(restored)
+        #expect(!detailsChanged.withLock { $0 })
+        let displayed = activity.issues
+        let repeated = JobLogEvent(jobID: job.id, workflow: job.workflow, severity: .warning,
+                                   step: event.step, message: event.message, attention: .untilJobCompletes)
+        activity.apply(.init(occurrences: [repeated, event], storageError: nil))
+        #expect(detailsChanged.withLock { $0 })
+        #expect(activity.issues.first?.occurrenceIDs == [repeated.id, event.id])
+        activity.acknowledge(displayed)
+        #expect(activity.issues.first?.occurrenceIDs == [repeated.id])
+        #expect(!countChanged.withLock { $0 })
+        activity.acknowledge(activity.issues)
+        #expect(countChanged.withLock { $0 })
+        #expect(activity.issueCount == 0)
+    }
+
+    @Test func releasingActivityStopsMonitoringAndCancelsPendingExpirations() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let log = JobLog(fileURL: root.appending(path: "Jobs.log"))
+        weak var released: ReviewActivityState?
+        let expiration: Task<Void, Never>
+        do {
+            let activity = ReviewActivityState()
+            released = activity
+            activity.monitor(log)
+            log.record(.init(jobID: nil, workflow: .application, severity: .error, step: "Read", message: "Offline"))
+            await log.flush()
+            let deadline = ContinuousClock.now + .seconds(2)
+            while activity.issueCount == 0 && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(activity.issues.first?.event.message == "Offline")
+            let success = JobStatus(id: UUID(), workflow: .copyPhotos, phase: .done)
+            activity.show(success, event: .init(jobID: success.id, workflow: success.workflow, step: "Done", message: "Copied"))
+            expiration = try #require(activity.expirations[success.id])
+        }
+        #expect(released == nil)
+        #expect(expiration.isCancelled)
+    }
+
     @Test func unrelatedSuccessExpiresWithoutDismissingAnUnresolvedJob() async {
         let (workspace, root) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -96,11 +190,11 @@ struct JobStatusTests {
         workspace.showJobOutcome(embed)
         #expect(workspace.displayedJobStatuses == [embed, export, ingest])
 
-        await workspace.jobOutcomeExpirations[embed.id]?.value
+        await workspace.reviewActivity.expirations[embed.id]?.value
         #expect(workspace.displayedJobStatuses == [export, ingest])
         workspace.showJobOutcome(JobStatus(id: export.id, workflow: .export, phase: .done))
         #expect(workspace.displayedJobStatuses.map(\.id) == [export.id, ingest.id])
-        let supersededExpiry = workspace.jobOutcomeExpirations[export.id]
+        let supersededExpiry = workspace.reviewActivity.expirations[export.id]
         let updatedExport = JobStatus(id: export.id, workflow: .export, phase: .needsAttention, message: "Receipt changed.")
         workspace.showJobOutcome(updatedExport)
         await supersededExpiry?.value

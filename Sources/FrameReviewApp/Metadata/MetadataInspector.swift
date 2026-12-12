@@ -49,6 +49,17 @@ private extension ReviewFieldIdentity {
     }
 }
 
+/// Keep live clipboard and shortcut eligibility independent of the deferred inspector content.
+private struct InspectorShortcuts: View {
+    let registration: () -> ReviewShortcutRegistration
+
+    var body: some View {
+        registration()
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+}
+
 struct MetadataInspector: View {
     private static let chromeInset: CGFloat = 8
 
@@ -132,15 +143,16 @@ struct MetadataInspector: View {
             }
         }
         .background {
-            ReviewShortcutRegistration(workspace: workspace, window: surfaceMode == .grid ? .contactSheet : .preview,
-                                       actions: metadataShortcutActions(
-                                           snapshot, editingSelection: editingSelection, session: session
-                                       ),
-                                       acceptsTextEditingShortcuts: isPaneVisible && (editingSelection
-                                           ? focusedGroupField != nil || focusedGroupIPTC != nil
-                                           : currentEditingField != nil))
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
+            let acceptsShortcuts = isPaneVisible && (editingSelection
+                ? focusedGroupField != nil || focusedGroupIPTC != nil
+                : currentEditingField != nil)
+            InspectorShortcuts {
+                ReviewShortcutRegistration(
+                    workspace: workspace, window: reviewWindow,
+                    actions: metadataShortcutActions(snapshot, editingSelection: editingSelection, session: session),
+                    acceptsTextEditingShortcuts: acceptsShortcuts
+                )
+            }
         }
         .sheet(item: $configuredSection) { section in
             InspectorFieldChooser(section: section, layout: layoutBinding)

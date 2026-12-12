@@ -22,7 +22,7 @@ struct ReviewActivityControls: View {
     var body: some View {
         HStack(spacing: 8) {
             anchored(.issues) {
-                ReviewIssueControl(workspace: workspace) { toggle(.issues) }
+                ReviewIssueControl(activity: workspace.reviewActivity) { toggle(.issues) }
             } details: {
                 ReviewIssuesPopover(workspace: workspace, window: window) { jobID in openLog(jobID) }
             }
@@ -87,10 +87,7 @@ private struct ReviewProgressControl: View {
     let showDetails: () -> Void
 
     var body: some View {
-        let active = workspace.displayedJobStatuses.filter {
-            $0.phase.active && ($0.showsProgressImmediately || workspace.jobActivityClock.visibleIDs.contains($0.id))
-        }
-        let first = active.first { $0.workflow == .ingest } ?? active.first
+        let first = workspace.footerProgress
         Button(action: showDetails) {
             ReviewActivityBar(status: first, height: 4)
                 .frame(width: 40)

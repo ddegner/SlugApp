@@ -529,6 +529,7 @@ final class ReviewInteractionUITests: XCTestCase {
         }
 
         try await fixture.wait { first.isHittable && other.isHittable }
+        let center = first.frame.midX
         filenameBadge().click()
         XCTAssertFalse(editor.exists)
         if inPreview {
@@ -542,6 +543,12 @@ final class ReviewInteractionUITests: XCTestCase {
         enum Finish { case escape, blur, submit }
         for finish in [Finish.escape, .blur, .submit] {
             try await fixture.wait { first.isHittable }
+            if inPreview {
+                // Selection changes before the filmstrip recenters. Wait for the
+                // selected tile to settle before resolving the next click's position.
+                let selected = finish == .blur ? first : other
+                try await fixture.wait { abs(selected.frame.midX - center) <= 1 }
+            }
             filenameBadge().doubleClick()
             try await fixture.wait { editor.exists && editor.value as? String == original.lastPathComponent }
             // Send keys to the app without clicking the editor. This only produces the

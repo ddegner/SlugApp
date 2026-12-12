@@ -131,11 +131,7 @@ final class Workspace {
     var interruptedMetadataEmbeddings: [UUID: InterruptedMetadataEmbedding] = [:]
     var interruptedSidecarWrites: [String: InterruptedSidecarWrite] = [:]
     private(set) var tagSaveIssue: String? {
-        didSet {
-            footerTagIssue = tagSaveIssue.map {
-                JobLogEvent(jobID: nil, workflow: .application, severity: .error, step: "Save Tags", message: $0)
-            }
-        }
+        didSet { reviewActivity.setTagIssue(tagSaveIssue) }
     }
     var sidecarWriteProblems: [String: (revision: String, message: String)] = [:]
     var draftCheckpointError: String? { draftStore.checkpointError }
@@ -177,21 +173,13 @@ final class Workspace {
     var runningTransferItems: [UUID: FileJobItem] { transferWorkflow.runningItems }
     var operationMessage: String?
     var transferStopRequested: Bool { transferWorkflow.stopRequested }
-    var jobOutcomes: [JobStatus] = []
-    var footerOutcomeIssues: [UUID: JobLogEvent] = [:]
-    private let reviewOpenedAt = Date()
+    let reviewActivity: ReviewActivityState
+    var jobOutcomes: [JobStatus] { reviewActivity.outcomes }
     private(set) var activityPresentation: ReviewActivityPresentation?
     @ObservationIgnored private weak var activityReturnResponder: NSView?
     @ObservationIgnored private var activityKeyboardDismissal: ReviewActivityPresentation?
-    private var footerLogOccurrences: [JobLogEvent] = []
-    private var footerLogStorageIssue: JobLogEvent?
-    private var footerTagIssue: JobLogEvent?
-    private var footerMarkIssue: JobLogEvent?
-    private var acknowledgedFooterIssues = Set<UUID>()
-    @ObservationIgnored private var footerIssuesTask: Task<Void, Never>?
     let jobActivityClock = ReviewJobActivityClock()
     var readingFolderListings: [UUID: String] = [:]
-    @ObservationIgnored var jobOutcomeExpirations: [UUID: Task<Void, Never>] = [:]
     var runningTransfer: Bool { transferWorkflow.isRunning }
 
     private enum QuitPhase { case idle, confirming, stopping }
@@ -246,12 +234,7 @@ final class Workspace {
     }
     @ObservationIgnored var lastPresentedPreviewTarget: PreviewMarkTarget?
     var previewMarkNotice: UUID? {
-        didSet {
-            footerMarkIssue = previewMarkNotice.map {
-                JobLogEvent(jobID: nil, workflow: .application, severity: .warning, step: "Mark Skipped",
-                            message: "Wait for the photo, then try again.", id: $0)
-            }
-        }
+        didSet { reviewActivity.setMarkNotice(previewMarkNotice) }
     }
     @ObservationIgnored weak var jobLogWindow: NSWindow?
     private(set) var transferReconnectKeyRevision = 0
@@ -376,7 +359,7 @@ final class Workspace {
         let delivery = CaptureOneDelivery(url: support.appending(path: "CaptureOneCatalogs.json"))
         catalogDelivery = delivery
         let captureOneSources = delivery.protectedSources
-        jobOutcomes = delivery.unverifiedOutcomes
+        reviewActivity = ReviewActivityState(restored: delivery.unverifiedOutcomes)
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory), jobLog: jobLog)
         media = MediaPipeline(cacheDirectory: cache)
         if let data = defaults.data(forKey: "reviewPreferences"),
@@ -414,10 +397,6 @@ final class Workspace {
         }
         marksStore.writesReleased = { [weak self] ids in self?.reviewWritesReleased(ids) }
         if let problem = sidebarRoots.persistenceProblem ?? browser.persistenceProblem { notice = problem }
-    }
-
-    isolated deinit {
-        footerIssuesTask?.cancel()
     }
 
     func savePreferences() {
@@ -950,21 +929,23 @@ final class Workspace {
         trimFolderBrowserContexts()
     }
 
-    func watchFolder(in tab: ReviewTab) {
+    func watchFolder(in tab: ReviewTab, open: @escaping ReviewFolderWatch.Open = ReviewFolderWatch.open) {
         guard !browser.isSuspended(tab) else {
             tab.watcher = nil
             return
         }
         let lease = tab.lease
         let scopeGeneration = tab.folderScopeGeneration
-        tab.watcher = FolderEvents(
-            folder: lease.url, includingSubfolders: tab.includesSubfolders
-        ) { [weak self, weak tab, weak lease] change in
-            Task { @MainActor in
-                guard let self, let tab, let lease, tab.lease === lease,
+        let recursive = tab.includesSubfolders
+        let watch = ReviewFolderWatch()
+        tab.watcher = Task { [weak self, weak tab] in
+            await watch.run(lease: lease, includingSubfolders: recursive, open: open) { [weak self, weak tab] change in
+                // Replacing the watch cancels this same task, including changes queued for the main actor.
+                guard !Task.isCancelled, let self, let tab, tab.lease === lease,
                       tab.folderScopeGeneration == scopeGeneration else { return }
                 self.scheduleRefresh(tab, change: change)
             }
+            if !Task.isCancelled { tab?.watcher = nil }
         }
     }
 
@@ -1179,47 +1160,10 @@ final class Workspace {
         role == .preview ? previewWindow : contactSheetWindow
     }
 
-    var currentFooterIssues: [JobLogIssueGroup] {
-        var occurrences = footerLogOccurrences
-        let loggedJobs = Set(occurrences.compactMap(\.jobID))
-        for status in jobOutcomes where !loggedJobs.contains(status.id) {
-            if let pending = footerOutcomeIssues[status.id] {
-                occurrences.append(pending)
-            } else if status.phase == .awaitingVerification || status.phase == .awaitingResult {
-                // A pending result restored from a receipt may predate this review session.
-                occurrences.append(JobLogEvent(jobID: status.id, workflow: status.workflow, severity: .warning,
-                                                step: status.phase.title, message: status.message ?? status.headline,
-                                                affectedPath: status.destination, timestamp: reviewOpenedAt, id: status.id))
-            }
-        }
-        occurrences += [footerLogStorageIssue, footerTagIssue, footerMarkIssue].compactMap { $0 }
-        return JobLogSnapshot.groupIssues(occurrences, excluding: acknowledgedFooterIssues)
-    }
-
-    func acknowledgeFooterIssues(_ groups: [JobLogIssueGroup]) {
-        acknowledgedFooterIssues.formUnion(groups.flatMap(\.occurrenceIDs))
-    }
-
-    private func monitorFooterIssues() {
-        footerIssuesTask = Task { [weak self, jobLog, reviewOpenedAt] in
-            var lastStorageError: String?
-            for await summary in jobLog.footerSummaries(since: reviewOpenedAt) {
-                guard !Task.isCancelled, let self else { return }
-                if summary.occurrences != footerLogOccurrences { footerLogOccurrences = summary.occurrences }
-                if summary.storageError != lastStorageError {
-                    lastStorageError = summary.storageError
-                    footerLogStorageIssue = summary.storageError.map {
-                        JobLogEvent(jobID: nil, workflow: .application, severity: .error, step: "Log Storage", message: $0)
-                    }
-                }
-            }
-        }
-    }
-
     func startReviewMonitoring() {
         guard !folderMonitor.isMonitoring else { return }
         monitorJobActivity()
-        monitorFooterIssues()
+        reviewActivity.monitor(jobLog)
         folderMonitor.start(for: self)
         windowRouter.startMonitoring()
         refreshHistory()

@@ -221,17 +221,30 @@ func waitUntil(_ description: String, timeout: Duration = .seconds(12), _ predic
             try await Task.sleep(for: .milliseconds(80))
         }
         try await Task.sleep(for: .milliseconds(500))
-        for index in 1...20 {
-            target -= 1
-            inputs.append(Input(time: DispatchTime.now().uptimeNanoseconds, target: target, phase: "repeat"))
-            let heldEvent = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: true)!
-            heldEvent.flags = []
-            heldEvent.setIntegerValueField(.keyboardEventAutorepeat, value: index > 1 ? 1 : 0)
-            heldEvent.postToPid(pid)
-            try await Task.sleep(for: .milliseconds(index == 1 ? 550 : 35))
-            memory.append(resident(pid))
+        // Direct PID posting lost autorepeat events in the test host. Use the same
+        // foreground-only path as NavigationRepeatProbe for this phase.
+        func hostIsActive() -> Bool {
+            application.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         }
-        CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: false)?.postToPid(pid)
+        guard hostIsActive() else { throw CancellationError() }
+        do {
+            defer {
+                let up = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: false)
+                up?.flags = []
+                if hostIsActive() { up?.post(tap: .cghidEventTap) } else { up?.postToPid(pid) }
+            }
+            for index in 1...20 {
+                guard hostIsActive() else { throw CancellationError() }
+                target -= 1
+                inputs.append(Input(time: DispatchTime.now().uptimeNanoseconds, target: target, phase: "repeat"))
+                let heldEvent = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: true)!
+                heldEvent.flags = []
+                heldEvent.setIntegerValueField(.keyboardEventAutorepeat, value: index > 1 ? 1 : 0)
+                heldEvent.post(tap: .cghidEventTap)
+                try await Task.sleep(for: .milliseconds(index == 1 ? 550 : 35))
+                memory.append(resident(pid))
+            }
+        }
         try await Task.sleep(for: .seconds(1))
         let result = Result(app: arguments[1], pid: pid, window: window.windowID,
                             windowSize: [streamConfiguration.width, streamConfiguration.height], frames: recorder.samples,

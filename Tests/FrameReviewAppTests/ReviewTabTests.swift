@@ -36,6 +36,98 @@ struct ReviewTabTests {
         }
     }
 
+    @Test func previewArrowsOnlyInvalidateCommandsThatFollowTheCurrentPhoto() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            try #require(captures.count == 3)
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent("Support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
+            tab.mode = .preview
+            tab.isLoading = false
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(captures[0].id, extending: false, toggling: false)
+
+            let modeChanged = OSAllocatedUnfairLock(initialState: false)
+            let commandChanged = OSAllocatedUnfairLock(initialState: false)
+            let focusChanged = OSAllocatedUnfairLock(initialState: false)
+            let clipboardChanged = OSAllocatedUnfairLock(initialState: false)
+            withObservationTracking { _ = workspace.selectionMetadataScope } onChange: {
+                modeChanged.withLock { $0 = true }
+            }
+            withObservationTracking {
+                _ = workspace.reviewCommandAction(.deselectPhotos, surfaceMode: .grid)
+                _ = workspace.reviewCommandAction(.findByFilename, surfaceMode: .grid)
+            } onChange: {
+                commandChanged.withLock { $0 = true }
+            }
+            withObservationTracking { _ = workspace.reviewCommandAction(.revealInFinder, surfaceMode: .preview) } onChange: {
+                focusChanged.withLock { $0 = true }
+            }
+            withObservationTracking { _ = workspace.canCopyEditorialMetadata } onChange: {
+                clipboardChanged.withLock { $0 = true }
+            }
+
+            tab.advance(by: 1, surfaceMode: .preview)
+            #expect(tab.selection == [captures[1].id])
+            #expect(focusChanged.withLock { $0 })
+            #expect(clipboardChanged.withLock { $0 })
+            #expect(!modeChanged.withLock { $0 })
+            #expect(!commandChanged.withLock { $0 })
+            #expect(workspace.reviewCommandAction(.deselectPhotos, surfaceMode: .grid).isEnabled)
+
+            tab.selection.insert(captures[2].id)
+            #expect(modeChanged.withLock { $0 })
+            #expect(workspace.selectionMetadataScope?.captureIDs == tab.selection)
+            tab.selection.removeAll()
+            #expect(commandChanged.withLock { $0 })
+            #expect(!workspace.reviewCommandAction(.deselectPhotos, surfaceMode: .grid).isEnabled)
+        }
+    }
+
+    @Test func selectionInspectorFollowsRestoredIDsReplacementsAndFilterChanges() async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            try #require(captures.count == 3)
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent("Support"))
+            let previous = ReviewTab(lease: FolderLease(root))
+            previous.scope = .selected
+            previous.selection = [captures[0].id, captures[1].id]
+            let tab = ReviewTab(lease: previous.lease, session: previous.reviewSession)
+            #expect(tab.selectionSize == .multiple)
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
+            tab.scope = .all
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            #expect(workspace.selectionMetadataScope?.captureIDs == previous.selection)
+
+            let changes = OSAllocatedUnfairLock(initialState: 0)
+            @MainActor func observeScope() {
+                withObservationTracking { _ = workspace.selectionMetadataScope } onChange: {
+                    changes.withLock { $0 += 1 }
+                }
+            }
+            observeScope()
+            tab.selection = [captures[1].id, captures[2].id]
+            #expect(changes.withLock { $0 } == 1)
+            #expect(workspace.selectionMetadataScope?.captureIDs == tab.selection)
+
+            observeScope()
+            tab.scope = .picks
+            tab.updateVisible(marks: [captures[1].id: LocalMark(picked: true)], ratings: [:])
+            #expect(changes.withLock { $0 } == 2)
+            #expect(workspace.selectionMetadataScope == nil)
+            #expect(tab.selection.count == 2)
+
+            observeScope()
+            tab.scope = .all
+            tab.updateVisible(marks: [:], ratings: [:])
+            #expect(changes.withLock { $0 } == 3)
+            #expect(workspace.selectionMetadataScope?.captureIDs == tab.selection)
+        }
+    }
+
     @Test func backgroundInspectorCoalescesChangesAndResumesWithTheActualFocus() async throws {
         try await withFolder { root in
             let captures = try await scan(root)

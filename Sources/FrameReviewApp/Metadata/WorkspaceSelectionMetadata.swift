@@ -153,7 +153,7 @@ final class SelectionMetadataState {
 
 extension Workspace {
     var selectionMetadataScope: SelectionMetadataScope? {
-        guard let tab = activeTab, tab.canReviewPhotos, tab.selection.count >= 2 else { return nil }
+        guard let tab = activeTab, tab.canReviewPhotos, tab.selectionSize == .multiple else { return nil }
         let visibleIDs = tab.visibleSelectionIDs
         guard visibleIDs.count >= 2 else { return nil }
         return SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visibleIDs)

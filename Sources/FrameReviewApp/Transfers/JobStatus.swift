@@ -189,6 +189,13 @@ extension Workspace {
         return active + jobOutcomes.filter { !activeIDs.contains($0.id) }
     }
 
+    var footerProgress: JobStatus? {
+        let active = activeJobStatuses().filter {
+            $0.phase.active && ($0.showsProgressImmediately || jobActivityClock.visibleIDs.contains($0.id))
+        }
+        return active.first { $0.workflow == .ingest } ?? active.first
+    }
+
     func monitorJobActivity() {
         jobActivityClock.observe { [weak self] in self?.activeJobStatuses() ?? [] }
     }
@@ -291,24 +298,11 @@ extension Workspace {
         let event = recordJobLog(jobID: status.id, workflow: status.workflow, severity: severity,
                                  step: status.phase.title, message: status.message ?? status.progressLabel ?? status.headline,
                                  affectedPath: status.destination, attention: awaitingResult ? .untilJobCompletes : nil)
-        footerOutcomeIssues[status.id] = event.footerAttention == nil ? nil : event
-        jobOutcomeExpirations.removeValue(forKey: status.id)?.cancel()
-        jobOutcomes.removeAll { $0.id == status.id }
-        jobOutcomes.insert(status, at: 0)
-        guard status.phase == .done else { return }
-        jobOutcomeExpirations[status.id] = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(5)) }
-            catch { return }
-            guard !Task.isCancelled, let self, self.jobOutcomes.contains(status) else { return }
-            self.jobOutcomes.removeAll { $0.id == status.id }
-            self.jobOutcomeExpirations.removeValue(forKey: status.id)
-        }
+        reviewActivity.show(status, event: event)
     }
 
     func dismissJobOutcome(_ id: UUID) {
-        footerOutcomeIssues.removeValue(forKey: id)
-        jobOutcomeExpirations.removeValue(forKey: id)?.cancel()
-        jobOutcomes.removeAll { $0.id == id }
+        reviewActivity.dismiss(id)
         if currentJobSummary?.id == id { operationMessage = nil }
     }
 

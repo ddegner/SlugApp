@@ -56,7 +56,9 @@ public final class FolderEvents {
         self.init(folder: folder) { _ in notify() }
     }
 
-    public init?(folder: URL, includingSubfolders: Bool = false, notify: @escaping @Sendable (Change) -> Void) {
+    public init?(folder: URL, includingSubfolders: Bool = false,
+                 since eventID: FSEventStreamEventId = FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+                 notify: @escaping @Sendable (Change) -> Void) {
         let handler = Handler(folder: folder, includingSubfolders: includingSubfolders, notify: notify)
         let paths = includingSubfolders ? handler.roots.sorted() : [folder.path]
         var context = FSEventStreamContext(
@@ -82,8 +84,7 @@ public final class FolderEvents {
                     guard let info else { return }
                     Unmanaged<Handler>.fromOpaque(info).takeUnretainedValue().receive(count: count, paths: paths, flags: flags)
                 },
-                &context, paths as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-                0.3, flags
+                &context, paths as CFArray, eventID, 0.3, flags
             )
         }
         guard let stream else { return nil }
@@ -108,8 +109,9 @@ public final class FolderEvents {
         var names = Set<String>()
         var renamePaths: [UInt64: Set<String>] = [:]
         for event in events {
-            if event.flags & fullScanFlags != 0 || roots.contains(event.path) { return .fullScan }
+            // Finishing a replay can name the watched root without changing the directory.
             if event.flags == FSEventStreamEventFlags(kFSEventStreamEventFlagHistoryDone) { continue }
+            if event.flags & fullScanFlags != 0 || roots.contains(event.path) { return .fullScan }
             // A path spelling outside the watched root may indicate a changed directory or mount.
             guard let prefix = prefixes.first(where: { event.path.hasPrefix($0) }) else {
                 return .fullScan

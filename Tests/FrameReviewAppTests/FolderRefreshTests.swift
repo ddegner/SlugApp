@@ -1,14 +1,80 @@
 import AppKit
 import CoreGraphics
+import CoreServices
 import Foundation
 import FrameReviewCore
 import ImageIO
+import os
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewApp
 
 @MainActor
 struct FolderRefreshTests {
+    @Test func initialScanRunsWhileWatchOpensAndReplaysAnInterveningArrival() async throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        try Data([1]).write(to: photos.appending(path: "Original.JPG"))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
+        let tab = addUnwatchedTab(for: photos, to: workspace)
+        let entered = OSAllocatedUnfairLock(initialState: false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal(); workspace.close(tab) }
+
+        workspace.watchFolder(in: tab) { url, recursive, since, notify in
+            #expect(!Thread.isMainThread)
+            #expect(since != FSEventStreamEventId(kFSEventStreamEventIdSinceNow))
+            entered.withLock { $0 = true }
+            guard release.wait(timeout: .now() + 10) == .success else {
+                Issue.record("The main actor did not release the delayed watch.")
+                return nil
+            }
+            return ReviewFolderWatch.open(url, recursive, since, notify)
+        }
+        try #require(await eventually { entered.withLock { $0 } })
+        workspace.scan(tab)
+        await tab.scanTask?.value
+        try #require(tab.visible.map(\.filename) == ["Original.JPG"])
+
+        let cursor = FSEventsGetCurrentEventId()
+        try Data([2]).write(to: photos.appending(path: "Arrival.JPG"))
+        try #require(await eventually { FSEventsGetCurrentEventId() > cursor })
+        release.signal()
+        #expect(await eventually { Set(tab.visible.map(\.filename)) == ["Arrival.JPG", "Original.JPG"] })
+    }
+
+    @Test func replacingAnOpeningWatchCancelsQueuedChangesWithoutWaitingForIt() async throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
+        let tab = addUnwatchedTab(for: root, to: workspace)
+        let entered = OSAllocatedUnfairLock(initialState: false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal(); workspace.close(tab) }
+
+        workspace.watchFolder(in: tab) { url, recursive, since, notify in
+            entered.withLock { $0 = true }
+            guard release.wait(timeout: .now() + 10) == .success else {
+                Issue.record("The main actor did not release the delayed watch.")
+                return nil
+            }
+            notify(.fullScan)
+            return ReviewFolderWatch.open(url, recursive, since, notify)
+        }
+        let old = try #require(tab.watcher)
+        try #require(await eventually { entered.withLock { $0 } })
+        // Keep the same lease and scope. Only the old watch's cancellation distinguishes it.
+        let replacement = Task<Void, Never> {}
+        tab.watcher = replacement
+        try #require(old.isCancelled)
+        release.signal()
+        await old.value
+        #expect(tab.watcher == replacement)
+        #expect(tab.pendingFolderRefresh == nil && tab.debounce == nil && tab.scanTask == nil)
+    }
+
     @Test func backgroundChecksFindExternalEditsWithNoFolderWatcher() async throws {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }

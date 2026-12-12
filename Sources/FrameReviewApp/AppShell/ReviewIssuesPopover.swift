@@ -1,12 +1,12 @@
 import SwiftUI
 
 struct ReviewIssueControl: View {
-    let workspace: Workspace
+    let activity: ReviewActivityState
     let showDetails: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let count = workspace.currentFooterIssues.count
+        let count = activity.issueCount
         ReviewActivityIcon(glyph: count == 0 ? "book.closed" : "exclamationmark.triangle.fill",
                            label: "Issues and Log", help: "Show current warnings and errors",
                            tint: count == 0 ? .secondary : warningColor(in: colorScheme), action: showDetails)
@@ -21,7 +21,7 @@ struct ReviewIssuesPopover: View {
     let openLog: (UUID?) -> Void
 
     var body: some View {
-        let issues = workspace.currentFooterIssues
+        let issues = workspace.reviewActivity.issues
         ReviewPopoverSurface(owner: workspace.reviewWindow(for: window), width: 374) { cap in
             HStack {
                 Text(issues.isEmpty ? "No current issues" : "\(issues.count) \(issues.count == 1 ? "issue" : "issues")")
@@ -56,7 +56,7 @@ struct ReviewIssuesPopover: View {
                 Spacer()
                 ReviewActivityIcon(glyph: "checkmark.circle", label: "Clear Current Errors",
                                    help: "Acknowledge current warnings and errors. Full Log is kept.",
-                                   tint: .primary, size: 17) { workspace.acknowledgeFooterIssues(issues) }
+                                   tint: .primary, size: 17) { workspace.reviewActivity.acknowledge(issues) }
                     .accessibilityIdentifier("reviewFooterClearIssues")
                     .disabled(issues.isEmpty)
             }

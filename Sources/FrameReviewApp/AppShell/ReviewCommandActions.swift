@@ -245,8 +245,8 @@ extension Workspace {
         if let override = windowCommands(for: window)?.action(command) { return override }
 
         let tab = activeTab
-        let canReview = tab?.canReviewPhotos == true
-        let capture = focusedCapture
+        var canReview: Bool { tab?.canReviewPhotos == true }
+        var capture: PhotoCapture? { tab?.focused }
         if let filter = command.filter {
             return action(canReview) { self.applyReviewFilter(filter) }
         }
@@ -304,7 +304,7 @@ extension Workspace {
                 self.requestPhotoTrash(photos, in: tab, window: window)
             }
         case .deselectPhotos:
-            return action(canReview && tab?.selection.isEmpty == false) { self.clearSelection(surfaceMode: surfaceMode) }
+            return action(canReview && tab?.selectionSize != .empty) { self.clearSelection(surfaceMode: surfaceMode) }
         case .findByFilename: return action(canReview) { self.findFilename() }
         case .singlePhoto:
             return action(canReview && (surfaceMode == .compare || capture != nil)) { self.setPreviewLayout(.single) }

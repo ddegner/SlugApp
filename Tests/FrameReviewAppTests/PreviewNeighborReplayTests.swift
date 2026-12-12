@@ -155,7 +155,7 @@ struct PreviewNeighborReplayTests {
             guard let image = workspace.media.peekCachedImage(for: inspection), image.isNativeResolution else { return nil as Bool? }
             return viewer.image === image.image && workspace.previewSession?.magnification == .pixels ? true : nil
         } == true)
-        #expect(await waitFor { viewer.surface?.layer?.sublayers?.first?.contents == nil ? true : nil } == true)
+        try #require(await waitFor { viewer.surface?.layer?.sublayers?.first?.contents == nil ? true : nil } == true)
         window.reportVisible(false)
         try #require(await waitFor { viewer.isActive ? nil : true } == true)
         for _ in 0..<4 { await Task.yield() }

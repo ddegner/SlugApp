@@ -40,19 +40,9 @@ struct PreviewWindowView: View {
         let details = panelBinding($showsDetails, pane: .details)
         let filmstrip = panelBinding($showsFilmstrip, pane: filmstripPosition == .bottom ? .filmstripBottom : .filmstripLeft)
         previewSurface(content, tab: tab, folders: folders, details: details, filmstrip: filmstrip)
-            .navigationTitle(tab?.focused?.storageStem ?? "Preview")
             .toolbar(id: "frame-review.preview") {
                 reviewToolbarItem("preview.filename", in: colorScheme) {
-                    ReviewToolbarTitle(
-                        title: tab?.focused?.storageStem ?? "Preview", label: "Filename",
-                        representedURL: tab?.focused?.primary.url,
-                        rename: tab.flatMap { tab in
-                            guard tab.canWrite, workspace.canStartInlinePhotoRename,
-                                  let capture = tab.focused else { return nil }
-                            return { name in workspace.renamePhotoInline(capture, stem: name, in: tab) }
-                        }
-                    )
-                    .fixedSize()
+                    PreviewFilename(workspace: workspace, tab: tab)
                 }
                 ToolbarSpacer(.fixed, placement: .automatic)
                 ToolbarSpacer(.flexible, placement: .automatic)
@@ -145,18 +135,13 @@ struct PreviewWindowView: View {
         _ content: PreviewContent?, tab: ReviewTab?, folders: Binding<Bool>,
         details: Binding<Bool>, filmstrip: Binding<Bool>
     ) -> some View {
-        let actions = shortcutActions(content, folders: folders, details: details, filmstrip: filmstrip)
-        let registration = ReviewWindowCommandRegistration(
-            tabID: tab?.id, sessionID: ObjectIdentifier(previewSession),
-            presentation: actions.mapValues(\.presentation))
-        return previewLayout(content)
+        previewLayout(content)
             .environment(\.reviewDefaults, workspace.defaults)
             .environment(\.reviewFocusCoordinator, workspace.focusCoordinator(for: .preview))
-            .focusedSceneValue(\.reviewWindowCommands, commandContext)
-            .onChange(of: registration, initial: true) { _, _ in
-                commandContext.update(actions: actions, revealDetails: { details.wrappedValue = true })
-                workspace.setWindowCommands(commandContext, for: .preview)
-            }
+            .modifier(PreviewWindowCommands(workspace: workspace, tab: tab, session: previewSession,
+                                            context: commandContext, details: details) {
+                shortcutActions(content, folders: folders, details: details, filmstrip: filmstrip)
+            })
             .onAppear { workspace.previewSession = previewSession }
             .onDisappear {
                 workspace.clearWindowCommands(commandContext, for: .preview)
@@ -213,7 +198,7 @@ struct PreviewWindowView: View {
                 HStack(spacing: 10) {
                     FolderBrowserNavigationBar(workspace: workspace, window: .preview)
                     if let content {
-                        content.informationBar
+                        PreviewInformationBar(content: content)
                             .layoutPriority(1)
                     }
                 }
@@ -267,6 +252,51 @@ struct PreviewWindowView: View {
             paneSizes[pane] = pane.defaultSize
         }
     }
+}
+
+/// Keep per-frame title and command reads out of the window's toolbar and split configuration.
+private struct PreviewWindowCommands: ViewModifier {
+    let workspace: Workspace
+    let tab: ReviewTab?
+    let session: PreviewSession
+    let context: ReviewWindowCommandContext
+    let details: Binding<Bool>
+    let actions: () -> [ShortcutCommand: ReviewCommandAction]
+
+    func body(content: Content) -> some View {
+        let current = actions()
+        let registration = ReviewWindowCommandRegistration(
+            tabID: tab?.id, sessionID: ObjectIdentifier(session), presentation: current.mapValues(\.presentation))
+        content
+            .navigationTitle(tab?.focused?.storageStem ?? "Preview")
+            .focusedSceneValue(\.reviewWindowCommands, context)
+            .onChange(of: registration, initial: true) { _, _ in
+                context.update(actions: current, revealDetails: { details.wrappedValue = true })
+                workspace.setWindowCommands(context, for: .preview)
+            }
+    }
+}
+
+private struct PreviewFilename: View {
+    let workspace: Workspace
+    let tab: ReviewTab?
+
+    var body: some View {
+        let capture = tab?.focused
+        ReviewToolbarTitle(
+            title: capture?.storageStem ?? "Preview", label: "Filename", representedURL: capture?.primary.url,
+            rename: tab.flatMap { tab in
+                guard tab.canWrite, workspace.canStartInlinePhotoRename, let capture else { return nil }
+                return { name in workspace.renamePhotoInline(capture, stem: name, in: tab) }
+            }
+        )
+        .fixedSize()
+    }
+}
+
+private struct PreviewInformationBar: View {
+    let content: PreviewContent
+    var body: some View { content.informationBar }
 }
 
 /// Updating a filename in the window chrome does not resubmit the hosted pane tree.

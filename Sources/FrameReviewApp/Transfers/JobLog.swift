@@ -88,7 +88,7 @@ struct JobLogQuery: Equatable, Sendable {
     }
 }
 
-struct JobLogIssueGroup: Identifiable {
+struct JobLogIssueGroup: Equatable, Identifiable {
     let event: JobLogEvent
     var occurrenceIDs: [UUID]
     var id: UUID { event.id }

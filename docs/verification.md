@@ -2,6 +2,30 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Navigation, recovery, drives and observation in 0.1.7 (8)
+
+Compared the signed Release UI hosts for `6d83441` (0.1.3) and 0.1.7 with fresh app state. The [desktop protocol](../tools/qualification/README.md) used generated 1800 × 1200 JPEGs, a 1160 × 800 window, Details open and the filmstrip below the photo. Each preview row reports the median of three runs per build and folder size. The middle pair ran in reverse order. First pass includes any read-ahead. First tile and Save & Next use six pairs per size with launch order balanced.
+
+| Measurement | 2,000 before | 2,000 after | 10,000 before | 10,000 after |
+| --- | ---: | ---: | ---: | ---: |
+| Warm arrow to visible photo, p95 ms | 108.8 | 23.2 | 99.0 | 23.7 |
+| First pass arrow to visible photo, p95 ms | 95.9 | 40.9 | 95.1 | 33.5 |
+| Peak sampled resident memory, MiB | 1,013.4 | 1,017.0 | 1,045.7 | 1,045.3 |
+| Open folder to first visible tile, ms | 935.0 | 932.8 | 932.7 | 935.4 |
+| Save & Next, median of run medians, ms | 318.2 | 317.4 | 334.5 | 329.5 |
+
+The timer started at native key injection and stopped at the first ScreenCaptureKit display timestamp with a changed image matching the requested photo. The 41 calibrated photos had distinct pixel samples. Capture intervals were typically about 16 ms. Both builds showed all 480 single steps. With directions changing at 80 ms intervals, 0.1.7 showed 72 of 72 requested photos before the next input, up from 13 of 72. No blank frames or reversions appeared in these scored sequences. A separate trace of the older build showed a warm cache hit in under 1 ms followed by waits for window updates. Cached Fit photos now have a separate layer inside the SwiftUI viewport.
+
+Each caption run checked the next title, focused empty editor and exact XMP text for each of 20 saves. All 480 checks across both builds passed. The pooled p95 rose from 361 to 397 ms on 2,000 photos and fell from 398 to 376 ms on 10,000. The 2,000-photo difference was concentrated in two runs. Across six pairs, the mean difference between run p95s was +16 ms with an approximate 95% paired t interval of −18 to +51 ms. These runs cannot rule out a slower tail on the smaller folder.
+
+A 65-second active session verified 13 more caption saves, 260 individual navigation events in bursts and two checks of Compare at 100%. A separate slower held-arrow trial delivered all 80 key-downs in Preview and Compare and ended at the expected photos. At a requested 35 ms repeat interval, both builds received only between 14 and 17 of 20 key-downs per direction. The final photo matched delivered events. These fast holds remain unqualified and are excluded from the pixel timings.
+
+The serial suites passed 1,394 tests with the same 45 skips as 0.1.3. Coverage includes corrections and grouped undo after failed writes, unreadable recovery data, repeated mount notifications, card replacement, delayed folder watch startup and cancellation. A separate Ingest checked SHA-256 for 64 sources and all 128 copies on two temporary APFS volumes. Physical cards and a camera RAW corpus were outside this run.
+
+The native window suite and focused reruns passed 27 distinct cases. In the first run, XCTest resolved a filename coordinate before the selected tile finished moving. The test now waits for that tile to reach the center. The unchanged app passed the filmstrip edit case three consecutive times, including Escape, focus loss and Return. Contact Sheet editing also passed. XCTest skipped low-level timed clicks. A separate native probe passed all 12 click-then-arrow cases at 50, 200 and 700 ms across both filmstrip positions and both viewing modes, plus both pinned-reference double-clicks.
+
+Release executable SHA-256 values were `af971f117ef82e3ac2266420067a64165ab6647ebe26fd1e0318a8cb5b8490c5` for the baseline host, `3cdc6e977b1abad95d6d3985cef186a8cc1151d1717eb8aaef3a25e59db38948` for the new host and `ae5e49e66050a15ed27dd7a1619dbd4faa266afbcd5b73dc6612930114830d6d` for the app. The app and embedded preview service both verified as signed version 0.1.7 (8).
+
 ## Shared transfer workflows in 0.1.3 (4)
 
 Compared with `65496c0`, the serial Swift run added 22 cases. It reported 1,371 passes, 45 skips and no failures. No previously running case was skipped. Two disposable APFS volumes enabled eight additional checks, including backup failure and recovery. Independent SHA-256 reads matched all 64 source files to both destinations. A separate incremental Ingest copied 100 generated groups with JPEG, XMP and placeholder NEF files. Repeating it left all 300 source and output files byte-identical and kept one job and the same counters. Physical card behavior and camera decoding require separate fixtures.

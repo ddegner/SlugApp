@@ -27,6 +27,10 @@ Compile each Swift tool with `swiftc -O -parse-as-library`, then run its executa
 
 The UI host records delivered input as newline-delimited JSON when `FRAME_REVIEW_UI_INPUT_LOG` points inside an authorized disposable folder. Readers also accept older array receipts. Receipt recording is disabled during performance runs. Tracing is enabled only for separate diagnostic runs by setting `FRAME_REVIEW_TRACE=YES`.
 
+Use a fresh disposable copy per caption run. The caption benchmark selects the first tile through Accessibility, requests sidecar mode from the UI host, and sends keys to its PID. It measures until the next title, empty focused editor and exact caption on disk all agree.
+
+The presentation and repeat tools send held arrows through the foreground event stream because direct PID delivery can lose autorepeats. Keep the isolated host frontmost. A foreground change during a hold cancels the trial.
+
 A repeat trial is valid only when the application independently recorded all 20 key-down events. Incomplete delivery is an invalid trial. The presentation benchmark's intermediate repeat frames do not establish event delivery or require every obsolete frame to be painted; use the repeat probe to qualify the final eligible target.
 
 The soak pauses when another application becomes foreground, and paused time does not count toward its active duration. Its key events target only the isolated application PID. Use at least 64 fixture photos.

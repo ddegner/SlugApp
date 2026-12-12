@@ -11,39 +11,13 @@ func elements(_ root: AXUIElement, depth: Int = 0) -> [AXUIElement] {
     guard depth < 18 else { return [] }
     return [root] + (ax(root, kAXChildrenAttribute) as? [AXUIElement] ?? []).flatMap { elements($0, depth: depth + 1) }
 }
-func label(_ e: AXUIElement) -> String {
-    [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { ax(e, $0) as? String }.joined(separator: " | ")
-}
-func rect(_ e: AXUIElement) -> CGRect {
-    var p = CGPoint.zero, s = CGSize.zero
-    if let v = ax(e, kAXPositionAttribute) { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
-    if let v = ax(e, kAXSizeAttribute) { AXValueGetValue(v as! AXValue, .cgSize, &s) }
-    return CGRect(origin: p, size: s)
-}
-func key(_ pid: Int32, _ code: CGKeyCode, flags: CGEventFlags = [], repeating: Bool = false) {
+func key(_ pid: Int32, _ code: CGKeyCode, flags: CGEventFlags = []) {
     for down in [true, false] {
         let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
         e.flags = flags
-        if repeating && down { e.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         e.postToPid(pid)
     }
 }
-func type(_ pid: Int32, _ value: String) {
-    let units = Array(value.utf16)
-    for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)!
-        e.flags = []
-        e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-        e.post(tap:.cghidEventTap)
-    }
-}
-func click(_ e: AXUIElement, vertical: Double = 0.4) {
-    let r = rect(e), p = CGPoint(x: r.midX, y: r.minY + r.height * vertical)
-    for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
-        CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
-    }
-}
-
 func inputRecords(at url: URL) -> [[String: String]] {
     guard let data = try? Data(contentsOf: url) else { return [] }
     if let records = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] { return records }
@@ -92,7 +66,7 @@ func waitUntil(_ label: String, _ predicate: () -> Bool) async throws {
             elements(ui).contains { (ax($0, kAXDescriptionAttribute) as? String)?.hasPrefix("Frame_000001.jpg") == true }
         }
         let first = elements(ui).first { (ax($0, kAXDescriptionAttribute) as? String)?.hasPrefix("Frame_000001.jpg") == true }!
-        click(first)
+        AXUIElementPerformAction(first, kAXPressAction as CFString)
         try await waitUntil("first photo selected") { (ax(first, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true }
         key(pid, 15, flags: .maskCommand)
         try await waitUntil("Preview") { title() == "Frame_000001" }
@@ -102,16 +76,26 @@ func waitUntil(_ label: String, _ predicate: () -> Bool) async throws {
         var trials: [[String: Any]] = []
         for (code, direction) in [(CGKeyCode(124), 1), (CGKeyCode(123), -1)] {
             let countBefore = events(String(code)).count
-            for index in 0..<20 {
-                let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
-                event.flags = []
-                event.setIntegerValueField(.keyboardEventAutorepeat, value: index == 0 ? 0 : 1)
-                event.post(tap: .cghidEventTap)
-                // Explicit hold cadence is the test input, not readiness synchronization.
-                try await Task.sleep(for: .milliseconds(index == 0 ? 550 : 35))
+            func hostIsActive() -> Bool {
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && app.isActive
             }
-            let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)!
-            up.flags = []; up.post(tap: .cghidEventTap)
+            guard hostIsActive() else { throw CancellationError() }
+            do {
+                defer {
+                    let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+                    up?.flags = []
+                    if hostIsActive() { up?.post(tap: .cghidEventTap) } else { up?.postToPid(pid) }
+                }
+                for index in 0..<20 {
+                    guard hostIsActive() else { throw CancellationError() }
+                    let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
+                    event.flags = []
+                    event.setIntegerValueField(.keyboardEventAutorepeat, value: index == 0 ? 0 : 1)
+                    event.post(tap: .cghidEventTap)
+                    // Explicit hold cadence is the test input, not readiness synchronization.
+                    try await Task.sleep(for: .milliseconds(index == 0 ? 550 : 35))
+                }
+            }
             let expected = String(format: "Frame_%06d", direction == 1 ? start + 20 : start)
             let deadline = ContinuousClock.now + .seconds(4)
             while ContinuousClock.now < deadline && (events(String(code)).count - countBefore < 20 || title() != expected) {

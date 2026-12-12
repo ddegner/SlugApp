@@ -83,16 +83,28 @@ func rect(_ element: AXUIElement) -> CGRect {
         defer { app.terminate() }
         app.activate()
         let ui = AXUIElementCreateApplication(app.processIdentifier)
-        try await waitUntil("empty contact sheet") { !(ax(ui, kAXWindowsAttribute) as? [AXUIElement] ?? []).isEmpty }
-        let contact = (ax(ui, kAXWindowsAttribute) as! [AXUIElement])[0]
+        func contactWindow() -> AXUIElement? {
+            (ax(ui, kAXWindowsAttribute) as? [AXUIElement])?.first { rect($0).width >= 680 }
+        }
+        try await waitUntil("empty contact sheet") { contactWindow() != nil }
+        guard let contact = contactWindow() else { throw CancellationError() }
         guard firstPhoto(contact) == nil else { fatalError("Use a fresh isolated application identity; restored folders invalidate startup trials") }
         var size = CGSize(width: 1160, height: 800), origin = CGPoint(x: 60, y: 80)
         AXUIElementSetAttributeValue(contact, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
         AXUIElementSetAttributeValue(contact, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &origin)!)
         try await waitUntil("contact sheet geometry") { rect(contact).size == size }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let window = content.windows.first(where: { $0.owningApplication?.processID == app.processIdentifier }) else {
-            fatalError("Contact Sheet capture window missing")
+        // WindowServer can publish the new frame after Accessibility reports the resize.
+        var target: SCWindow?
+        let deadline = ContinuousClock.now + .seconds(5)
+        while target == nil && ContinuousClock.now < deadline {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            target = content.windows.first {
+                $0.owningApplication?.processID == app.processIdentifier && $0.frame.size == size
+            }
+            if target == nil { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        guard let window = target else {
+            throw NSError(domain: "FirstViewport", code: 2, userInfo: [NSLocalizedDescriptionKey: "Contact Sheet capture window missing"])
         }
         let settings = SCStreamConfiguration()
         settings.width = Int(size.width); settings.height = Int(size.height)
@@ -108,12 +120,13 @@ func rect(_ element: AXUIElement) -> CGRect {
         let started = DispatchTime.now().uptimeNanoseconds
         let opened = try await NSWorkspace.shared.open([URL(filePath: args[2])], withApplicationAt: bundle, configuration: open)
         guard opened.processIdentifier == app.processIdentifier else { fatalError("Folder was delivered to another process") }
-        try await waitUntil("first tile accessibility") { firstPhoto(contact) != nil }
+        try await waitUntil("first tile accessibility") { firstPhoto(ui) != nil }
         let accessibleAt = DispatchTime.now().uptimeNanoseconds
-        let initialCount = recorder.samples.count
-        // Settled templates are independent calibration samples, not a delay used to synchronize input.
-        try await waitUntil("settled calibration frames") { recorder.samples.count >= initialCount + 24 }
-        let photo = firstPhoto(contact)!, photoRect = rect(photo), windowRect = rect(contact)
+        // A static window can stop emitting frames. Use its settled template only to
+        // score frames already captured since the opening event.
+        try await Task.sleep(for: .seconds(1))
+        guard let photo = firstPhoto(ui) else { throw CancellationError() }
+        let photoRect = rect(photo), windowRect = window.frame
         let frames = recorder.samples
         try await stream.stopCapture()
         let columns = (0..<ViewportRecorder.width).filter { column in

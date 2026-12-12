@@ -58,11 +58,25 @@ final class ReviewTab: Identifiable {
         clearIngestGridSlots()
     }
 
+    /// Inspector mode and Deselect only need to know when the size category changes.
+    enum SelectionSize { case empty, single, multiple }
+    private(set) var selectionSize: SelectionSize = .empty
     var selection: Set<String> = [] {
         didSet {
             selectionBeforeRange = nil
+            updateSelectionSize()
         }
     }
+
+    private func updateSelectionSize() {
+        let size: SelectionSize = switch selection.count {
+        case 0: .empty
+        case 1: .single
+        default: .multiple
+        }
+        if size != selectionSize { selectionSize = size }
+    }
+
     var focus: String? {
         didSet {
             if oldValue != focus {
@@ -133,7 +147,9 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var dateTask: Task<Void, Never>?
     @ObservationIgnored var allRatingsTask: Task<Void, Never>?
     @ObservationIgnored var needsReviewMarkRefresh = false
-    @ObservationIgnored var watcher: FolderEvents?
+    @ObservationIgnored var watcher: Task<Void, Never>? {
+        didSet { oldValue?.cancel() }
+    }
     @ObservationIgnored var folderOpenProfile: FolderOpenProfile?
     @ObservationIgnored var dates: [String: Date] = [:]
     @ObservationIgnored var datedRevisions: [String: String] = [:]
@@ -243,12 +259,17 @@ final class ReviewTab: Identifiable {
             enabledColors = session.enabledColors
             filenameQuery = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
             showsFilenameFind = !filenameQuery.isEmpty
-            if scope == .selected { selection = session.selectedIDs ?? [] }
+            if scope == .selected {
+                selection = session.selectedIDs ?? []
+                updateSelectionSize()
+            }
             reference = session.referenceID
             contactSheetViewportY = session.viewportY.map { CGFloat($0) }
             pendingReviewPosition = session.position
         }
     }
+
+    isolated deinit { watcher?.cancel() }
 
     var reviewSession: SavedReviewSession {
         let current = focus.flatMap { id in position[id].map { ReviewPosition(captureID: id, index: $0) } }
