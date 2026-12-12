@@ -1,9 +1,7 @@
 import AppKit
 import Darwin
-import DiskArbitration
 import Foundation
 import FrameReviewCore
-import IOKit.storage
 
 struct IngestGPSSample: Equatable, Sendable {
     static let maximumPhotos = 5
@@ -128,36 +126,6 @@ struct IngestEjectVolume: Hashable, Sendable {
     }
 }
 
-enum IngestMountedVolumeKind: Sendable {
-    case card, drive
-
-    var symbol: String { self == .card ? "sdcard" : "externaldrive" }
-    var label: String { self == .card ? "Memory card" : "Drive" }
-
-    fileprivate init(url: URL, session: DASession?) {
-        guard let session, let disk = DADiskCreateFromVolumePath(nil, session, url as CFURL) else {
-            self = .drive
-            return
-        }
-        let description = DADiskCopyDescription(disk) as? [String: Any]
-        let deviceProtocol = description?[kDADiskDescriptionDeviceProtocolKey as String] as? String
-        self = deviceProtocol == kIOPropertyPhysicalInterconnectTypeSecureDigital || Self.hasCardCharacteristics(disk)
-            ? .card : .drive
-    }
-
-    private static func hasCardCharacteristics(_ disk: DADisk) -> Bool {
-        let media = DADiskCopyIOMedia(disk)
-        guard media != 0 else { return false }
-        defer { IOObjectRelease(media) }
-        // Some readers expose card information in their storage driver rather than the volume description.
-        let options = IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
-        let properties = IORegistryEntrySearchCFProperty(
-            media, kIOServicePlane, kIOPropertyCardCharacteristicsKey as CFString, nil, options
-        ) as? [String: Any]
-        return properties?.isEmpty == false
-    }
-}
-
 enum IngestStartField: Hashable {
     case sources, source(String), primaryDestination, backupDestination
     case slug, sequence, folderName, fileNames, metadata
@@ -187,58 +155,24 @@ extension Workspace {
         saveWorkspace()
     }
 
-    func openIngestForMountedCard(at url: URL) {
-        guard preferences.opensIngestForMemoryCards, dialog == nil else { return }
-        Task { [weak self] in
-            let isMemoryCard = await Task.detached(priority: .utility) {
-                guard let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .volumeIsRemovableKey]),
-                      values.volumeIsLocal == true else { return false }
-                if IngestMountedVolumeKind(url: url, session: DASessionCreate(nil)) == .card { return true }
-                // Some USB card readers report generic removable storage. Camera cards normally include DCIM.
-                guard values.volumeIsRemovable == true else { return false }
-                var isDirectory: ObjCBool = false
-                return FileManager.default.fileExists(atPath: url.appending(path: "DCIM").path, isDirectory: &isDirectory)
-                    && isDirectory.boolValue
-            }.value
-            guard let self, isMemoryCard, preferences.opensIngestForMemoryCards, dialog == nil else { return }
-            beginIngest(card: url)
+    private func suggestedCard(in draft: IngestDraft) -> URL? {
+        guard draft.ingestSources.isEmpty, draft.ingestFolderChoices.isEmpty else { return nil }
+        switch draft.cardSelection {
+        case .soleCard:
+            let cards = draft.ingestMountedVolumes.filter { $0.kind == .card }
+            return cards.count == 1 ? cards.first?.url : nil
+        case .trigger(let card):
+            return draft.ingestMountedVolumes.first { $0.kind == .card && $0.id == card.standardizedFileURL.path }?.url
+        case .pendingAccess, .manual:
+            return nil
         }
     }
 
-    func refreshIngestMountedVolumes(_ draft: IngestDraft) {
-        Task { [weak self, weak draft] in
-            let volumes = await Task.detached(priority: .utility) {
-                let keys: [URLResourceKey] = [
-                    .volumeNameKey, .volumeIsEjectableKey, .volumeIsInternalKey, .volumeIsLocalKey, .volumeIsRemovableKey
-                ]
-                let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: .skipHiddenVolumes) ?? []
-                let session = DASessionCreate(nil)
-                return mounted.compactMap { url -> IngestMountedVolume? in
-                    guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsLocal == true else { return nil }
-                    let kind = IngestMountedVolumeKind(url: url, session: session)
-                    guard kind == .card || values.volumeIsRemovable == true || values.volumeIsInternal == false
-                            || (values.volumeIsInternal == nil && values.volumeIsEjectable == true) else { return nil }
-                    return IngestMountedVolume(url: url, name: values.volumeName ?? url.lastPathComponent, kind: kind)
-                }.sorted {
-                    if $0.kind != $1.kind { return $0.kind == .card }
-                    return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                }
-            }.value
-            guard let self, let draft, dialog === draft else { return }
-            draft.ingestMountedVolumes = volumes
-            draft.ingestCardsNeedAccess = volumes.contains { authorizedIngestVolume($0.url) == nil }
-            checkLikelyIngestCard(in: draft)
-        }
-    }
-
-    /// Check the card that opened Ingest, or the only card, when the app can already read it.
-    private func checkLikelyIngestCard(in draft: IngestDraft) {
-        guard draft.ingestSources.isEmpty, canEditTransferDraft(draft) else { return }
-        let cards = draft.ingestMountedVolumes.filter { $0.kind == .card }
-        let trigger = draft.ingestTriggerCard.map { $0.standardizedFileURL.path }
-        guard let card = cards.first(where: { $0.url.standardizedFileURL.path == trigger })
-                ?? (cards.count == 1 ? cards.first : nil),
-              let lease = authorizedIngestVolume(card.url) else { return }
+    /// Only suggest a source in an untouched draft. Unchecking a source keeps its folder choice.
+    func updateIngestCardAccess(_ draft: IngestDraft, suggestSource: Bool) {
+        draft.ingestCardsNeedAccess = draft.ingestMountedVolumes.contains { authorizedIngestVolume($0.url) == nil }
+        guard suggestSource, canEditTransferDraft(draft), let card = suggestedCard(in: draft),
+              let lease = authorizedIngestVolume(card) else { return }
         addIngestFolders([lease], to: draft)
     }
 
@@ -251,24 +185,41 @@ extension Workspace {
         return FolderLease.reusing(lease, for: volume)
     }
 
+    func beginIngestCardAccess(_ draft: IngestDraft, adding card: URL?) {
+        let target = card ?? suggestedCard(in: draft)
+        draft.cardSelection = target.map(IngestDraft.CardSelection.pendingAccess) ?? .manual
+    }
+
+    func finishIngestCardAccess(_ draft: IngestDraft, granted: Bool) {
+        let selection = draft.cardSelection
+        draft.cardSelection = .manual
+        guard granted, canEditTransferDraft(draft) else { return }
+        if case .pendingAccess(let card) = selection,
+           draft.ingestMountedVolumes.contains(where: { $0.id == card.standardizedFileURL.path }),
+           !draft.ingestSources.contains(where: { $0.lease.url.path == card.path }),
+           let lease = authorizedIngestVolume(card) {
+            addIngestFolders([lease], to: draft)
+        }
+        updateIngestCardAccess(draft, suggestSource: false)
+    }
+
     /// Ask once for /Volumes, then check the card that asked, if any.
     func allowAccessToAllCards(_ draft: IngestDraft, adding card: URL? = nil) {
         guard canEditTransferDraft(draft) else { return }
+        beginIngestCardAccess(draft, adding: card)
         pickFolders(
             "Allow Access to All Cards", prompt: "Allow", startingAt: Self.cardsFolder, allowingNewFolders: false,
             message: "Click Allow to let Frame Review read every card you connect. You won’t be asked again.",
-            transferDraft: draft
+            transferDraft: draft, onCancel: { [weak self, weak draft] in
+                if let draft { self?.finishIngestCardAccess(draft, granted: false) }
+            }
         ) { [weak self, weak draft] urls in
             guard let self, let draft, canEditTransferDraft(draft), let url = urls.first else { return }
             let lease = access.authorize(url)
             if lease.url.resolvingSymlinksInPath().path != Self.cardsFolder.path {
                 notice = "To allow access to all cards, choose the Volumes folder itself and click Allow."
             }
-            if let card, !draft.ingestSources.contains(where: { $0.lease.url.path == card.path }),
-               let cardLease = authorizedIngestVolume(card) {
-                addIngestFolders([cardLease], to: draft)
-            }
-            refreshIngestMountedVolumes(draft)
+            finishIngestCardAccess(draft, granted: true)
         }
     }
 
@@ -526,6 +477,11 @@ extension Workspace {
     func ingestVolumeDidUnmount(at volume: URL, in draft: IngestDraft) {
         guard dialog === draft, volume.isFileURL else { return }
         let path = volume.standardizedFileURL.pathComponents
+        switch draft.cardSelection {
+        case .trigger(let card), .pendingAccess(let card):
+            if card.standardizedFileURL.pathComponents == path { draft.cardSelection = .manual }
+        case .soleCard, .manual: break
+        }
         let resolved = IngestDirectorySnapshot(volume)?.url.pathComponents ?? path
         let affected = draft.ingestSources.indices.filter { index in
             let source = draft.ingestSources[index]

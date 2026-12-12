@@ -1086,6 +1086,7 @@ final class Workspace {
     }
 
     func reviewVolumeDidUnmount(at volume: URL) {
+        transferWorkflow.ingestVolumes.unmounted(volume, in: self)
         invalidateBrowseFolders(on: volume)
         for tab in reviewTabs(on: volume) {
             metadataRecoveryTabs.remove(tab.id)
@@ -1108,6 +1109,7 @@ final class Workspace {
     }
 
     func reviewVolumeDidMount(at volume: URL) {
+        transferWorkflow.ingestVolumes.mounted(volume, in: self)
         invalidateBrowseFolders(on: volume)
         for tab in reviewTabs(on: volume) where tab.isDriveDisconnected && tab.canScanCurrentLease() && !browser.isSuspended(tab) {
             watchFolder(in: tab)

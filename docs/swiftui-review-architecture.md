@@ -38,6 +38,8 @@ Each capture has one active mark writer. Corrections replace the requested value
 
 ## Transfer behavior
 
+`IngestVolumeDiscovery` combines a single inventory per open draft with ordered mount, rename and unmount events. One background probe classifies both listed and newly connected volumes. A card can open setup once per mount if the preference and current editing state allow it. Dismissing the window suppresses duplicate notifications until eject. Disconnecting invalidates pending access for that card, even when its replacement has the same path. Starting a transfer always requires an explicit action.
+
 `TransferCoordinator` keeps one active draft. Replacing it cancels pending checks. Each draft pairs its review with the settings used to prepare it. Editing invalidates that review in one step. Once accepted, the journal owns the job independently of its setup window.
 
 Copy and Rename freeze the selected captures in visible order when setup opens. Filters exclude hidden selections. Select All reuses the visible array. Changing the selection in another window cannot alter the open draft.

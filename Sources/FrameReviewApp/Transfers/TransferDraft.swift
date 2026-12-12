@@ -240,8 +240,12 @@ class TransferDraft: Identifiable {
     var ingestGPSOverride: Bool?
     var ingestLocationOverrides = IngestLocationOverrides()
     var ingestLocationExamples = IngestLocationExamples()
-    /// The card whose insertion opened Ingest.
-    var ingestTriggerCard: URL?
+    /// A path is only valid until unmount. Never transfer a suggestion or a pending choice to its replacement.
+    enum CardSelection: Equatable {
+        case soleCard, trigger(URL), pendingAccess(URL), manual
+    }
+
+    var cardSelection: CardSelection = .soleCard
     /// Changes when a template load or undo replaces the metadata fields, so they redraw.
     var ingestTemplateRevision = 0
     var reverseGeocodesGPS: Bool {

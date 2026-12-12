@@ -9,14 +9,6 @@ struct IngestSourceRow: Identifiable {
     let problem: String?
 }
 
-struct IngestMountedVolume: Identifiable {
-    let url: URL
-    let name: String
-    let kind: IngestMountedVolumeKind
-
-    var id: URL { url }
-}
-
 /// Fields the form can focus directly, including validation targets.
 enum IngestFocus: Hashable {
     case sources, slug, sequence, folderName, fileNames, city, state, country

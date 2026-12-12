@@ -16,11 +16,12 @@ final class ReviewFolderMonitor {
     func start(for workspace: Workspace) {
         guard !isMonitoring else { return }
         let center = NSWorkspace.shared.notificationCenter
-        events = Publishers.Merge4(
+        events = Publishers.Merge5(
             NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification),
             NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification),
             center.publisher(for: NSWorkspace.didMountNotification),
-            center.publisher(for: NSWorkspace.didUnmountNotification)
+            center.publisher(for: NSWorkspace.didUnmountNotification),
+            center.publisher(for: NSWorkspace.DidRenameVolumeMessage.name)
         )
         .receive(on: DispatchQueue.main)
         .sink { [weak self, weak workspace] event in
@@ -30,16 +31,16 @@ final class ReviewFolderMonitor {
                 polling = nil
                 return
             }
+            if event.name == NSWorkspace.DidRenameVolumeMessage.name,
+               let rename = NSWorkspace.DidRenameVolumeMessage.makeMessage(event) {
+                workspace.transferWorkflow.ingestVolumes.renamed(rename, in: workspace)
+            }
             let volume = event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
-            let unmounted = event.name == NSWorkspace.didUnmountNotification
-            if unmounted, let volume { workspace.reviewVolumeDidUnmount(at: volume) }
-            if let draft = workspace.ingestDraft {
-                workspace.refreshIngestMountedVolumes(draft)
-                if unmounted, let volume { workspace.ingestVolumeDidUnmount(at: volume, in: draft) }
+            if event.name == NSWorkspace.didUnmountNotification, let volume {
+                workspace.reviewVolumeDidUnmount(at: volume)
             }
             if event.name == NSWorkspace.didMountNotification, let volume {
                 workspace.reviewVolumeDidMount(at: volume)
-                workspace.openIngestForMountedCard(at: volume)
             }
             workspace.recheckAfterActivation()
             if event.name == NSApplication.didBecomeActiveNotification { startPolling(workspace) }

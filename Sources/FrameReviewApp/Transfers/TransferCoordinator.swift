@@ -4,11 +4,14 @@ import Observation
 
 @MainActor @Observable
 final class TransferCoordinator {
+    @ObservationIgnored var ingestVolumes = IngestVolumeDiscovery()
     var pendingInlineRename: PhotoCapture?
     var draft: TransferDraft? {
         didSet {
             guard oldValue !== draft else { return }
             oldValue?.cancelPendingWork()
+            // A newly opened Ingest can use pending mount results. Closing or switching workflows cannot.
+            if oldValue != nil || !(draft is IngestDraft) { ingestVolumes.cancel() }
             window = nil
             if let draft { presentDraft?(draft) }
         }

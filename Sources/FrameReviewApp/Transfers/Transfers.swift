@@ -122,11 +122,11 @@ extension Workspace {
         var options = manualIngestDefaults
         draft.ingestLocationOverrides = IngestLocationOverrides.extract(from: &options.metadata)
         draft.ingestOptions = options
-        draft.ingestTriggerCard = card
+        if let card { draft.cardSelection = .trigger(card) }
         restoreIngestDestinations(in: draft)
         transferWorkflow.draft = draft
         checkIngestDestinations(draft)
-        refreshIngestMountedVolumes(draft)
+        transferWorkflow.ingestVolumes.loadInitialList(in: self)
     }
 
     func beginRename(in window: ReviewWindow? = nil) {
