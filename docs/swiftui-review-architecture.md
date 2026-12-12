@@ -28,6 +28,8 @@ The display observer hosts a Core Animation sublayer for the candidate at Fit. A
 
 `MetadataDraftStore.session(for:)` returns a stable edit session shared by inspectors for the same capture. Focus changes examine only active autosaves. A checkpoint writes dirty drafts through `WorkspaceStore` and includes edits that arrive during a write before it finishes. An unreadable recovery file stays intact. The embedding journal records intent before file exchange and serializes recovery updates and receipt retirement.
 
+For an edited caption with sidecars enabled, Save & Next submits planning and verified publication to the serial XMP writer together. Navigation checks the active tab, source, latest draft and current selection after yielding. The next photo has a separate metadata reader so a slow write can finish while the photographer edits. The reader checks the folder lease, focus, revision and write generation before publishing a draft. An earlier clipboard copy still finishes first. Pasted metadata and image-only edits still wait for verification before advancing. Undo keeps the submitted edit open through any required embedding.
+
 Each capture has one active mark writer. Corrections replace the requested value for their field and keep its undo owner. The other field can wait behind it with its own owner. A later label failure leaves a verified group rating available to Undo.
 
 `FolderTabsStore`, `TransferCoordinator`, `CaptionTemplateLibrary`, `CaptureOneDelivery`, and `ExportWorkflow` own feature state. `Workspace` composes these services and coordinates operations that cross selection, metadata, and delivery boundaries. Read-only snapshot forwarding supports the remaining projection and persistence callers.

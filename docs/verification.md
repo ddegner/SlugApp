@@ -2,6 +2,36 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Caption saving in 0.1.11 (12)
+
+Compared the signed Release UI hosts for `6ceb5f5` (0.1.7) and 0.1.11. Each row uses six matched pairs of 20 consecutive Save & Next shortcuts per build. Launch order alternated and every run used a fresh copy of generated 1800 × 1200 JPEGs. Tracing was off. Medians are the median of the six run medians. The 95th percentile combines all 120 saves per build and setting. All times are milliseconds per photo.
+
+| Folder and write mode | Median before | Median after | Reduction | p95 before | p95 after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2,000, XMP sidecar | 300.8 | 281.7 | 6.3% | 342.5 | 310.9 |
+| 10,000, XMP sidecar | 339.3 | 299.1 | 11.8% | 412.1 | 375.3 |
+| 2,000, XMP sidecar and JPEG (default) | 355.5 | 325.9 | 8.3% | 422.6 | 372.6 |
+
+Both builds used the same [caption timer](../tools/qualification/README.md). It started at key injection and stopped when the next title, focused empty editor and exact XMP caption first agreed. The older 0.1.7 report included a second read in the timer. Here a second read checked stability after the timer stopped. All 720 checks passed, and the newer median was lower in all 18 pairs. For the default mode the test host used fresh preferences without the sidecar override. After each run ExifTool independently verified the embedded caption and an unchanged image data hash for each of the 240 JPEGs. Embedding can finish after the editor is ready.
+
+Two separate instrumented Release runs of 20 captions each isolated the delay. Version 0.1.8 added trace points to the 0.1.7 path. The median wait from queuing to starting was 80 ms, then another 124 ms elapsed between planning and applying the write. Planning took 0.2 ms and applying the sidecar took 1.6 ms. Main-thread samples frequently showed SwiftUI layout. In 0.1.11 the writer starts immediately and can finish while the window updates. A separate reader loads the next photo.
+
+| Median elapsed from shortcut, ms | 0.1.8 | 0.1.11 |
+| --- | ---: | ---: |
+| Sidecar write verified | 206.9 | 5.8 |
+| Next metadata read finished | 205.5 | 85.8 |
+| Next metadata accepted on the main actor | 221.8 | 215.6 |
+| Undo history settled | 222.2 | 84.6 |
+| Inspector requested focus | 265.9 | 245.1 |
+
+These milestones overlap. The remaining delay includes about 130 ms between the next metadata read finishing and the main actor accepting it. The focus request also precedes observed keyboard readiness. The independent sidecar timing excludes keyboard focus and any required image embedding.
+
+The serial suites passed 1,396 tests with the same 45 skips as before. New cases cover advancement after the shortlist changes and two overlapping saves while publication is blocked. The latter checks both recoverable drafts, Undo of the second caption alone, and byte-exact Redo. A separate Ingest verified SHA-256 for 64 sources and 128 outputs across two temporary APFS volumes.
+
+The native window suite passed 27 cases, including 20 repeated Command-S edits on one photo and saved caption Undo and Redo in Preview and Contact Sheet. XCTest skipped timed filmstrip input. A standalone tool checked window ownership before each click and passed all 12 click-then-arrow cases and both pinned-reference double-clicks. A 65-second active session verified 13 more caption saves, 260 individual navigation events and two Compare checks at 100%. The speed comparison covers local generated JPEGs. Physical cards, camera RAW performance and Ingest throughput were outside this comparison.
+
+The app and embedded preview service passed signature checks as 0.1.11 (12). Release executable SHA-256 values were `3cdc6e977b1abad95d6d3985cef186a8cc1151d1717eb8aaef3a25e59db38948` for the baseline host, `c8f8b9d9e2a3a88f0382dcab1c2ebf1f2b91d7df3b94466aa2e7419529308ab8` for the new host and `1f48e26a696d2c402bf10409f7de69bdcb6c1a41c6c24ee3046c4dfd5d33dea2` for the app.
+
 ## Navigation, recovery, drives and observation in 0.1.7 (8)
 
 Compared the signed Release UI hosts for `6d83441` (0.1.3) and 0.1.7 with fresh app state. The [desktop protocol](../tools/qualification/README.md) used generated 1800 × 1200 JPEGs, a 1160 × 800 window, Details open and the filmstrip below the photo. Each preview row reports the median of three runs per build and folder size. The middle pair ran in reverse order. First pass includes any read-ahead. First tile and Save & Next use six pairs per size with launch order balanced.

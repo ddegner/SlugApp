@@ -248,6 +248,32 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test func saveAndNextUsesTheLatestShortlistWithoutEditingASkippedNeighbor() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let first = photos[0], neighbor = photos[1], selected = photos[2]
+            let writer = XMPStore()
+            for (photo, text) in [(neighbor, "Neighbor"), (selected, "Selected")] {
+                let previous = try await writer.read(photo.sidecar)
+                _ = try await writer.apply(XMPPatch(caption: .set(text)), to: photo.sidecar, expected: previous.version)
+            }
+            for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete {
+                tab.replaceCaptures(batch.captures, complete: true, marks: workspace.marksStore.localSnapshot,
+                                    ratings: workspace.ratings)
+            }
+            tab.selection = [first.id]
+            try await editCaption("Source", for: first, in: workspace)
+            workspace.saveMetadata(first, advance: true, surfaceMode: .preview)
+            // The shortcut came from A, but the new shortlist skips B before the advance.
+            tab.selection = [first.id, selected.id]
+            try await waitUntil { workspace.metadataPending.isEmpty }
+            await workspace.focusedMetadataTask?.value
+            #expect(tab.focus == selected.id)
+            #expect(workspace.drafts[neighbor.id] == nil)
+            #expect(workspace.drafts[selected.id]?.value.caption == "Selected")
+            #expect(try await writer.read(neighbor.sidecar).metadata.caption == "Neighbor")
+        }
+    }
+
     @Test(arguments: [false, true])
     func savesAndSkipsNeighborsThatCannotBeEdited(hasEligibleSelection: Bool) async throws {
         try await withShortlist(mode: .preview) { workspace, tab, original in
