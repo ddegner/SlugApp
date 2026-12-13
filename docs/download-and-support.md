@@ -24,7 +24,7 @@ Open **Window → Log** from either review window. Select the job to see the aff
 - For an export with an unknown result, use **Check Result** and inspect the destination before resending. The helper may already have delivered some files.
 - For an interrupted rename, use **Finish Rename** in Log when the original folder is available.
 
-For a support report, include the app version and build, macOS version, operation, source and destination filesystem types, and the relevant Log message. Remove private paths and captions before sharing a report. Use the same channel that provided your build.
+For a bug report, choose **Copy Full Log** and paste the report into the channel that provided your build. It includes the app version, macOS version, and all retained entries, including file paths recorded in the log. Include what you were doing when the problem occurred.
 
 ## Candidate changes
 

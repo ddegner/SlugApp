@@ -1238,6 +1238,11 @@ struct CaptionAdvanceTests {
             if redo {
                 workspace.runReviewHistory(.undo)
                 await workspace.reviewUndoTask?.value
+                let success = await workspace.jobLog.snapshot()
+                let completion = try #require(success.entries.first { $0.step == ReviewHistoryDirection.undo.completed })
+                let undoEntries = success.entries.filter { $0.jobID == completion.jobID }
+                #expect(undoEntries.count == 2)
+                #expect(completion.message.contains("2 of 2 file changes verified"))
             }
 
             let direction: ReviewHistoryDirection = redo ? .redo : .undo
@@ -1252,8 +1257,11 @@ struct CaptionAdvanceTests {
             let log = await workspace.jobLog.snapshot()
             let failure = try #require(log.entries.first { $0.step == "\(direction.name) failed" && $0.severity == .error })
             let entries = log.entries.filter { $0.jobID == failure.jobID }
-            #expect(entries.contains { $0.step == "Verified metadata" && $0.affectedPath == verified.sidecar.path })
-            #expect(entries.contains { $0.step == "Metadata was not written" && $0.affectedPath == failed.sidecar.path })
+            let detail = try #require(entries.first { $0.step == "Metadata was not written" })
+            #expect(detail.affectedPath == failed.sidecar.path)
+            #expect(detail.context?.verifiedPaths == [verified.sidecar.path])
+            #expect(detail.context?.failure?.stage == .writeMetadata)
+            #expect(entries.count == 3)
             #expect(failure.message.contains("1 of 2 metadata writes verified"))
 
             workspace.runReviewHistory(.undo)

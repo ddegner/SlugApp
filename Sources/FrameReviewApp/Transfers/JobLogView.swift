@@ -20,11 +20,12 @@ extension Workspace {
     }
 
     @discardableResult
-    func recordJobLog(jobID: UUID, workflow: JobLogWorkflow, severity: JobLogSeverity = .info,
+    func recordJobLog(jobID: UUID?, workflow: JobLogWorkflow, severity: JobLogSeverity = .info,
                       step: String, message: String, affectedPath: String? = nil,
-                      attention: JobLogAttention? = nil) -> JobLogEvent {
+                      attention: JobLogAttention? = nil, context: JobLogEvent.Context? = nil) -> JobLogEvent {
         let event = JobLogEvent(jobID: jobID, workflow: workflow, severity: severity,
-                                step: step, message: message, affectedPath: affectedPath, attention: attention)
+                                step: step, message: message, affectedPath: affectedPath, attention: attention,
+                                context: context)
         jobLog.record(event)
         return event
     }
@@ -36,7 +37,7 @@ struct JobLogCatalog: Sendable {
 
     static func transfer(_ summary: FileJobSummary) -> JobLogSnapshot.Job {
         .init(id: summary.id, workflow: JobLogWorkflow(summary), date: summary.createdAt,
-              destination: summary.primaryDirectory?.lastPathComponent)
+              destination: summary.primaryDirectory?.lastPathComponent, transferSummary: summary)
     }
 
     func jobs(in snapshot: JobLogSnapshot?, currentTransfer: FileJobSummary?,
@@ -64,7 +65,7 @@ struct JobLogView: View {
 
         func sharesScope(with other: Self) -> Bool {
             focus == other.focus && query.jobID == other.query.jobID && query.workflow == other.query.workflow
-                && query.errorsOnly == other.query.errorsOnly
+                && query.errorsOnly == other.query.errorsOnly && query.includesFileEvents == other.query.includesFileEvents
         }
     }
 
@@ -75,7 +76,7 @@ struct JobLogView: View {
 
     let workspace: Workspace
     @Environment(\.colorScheme) private var colorScheme
-    @State private var query = JobLogQuery()
+    @State private var query = JobLogQuery(includesFileEvents: false)
     @State private var snapshot: JobLogSnapshot?
     @State private var displayedRequest: ReadRequest?
     @State private var selection: Set<JobLogEvent.ID> = []
@@ -86,6 +87,9 @@ struct JobLogView: View {
     @State private var openError: String?
     @State private var exportDocument: JobLogExportDocument?
     @State private var showsLogExporter = false
+    @State private var showsEntryDetails = false
+    @State private var copyingFullLog = false
+    @State private var copiedFullLog = false
 
     private var request: ReadRequest { ReadRequest(query: query, focus: workspace.jobLogRequest) }
 
@@ -114,7 +118,8 @@ struct JobLogView: View {
                 } else {
                     entries(snapshot.entries)
                 }
-                if let entry = snapshot.entries.first(where: { selection.contains($0.id) }) {
+                if selection.count == 1, let entry = entriesInScope.first(where: { selection.contains($0.id) }),
+                   entry.hasEntryDetails {
                     Divider()
                     details(entry)
                         .modifier(ReviewWindowSurface(color: ReviewTheme.sidebar))
@@ -145,21 +150,35 @@ struct JobLogView: View {
         .onDisappear(perform: workspace.jobLogWindowDidClose)
         .toolbar {
             ToolbarItemGroup {
-                Button("Copy Selected Rows", systemImage: "document.on.document") {
-                    JobLogEvent.copyToPasteboard(entriesSelected(in: selection))
-                }
-                .disabled(selection.isEmpty)
-                Button("Copy Errors", systemImage: "exclamationmark.document") {
-                    Task {
-                        let snapshot = await workspace.jobLog.snapshot(matching: .init(errorsOnly: true))
-                        JobLogEvent.copyToPasteboard(snapshot.entries)
+                Button(copiedFullLog ? "Copied" : "Copy Full Log",
+                       systemImage: copiedFullLog ? "checkmark" : "document.on.document", action: copyFullLog)
+                    .disabled(copyingFullLog)
+                    .accessibilityIdentifier("jobLogCopyFull")
+                Menu("Log Options", systemImage: "ellipsis.circle") {
+                    Toggle("Show File Events", isOn: $query.includesFileEvents)
+                    Divider()
+                    Button("Copy Selected Rows") { JobLogEvent.copyToPasteboard(entriesSelected(in: selection)) }
+                        .disabled(selection.isEmpty)
+                    Button("Copy Errors") {
+                        Task {
+                            let scope = JobLogQuery(jobID: query.jobID, workflow: query.workflow, errorsOnly: true)
+                            let snapshot = await workspace.jobLog.snapshot(matching: scope)
+                            let text = await JobLogEvent.encodeForClipboard(snapshot.entries)
+                            if let text { ReviewPasteboard.copy(text) }
+                        }
                     }
+                    Button("Save Log…", action: saveLog).disabled(exportDocument != nil)
+                    Button("Open Log File", action: openFile)
+                    Divider()
+                    Button("Clear Log…", role: .destructive) { confirmsClear = true }
                 }
-                Button("Save Log…", systemImage: "square.and.arrow.down", action: saveLog)
-                    .disabled(exportDocument != nil)
-                Button("Clear Log…", systemImage: "trash") { confirmsClear = true }
-                Button("Open Log File", systemImage: "doc.text", action: openFile)
             }
+        }
+        .task(id: copiedFullLog) {
+            guard copiedFullLog else { return }
+            do { try await Task.sleep(for: .seconds(2)) }
+            catch { return }
+            copiedFullLog = false
         }
         .fileExporter(
             isPresented: $showsLogExporter,
@@ -190,8 +209,11 @@ struct JobLogView: View {
         }
         .searchable(text: $query.search, placement: .toolbar, prompt: "Search Log")
         .onChange(of: workspace.jobLogRequest, initial: true) { _, request in
-            query = JobLogQuery(jobID: request.jobID, workflow: request.workflow)
+            query = JobLogQuery(jobID: request.jobID, workflow: request.workflow, includesFileEvents: query.includesFileEvents)
             selection = []
+        }
+        .onChange(of: selection) { _, selected in
+            if selected.isEmpty { showsEntryDetails = false }
         }
         .onChange(of: query.jobID) { _, _ in cancelReconnectIfOutOfScope() }
         .onChange(of: query.workflow) { _, _ in cancelReconnectIfOutOfScope() }
@@ -239,7 +261,7 @@ struct JobLogView: View {
                 Text("All Jobs").tag(nil as UUID?)
                 let shown = jobs.filter { query.workflow == nil || $0.workflow == query.workflow || $0.id == query.jobID }
                 if let selected = query.jobID, !shown.contains(where: { $0.id == selected }) {
-                    Text(selected.uuidString).tag(Optional(selected))
+                    Text("Selected Job").tag(Optional(selected))
                 }
                 ForEach(shown) { job in
                     Text(jobTitle(job)).tag(Optional(job.id))
@@ -269,23 +291,23 @@ struct JobLogView: View {
     private func entries(_ entries: [JobLogEvent]) -> some View {
         Table(entries, selection: $selection) {
             TableColumn("Time") { event in
-                Text(event.timestamp, format: .dateTime.month(.abbreviated).day().year().hour().minute().second())
+                Text(event.timestamp, format: .dateTime.month(.abbreviated).day().hour().minute().second())
                     .monospacedDigit()
+                    .help(event.timestamp.formatted())
             }
-            .width(min: 120, ideal: 175)
-            TableColumn("Workflow") { event in
-                Text(event.workflow.rawValue)
+            .width(min: 108, ideal: 136)
+            TableColumn("Activity") { event in
+                HStack(spacing: 5) {
+                    if event.severity != .info {
+                        Image(systemName: event.severity == .error ? "exclamationmark.circle" : "exclamationmark.triangle")
+                            .foregroundStyle(event.severity == .error ? Color.red : Color.orange)
+                            .accessibilityLabel(event.severity.rawValue)
+                    }
+                    Text(verbatim: activityTitle(event)).lineLimit(1)
+                }
             }
-            .width(min: 80, ideal: 110)
-            TableColumn("Level") { event in
-                severity(event.severity)
-            }
-            .width(min: 54, ideal: 64)
-            TableColumn("Step") { event in
-                Text(verbatim: event.step).lineLimit(1)
-            }
-            .width(min: 75, ideal: 110)
-            TableColumn("Message") { event in
+            .width(min: 120, ideal: 214)
+            TableColumn("Result") { event in
                 Text(verbatim: event.message).lineLimit(1)
             }
             .width(min: 235, ideal: 340)
@@ -305,14 +327,22 @@ struct JobLogView: View {
         }
     }
 
+    private func activityTitle(_ event: JobLogEvent) -> String {
+        if let action = event.context?.action {
+            if event.step.localizedCaseInsensitiveContains(action) { return event.step }
+            return "\(action) · \(event.step)"
+        }
+        if event.workflow == .application { return event.step }
+        return "\(event.workflow.rawValue) · \(event.step)"
+    }
+
     private func entriesSelected(in ids: Set<JobLogEvent.ID>) -> [JobLogEvent] {
         snapshot?.entries.filter { ids.contains($0.id) } ?? []
     }
 
     private func jobTitle(_ job: JobLogSnapshot.Job) -> String {
-        let date = job.date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-        let destination = job.destination ?? String(job.id.uuidString.prefix(8))
-        return "\(job.workflow.rawValue) · \(destination) · \(date)"
+        let date = job.date.formatted(.dateTime.month(.abbreviated).day().hour().minute().second())
+        return [job.workflow.rawValue, job.destination, date].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func activeJob(in jobs: [JobLogSnapshot.Job], entries: [JobLogEvent]) -> JobLogSnapshot.Job? {
@@ -332,7 +362,8 @@ struct JobLogView: View {
             if job.workflow != .autoIngest || catalog.transfers.contains(where: { $0.id == job.id })
                 || workspace.currentJobSummary?.id == job.id {
                 Divider()
-                JobLogTransferActions(workspace: workspace, jobID: job.id) { isSelected(job.id, focus: focus) }
+                JobLogTransferActions(workspace: workspace, jobID: job.id, persistedSummary: job.transferSummary,
+                                      result: snapshot?.transferResults[job.id]) { isSelected(job.id, focus: focus) }
                     .id(job.id)
             }
         case .captureOneCatalog:
@@ -396,37 +427,66 @@ struct JobLogView: View {
     }
 
     private func details(_ event: JobLogEvent) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: event.message)
-                if let affectedPath = event.affectedPath {
-                    Text(verbatim: affectedPath).foregroundStyle(.secondary)
+        DisclosureGroup("Entry Details", isExpanded: $showsEntryDetails) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    if event.severity != .info || event.message.contains("\n") {
+                        Text(verbatim: event.message)
+                    }
+                    if let source = event.context?.sourcePath {
+                        LabeledContent("Source", value: source)
+                    }
+                    if let path = event.affectedPath {
+                        LabeledContent(event.context?.role?.rawValue.capitalized ?? "Path", value: path)
+                    }
+                    if let failure = event.context?.failure, event.step != failure.stage.logTitle {
+                        LabeledContent("Stage", value: failure.stage.logTitle)
+                    }
+                    if let result = event.context?.transfer, event.context?.transferID != nil {
+                        LabeledContent("Copies", value: "\(result.primary.completed) / \(result.primary.total) verified")
+                    }
+                    if let verified = event.context?.verifiedPaths, !verified.isEmpty {
+                        ForEach(verified.indices, id: \.self) { index in
+                            LabeledContent("Verified", value: verified[index])
+                        }
+                    }
+                    if let transfer = event.context?.transferID, transfer != event.jobID {
+                        Button("Show Transfer Record", systemImage: "arrow.up.right.square") {
+                            workspace.openJobLog(jobID: transfer)
+                        }
+                    }
                 }
-                if let jobID = event.jobID {
-                    Text("Job \(jobID.uuidString)").foregroundStyle(.secondary)
-                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 5)
             }
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .defaultScrollAnchor(.top)
+            .frame(height: 116)
         }
-        .defaultScrollAnchor(.top)
-        .frame(height: 90)
-    }
-
-    private func severity(_ value: JobLogSeverity) -> some View {
-        let color: Color = switch value {
-        case .info: .secondary
-        case .warning: .orange
-        case .error: .red
-        }
-        return Text(value.rawValue).foregroundStyle(color)
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
     }
 
     private func cancelReconnectIfOutOfScope() {
         if let reconnect = workspace.transferReconnectRequest, !reconnect.isSelected() {
             workspace.cancelTransferReconnect(reconnect)
+        }
+    }
+
+    private func copyFullLog() {
+        guard !copyingFullLog else { return }
+        copyingFullLog = true
+        copiedFullLog = false
+        Task {
+            defer { copyingFullLog = false }
+            do {
+                let report = try await workspace.jobLog.fullReport()
+                copiedFullLog = ReviewPasteboard.copy(report)
+                openError = copiedFullLog ? nil : "Couldn’t copy the log."
+            } catch {
+                openError = error.localizedDescription
+            }
         }
     }
 
@@ -451,6 +511,14 @@ struct JobLogView: View {
 }
 
 extension JobLogEvent {
+    fileprivate var hasEntryDetails: Bool {
+        severity != .info || message.contains("\n") || affectedPath != nil
+            || context?.sourcePath != nil || context?.transferID != nil || context?.failure != nil
+            || context?.verifiedPaths?.isEmpty == false
+    }
+
+    @concurrent static func encodeForClipboard(_ entries: [Self]) async -> String? { encodedRows(entries) }
+
     static func encodedRows(_ entries: [Self]) -> String? {
         guard !entries.isEmpty else { return nil }
         let encoder = JSONEncoder()

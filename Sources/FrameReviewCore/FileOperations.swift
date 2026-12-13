@@ -85,6 +85,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     public let role: FileJobRole
     public fileprivate(set) var status: FileJobStatus = .pending
     public fileprivate(set) var error: String?
+    public fileprivate(set) var failure: FileOperationFailure?
     public fileprivate(set) var verifiedSHA256: String?
     public fileprivate(set) var stageCleanupIssue: String?
 
@@ -817,10 +818,42 @@ public struct PhotoTrashResult: Sendable {
     public let failure: String?
 }
 
+public struct FileOperationFailure: Codable, Hashable, Sendable {
+    public enum Stage: String, Codable, Sendable {
+        case plan, openDestination, readSource, writeCopy, verifyCopy, publishCopy, rename, verifyMove, retireSource
+        case writeMetadata, journal
+    }
+
+    public let stage: Stage
+    public let code: String
+    public let systemDomain: String?
+    public let systemCode: Int?
+
+    public init(stage: Stage, error: any Error) {
+        self.stage = stage
+        if let operation = error as? FileOperationError {
+            code = operation.diagnosticCode
+            if case let .io(_, errno) = operation {
+                systemDomain = NSPOSIXErrorDomain
+                systemCode = Int(errno)
+            } else {
+                systemDomain = nil
+                systemCode = nil
+            }
+        } else {
+            let underlying = error as NSError
+            code = "underlyingError"
+            systemDomain = underlying.domain
+            systemCode = underlying.code
+        }
+    }
+}
+
 public enum FileOperationError: LocalizedError, Sendable {
     case noFiles
     case invalidRecipe
     case unavailable(URL, String)
+    case io(URL, Int32)
     case requiresAPFS(URL)
     case dirtyCaptureOneFolder(URL)
     case captureOneReferencedOriginal(URL)
@@ -840,11 +873,33 @@ public enum FileOperationError: LocalizedError, Sendable {
     case unknownJob(UUID)
     case journal(String)
 
+    fileprivate var diagnosticCode: String {
+        switch self {
+        case .noFiles: "noFiles"
+        case .invalidRecipe: "invalidRecipe"
+        case .unavailable: "unavailable"
+        case .io: "fileIO"
+        case .requiresAPFS: "requiresAPFS"
+        case .dirtyCaptureOneFolder, .captureOneReferencedOriginal, .captureOneProtectionUnavailable: "captureOneProtection"
+        case .duplicateDestination, .companionDestinationConflict: "destinationConflict"
+        case .unplannedSourceCompanion: "unplannedSourceCompanion"
+        case .duplicateSource: "duplicateSource"
+        case .overlappingDestinations, .ingestDestinationWithinSource: "overlappingFolders"
+        case .unfinishedIngestFolder: "unfinishedIngestFolder"
+        case .changed, .changedRenameSelection, .changedCopySelection: "fileChanged"
+        case .originalSourceRequired: "originalSourceRequired"
+        case .unverified: "verificationFailed"
+        case .unknownJob: "unknownJob"
+        case .journal: "journal"
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .noFiles: "Choose at least one file."
         case .invalidRecipe: "The naming prefix, sequence or resulting filename is invalid."
         case let .unavailable(url, why): "\(url.lastPathComponent): \(why)"
+        case let .io(url, code): "\(url.lastPathComponent): \(String(cString: strerror(code)))"
         case let .requiresAPFS(url): "Choose a writable APFS folder. \(url.lastPathComponent) cannot publish files safely."
         case let .dirtyCaptureOneFolder(url): "Capture One may depend on the original filenames in \(url.lastPathComponent). Use Copy Photos to create renamed copies."
         case let .captureOneReferencedOriginal(url): "A Capture One catalog may reference “\(url.lastPathComponent)”. Use Copy Photos to create a renamed copy."
@@ -2327,7 +2382,7 @@ public actor FileOperations {
                             try verifyReviewedCopy(index, reviewed: reviewed, in: job, folder: folder, captures: &captures)
                         } catch {
                             try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
-                            try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                            try recordFailure(error, stage: .verifyCopy, at: index, in: &job, reporter: &reporter, reportLegacy: false)
                             if stopOnCopyFailure { break }
                             continue
                         }
@@ -2968,12 +3023,13 @@ public actor FileOperations {
                 job.items[index].stageCleanupIssue = nil
                 job.items[index].status = .pending
                 job.items[index].error = nil
+                job.items[index].failure = nil
                 try journal.update(job.items[index], jobID: job.id)
                 if item.status == .failed {
                     reporter.record(job, at: index, previousStatus: item.status, reportLegacy: false)
                 }
             } catch {
-                try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                try recordFailure(error, stage: .openDestination, at: index, in: &job, reporter: &reporter, reportLegacy: false)
                 if stopOnFailure { return }
             }
         }
@@ -3028,7 +3084,7 @@ public actor FileOperations {
                     } catch {
                         if stopOnFailure { throw CopyWriteFailure(index: index, error: error) }
                         writers[index] = nil
-                        try recordFailure(error, at: index, in: &job, reporter: &reporter)
+                        try recordFailure(error, stage: .writeCopy, at: index, in: &job, reporter: &reporter)
                     }
                 }
                 digest = generatedDigest
@@ -3072,7 +3128,7 @@ public actor FileOperations {
                 }
                 for (index, failure) in failures {
                     writers[index] = nil
-                    try recordFailure(failure, at: index, in: &job, reporter: &reporter)
+                    try recordFailure(failure, stage: .writeCopy, at: index, in: &job, reporter: &reporter)
                 }
                 // Keep the source volume reading while the destination stages are synchronized and checked.
                 if let nextInput, nextInput.status == .pending, nextInput.stageIdentity == nil, nextInput.reviewedCopyOutput == nil,
@@ -3084,12 +3140,12 @@ public actor FileOperations {
                 }
             }
         } catch let failure as CopyWriteFailure {
-            try recordFailure(failure.error, at: failure.index, in: &job, reporter: &reporter)
+            try recordFailure(failure.error, stage: .writeCopy, at: failure.index, in: &job, reporter: &reporter)
             return
         } catch {
             if error is CancellationError { throw error }
             for index in indexes where writers[index] != nil {
-                try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                try recordFailure(error, stage: .readSource, at: index, in: &job, reporter: &reporter, reportLegacy: false)
                 if stopOnFailure { return }
             }
             reporter.report(job)
@@ -3099,8 +3155,10 @@ public actor FileOperations {
         for index in indexes {
             guard let writer = writers[index] else { continue }
             try Task.checkCancellation()
+            var stage = FileOperationFailure.Stage.writeCopy
             do {
                 let synchronized = try writer.sync(modified: sourceItem.sourceVersion.modified)
+                stage = .verifyCopy
                 try fault(job.items[index], .afterStageSync)
                 let staged = try ReadFile(folder: writer.folder, name: job.items[index].stageName)
                 guard staged.version == synchronized,
@@ -3118,6 +3176,7 @@ public actor FileOperations {
                 if sourceItem.transformsCopy { job.items[index].verifiedOutputByteCount = synchronized.byteCount }
                 job.items[index].stageVerified = true
                 try journal.update(job.items[index], jobID: job.id)
+                stage = .publishCopy
                 try publishCopy(index, in: &job, folder: writer.folder, verifiedVersion: staged.version,
                                 captures: &captures, revalidateProjectedImage: revalidatesProjectedImage)
                 if reporter.hasVerifiedPrimaryCapture {
@@ -3128,7 +3187,7 @@ public actor FileOperations {
                 }
                 writers[index] = nil
             } catch {
-                try recordFailure(error, at: index, in: &job, reporter: &reporter)
+                try recordFailure(error, stage: stage, at: index, in: &job, reporter: &reporter)
                 if stopOnFailure { return }
             }
         }
@@ -3211,6 +3270,7 @@ public actor FileOperations {
             var item = job.items[index]
             item.status = .complete
             item.error = nil
+            item.failure = nil
             item.verifiedSHA256 = digest
             return item
         }
@@ -3350,7 +3410,7 @@ public actor FileOperations {
             }
         } catch {
             for index in pending where job.items[index].status != .complete {
-                try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                try recordFailure(error, stage: .plan, at: index, in: &job, reporter: &reporter, reportLegacy: false)
             }
             return
         }
@@ -3385,7 +3445,7 @@ public actor FileOperations {
                 }
                 try markComplete(index, in: &job, reporter: &reporter)
             } catch {
-                try recordFailure(error, at: index, in: &job, reporter: &reporter, reportLegacy: false)
+                try recordFailure(error, stage: .rename, at: index, in: &job, reporter: &reporter, reportLegacy: false)
                 // The journal retains the split. Forward renames can still be resumed.
                 break
             }
@@ -3458,12 +3518,13 @@ public actor FileOperations {
         let previousStatus = job.items[index].status
         job.items[index].status = .complete
         job.items[index].error = nil
+        job.items[index].failure = nil
         try journal.update(job.items[index], jobID: job.id)
         reporter.record(job, at: index, previousStatus: previousStatus, reportLegacy: reportLegacy)
     }
 
     private func recordFailure(
-        _ error: any Error, at index: Int, in job: inout FileJob, reporter: inout ProgressReporter,
+        _ error: any Error, stage: FileOperationFailure.Stage, at index: Int, in job: inout FileJob, reporter: inout ProgressReporter,
         reportLegacy: Bool = true
     ) throws {
         if error is CancellationError { throw error }
@@ -3471,6 +3532,7 @@ public actor FileOperations {
         let previousStatus = job.items[index].status
         job.items[index].status = .failed
         job.items[index].error = error.localizedDescription
+        job.items[index].failure = FileOperationFailure(stage: stage, error: error)
         try journal.update(job.items[index], jobID: job.id)
         reporter.record(job, at: index, previousStatus: previousStatus, reportLegacy: reportLegacy)
     }
@@ -4735,7 +4797,7 @@ private final class CopyWriter {
 }
 
 private func ioError(_ url: URL, _ code: Int32 = errno) -> FileOperationError {
-    .unavailable(url, String(cString: strerror(code)))
+    .io(url, code)
 }
 
 private struct IngestJournalSourceRecord {

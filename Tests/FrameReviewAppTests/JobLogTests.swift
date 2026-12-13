@@ -448,6 +448,41 @@ struct JobLogTests {
         }
     }
 
+    @Test func fullClipboardReportIncludesHiddenAndPendingEntriesWithTheirContext() async throws {
+        try await withLogPath { path in
+            let log = JobLog(fileURL: path, limits: .init(coalescingMilliseconds: 10_000))
+            let undo = UUID()
+            let copy = UUID()
+            log.record(.init(jobID: undo, workflow: .application, step: "Publishing undo",
+                             message: "Legacy file event", affectedPath: "/Volumes/Fixture/Hidden.xmp"))
+            log.record(.init(jobID: undo, workflow: .application, step: "Undid", message: "Verified"))
+
+            let compact = JobLogQuery(jobID: undo, includesFileEvents: false)
+            #expect(await log.snapshot(matching: compact).entries.map(\.step) == ["Undid"])
+            var search = compact
+            search.search = "Hidden.xmp"
+            #expect(await log.snapshot(matching: search).entries.map(\.step) == ["Publishing undo"])
+
+            log.record(.init(jobID: copy, workflow: .copyPhotos, severity: .error, step: "Publish copy",
+                             message: "Destination changed", affectedPath: "/Volumes/Fixture/Destination.jpg",
+                             context: .init(failure: .init(stage: .publishCopy, error: FileOperationError.io(path, ENOSPC)),
+                                            transferID: copy, role: .primary)))
+            let pasted = try await log.fullReport()
+            let lines = pasted.split(separator: "\n")
+            try #require(lines.count == 4)
+            let header = try #require(JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as? [String: Any])
+            #expect(header["type"] as? String == "Frame Review Job Log")
+            #expect(header["retainedEntries"] as? Int == 3)
+            #expect((header["macOS"] as? String)?.isEmpty == false)
+            let savedBytes = try Data(contentsOf: path)
+            #expect(Data((lines.dropFirst().joined(separator: "\n") + "\n").utf8) == savedBytes)
+            let reopened = await JobLog(fileURL: path).snapshot()
+            let failure = try #require(reopened.entries.first { $0.jobID == copy })
+            #expect(failure.context?.transferID == copy)
+            #expect(failure.context?.failure?.systemCode == Int(ENOSPC))
+        }
+    }
+
     private func withLogPath(_ body: (URL) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

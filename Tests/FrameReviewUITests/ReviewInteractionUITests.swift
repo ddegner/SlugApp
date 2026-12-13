@@ -3,6 +3,75 @@ import XCTest
 
 @MainActor
 final class ReviewInteractionUITests: XCTestCase {
+    func testJobLogCopiesTheFullReportFromItsToolbar() async throws {
+        guard CGPreflightPostEventAccess() else { throw XCTSkip("Native input permission is required.") }
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let clipboard = NSPasteboard(name: .init("FrameReviewLogTest-" + UUID().uuidString))
+        defer { clipboard.releaseGlobally() }
+        fixture.app.launchEnvironment["FRAME_REVIEW_UI_PASTEBOARD"] = clipboard.name.rawValue
+        try await fixture.start(openPreview: false)
+
+        let firstPhoto = fixture.app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))
+        ).firstMatch
+        fixture.key(17) // T
+        try await fixture.wait { (firstPhoto.value as? String)?.contains(", Tagged,") == true }
+        fixture.key(6, flags: .maskCommand) // Command-Z
+        try await fixture.wait { (firstPhoto.value as? String)?.contains(", Untagged,") == true }
+        fixture.key(38, flags: .maskCommand) // Command-J
+
+        let log = fixture.app.windows["Log"]
+        let copy = log.buttons["jobLogCopyFull"]
+        try await fixture.wait { copy.exists && copy.isHittable }
+        try await fixture.wait { log.staticTexts["Undid"].exists }
+        copy.click()
+        try await fixture.wait { clipboard.string(forType: .string) != nil }
+        let report = try XCTUnwrap(clipboard.string(forType: .string))
+        let lines = report.split(separator: "\n")
+        let header = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(lines.first).utf8)) as? [String: Any])
+        XCTAssertEqual(header["type"] as? String, "Frame Review Job Log")
+        let events = try lines.dropFirst().map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        XCTAssertTrue(events.contains { $0?["step"] as? String == "Undo" })
+        XCTAssertTrue(events.contains { $0?["step"] as? String == "Undid" })
+    }
+
+    func testJobLogExpandsTheFilesOfAVerifiedCopy() async throws {
+        guard CGPreflightPostEventAccess() else { throw XCTSkip("Native input permission is required.") }
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let name = ReviewUIFixture.filename(1)
+        let expected = fixture.root.appending(path: "Selects").appending(path: name)
+
+        fixture.key(16, flags: .maskCommand) // Command-Y
+        let copy = app.windows["Copy Photos"]
+        let options = copy.buttons["Show copy options"]
+        try await fixture.wait { options.exists }
+        fixture.key(19, flags: .maskCommand) // Command-2
+        try await fixture.wait { (options.value as? String)?.contains("Selects") == true }
+        fixture.key(36) // Return
+        try await fixture.wait { !copy.exists && FileManager.default.fileExists(atPath: expected.path) }
+
+        fixture.key(38, flags: .maskCommand) // Command-J
+        let log = app.windows["Log"]
+        let jobs = log.popUpButtons["Job"]
+        try await fixture.wait { jobs.exists && jobs.isHittable }
+        jobs.click()
+        let finished = jobs.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy Photos · Selects")).firstMatch
+        try await fixture.wait { finished.exists }
+        finished.click()
+        let files = log.disclosureTriangles.matching(
+            NSPredicate(format: "identifier == %@ OR label == %@", "jobLogTransferFiles", "Transfer Files")
+        ).firstMatch
+        try await fixture.wait { files.exists && files.isHittable }
+        XCTAssertFalse(log.staticTexts[name].exists)
+        files.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 8, dy: 0)).click()
+        try await fixture.wait { log.staticTexts[name].exists }
+    }
+
     func testSidebarContextMenuOpensTheClickedFolder() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

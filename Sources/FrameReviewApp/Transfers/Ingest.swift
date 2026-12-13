@@ -809,6 +809,9 @@ extension Workspace {
                     draft.ingestNotice = "No new captures to ingest. \(preview.skippedCaptureCount.formatted()) already ingested."
                 }
                 if startWhenReady, preview.items.isEmpty {
+                    self.recordJobLog(jobID: nil, workflow: .ingest, step: "No new captures",
+                                      message: "\(preview.skippedCaptureCount.formatted()) already ingested. No files copied.",
+                                      affectedPath: primary.url.path)
                     return
                 }
                 draft.review = ReviewedIngest(
@@ -859,7 +862,7 @@ extension Workspace {
         switch error {
         case .requiresAPFS(let url), .ingestDestinationWithinSource(let url, _):
             return destinationField(for: url) ?? .primaryDestination
-        case .unavailable(let url, _), .unfinishedIngestFolder(let url): return destinationField(for: url)
+        case .unavailable(let url, _), .io(let url, _), .unfinishedIngestFolder(let url): return destinationField(for: url)
         case .overlappingDestinations: return .backupDestination
         case .invalidRecipe: return .fileNames
         default: return nil

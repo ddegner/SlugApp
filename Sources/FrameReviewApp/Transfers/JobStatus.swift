@@ -54,7 +54,7 @@ struct JobStatus: Equatable, Identifiable {
         var showsError: Bool { self == .failed || self == .needsAttention }
     }
 
-    struct Count: Equatable {
+    struct Count: Codable, Equatable, Sendable {
         let completed: Int
         let total: Int
     }
@@ -95,14 +95,25 @@ struct JobStatus: Equatable, Identifiable {
         return "\(progress.completed) of \(progress.total) \(units)"
     }
 
-    static func transfer(_ summary: FileJobSummary, progress: LiveTransferProgress?, phase: Phase, message: String? = nil) -> Self {
-        let live = progress.flatMap { phase.active && $0.jobID == summary.id ? $0 : nil }
+    static func transfer(_ summary: FileJobSummary, progress: LiveTransferProgress?, phase: Phase, message: String? = nil,
+                         destinations: CopyDestinations? = nil) -> Self {
+        let matching = progress.flatMap { $0.jobID == summary.id ? $0 : nil }
+        let live = phase.active ? matching : nil
+        let confirmed = matching.flatMap { value in
+            value.completedCount == summary.completedCount && value.totalCount == summary.totalCount ? value : nil
+        }
+        let reported = live ?? confirmed
+        let primary = (destinations?.primary ?? reported?.primary).flatMap {
+            $0.total > 0 ? Count(completed: $0.completed, total: $0.total) : nil
+        }
+        let backup = (destinations?.backup ?? reported?.backup).flatMap {
+            $0.total > 0 ? Count(completed: $0.completed, total: $0.total) : nil
+        }
         let count = Count(completed: live?.completedCount ?? summary.completedCount, total: live?.totalCount ?? summary.totalCount)
         let workflow = JobLogWorkflow(summary)
         return JobStatus(
             id: summary.id, workflow: workflow, phase: phase, progress: count,
-            primary: live.map { Count(completed: $0.primary.completed, total: $0.primary.total) },
-            backup: live.flatMap { $0.backup.total > 0 ? Count(completed: $0.backup.completed, total: $0.backup.total) : nil },
+            primary: primary, backup: backup,
             destination: summary.primaryDirectory?.path, backupDestination: summary.backupDirectory?.path,
             message: message, failedCount: live?.failedCount ?? summary.failedCount,
             canStop: phase == .running && [.ingest, .copyPhotos, .rename].contains(workflow)
@@ -288,16 +299,22 @@ extension Workspace {
         }
     }
 
-    func showJobOutcome(_ status: JobStatus) {
+    func showJobOutcome(_ status: JobStatus, context: JobLogEvent.Context = .init(), logStep: String? = nil) {
         let severity: JobLogSeverity = switch status.phase {
         case .failed, .needsAttention: .error
         case .stopped, .awaitingResult, .awaitingVerification: .warning
         default: .info
         }
         let awaitingResult = status.phase == .awaitingResult || status.phase == .awaitingVerification
+        var context = context
+        context.action = context.action ?? status.titleOverride
+        if let primary = status.primary {
+            context.transfer = .init(primary: primary, backup: status.backup, backupPath: status.backupDestination)
+        }
         let event = recordJobLog(jobID: status.id, workflow: status.workflow, severity: severity,
-                                 step: status.phase.title, message: status.message ?? status.progressLabel ?? status.headline,
-                                 affectedPath: status.destination, attention: awaitingResult ? .untilJobCompletes : nil)
+                                 step: logStep ?? status.phase.title, message: status.message ?? status.progressLabel ?? status.headline,
+                                 affectedPath: status.destination, attention: awaitingResult ? .untilJobCompletes : nil,
+                                 context: context == .init() ? nil : context)
         reviewActivity.show(status, event: event)
     }
 

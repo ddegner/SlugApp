@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewCore
 import os
 
 enum JobLogWorkflow: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -27,6 +28,22 @@ enum JobLogAttention: String, Codable, Sendable {
 }
 
 struct JobLogEvent: Codable, Equatable, Identifiable, Sendable {
+    struct Context: Codable, Equatable, Sendable {
+        var action: String?
+        var failure: FileOperationFailure?
+        var transferID: UUID?
+        var role: FileJobRole?
+        var sourcePath: String?
+        var transfer: TransferResult?
+        var verifiedPaths: [String]?
+    }
+
+    struct TransferResult: Codable, Equatable, Sendable {
+        let primary: JobStatus.Count
+        let backup: JobStatus.Count?
+        let backupPath: String?
+    }
+
     let id: UUID
     let timestamp: Date
     let jobID: UUID?
@@ -36,6 +53,7 @@ struct JobLogEvent: Codable, Equatable, Identifiable, Sendable {
     let message: String
     let affectedPath: String?
     let attention: JobLogAttention?
+    let context: Context?
 
     var footerAttention: JobLogAttention? {
         attention ?? (severity == .error ? .untilJobCompletes : nil)
@@ -45,7 +63,7 @@ struct JobLogEvent: Codable, Equatable, Identifiable, Sendable {
 
     init(jobID: UUID?, workflow: JobLogWorkflow, severity: JobLogSeverity = .info,
          step: String, message: String, affectedPath: String? = nil,
-         timestamp: Date = .now, id: UUID = UUID(), attention: JobLogAttention? = nil) {
+         timestamp: Date = .now, id: UUID = UUID(), attention: JobLogAttention? = nil, context: Context? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.jobID = jobID
@@ -55,6 +73,15 @@ struct JobLogEvent: Codable, Equatable, Identifiable, Sendable {
         self.message = Self.bounded(message, limit: 4_096)
         self.affectedPath = affectedPath.map { Self.bounded($0, limit: 4_096) }
         self.attention = attention
+        self.context = context
+    }
+
+    var isRoutineFileEvent: Bool {
+        guard workflow == .application, severity == .info else { return false }
+        return switch step {
+        case "Publishing undo", "Publishing redo", "Verified metadata", "Verified move source retired": true
+        default: false
+        }
     }
 
     private static func bounded(_ value: String, limit: Int) -> String {
@@ -76,15 +103,18 @@ struct JobLogQuery: Equatable, Sendable {
     var errorsOnly = false
     var search = ""
     var order = Order.newestFirst
+    var includesFileEvents = true
 
     func includes(_ event: JobLogEvent, matching text: String) -> Bool {
         if let jobID, event.jobID != jobID { return false }
         if let workflow, event.workflow != workflow { return false }
         if errorsOnly, event.severity != .error { return false }
-        if text.isEmpty { return true }
+        if text.isEmpty { return includesFileEvents || !event.isRoutineFileEvent }
         return [event.message, event.step, event.workflow.rawValue, event.severity.rawValue,
-                event.affectedPath, event.jobID?.uuidString]
+                event.affectedPath, event.jobID?.uuidString, event.context?.action,
+                event.context?.sourcePath, event.context?.transferID?.uuidString, event.context?.failure?.code]
             .contains { $0?.localizedStandardContains(text) == true }
+            || (event.context?.verifiedPaths?.contains { $0.localizedStandardContains(text) } ?? false)
     }
 }
 
@@ -109,11 +139,13 @@ struct JobLogSnapshot: Sendable {
         let workflow: JobLogWorkflow
         let date: Date
         var destination: String?
+        var transferSummary: FileJobSummary?
     }
 
     let entries: [JobLogEvent]
     let jobs: [Job]
     let storageError: String?
+    var transferResults: [UUID: JobLogEvent.TransferResult] = [:]
 
     func currentErrors(since sessionStart: Date) -> [JobLogEvent] {
         Self.currentErrors(in: entries, since: sessionStart)
@@ -160,6 +192,17 @@ struct JobLogSnapshot: Sendable {
 /// Log data is diagnostic. The transfer journal and export receipts remain responsible for recovery.
 /// Only the mailbox crosses queues. File IO, snapshots and subscriptions are confined to `queue`.
 final class JobLog: @unchecked Sendable {
+    private struct ReportHeader: Encodable {
+        let type = "Frame Review Job Log"
+        let formatVersion = 1
+        let appVersion: String?
+        let appBuild: String?
+        let macOS: String
+        let copiedAt: String
+        let retainedEntries: Int
+        let storageError: String?
+    }
+
     struct Limits: Sendable {
         var pending = 256
         var entries = 4_096
@@ -271,15 +314,19 @@ final class JobLog: @unchecked Sendable {
                     return firstTime == secondTime ? first.offset < second.offset : firstTime < secondTime
                 }
                 var seen: Set<UUID> = []
+                var transfers: [UUID: JobLogEvent.TransferResult] = [:]
                 let jobs: [JobLogSnapshot.Job] = chronological.reversed().compactMap { line in
                     let event = line.element.event
-                    guard let id = event.jobID, seen.insert(id).inserted else { return nil }
+                    guard let id = event.jobID else { return nil }
+                    if let result = event.context?.transfer, transfers[id] == nil { transfers[id] = result }
+                    guard seen.insert(id).inserted else { return nil }
                     return .init(id: id, workflow: event.workflow, date: event.timestamp)
                 }
                 let text = query.search.trimmingCharacters(in: .whitespacesAndNewlines)
                 let matches = chronological.lazy.map(\.element.event).filter { query.includes($0, matching: text) }
                 let entries = query.order == .newestFirst ? Array(matches.reversed()) : Array(matches)
-                continuation.resume(returning: JobLogSnapshot(entries: entries, jobs: jobs, storageError: error))
+                continuation.resume(returning: JobLogSnapshot(entries: entries, jobs: jobs, storageError: error,
+                                                               transferResults: transfers))
             }
         }
     }
@@ -304,6 +351,27 @@ final class JobLog: @unchecked Sendable {
                     try self.file.export(to: destination)
                     continuation.resume()
                 } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    /// The clipboard report uses the whole retained log, including entries hidden by the window's filters.
+    func fullReport() async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                self.drain()
+                var storageError = self.writingError
+                do { try self.file.loadIfNeeded() }
+                catch { storageError = error.localizedDescription }
+                let header = ReportHeader(
+                    appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                    appBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                    macOS: ProcessInfo.processInfo.operatingSystemVersionString,
+                    copiedAt: Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt).format(.now),
+                    retainedEntries: self.file.entries.count, storageError: storageError
+                )
+                do { continuation.resume(returning: try self.file.report(header)) }
+                catch { continuation.resume(throwing: error) }
             }
         }
     }
@@ -472,6 +540,13 @@ final class JobLog: @unchecked Sendable {
             try bytes(of: entries).write(to: destination, options: .atomic)
         }
 
+        func report(_ header: ReportHeader) throws -> String {
+            var report = try encoder.encode(header)
+            report.append(0x0a)
+            for line in entries { report.append(line.bytes) }
+            return String(decoding: report, as: UTF8.self)
+        }
+
         mutating func clear() throws {
             try loadIfNeeded()
             let previous = entries
@@ -545,6 +620,24 @@ final class JobLog: @unchecked Sendable {
 
         private func errorAt(_ file: URL, code: Int32) -> NSError {
             NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: file.path])
+        }
+    }
+}
+
+extension FileOperationFailure.Stage {
+    var logTitle: String {
+        switch self {
+        case .plan: "Check plan"
+        case .openDestination: "Open destination"
+        case .readSource: "Read source"
+        case .writeCopy: "Write copy"
+        case .verifyCopy: "Verify copy"
+        case .publishCopy: "Publish copy"
+        case .rename: "Rename files"
+        case .verifyMove: "Verify originals before move"
+        case .retireSource: "Move originals to Trash"
+        case .writeMetadata: "Write metadata"
+        case .journal: "Save transfer record"
         }
     }
 }

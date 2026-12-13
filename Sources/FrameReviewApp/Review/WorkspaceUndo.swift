@@ -196,16 +196,17 @@ extension Workspace {
                 reviewUndoHistory.complete(action, direction: direction, started: generation)
                 let message = "\(direction.completed) \(action.name)"
                 reviewHistoryStatusID = postReviewStatus(message)
-                recordJobLog(jobID: job, workflow: .application, step: direction.completed, message: action.name)
+                let result = reviewUndoProgress?.progress.map { "\(action.name) · \($0.completed) of \($0.total) file changes verified" }
+                recordJobLog(jobID: job, workflow: .application, step: direction.completed, message: result ?? action.name)
             } catch {
                 reviewUndoHistory.discardFailedReplay(action)
                 invalidateNativeMetadataRedo(for: action.targets)
                 reviewStatusMessage.dismiss(reviewHistoryStatusID)
                 NSSound.beep()
                 let message = "Couldn’t \(direction.rawValue) \(action.name). \(error.localizedDescription)"
-                recordJobLog(jobID: job, workflow: .application, severity: .error, step: "\(direction.name) failed", message: message)
                 showJobOutcome(JobStatus(id: job, workflow: .application, phase: .failed,
-                                         message: message, titleOverride: "\(direction.name) Failed"))
+                                         message: message, titleOverride: "\(direction.name) Failed"),
+                               context: .init(action: direction.name), logStep: "\(direction.name) failed")
                 if case .metadata = effect { try? await reloadHistoryMetadata(action.targets) }
                 refreshReviewHistoryViews(action.targets)
                 await jobLog.flush()
@@ -298,22 +299,19 @@ extension Workspace {
             let change = files[index]
             let source = change.source(for: direction)
             let desired = change.destination(for: direction)
-            let path = change.url.path
-            let log = jobLog
             let captureIndex = captureByFile[change.url]
             let result: MetadataFileChange.State
             do {
                 try Task.checkCancellation()
-                result = try await metadata.restoreHistoryChange(
-                    change, direction: direction, matching: captureIndex.map { captures[$0] }, beforeExchange: { _ in
-                    log.record(.init(jobID: jobID, workflow: .application, severity: .info,
-                                     step: "Publishing \(direction.rawValue)", message: "Restoring verified metadata bytes.", affectedPath: path))
-                })
+                result = try await metadata.restoreHistoryChange(change, direction: direction,
+                                                                 matching: captureIndex.map { captures[$0] })
             } catch {
                 let uncertain = (error as? XMPSidecarWriteFailure)?.publication == .uncertain
                 let step = uncertain ? "Metadata state could not be verified" : "Metadata was not written"
+                let verifiedPaths = sequence.prefix(completed).suffix(8).map { files[$0].url.path }
                 recordJobLog(jobID: jobID, workflow: .application, severity: .warning,
-                             step: step, message: error.localizedDescription, affectedPath: path)
+                             step: step, message: error.localizedDescription, affectedPath: change.url.path,
+                             context: .init(failure: .init(stage: .writeMetadata, error: error), verifiedPaths: verifiedPaths))
                 throw HandoffAdmissionError(reason: "\(completed) of \(sequence.count) metadata writes verified. \(error.localizedDescription)")
             }
             if let captureIndex {
@@ -324,7 +322,6 @@ extension Workspace {
             }
             reviewUndoHistory.rebind(desired, to: result, at: change.url)
             publishUndoMetadata(result.file, replacing: source.file, at: change.url, targets: action.targets)
-            recordJobLog(jobID: jobID, workflow: .application, step: "Verified metadata", message: direction.name, affectedPath: path)
             reviewUndoProgress?.progress = .init(completed: completed + 1, total: sequence.count)
         }
         try await reloadHistoryMetadata(action.targets)

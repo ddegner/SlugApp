@@ -660,7 +660,12 @@ extension Workspace {
             let (updates, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
             let listener = Task {
                 var deliveredFirstPrimary = false
-                var reportedErrors: [UUID: String] = [:]
+                struct Issue: Hashable {
+                    let role: FileJobRole
+                    let failure: FileOperationFailure?
+                    let reason: String?
+                }
+                var reportedErrors = Set<Issue>()
                 for await _ in updates {
                     let batch = mailbox.take()
                     guard let progress = batch.progress else { continue }
@@ -688,10 +693,15 @@ extension Workspace {
                                                   affectedPath: (item.residualStage ?? item.destination).path,
                                                   attention: .untilAcknowledged)
                             }
-                            guard let error = item.error, reportedErrors[item.id] != error else { continue }
-                            reportedErrors[item.id] = error
+                            guard let error = item.error else { continue }
+                            let reason = item.failure == nil || item.failure?.code == "unavailable" ? error : nil
+                            guard reportedErrors.insert(Issue(role: item.role, failure: item.failure, reason: reason)).inserted else {
+                                continue
+                            }
                             self.recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .error,
-                                              step: "File verification", message: error, affectedPath: item.destination.path)
+                                              step: item.failure?.stage.logTitle ?? "Transfer file", message: error,
+                                              affectedPath: item.destination.path,
+                                              context: .init(failure: item.failure, role: item.role, sourcePath: item.source.path))
                         }
                     }
                     self.transferWorkflow.liveProgress = progress
@@ -766,7 +776,7 @@ extension Workspace {
                 }
                 showJobOutcome(.transfer(currentJobSummary ?? latest.summary, progress: liveTransferProgress,
                                          phase: latest.isComplete ? .done : .failed,
-                                         message: latest.isComplete ? embeddingSummary : failure))
+                                         message: latest.isComplete ? embeddingSummary : failure, destinations: destinations))
             } catch {
                 continuation.finish()
                 await listener.value
@@ -783,9 +793,12 @@ extension Workspace {
                 let reason = stopped ? "Stopped. Verified files have been kept." : error.localizedDescription
                 operationMessage = [reason, (latestJob ?? job).resultCounts, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
                 let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? jobSummary
+                let failure: FileOperationFailure?
+                if case .journal = error as? FileOperationError { failure = .init(stage: .journal, error: error) }
+                else { failure = nil }
                 showJobOutcome(.transfer(latest, progress: liveTransferProgress,
-                                         phase: stopped ? .stopped : .failed,
-                                         message: operationMessage))
+                                         phase: stopped ? .stopped : .failed, message: operationMessage),
+                               context: .init(failure: failure))
             }
         }
         if isStoppingTransferForQuit { task.cancel() }

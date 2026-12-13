@@ -211,10 +211,12 @@ struct TransferLogWorkflowTests {
         #expect(unavailable == nil)
         let recovery = try #require(try await workspace.readTransferRecovery(jobID: interrupted.id))
         #expect(!recovery.canResume)
-        #expect(recovery.restartMessage?.contains("original card or folder") == true)
         #expect(recovery.primary.verified == 1 && recovery.primary.total == 2)
         #expect(recovery.unfinishedFiles.map(\.destination) == [secondOutput])
         #expect(recovery.unfinishedFiles.first?.error?.contains("Simulated card removal") == true)
+        #expect(recovery.unfinishedFiles.first?.failure?.stage == .publishCopy)
+        #expect(recovery.unfinishedFiles.first?.failure?.systemDomain == "TransferLogWorkflowTests")
+        #expect(recovery.unfinishedFiles.first?.failure?.systemCode == 1)
         #expect(recovery.reconnectFolders.isEmpty)
         #expect(workspace.transferReservations?[interrupted.id] == nil)
         #expect(workspace.jobLeases[interrupted.id] == nil)
@@ -233,9 +235,14 @@ struct TransferLogWorkflowTests {
         await workspace.jobLog.flush()
         let savedLog = await workspace.jobLog.snapshot(matching: .init(jobID: interrupted.id, errorsOnly: true))
         #expect(savedLog.entries.contains { $0.message.contains("Simulated card removal") })
+        #expect(savedLog.entries.contains { $0.message.contains("Start a new Ingest from the original card or folder") })
+        let detail = try #require(savedLog.entries.first { $0.context?.failure?.stage == .publishCopy })
+        #expect(detail.context?.sourcePath == second.resolvingSymlinksInPath().path)
+        #expect(detail.context?.role == .primary)
+        #expect(savedLog.transferResults[interrupted.id]?.primary == .init(completed: 1, total: 2))
     }
 
-    @Test func logOffersRepeatCopyWithoutResumeAndCanLoadRenameRecovery() async throws {
+    @Test func logLoadsCopyWithoutResumeAndCanLoadRenameRecovery() async throws {
         let fixture = try HistoryFixture()
         defer { fixture.remove() }
         let workspace = fixture.workspace
@@ -249,7 +256,6 @@ struct TransferLogWorkflowTests {
         await workspace.historyTask?.value
 
         let copyRecovery = try #require(try await workspace.readTransferRecovery(jobID: copy.id))
-        #expect(copyRecovery.restartMessage?.contains("Start a new Copy Photos") == true)
         #expect(!copyRecovery.canResume)
         #expect(copyRecovery.reconnectFolders.isEmpty)
         #expect(!copyRecovery.job.canReconnectTransferFolder(fixture.output.resolvingSymlinksInPath()))
@@ -259,7 +265,6 @@ struct TransferLogWorkflowTests {
 
         let renameRecovery = try #require(try await workspace.readTransferRecovery(jobID: rename.id))
         #expect(renameRecovery.canResume)
-        #expect(renameRecovery.restartMessage == nil)
         #expect(renameRecovery.reconnectFolders.map(\.path) == [fixture.source.resolvingSymlinksInPath().path])
         #expect(renameRecovery.job.canReconnectTransferFolder(fixture.source.resolvingSymlinksInPath()))
     }

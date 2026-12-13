@@ -454,6 +454,8 @@ extension Workspace {
         into destination: PhotoDropDestination, move: Bool, id: UUID
     ) async {
         let title = move ? "Move Photos" : "Copy Photos"
+        var diagnostic = JobLogEvent.Context(action: title)
+        var failureStage = FileOperationFailure.Stage.plan
         var failures = received.failures
         do {
             guard let lease = destination.lease, let identity = destination.identity,
@@ -522,6 +524,9 @@ extension Workspace {
                                          titleOverride: move ? "No Photos Moved" : "No Photos Copied"))
                 return
             }
+            diagnostic.transferID = plan.id
+            recordJobLog(jobID: id, workflow: .application, step: "Start",
+                         message: "\(plan.items.count) files", affectedPath: lease.url.path, context: diagnostic)
             let movedGroups = Set(plan.items.lazy.filter { move && $0.group < originalGroupCount }.map(\.group))
             let history: ReviewHistoryAction?
             if !movedGroups.isEmpty {
@@ -538,18 +543,27 @@ extension Workspace {
             dropJobStatus = JobStatus(id: id, workflow: .application, phase: .running,
                                       progress: .init(completed: 0, total: plan.items.count),
                                       destination: lease.url.path, titleOverride: move ? "Moving Photos" : "Copying Photos")
-            let (copy, _) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: move) { [weak self] result in
+            failureStage = .writeCopy
+            let (copy, destinations) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: move) { [weak self] result in
                 Task { @MainActor [weak self] in
                     guard self?.dropJobStatus?.id == id else { return }
                     self?.dropJobStatus?.progress = .init(completed: result.completedCount, total: result.totalCount)
                 }
             }
+            diagnostic.transfer = .init(primary: .init(completed: destinations.primary.completed, total: destinations.primary.total),
+                                        backup: nil, backupPath: nil)
             guard copy.isComplete else {
-                throw HandoffAdmissionError(reason: copy.items.first { $0.status == .failed }?.error ?? "Some files could not be copied.")
+                let failed = copy.items.first { $0.status == .failed }
+                diagnostic.failure = failed?.failure
+                diagnostic.role = failed?.role
+                diagnostic.sourcePath = failed?.source.path
+                throw HandoffAdmissionError(reason: failed?.error ?? "Some files could not be copied.")
             }
             if let history {
+                failureStage = .verifyMove
                 let receipt = try await operations.fileHistoryReceipt(for: copy, groups: movedGroups)
                 let log = jobLog
+                failureStage = .retireSource
                 try await operations.trashVerifiedCopySources(copy, groups: movedGroups) { member in
                     log.record(.init(jobID: id, workflow: .application, severity: .info,
                                      step: "Verified move source retired", message: member.source.lastPathComponent,
@@ -560,10 +574,11 @@ extension Workspace {
             }
             let finished = movedGroups.isEmpty ? "Photos Copied" : "Photos Moved"
             let skipped = skippedPhotos == 1 ? "Skipped 1 photo." : "Skipped \(skippedPhotos) photos."
+            let result = "\(copy.completedCount) files verified."
             showJobOutcome(JobStatus(id: id, workflow: .application, phase: failures.isEmpty ? .done : .needsAttention,
                                      destination: lease.url.path,
-                                     message: failures.isEmpty ? (skippedPhotos > 0 ? skipped : nil) : failures.joined(separator: "\n"),
-                                     titleOverride: finished))
+                                     message: failures.isEmpty ? (skippedPhotos > 0 ? "\(result) \(skipped)" : result) : failures.joined(separator: "\n"),
+                                     titleOverride: finished), context: diagnostic)
             let touchedSources = Set(copy.items.filter { move && $0.group < originalGroupCount }
                 .map { $0.source.deletingLastPathComponent().resolvingSymlinksInPath() })
             for tab in tabs where !tab.isLoading {
@@ -573,7 +588,8 @@ extension Workspace {
                 }) { scan(tab) }
             }
         } catch {
-            reportDropFailure(error, at: destination.requestedURL, title: title, id: id)
+            if diagnostic.failure == nil { diagnostic.failure = .init(stage: failureStage, error: error) }
+            reportDropFailure(error, at: destination.requestedURL, title: title, id: id, context: diagnostic)
         }
     }
 
@@ -694,8 +710,9 @@ extension Workspace {
         }
     }
 
-    private func reportDropFailure(_ error: Error, at folder: URL?, title: String, id: UUID = UUID()) {
+    private func reportDropFailure(_ error: Error, at folder: URL?, title: String, id: UUID = UUID(),
+                                   context: JobLogEvent.Context = .init()) {
         showJobOutcome(JobStatus(id: id, workflow: .application, phase: .failed, destination: folder?.path,
-                                 message: error.localizedDescription, titleOverride: title))
+                                 message: error.localizedDescription, titleOverride: title), context: context)
     }
 }
