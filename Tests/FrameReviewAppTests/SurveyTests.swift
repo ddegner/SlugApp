@@ -436,14 +436,19 @@ struct SurveyTests {
         override var isVisible: Bool { true }
     }
 
-    @Test func surveyLeavesSpaceBetweenPhotosAndAlongTheDisplayEdges() throws {
+    @Test(arguments: LightTableOrientation.allCases)
+    func surveyLeavesSpaceBetweenPhotosAndAlongTheDisplayEdges(_ orientation: LightTableOrientation) throws {
         let size = CGSize(width: 1800, height: 1200)
-        let tiles = SurveyLayout.frames(aspects: Array(repeating: 1.5, count: 4), in: size)
+        let aspect: CGFloat = orientation == .rows ? 1.5 : 1 / 1.5
+        let tiles = SurveyLayout.frames(aspects: Array(repeating: aspect, count: 4),
+                                        in: orientation.transpose(size), orientation: orientation)
+            .map(orientation.transpose)
         try #require(tiles.count == 4)
-        #expect(tiles[1].minX - tiles[0].maxX >= 24)
-        #expect(tiles[2].minY - tiles[0].maxY == 24)
-        #expect(tiles[0].minX >= 24 && tiles[0].minY >= 24)
-        #expect(tiles[3].maxX <= size.width - 24 && tiles[3].maxY <= size.height - 24)
+        let minimumGap: CGFloat = 36 - 0.001
+        #expect(tiles[1].minX - tiles[0].maxX >= minimumGap)
+        #expect(tiles[2].minY - tiles[0].maxY >= minimumGap)
+        #expect(tiles[0].minX >= minimumGap && tiles[0].minY >= minimumGap)
+        #expect(tiles[3].maxX <= size.width - minimumGap && tiles[3].maxY <= size.height - minimumGap)
     }
 
     @Test(arguments: LightTableOrientation.allCases)
