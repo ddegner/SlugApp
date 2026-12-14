@@ -189,7 +189,7 @@ struct ArrangementWorkflowTests {
             controller.cancelPrefetch()
             window.contentView = nil
         }
-        controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+        controller.update(generation: tab.layoutGeneration)
         scroll.layoutSubtreeIfNeeded()
         await Task.yield()
 

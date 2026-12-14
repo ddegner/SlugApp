@@ -1754,21 +1754,28 @@ final class Workspace {
         togglePick(surfaceMode: surfaceMode)
     }
 
+    private var activeContactSheetGrid: GridController? {
+        activeTab.flatMap { GridSurface.find(in: contactSheetWindow?.contentView, for: $0)?.owner }
+    }
+
+    var contactSheetZoomSize: Double {
+        activeContactSheetGrid?.liveZoomSize ?? preferences.thumbnailSize
+    }
+
     func adjustContactSheetZoom(by steps: Int) {
-        let range = ReviewPreferences.thumbnailSizeRange
-        let width = preferences.thumbnailSize + Double(steps) * ReviewPreferences.thumbnailSizeStep
-        let bounded = min(max(width, range.lowerBound), range.upperBound)
-        guard preferences.thumbnailSize != bounded else { return }
-        setContactSheetThumbnailSize(bounded)
-        savePreferences()
+        if activeContactSheetGrid?.zoomThumbnailsFromKeyboard(by: steps) == true { return }
+        commitContactSheetThumbnailSize(ContactSheetZoomSizing.keyboardSize(from: preferences.thumbnailSize, by: steps))
     }
 
     func setContactSheetThumbnailSize(_ size: Double) {
+        activeContactSheetGrid?.prepareSelectionForZoom(to: size)
+        commitContactSheetThumbnailSize(size)
+    }
+
+    func commitContactSheetThumbnailSize(_ size: Double) {
         guard preferences.thumbnailSize != size else { return }
-        if let tab = activeTab {
-            GridSurface.find(in: contactSheetWindow?.contentView, for: tab)?.owner?.prepareSelectionForZoom(to: size)
-        }
         preferences.thumbnailSize = size
+        savePreferences()
     }
 
     private func setFocusedPicked(_ picked: Bool, surfaceMode: ReviewMode?) {

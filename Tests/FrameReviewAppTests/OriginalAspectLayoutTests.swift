@@ -3,46 +3,38 @@ import Testing
 @testable import FrameReviewApp
 
 struct OriginalAspectLayoutTests {
-    @Test func thumbnailPinchAccumulatesInputUntilTheSliderChanges() {
-        var pinch = ContactSheetThumbnailPinch(width: 176)
-        #expect(pinch.resize(by: 0.02, displayedWidth: 176) == nil)
-        #expect(pinch.resize(by: 0.02, displayedWidth: 176) == 190)
-        #expect(pinch.resize(by: 0.02, displayedWidth: 190) == nil)
-        #expect(pinch.resize(by: 0.06, displayedWidth: 190) == 204)
-        #expect(pinch.resize(by: 0, displayedWidth: 204) == nil)
-    }
-
-    @Test func thumbnailPinchClampsAndCanReverseAtBothSliderLimits() {
-        let range = ReviewPreferences.thumbnailSizeRange
-        var pinch = ContactSheetThumbnailPinch(width: 176)
-        #expect(pinch.resize(by: 5, displayedWidth: 176) == range.upperBound)
-        #expect(pinch.resize(by: 0.1, displayedWidth: range.upperBound) == nil)
-        #expect(pinch.resize(by: -0.1, displayedWidth: range.upperBound) == 400)
-        #expect(pinch.resize(by: -5, displayedWidth: 400) == range.lowerBound)
-        #expect(pinch.resize(by: -0.1, displayedWidth: range.lowerBound) == nil)
-        #expect(pinch.resize(by: 0.25, displayedWidth: range.lowerBound) == 50)
-        #expect(pinch.resize(by: .infinity, displayedWidth: 50) == nil)
-
-        var existingDefault = ContactSheetThumbnailPinch(width: 174)
-        #expect(existingDefault.resize(by: 0.001, displayedWidth: 174) == nil)
+    @Test(arguments: [36.0, 174, 442])
+    func contactSheetKeepsItsThumbnailSizeAndFitsMoreColumnsInWiderWindows(_ size: Double) {
+        let narrow = ContactSheetZoomSizing(width: 470).grid(forPreference: size)
+        let wide = ContactSheetZoomSizing(width: 3840).grid(forPreference: size)
+        #expect(narrow.side == size && wide.side == size)
+        #expect(wide.columns > narrow.columns)
+        if size == 36 {
+            #expect(narrow.columns == 9 && wide.columns == 79)
+        }
+        for grid in [narrow, wide] {
+            #expect(grid.horizontalGap >= 12)
+            #expect(grid.x(of: 0) == grid.horizontalGap)
+            #expect(abs(grid.viewportWidth - grid.x(of: grid.columns - 1) - grid.side - grid.horizontalGap) < 1e-6)
+        }
     }
 
     @Test func contactSheetKeepsEqualSquaresWithoutReadingImageDimensions() {
-        let unloaded = OriginalAspectGeometry(itemCount: 3, viewportExtent: 374, preferredWidth: 174, filmstrip: false) { _ in nil }
+        let unloaded = OriginalAspectGeometry(itemCount: 3, viewportExtent: 384, preferredWidth: 174, filmstrip: false) { _ in nil }
         let ratios: [CGFloat] = [0.3, 2.4, 1]
         var aspectReads = 0
-        let loaded = OriginalAspectGeometry(itemCount: ratios.count, viewportExtent: 374, preferredWidth: 174, filmstrip: false) {
+        let loaded = OriginalAspectGeometry(itemCount: ratios.count, viewportExtent: 384, preferredWidth: 174, filmstrip: false) {
             aspectReads += 1
             return ratios[$0]
         }
         #expect(aspectReads == 0)
         #expect(loaded.frames == unloaded.frames)
         #expect(loaded.frames == [
-            CGRect(x: 6, y: 6, width: 178, height: 178),
-            CGRect(x: 190, y: 6, width: 178, height: 178),
-            CGRect(x: 6, y: 190, width: 178, height: 178)
+            CGRect(x: 12, y: 6, width: 174, height: 174),
+            CGRect(x: 198, y: 6, width: 174, height: 174),
+            CGRect(x: 12, y: 186, width: 174, height: 174)
         ])
-        #expect(loaded.contentSize == CGSize(width: 374, height: 374))
+        #expect(loaded.contentSize == CGSize(width: 384, height: 366))
     }
 
     @Test(arguments: [CGFloat(610), 737, 890, 1000.5])
@@ -54,9 +46,9 @@ struct OriginalAspectLayoutTests {
         let sparse = OriginalAspectGeometry(itemCount: 1, viewportExtent: width, preferredWidth: 174, filmstrip: false) { _ in nil }
         let growing = OriginalAspectGeometry(itemCount: row.count + 1, viewportExtent: width, preferredWidth: 174, filmstrip: false) { _ in nil }
         let next = try #require(growing.frames.last)
-        let gutter = OriginalAspectGeometry.spacing
+        let gutter = try #require(full.contactSheet?.horizontalGap)
 
-        #expect(first.minX == gutter && first.minY == gutter)
+        #expect(first.minX == gutter && first.minY == OriginalAspectGeometry.inset)
         #expect(abs(width - last.maxX - gutter) < 1e-6)
         for (left, right) in zip(row, row.dropFirst()) {
             #expect(abs(right.minX - left.maxX - gutter) < 1e-6)
@@ -65,28 +57,8 @@ struct OriginalAspectLayoutTests {
         #expect(sparse.frames == Array(full.frames.prefix(1)))
         #expect(growing.frames == Array(full.frames.prefix(row.count + 1)))
         #expect(next.minX == first.minX)
-        #expect(abs(next.minY - first.maxY - gutter) < 1e-6)
-        #expect(abs(growing.contentSize.height - next.maxY - gutter) < 1e-6)
-    }
-
-    @Test func contactSheetPreservesTheDensityForExistingSizes() {
-        let standard = OriginalAspectGeometry.contactSheetColumns(width: 890, preferredWidth: 174)
-        let larger = OriginalAspectGeometry.contactSheetColumns(width: 890, preferredWidth: 210)
-
-        #expect(standard.capacity == 5)
-        #expect(abs(standard.side - 170.8) < 1e-6)
-        #expect(larger.capacity == 4 && larger.side > standard.side)
-    }
-
-    @Test(arguments: [CGFloat(320), 890, 1_600, 2_800])
-    func contactSheetCanUseTwentyColumnsOrOne(_ width: CGFloat) {
-        let sizes = ReviewPreferences.thumbnailSizeRange
-        let smallest = OriginalAspectGeometry.contactSheetColumns(width: width, preferredWidth: sizes.lowerBound)
-        let largest = OriginalAspectGeometry.contactSheetColumns(width: width, preferredWidth: sizes.upperBound)
-        #expect(smallest.capacity == 20)
-        #expect(smallest.side > 0)
-        #expect(largest.capacity == 1)
-        #expect(largest.side == width - 2 * OriginalAspectGeometry.inset)
+        #expect(abs(next.minY - first.maxY - OriginalAspectGeometry.spacing) < 1e-6)
+        #expect(abs(growing.contentSize.height - next.maxY - OriginalAspectGeometry.inset) < 1e-6)
     }
 
     @Test func contactSheetClampsSquaresToTheViewportAndKeepsEarlierPositionsWhileScanning() {
@@ -94,7 +66,7 @@ struct OriginalAspectLayoutTests {
         let initial = OriginalAspectGeometry(itemCount: 2, viewportExtent: width, preferredWidth: 300, filmstrip: false) { _ in nil }
         let later = OriginalAspectGeometry(itemCount: 5, viewportExtent: width, preferredWidth: 300, filmstrip: false) { _ in nil }
         #expect(initial.frames == Array(later.frames.prefix(initial.frames.count)))
-        #expect(later.frames.allSatisfy { $0.width == 108 && $0.height == 108 && $0.minX == 6 })
+        #expect(later.frames.allSatisfy { $0.width == 96 && $0.height == 96 && $0.minX == 12 })
         #expect(later.contentSize.width == width)
     }
 

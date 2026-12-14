@@ -66,6 +66,9 @@ final class PhotoTileOverlay: NSView {
     var usesDarkTheme = false {
         didSet { if oldValue != usesDarkTheme { needsDisplay = true } }
     }
+    var showsZoomHighlight = false {
+        didSet { if oldValue != showsZoomHighlight { needsDisplay = true } }
+    }
 
     var thumbnailUnavailable = false {
         didSet { if oldValue != thumbnailUnavailable { needsDisplay = true } }
@@ -77,8 +80,8 @@ final class PhotoTileOverlay: NSView {
         super.draw(dirtyRect)
         filenameHitFrame = nil
         guard let metadata, bounds.width > 12, bounds.height > 19 else { return }
-        if usesDarkTheme && metadata.selected {
-            drawSelectionBrackets(focused: metadata.focused)
+        if showsZoomHighlight || (usesDarkTheme && metadata.selected) {
+            drawSelectionBrackets(focused: showsZoomHighlight || metadata.focused)
         }
         if thumbnailUnavailable, let image = Self.unavailableImage {
             let frame = NSRect(x: bounds.midX - image.size.width / 2, y: bounds.midY - image.size.height / 2,
@@ -143,7 +146,8 @@ final class PhotoTileOverlay: NSView {
         context.addPath(path)
         context.strokePath()
         context.setLineWidth(width)
-        context.setStrokeColor(ReviewTheme.brackets.withAlphaComponent(focused ? 1 : 0.82).cgColor)
+        let color = showsZoomHighlight ? NSColor.controlAccentColor : ReviewTheme.brackets.withAlphaComponent(focused ? 1 : 0.82)
+        context.setStrokeColor(color.cgColor)
         context.addPath(path)
         context.strokePath()
         context.restoreGState()

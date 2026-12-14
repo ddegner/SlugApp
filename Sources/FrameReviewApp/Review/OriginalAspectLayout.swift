@@ -11,18 +11,32 @@ enum FilmstripPosition: String, CaseIterable {
 }
 
 struct OriginalAspectGeometry {
-    private struct ContactSheet {
-        let columns: [CGFloat]
-        let rows: [CGFloat]
+    struct ContactSheet: Equatable {
+        let viewportWidth: CGFloat
+        let columns: Int
         let side: CGFloat
+        let horizontalGap: CGFloat
+
+        var columnPitch: CGFloat { side + horizontalGap }
+        var rowPitch: CGFloat { side + OriginalAspectGeometry.spacing }
+
+        func x(of column: Int) -> CGFloat { horizontalGap + CGFloat(column) * columnPitch }
+        func y(of row: Int) -> CGFloat { OriginalAspectGeometry.inset + CGFloat(row) * rowPitch }
+
+        func column(nearestTo x: CGFloat) -> Int {
+            let column = ((x - horizontalGap - side / 2) / columnPitch).rounded()
+            return Int(min(CGFloat(columns - 1), max(0, column)))
+        }
+
+        func rows(for count: Int) -> Int { (count - 1) / columns + 1 }
 
         func frame(at index: Int) -> CGRect {
-            CGRect(x: columns[index % columns.count], y: rows[index / columns.count], width: side, height: side)
+            CGRect(x: x(of: index % columns), y: y(of: index / columns), width: side, height: side)
         }
 
         func items(inRow index: Int, itemCount: Int) -> Range<Int> {
-            let start = index * columns.count
-            return start..<(start + min(columns.count, itemCount - start))
+            let start = index * columns
+            return start..<min(itemCount, start + columns)
         }
     }
 
@@ -33,7 +47,7 @@ struct OriginalAspectGeometry {
 
     private(set) var contentSize: CGSize = .zero
     private var filmstripFrames: [CGRect] = []
-    private var contactSheet: ContactSheet?
+    private(set) var contactSheet: ContactSheet?
     private let filmstripPosition: FilmstripPosition?
     private let itemCount: Int
 
@@ -53,7 +67,10 @@ struct OriginalAspectGeometry {
             buildFilmstrip(itemCount, crossAxisExtent: viewportExtent, position: filmstripPosition,
                            aspectRatioAtIndex: aspectRatioAtIndex)
         } else {
-            buildContactSheet(itemCount, width: viewportExtent, preferredWidth: preferredWidth)
+            let grid = ContactSheetZoomSizing(width: viewportExtent).grid(forPreference: preferredWidth)
+            contactSheet = grid
+            contentSize = CGSize(width: grid.viewportWidth,
+                                 height: grid.y(of: grid.rows(for: self.itemCount) - 1) + grid.side + Self.inset)
         }
     }
 
@@ -83,54 +100,6 @@ struct OriginalAspectGeometry {
             : CGSize(width: crossAxisExtent, height: length)
     }
 
-    static func contactSheetColumns(width: CGFloat, preferredWidth: CGFloat) -> (capacity: CGFloat, side: CGFloat, inset: CGFloat) {
-        let horizontalInset = min(Self.inset, max(0, (width - 1) / 2))
-        let rowWidth = width - 2 * horizontalInset
-        let requestedWidth = preferredWidth.isFinite ? preferredWidth : Self.minimumTileWidth
-        let widthWithGutter = rowWidth + Self.spacing
-        let maximumColumns = (widthWithGutter / (Self.minimumTileWidth + Self.spacing)).rounded(.down)
-        let legacySizes = 106.0...300.0
-        let supportedSizes = ReviewPreferences.thumbnailSizeRange
-        // Preserve the density of saved sizes and extend both ends to fixed column counts.
-        let capacity: CGFloat
-        func fittedColumns(at size: CGFloat) -> CGFloat {
-            let preferred = (widthWithGutter / (size + Self.spacing)).rounded()
-            return max(1, min(20, maximumColumns, preferred))
-        }
-        if requestedWidth < legacySizes.lowerBound {
-            let baseline = fittedColumns(at: legacySizes.lowerBound)
-            let narrowest = max(1, min(20, (widthWithGutter / (Self.spacing + 1)).rounded(.down)))
-            let fraction = min(1, (legacySizes.lowerBound - requestedWidth) / (legacySizes.lowerBound - supportedSizes.lowerBound))
-            capacity = (baseline + (narrowest - baseline) * fraction).rounded()
-        } else if requestedWidth > legacySizes.upperBound {
-            let baseline = fittedColumns(at: legacySizes.upperBound)
-            let fraction = min(1, (requestedWidth - legacySizes.upperBound) / (supportedSizes.upperBound - legacySizes.upperBound))
-            capacity = (baseline + (1 - baseline) * fraction).rounded()
-        } else {
-            capacity = fittedColumns(at: requestedWidth)
-        }
-        return (capacity, widthWithGutter / capacity - Self.spacing, horizontalInset)
-    }
-
-    private mutating func buildContactSheet(_ count: Int, width: CGFloat, preferredWidth: CGFloat) {
-        // Density depends on the viewport so arrivals keep their places, including in incomplete rows.
-        let (capacity, side, leading) = Self.contactSheetColumns(width: width, preferredWidth: preferredWidth)
-        let step = side + Self.spacing
-        let columnCount = Int(min(CGFloat(count), capacity))
-        let columns = (0..<columnCount).map { leading + CGFloat($0) * step }
-        var rows: [CGFloat] = []
-        rows.reserveCapacity((count - 1) / columnCount + 1)
-        var y = Self.inset
-
-        // Keep the same cumulative row positions at fractional widths.
-        for _ in stride(from: 0, to: count, by: columnCount) {
-            rows.append(y)
-            y += step
-        }
-        contactSheet = ContactSheet(columns: columns, rows: rows, side: side)
-        contentSize = CGSize(width: width, height: y - Self.spacing + Self.inset)
-    }
-
     func frame(at index: Int) -> CGRect? {
         guard (0..<itemCount).contains(index) else { return nil }
         if let contactSheet { return contactSheet.frame(at: index) }
@@ -141,17 +110,15 @@ struct OriginalAspectGeometry {
         guard itemCount > 0, !rect.isEmpty else { return [] }
         var indices: [Int] = []
         if let contactSheet {
-            let columns = contactSheet.columns
-            let firstColumn = firstIndex(in: columns.indices) { columns[$0] + contactSheet.side > rect.minX }
-            let lastColumn = firstIndex(in: firstColumn..<columns.endIndex) { columns[$0] >= rect.maxX }
+            let firstColumn = firstIndex(in: 0..<contactSheet.columns) { contactSheet.x(of: $0) + contactSheet.side > rect.minX }
+            let lastColumn = firstIndex(in: firstColumn..<contactSheet.columns) { contactSheet.x(of: $0) >= rect.maxX }
             guard firstColumn < lastColumn else { return [] }
-            var rowIndex = firstIndex(in: contactSheet.rows.indices) {
-                contactSheet.rows[$0] + contactSheet.side > rect.minY
-            }
-            while rowIndex < contactSheet.rows.endIndex, contactSheet.rows[rowIndex] < rect.maxY {
+            let rows = contactSheet.rows(for: itemCount)
+            var rowIndex = firstIndex(in: 0..<rows) { contactSheet.y(of: $0) + contactSheet.side > rect.minY }
+            while rowIndex < rows, contactSheet.y(of: rowIndex) < rect.maxY {
                 let row = contactSheet.items(inRow: rowIndex, itemCount: itemCount)
                 let start = row.lowerBound + firstColumn
-                let end = min(row.lowerBound + lastColumn, row.upperBound)
+                let end = min(row.upperBound, row.lowerBound + lastColumn)
                 if start < end { indices.append(contentsOf: start..<end) }
                 rowIndex += 1
             }
@@ -178,10 +145,10 @@ struct OriginalAspectGeometry {
 
     func verticalDestination(from index: Int, step: Int) -> Int? {
         guard let contactSheet, (0..<itemCount).contains(index), step != 0 else { return nil }
-        let columns = contactSheet.columns.count
+        let columns = contactSheet.columns
         let current = index / columns
         let (destination, overflow) = current.addingReportingOverflow(step)
-        guard !overflow, contactSheet.rows.indices.contains(destination) else { return nil }
+        guard !overflow, (0..<contactSheet.rows(for: itemCount)).contains(destination) else { return nil }
         let candidates = contactSheet.items(inRow: destination, itemCount: itemCount)
         return candidates.lowerBound + min(index % columns, candidates.count - 1)
     }
@@ -204,18 +171,31 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
     private var preparedCount = 0
     private var preparedExtent: CGFloat = 0
     private var viewportExtent: CGFloat = 0
-
-    var preferredWidth: CGFloat = 174 {
-        didSet {
-            guard oldValue != preferredWidth, geometry != nil else { return }
-            let previous = OriginalAspectGeometry.contactSheetColumns(width: preparedExtent, preferredWidth: oldValue)
-            let updated = OriginalAspectGeometry.contactSheetColumns(width: preparedExtent, preferredWidth: preferredWidth)
-            if previous.capacity != updated.capacity { invalidateGeometry() }
-        }
+    private(set) var preferredWidth: CGFloat = 174
+    var zoomPreviewAnchor: IndexPath? {
+        didSet { if zoomPreviewAnchor != oldValue { invalidateLayout() } }
     }
+
     override init() { super.init() }
 
     required init?(coder: NSCoder) { nil }
+
+    var thumbnailGrid: OriginalAspectGeometry.ContactSheet? {
+        rebuildIfNeeded()
+        return geometry?.contactSheet
+    }
+
+    var thumbnailSide: CGFloat? { thumbnailGrid?.side }
+
+    @discardableResult
+    func setPreferredWidth(_ width: CGFloat) -> Bool {
+        guard preferredWidth != width else { return false }
+        preferredWidth = width
+        guard let grid = geometry?.contactSheet,
+              ContactSheetZoomSizing(width: grid.viewportWidth).side(forPreference: width) != grid.side else { return false }
+        invalidateGeometry()
+        return true
+    }
 
     func invalidateGeometry() {
         geometry = nil
@@ -223,7 +203,7 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
     }
 
     func updateViewportSize(_ size: NSSize) {
-        let extent = relevantExtent(size)
+        let extent = size.width
         guard extent != viewportExtent else { return }
         viewportExtent = extent
         invalidateLayout()
@@ -231,7 +211,7 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
 
     override func shouldInvalidateLayout(forBoundsChange newBounds: NSRect) -> Bool {
         guard let collectionView else { return false }
-        return relevantExtent(newBounds.size) != relevantExtent(collectionView.bounds.size)
+        return newBounds.width != collectionView.bounds.width
     }
 
     override func prepare() {
@@ -247,6 +227,11 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
     override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
         rebuildIfNeeded()
         guard let geometry else { return [] }
+        if let anchor = zoomPreviewAnchor {
+            // The preview draws the other tiles. Keep the native current photo available for focus.
+            guard let frame = geometry.frame(at: anchor.item), frame.intersects(rect) else { return [] }
+            return [attributes(at: anchor, frame: frame)]
+        }
         return geometry.items(in: rect).compactMap { index in
             guard let frame = geometry.frame(at: index) else { return nil }
             return attributes(at: IndexPath(item: index, section: 0), frame: frame)
@@ -287,16 +272,12 @@ final class OriginalAspectLayout: NSCollectionViewLayout {
     private func rebuildIfNeeded() {
         guard let collectionView else { return }
         let count = collectionView.numberOfSections > 0 ? collectionView.numberOfItems(inSection: 0) : 0
-        let measuredExtent = relevantExtent(collectionView.enclosingScrollView?.contentView.bounds.size ?? collectionView.bounds.size)
+        let measuredExtent = collectionView.enclosingScrollView?.contentView.bounds.width ?? collectionView.bounds.width
         let extent = max(1, measuredExtent > 0 ? measuredExtent : viewportExtent)
         guard geometry == nil || count != preparedCount || extent != preparedExtent else { return }
         geometry = OriginalAspectGeometry(itemCount: count, viewportExtent: extent, preferredWidth: preferredWidth,
-                                          filmstrip: false, aspectRatioAtIndex: { _ in nil })
+                                          aspectRatioAtIndex: { _ in nil })
         preparedCount = count
         preparedExtent = extent
-    }
-
-    private func relevantExtent(_ size: NSSize) -> CGFloat {
-        size.width
     }
 }

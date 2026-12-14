@@ -33,7 +33,7 @@ struct InlineNameEditorTests {
         window.isReleasedWhenClosed = false
         window.contentView = scroll
         workspace.windowRouter.register(window, as: .contactSheet)
-        controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+        controller.update(generation: tab.layoutGeneration)
         window.makeKeyAndOrderFront(nil)
         defer {
             controller.cancelPrefetch()
@@ -102,7 +102,7 @@ struct InlineNameEditorTests {
         #expect(descendants(firstTile.view).compactMap { $0 as? InlineNameField }.isEmpty)
 
         // Down arrow in Contact Sheet still advances focus cleanly.
-        controller.update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize)
+        controller.update(generation: tab.layoutGeneration)
         scroll.layoutSubtreeIfNeeded()
         window.makeFirstResponder(grid)
         tab.choose(tab.visible[0].id, extending: false, toggling: false)
