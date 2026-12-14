@@ -827,8 +827,8 @@ public enum PhotoLibrary {
             publish(FolderScan(captures: [], isComplete: true))
             return
         }
-        let parentPath = first.deletingLastPathComponent().path
-        let prefix = flatCapturePrefix(parentPath, caseSensitive: caseSensitive)
+        let directory = first.deletingLastPathComponent()
+        let prefix = flatCapturePrefix(directory.path, caseSensitive: caseSensitive)
         var pairs: [String: [(url: URL, name: String, kind: PhotoFile.Kind)]] = [:]
         pairs.reserveCapacity(urls.count)
         for url in urls {
@@ -849,6 +849,14 @@ public enum PhotoLibrary {
         try publishCaptureGroups(
             &pairs, progressive: progressive, ordered: ordered, isImage: { $0.kind.isImage }, publish: publish
         ) { stem, members in
+            // A single image has no companions to sort or disambiguate. Use the
+            // original filename for sidecars, since the lookup key may be case folded.
+            if members.count == 1, let member = members.first {
+                guard member.kind.isImage, let file = PhotoFile(url: member.url, kind: member.kind) else { return [] }
+                return [PhotoCapture(id: prefix + stem, files: [file], directory: directory,
+                                     storageStem: (member.name as NSString).deletingPathExtension,
+                                     hasAmbiguousCompanions: false)]
+            }
             let files = members.sorted { $0.name < $1.name }.compactMap { PhotoFile(url: $0.url, kind: $0.kind) }
             return groupFiles(key: prefix + stem, files: files)
         }
