@@ -184,7 +184,7 @@ extension Workspace {
         let scoped = chosen.startAccessingSecurityScopedResource()
         defer { if scoped { chosen.stopAccessingSecurityScopedResource() } }
         guard let application = ExternalEditorSelection(url: chosen).availableURL else {
-            notice = "Choose an installed application other than Frame Review."
+            notice = "Choose another installed application."
             return
         }
         if saved.externalEditorPath == nil, var preferences = saved.externalEditorPreferences {

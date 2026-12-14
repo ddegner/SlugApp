@@ -1,0 +1,18 @@
+{
+  "protocolVersion": 2,
+  "identifier": "org.framereview.sftp",
+  "displayName": "SFTP",
+  "type": "executable",
+  "destinationKind": "text",
+  "destinationLabel": "Remote folder",
+  "acceptedFileKinds": ["raster", "raw", "xmp"],
+  "fileTypes": ["jpeg", "raw", "xmp"],
+  "defaultFileTypes": ["jpeg"],
+  "options": [
+    {"key": "server", "kind": "text", "label": "Server", "required": true},
+    {"key": "account", "kind": "text", "label": "Username", "required": true},
+    {"key": "fingerprint", "kind": "text", "label": "SSH host key (SHA256)", "required": true},
+    {"key": "privateKey", "kind": "text", "label": "SSH key path (optional)"},
+    {"key": "subfolder", "kind": "subfolder", "label": "Subfolder"}
+  ]
+}

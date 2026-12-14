@@ -120,7 +120,7 @@ extension Workspace {
     }
 
     private func changeSurveyRows(_ change: SurveyRowChange) {
-        let action = beginReviewAction("Survey rows", leases: [], targets: [])
+        let action = beginReviewAction("\(ReviewMode.survey.rawValue) rows", leases: [], targets: [])
         change.apply(.redo)
         reviewUndoHistory.finish(action, with: .surveyRows(change))
     }

@@ -150,7 +150,7 @@ struct LocationDataSettings: View {
             .disabled(LocationPackDownload.url(from: downloadLink) == nil)
             Button("Cancel", role: .cancel) { downloadLink = "" }
         } message: {
-            Text("Paste a direct download link to a Frame Review city pack (.sqlite).")
+            Text("Paste a direct download link to an offline city pack (.sqlite).")
         }
     }
 

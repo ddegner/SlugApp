@@ -27,6 +27,10 @@ When Capture One is the preferred editor and you have no saved destinations, the
 
 Both plugins save **Primary Original** (RAW in a pair), **RAW Only**, **JPEG Only** or **All Image Originals** per destination. The last choice passes both images in a pair. RAW Only and JPEG Only skip captures that lack a match. These plugins do not render JPEGs from RAW files.
 
+## SFTP
+
+Install **SFTP** from the export kit and choose **+ → SFTP**. Save a server, username, remote folder and SSH host key fingerprint. Use a password or a private key and optionally remember the credential in Keychain. **Window → Log** shows confirmed deliveries and details for stopped or failed transfers. [SFTP setup](../Examples/ExportExtensions/SFTP/README.md)
+
 ## WP Media Uploader and Transmit
 
 The kit includes [WP Media Uploader](../Examples/ExportExtensions/WPMediaUploader/extension.json) and [Transmit SFTP](../Examples/ExportExtensions/Transmit/extension.json). The former uses an application bookmark and sends existing full-resolution JPEGs to the uploader. Complete the web upload in that app.

@@ -101,7 +101,7 @@ enum LocationPackDownload {
 
         var errorDescription: String? {
             switch self {
-            case .invalidURL: "Enter an HTTPS link to a Frame Review location pack."
+            case .invalidURL: "Enter an HTTPS link to a location pack."
             case .invalidResponse: "The link did not return a location pack."
             case .httpStatus(let code): "The download server returned HTTP \(code)."
             case .tooLarge: "The location pack exceeds the 1 GB limit."

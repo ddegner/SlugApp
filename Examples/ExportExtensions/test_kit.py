@@ -23,7 +23,8 @@ class KitTests(unittest.TestCase):
 
     def test_packages_and_invalid_declaration(self):
         validator = [sys.executable, "-B", self.kit / "validate.py"]
-        subprocess.run(validator + ["OpenInApplication", "ExampleUploader", "CaptureOne", "LocalFolder", "Transmit", "WPMediaUploader", "Nextcloud"], cwd=self.kit, check=True)
+        subprocess.run(validator + ["OpenInApplication", "ExampleUploader", "CaptureOne", "LocalFolder", "Transmit",
+                                    "WPMediaUploader", "Nextcloud", "SFTP"], cwd=self.kit, check=True)
         altered = self.root / "Altered"
         shutil.copytree(self.kit / "CaptureOne", altered)
         (altered / "export").write_text("unused")

@@ -1,0 +1,63 @@
+{
+  "fill" : {
+    "linear-gradient" : [
+      "extended-gray:1.00000,1.00000",
+      "extended-srgb:0.00000,0.53333,1.00000,1.00000"
+    ]
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "blend-mode" : "lighten",
+          "glass" : false,
+          "image-name" : "Perimeter Glow.png",
+          "name" : "Perimeter Glow",
+          "opacity" : 1
+        },
+        {
+          "blend-mode" : "hard-light",
+          "glass" : false,
+          "image-name" : "Grease Pencil.png",
+          "name" : "Grease Pencil",
+          "opacity" : 0.91,
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              58
+            ]
+          }
+        },
+        {
+          "blend-mode" : "darken",
+          "glass" : false,
+          "image-name" : "Contact Sheet.png",
+          "name" : "Contact Sheet",
+          "opacity" : 0.83
+        },
+        {
+          "blend-mode" : "lighten",
+          "image-name" : "Light Table.png",
+          "name" : "Light Table",
+          "opacity" : 0.5
+        }
+      ],
+      "name" : "Artwork",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.3
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
+  }
+}

@@ -127,7 +127,7 @@ struct ExportDestination: Codable, Equatable, Identifiable {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let selection = ExternalEditorSelection(url: url)
         guard selection.availableURL != nil else {
-            throw HandoffAdmissionError(reason: "Choose an installed application other than Frame Review.")
+            throw HandoffAdmissionError(reason: "Choose another installed application.")
         }
         let bookmark = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
         return Self(name: selection.displayName, target: .application(path: url.path, bookmark: bookmark),

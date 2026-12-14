@@ -302,7 +302,7 @@ private struct PreviewWindowCommands: ViewModifier {
         let registration = ReviewWindowCommandRegistration(
             tabID: tab?.id, sessionID: ObjectIdentifier(session), presentation: current.mapValues(\.presentation))
         content
-            .navigationTitle(tab?.mode == .survey ? "Survey" : tab?.previewFocused?.storageStem ?? "Preview")
+            .navigationTitle(tab?.mode == .survey ? ReviewMode.survey.rawValue : tab?.previewFocused?.storageStem ?? "Preview")
             .focusedSceneValue(\.reviewWindowCommands, context)
             .onChange(of: registration, initial: true) { _, _ in
                 context.update(actions: current, revealDetails: { details.wrappedValue = true })
@@ -318,7 +318,8 @@ private struct PreviewFilename: View {
     var body: some View {
         let capture = tab?.mode == .survey ? nil : tab?.previewFocused
         ReviewToolbarTitle(
-            title: tab?.mode == .survey ? "Survey" : capture?.storageStem ?? "Preview", label: "Filename", representedURL: capture?.primary.url,
+            title: tab?.mode == .survey ? ReviewMode.survey.rawValue : capture?.storageStem ?? "Preview",
+            label: "Filename", representedURL: capture?.primary.url,
             rename: tab.flatMap { tab in
                 guard tab.canWrite, workspace.canStartInlinePhotoRename, let capture else { return nil }
                 return { name in workspace.renamePhotoInline(capture, stem: name, in: tab) }

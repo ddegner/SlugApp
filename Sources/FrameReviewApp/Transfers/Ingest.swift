@@ -209,7 +209,7 @@ extension Workspace {
         beginIngestCardAccess(draft, adding: card)
         pickFolders(
             "Allow Access to All Cards", prompt: "Allow", startingAt: Self.cardsFolder, allowingNewFolders: false,
-            message: "Click Allow to let Frame Review read every card you connect. You won’t be asked again.",
+            message: "Click Allow to let the app read every card you connect. You won’t be asked again.",
             transferDraft: draft, onCancel: { [weak self, weak draft] in
                 if let draft { self?.finishIngestCardAccess(draft, granted: false) }
             }

@@ -7,6 +7,7 @@ Unzip the kit and read **Plugin Guide.md**, or give the folder to an agent and d
 | CaptureOne | Two editable catalog presets for referenced originals |
 | OpenInApplication | Open photos in place or move them to a folder and open them in a chosen app |
 | WPMediaUploader | Hands full-resolution JPEGs to WP Media Uploader for review |
+| SFTP | Uploads directly to an SSH server using a password or private key |
 | Transmit | Sends selected files to a saved Transmit 5 SFTP favorite or a subfolder |
 | Nextcloud | Delivers files in Outgoing with optional folder or individual links |
 | LocalFolder | Writes copies to the chosen folder or a variable subfolder |
@@ -33,7 +34,11 @@ Choose **+ → WP Media Uploader → WP Media Uploader** and select WP Media Upl
 
 ## Files and names
 
-For Transmit, Nextcloud and Local Folder, choose any combination of **JPEG**, **RAW** and **XMP** per preset. JPEG is the default. Every selected photo needs at least one matching file. Enable **Rename files** for a pattern such as `{client}_{sequence}`. Companions share the same stem. Original files remain unchanged.
+For SFTP, Transmit, Nextcloud and Local Folder, choose any combination of **JPEG**, **RAW** and **XMP** per preset. JPEG is the default. Every selected photo needs at least one matching file. Enable **Rename files** for a pattern such as `{client}_{sequence}`. Companions share the same stem. Original files remain unchanged.
+
+## SFTP
+
+Choose **+ → SFTP** to upload directly to a server with password or private-key sign-in. Open **Window → Log** to review confirmed deliveries and any issues. [SFTP setup and build instructions](SFTP/README.md)
 
 ## Nextcloud
 
@@ -66,7 +71,7 @@ The tests use a stand-in for the Transmit handlers and never connect to a server
 From the extracted kit folder run these commands with macOS Command Line Tools installed.
 
 ```sh
-python3 -B validate.py CaptureOne OpenInApplication LocalFolder ExampleUploader WPMediaUploader Transmit Nextcloud
+python3 -B validate.py CaptureOne OpenInApplication LocalFolder ExampleUploader WPMediaUploader Transmit Nextcloud SFTP
 python3 -B -m unittest discover -s Tests
 python3 -B -m unittest discover -s LocalFolder
 ```

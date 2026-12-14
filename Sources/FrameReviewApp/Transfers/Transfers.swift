@@ -197,7 +197,7 @@ extension Workspace {
                 await previewTransfer(draft)?.value
                 if draft.error == nil { await commitTransfer(draft)?.value }
                 if dialog === draft {
-                    let reason = draft.error ?? "The filename changed while Frame Review was preparing the rename."
+                    let reason = draft.error ?? "The filename changed while the rename was being prepared."
                     cancelTransferDraft(draft)
                     throw HandoffAdmissionError(reason: reason)
                 }

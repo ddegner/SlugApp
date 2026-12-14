@@ -929,7 +929,9 @@ struct ExportWorkflowTests {
             let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
             try #require(manifest.captures.count == 2)
             let result = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier,
-                                         captures: [.init(id: manifest.captures[0].id, status: .accepted, outputIdentifier: "one.JPG")])
+                                         captures: [.init(id: manifest.captures[0].id, status: .accepted, outputIdentifier: "one.JPG"),
+                                                    .init(id: manifest.captures[1].id, status: .pending,
+                                                          message: "Stopped during two.JPG.")])
             try JSONEncoder().encode(result).write(to: resultURL, options: .atomic)
         })
         let deadline = ContinuousClock.now + .seconds(5)
@@ -965,6 +967,7 @@ struct ExportWorkflowTests {
         await relaunched.jobLog.flush()
         let log = await relaunched.jobLog.snapshot(matching: .init(jobID: id))
         #expect(log.entries.count { $0.step == "Stop requested" } == 1)
+        #expect(log.entries.contains { $0.step == "Photo delivery" && $0.severity == .warning && $0.message == "Stopped during two.JPG." })
         #expect(!log.entries.contains { $0.step == "Check Result" })
         #expect(!log.entries.contains { $0.step == "Awaiting export result" })
     }

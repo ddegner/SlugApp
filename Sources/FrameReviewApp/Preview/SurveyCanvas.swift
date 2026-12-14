@@ -80,7 +80,7 @@ struct SurveyCanvas: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Untag \(capture.filename)")
-                    .help(workspace.shortcutHelp("Remove from Survey", for: .removeFromSurvey))
+                    .help(workspace.shortcutHelp(ShortcutCommand.removeFromSurvey.title, for: .removeFromSurvey))
                     .position(x: tiles[i].maxX - 18, y: tiles[i].maxY - 18)
                 }
             }
@@ -202,7 +202,9 @@ private struct SurveyPhoto: View {
         .accessibilityValue("\(rating) stars")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { workspace.chooseSurvey(capture.id) }
-        .accessibilityAction(named: "Remove from Survey") { workspace.removeSurveyPhoto(capture) }
+        .accessibilityAction(named: Text(ShortcutCommand.removeFromSurvey.title)) {
+            workspace.removeSurveyPhoto(capture)
+        }
         .onChange(of: image?.pixelWidth, initial: true) { _, _ in
             if let image { measured(CGFloat(image.pixelWidth) / CGFloat(max(1, image.pixelHeight))) }
         }

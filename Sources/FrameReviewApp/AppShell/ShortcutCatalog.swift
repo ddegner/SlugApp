@@ -188,7 +188,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case openFolder, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
     case folderBack, folderForward
     case ingest, rename, copyPhotos, exportPhotos, openInEditor, revealInFinder, moveToTrash
-    case deselectPhotos, findByFilename
+    case deselectPhotos, findByFilename, findCommands
     case singlePhoto, compareHorizontally, compareVertically, zoomIn, zoomOut, toggleFit, zoomToEye
     case fit, actualSize, linkZoom, pinReference
     case showAll, showSelected, showTagged, showUntagged
@@ -282,7 +282,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .openFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
              .ingest, .rename, .copyPhotos, .exportPhotos, .openInEditor, .revealInFinder, .moveToTrash: "File"
-        case .deselectPhotos, .findByFilename: "Edit"
+        case .deselectPhotos, .findByFilename, .findCommands: "Edit"
         case .previousFrame, .nextFrame, .toggleTag, .tag, .untag, .removeFromSurvey, .untagAll,
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
              .colorNone, .colorRed, .colorOrange, .colorYellow, .colorGreen, .colorBlue, .colorPink, .colorPurple, .colorTrash: "Review"
@@ -295,6 +295,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 
     var menuPath: String {
+        if self == .tag || self == .untag { return "Photo Context Menu → \(title)" }
         let group: [String]
         if rating != nil { group = ["Set Rating"] }
         else if color != nil { group = ["Set Color Label"] }
@@ -304,7 +305,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         else if Self.filterColorCommands.contains(self) { group = ["Filter Photos", "Color Labels"] }
         else {
             group = switch self {
-            case .singlePhoto, .compareHorizontally, .compareVertically, .survey, .surveyOnSecondDisplay: ["Preview Layout"]
+            case .singlePhoto, .compareHorizontally, .compareVertically: ["Preview Layout"]
+            case .fit, .actualSize, .toggleFit, .zoomToEye, .zoomIn, .zoomOut: ["Zoom"]
             case .clearFilters: ["Filter Photos"]
             case .sortFilename, .sortCaptureTime, .sortModifiedTime, .sortColor, .sortRating, .sortArrangement,
                  .editCustomSorts, .makeArrangement, .reverseSort: ["Sort By"]
@@ -339,10 +341,11 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .moveToTrash: "Move to Trash…"
         case .deselectPhotos: "Deselect Photos"
         case .findByFilename: "Find by Filename…"
-        case .survey: "Survey"
-        case .surveyOnSecondDisplay: "Survey on Second Display"
+        case .findCommands: "Find Commands…"
+        case .survey: ReviewMode.survey.rawValue
+        case .surveyOnSecondDisplay: "\(Self.survey.title) on Second Display"
         case .untagAll: "Untag All"
-        case .removeFromSurvey: "Remove from Survey"
+        case .removeFromSurvey: "Remove from \(Self.survey.title)"
         case .singlePhoto: "Single Photo"
         case .compareHorizontally: "Compare Horizontally"
         case .compareVertically: "Compare Vertically"

@@ -8,7 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		F0000000000000000000000F /* FrameReviewCore in Frameworks */ = {isa = PBXBuildFile; productRef = F0000000000000000000000E /* FrameReviewCore */; };
-		F00000000000000000000014 /* Config/FrameReview.icns in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000013 /* Config/FrameReview.icns */; };
+		F00000000000000000000014 /* Config/FrameReview.icon in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000013 /* Config/FrameReview.icon */; };
 		F00000000000000000000021 /* FrameReviewRawPreviewService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = F00000000000000000000017 /* FrameReviewRawPreviewService.xpc */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		F00000000000000000000025 /* ThirdParty/LibRaw in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000024 /* ThirdParty/LibRaw */; };
 		F10000000000000000000001 /* FrameReviewCore in Frameworks */ = {isa = PBXBuildFile; productRef = F0000000000000000000000E /* FrameReviewCore */; };
@@ -60,7 +60,7 @@
 /* Begin PBXFileReference section */
 		F0000000000000000000000A /* FrameReview.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FrameReview.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F00000000000000000000012 /* Config/FrameReview.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/FrameReview.xcconfig; sourceTree = "<group>"; };
-		F00000000000000000000013 /* Config/FrameReview.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Config/FrameReview.icns; sourceTree = "<group>"; };
+		F00000000000000000000013 /* Config/FrameReview.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = Config/FrameReview.icon; sourceTree = "<group>"; };
 		F00000000000000000000017 /* FrameReviewRawPreviewService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; includeInIndex = 0; path = FrameReviewRawPreviewService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
 		F00000000000000000000019 /* Config/FrameReviewRawPreviewService.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/FrameReviewRawPreviewService.xcconfig; sourceTree = "<group>"; };
 		F00000000000000000000024 /* ThirdParty/LibRaw */ = {isa = PBXFileReference; lastKnownFileType = folder; path = ThirdParty/LibRaw; sourceTree = "<group>"; };
@@ -106,7 +106,7 @@
 			children = (
 				F00000000000000000000005 /* Sources/FrameReviewApp */,
 				F00000000000000000000012 /* Config/FrameReview.xcconfig */,
-				F00000000000000000000013 /* Config/FrameReview.icns */,
+				F00000000000000000000013 /* Config/FrameReview.icon */,
 				F00000000000000000000018 /* Sources/FrameReviewRawPreviewService */,
 				F00000000000000000000019 /* Config/FrameReviewRawPreviewService.xcconfig */,
 				F00000000000000000000024 /* ThirdParty/LibRaw */,
@@ -255,7 +255,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				F00000000000000000000014 /* Config/FrameReview.icns in Resources */,
+				F00000000000000000000014 /* Config/FrameReview.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -344,6 +344,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = F00000000000000000000012 /* Config/FrameReview.xcconfig */;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = FrameReview;
 				ENABLE_TESTABILITY = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -354,6 +355,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = F00000000000000000000012 /* Config/FrameReview.xcconfig */;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = FrameReview;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 			};

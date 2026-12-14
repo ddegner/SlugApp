@@ -434,7 +434,7 @@ public struct XMPPatch: Codable, Equatable, Sendable {
     ) throws {
         let expandsAllFields = style.expandsAllMetadataFields
         if expandsAllFields, !version.expandsFrameReviewTemplateVariables {
-            throw XMPStoreError.unsupportedProperty("Frame Review template variables")
+            throw XMPStoreError.unsupportedProperty("\(AppMetadata.displayName) template variables")
         }
         let textFields = expandsAllFields ? Self.templateTextFields + [
             ("Label", \.label), ("Creator", \.creator), ("Credit", \.credit)
@@ -643,7 +643,7 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
         case .invalidLocation:
             "Choose a regular metadata file in an accessible folder."
         case .readOnlyVolume:
-            "Frame Review saves metadata on writable local APFS volumes."
+            "\(AppMetadata.displayName) saves metadata on writable local APFS volumes."
         case .tooLarge:
             "This XMP packet exceeds the 16 MiB limit."
         case .unsupportedJPEG:
@@ -655,11 +655,11 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
         case .invalidStandardJPEGXMP:
             "This JPEG’s embedded standard XMP packet is unreadable."
         case .unsupportedNamedJPEGXMPSubject:
-            "This JPEG’s embedded XMP identifies the image with a named RDF subject. Frame Review keeps these edits in an XMP sidecar."
+            "This JPEG’s embedded XMP identifies the image with a named RDF subject. \(AppMetadata.displayName) keeps these edits in an XMP sidecar."
         case .ambiguousNamedJPEGXMPSubject:
-            "This JPEG’s named XMP does not identify a single RDF image subject. Frame Review keeps these edits in an XMP sidecar."
+            "This JPEG’s named XMP does not identify a single RDF image subject. \(AppMetadata.displayName) keeps these edits in an XMP sidecar."
         case .invalidNamedJPEGXMPSubject:
-            "This JPEG’s named XMP subject is outside the supported UUID format. Frame Review keeps these edits in an XMP sidecar."
+            "This JPEG’s named XMP subject is outside the supported UUID format. \(AppMetadata.displayName) keeps these edits in an XMP sidecar."
         case .unindexedJPEGTrailingData:
             "This JPEG contains unindexed data after the primary image."
         case .protectedJPEG:
@@ -667,13 +667,13 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
         case .unqualifiedJPEGLayout(let layout):
             "JPEG metadata embedding for \(layout) is awaiting release qualification."
         case .invalidExtendedJPEGXMP:
-            "Frame Review could not validate the JPEG’s standard and extended XMP packets."
+            "\(AppMetadata.displayName) could not validate the JPEG’s standard and extended XMP packets."
         case .jpegXMPRepackagingChangesMetadata:
             "Repackaging this JPEG’s XMP would change unrelated metadata."
         case .unsupportedHDRJPEG:
-            "Frame Review could not qualify this JPEG’s HDR gain map for metadata embedding."
+            "\(AppMetadata.displayName) could not qualify this JPEG’s HDR gain map for metadata embedding."
         case .multiPictureJPEG:
-            "This JPEG contains a Multi-Picture Format (MPF) index. Frame Review cannot safely update that index."
+            "This JPEG contains a Multi-Picture Format (MPF) index. \(AppMetadata.displayName) cannot safely update that index."
         case .multiPictureJPEGFixedOffsets:
             "This JPEG contains a Multi-Picture Format (MPF) index. The edit could not fit in place while preserving the camera data’s offsets."
         case .unsupportedLegacyIPTC(let field):
@@ -687,7 +687,7 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
         case .dngTooLarge:
             "This DNG exceeds the 128 MiB limit for embedding metadata."
         case .unsupportedARW:
-            "Frame Review cannot safely embed metadata in this Sony RAW layout. Keep its XMP sidecar."
+            "\(AppMetadata.displayName) cannot safely embed metadata in this Sony RAW layout. Keep its XMP sidecar."
         case .arwTooLarge:
             "This ARW exceeds the 128 MiB limit for embedding metadata."
         case .unsupportedCR3:
@@ -695,19 +695,19 @@ public enum XMPStoreError: LocalizedError, Equatable, Sendable {
         case .cr3TooLarge:
             "The CR3 exceeds the 128 MiB file limit or the new XMP exceeds the camera’s 64 KiB packet capacity."
         case .unsupportedNEF:
-            "Frame Review couldn’t verify a writable XMP slot in this Nikon NEF. Keep its XMP sidecar."
+            "\(AppMetadata.displayName) couldn’t verify a writable XMP slot in this Nikon NEF. Keep its XMP sidecar."
         case .nefTooLarge:
             "The Nikon NEF exceeds the 128 MiB file limit or the new XMP exceeds the camera’s packet capacity."
         case .unsupportedRAWLayout(let detail), .rawPacketDoesNotFit(let detail):
             detail
         case .unsupportedMetadataProjection(let fileExtension):
-            "Frame Review uses an XMP sidecar for \(fileExtension.uppercased()) files."
+            "\(AppMetadata.displayName) uses an XMP sidecar for \(fileExtension.uppercased()) files."
         case .requiresAuthoritativeEmbedding(let fileExtension):
             "Enable embedding for the primary \(fileExtension.uppercased()) image or turn on Write XMP Sidecars."
         case .sidecarOverridesEmbeddedMetadata:
             "The existing XMP sidecar supplies one or more fields in this edit. Turn on Write XMP Sidecars to change them."
         case .ineffectiveEmbeddedMetadata:
-            "Frame Review could not verify the embedded fields in the photo’s review information. Turn on Write XMP Sidecars to change them."
+            "\(AppMetadata.displayName) could not verify the embedded fields in the photo’s review information. Turn on Write XMP Sidecars to change them."
         case .embeddedPacketTooLarge:
             "This XMP packet exceeds the capacity of a standard JPEG metadata segment."
         case .invalidPacket:

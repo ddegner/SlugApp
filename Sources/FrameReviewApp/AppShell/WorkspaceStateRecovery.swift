@@ -56,7 +56,7 @@ struct WorkspaceStateFile {
                 let preserved = recoveryURL.map { " The original was preserved at \($0.path)." } ?? ""
                 return Load(value: value, notice: WorkspaceStateNotice(
                     title: "Restored \(name)",
-                    message: "Frame Review restored a backup\(datedBackup).\(preserved)",
+                    message: "Restored a backup\(datedBackup).\(preserved)",
                     fileURL: recoveryURL ?? backupURL, blocksSaving: false
                 ))
             }
@@ -65,7 +65,7 @@ struct WorkspaceStateFile {
             try replace(with: JSONEncoder().encode(defaultValue), matching: original)
             return Load(value: defaultValue, notice: WorkspaceStateNotice(
                 title: "Reset \(name)",
-                message: "Frame Review could not read the saved \(name) and opened with defaults. The original was preserved at \(recoveryURL.path).",
+                message: "The app could not read the saved \(name) and opened with defaults. The original was preserved at \(recoveryURL.path).",
                 fileURL: recoveryURL, blocksSaving: false
             ))
         } catch {
@@ -120,7 +120,7 @@ struct WorkspaceStateFile {
         let preserved = recoveryURL.map { " A copy was preserved at \($0.path)." } ?? ""
         return Load(value: value, notice: WorkspaceStateNotice(
             title: "Couldn’t open \(name)",
-            message: "Saving \(name) is paused. \(error.localizedDescription)\(preserved)\n\(url.path)\nReopen Frame Review after fixing access to the file and its folder.",
+            message: "Saving \(name) is paused. \(error.localizedDescription)\(preserved)\n\(url.path)\nReopen the app after fixing access to the file and its folder.",
             fileURL: recoveryURL ?? url, blocksSaving: true
         ))
     }

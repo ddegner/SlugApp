@@ -9,7 +9,7 @@ struct ShortcutSettingsView: View {
     @State private var selectedPresetID: String?
     @State private var search = ""
     @FocusState private var searchHasFocus: Bool
-    @State private var recording: Recording?
+    @State private var recording: ShortcutTarget?
     @State private var prompt: Prompt?
     @State private var nameRequest: NameRequest?
     @State private var fileDialogs = ShortcutSettingsFileDialogs()
@@ -57,7 +57,7 @@ struct ShortcutSettingsView: View {
         }
         .padding(12)
         .background {
-            ShortcutKeyRecorder(isRecording: recording != nil, onKeyDown: captureKey, cancel: { recording = nil })
+            WindowKeyHandler(isEnabled: recording != nil, onKeyDown: captureKey, onDeactivate: { recording = nil })
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -86,8 +86,8 @@ struct ShortcutSettingsView: View {
         .alert(prompt?.title ?? "", item: $prompt) { request in
             Button("Cancel", role: .cancel) {}
             switch request {
-            case .reassign(let assignment, _):
-                Button("Reassign", role: .destructive) { assign(assignment, replacingConflict: true) }
+            case .replace(let assignment, let conflict):
+                Button("Replace Shortcut", role: .destructive) { assign(assignment, replacing: conflict.commands) }
             case .reset(let id, _, _):
                 Button("Reset Set", role: .destructive) {
                     updateLibrary { try library.resetPreset(id) }
@@ -134,7 +134,7 @@ struct ShortcutSettingsView: View {
                         .disabled(preset.isBuiltIn)
                     Button("Reset Set…") {
                         recording = nil
-                        let baseName = library.presets.first { $0.id == preset.basePresetID }?.name ?? "Frame Review Default"
+                        let baseName = library.presets.first { $0.id == preset.basePresetID }?.name ?? ShortcutPreset.defaultName
                         prompt = .reset(id: preset.id, name: preset.name, baseName: baseName)
                     }
                     .disabled(preset.isBuiltIn)
@@ -183,7 +183,7 @@ struct ShortcutSettingsView: View {
                     } else {
                         searchHasFocus = false
                         status = nil
-                        recording = Recording(command: command, presetID: preset.id)
+                        recording = ShortcutTarget(command: command, presetID: preset.id)
                     }
                 } label: {
                     if isRecording {
@@ -198,7 +198,7 @@ struct ShortcutSettingsView: View {
                 .accessibilityValue(chord?.displayLabel ?? "Unassigned")
                 .help(isRecording ? "Press Escape to cancel." : "Record a shortcut for \(command.title).")
 
-                Menu {
+                Menu("Manage Shortcut for \(command.title)", systemImage: "ellipsis.circle") {
                     Button("Clear Shortcut") {
                         recording = nil
                         updateLibrary { try library.setBinding(nil, for: command, in: preset.id) }
@@ -206,15 +206,13 @@ struct ShortcutSettingsView: View {
                     .disabled(chord == nil)
                     Button("Reset Shortcut") {
                         recording = nil
-                        updateLibrary { try library.resetBinding(for: command, in: preset.id) }
+                        assign(Assignment(target: ShortcutTarget(command: command, presetID: preset.id), change: .reset))
                     }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
                 }
+                .labelStyle(.iconOnly)
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .accessibilityLabel("Manage Shortcut for \(command.title)")
             }
         }
         .padding(.vertical, 2)
@@ -262,26 +260,30 @@ struct ShortcutSettingsView: View {
             return true
         }
 
-        let assignment = Assignment(recording: recording, chord: chord)
-        let conflicts = library.conflicts(for: chord, command: recording.command, in: recording.presetID)
-        if !conflicts.isEmpty {
-            self.recording = nil
-            prompt = .reassign(assignment, conflicts)
-        } else if assign(assignment, replacingConflict: false) {
-            self.recording = nil
-        }
+        assign(Assignment(target: recording, change: .record(chord)))
         return true
     }
 
-    @discardableResult
-    private func assign(_ assignment: Assignment, replacingConflict: Bool) -> Bool {
-        updateLibrary {
-            try library.setBinding(
-                assignment.chord,
-                for: assignment.recording.command,
-                in: assignment.recording.presetID,
-                replacingConflict: replacingConflict
-            )
+    private func assign(_ assignment: Assignment, replacing approvedConflicts: [ShortcutCommand] = []) {
+        status = nil
+        let target = assignment.target
+        do {
+            switch assignment.change {
+            case .record(let chord):
+                try library.setBinding(chord, for: target.command, in: target.presetID, replacing: approvedConflicts)
+            case .reset:
+                try library.resetBinding(for: target.command, in: target.presetID, replacing: approvedConflicts)
+            }
+            recording = nil
+        } catch ShortcutLibraryError.conflict(let conflict) {
+            recording = nil
+            if approvedConflicts.isEmpty {
+                prompt = .replace(assignment, conflict)
+            } else {
+                status = Status(message: conflict.message, isError: true)
+            }
+        } catch {
+            status = Status(message: error.localizedDescription, isError: true)
         }
     }
 
@@ -369,24 +371,29 @@ struct ShortcutSettingsView: View {
         }
     }
 
-    private struct Recording {
+    private struct ShortcutTarget {
         let command: ShortcutCommand
         let presetID: String
     }
 
     private struct Assignment {
-        let recording: Recording
-        let chord: ShortcutChord
+        let target: ShortcutTarget
+        let change: Change
+
+        enum Change {
+            case record(ShortcutChord)
+            case reset
+        }
     }
 
     private enum Prompt {
-        case reassign(Assignment, [ShortcutCommand])
+        case replace(Assignment, ShortcutConflict)
         case reset(id: String, name: String, baseName: String)
         case delete(id: String, name: String)
 
         var title: String {
             switch self {
-            case .reassign: "Shortcut Already in Use"
+            case .replace: "Shortcut Already in Use"
             case .reset: "Reset Shortcut Set?"
             case .delete: "Delete Shortcut Set?"
             }
@@ -394,13 +401,12 @@ struct ShortcutSettingsView: View {
 
         var message: String {
             switch self {
-            case .reassign(let assignment, let existing):
-                let commands = existing.map { "\($0.title) (\($0.scope.title))" }.formatted(.list(type: .and))
-                return "\(assignment.chord.displayLabel) is assigned to \(commands). Reassign it to \(assignment.recording.command.title)?"
+            case .replace(let assignment, let conflict):
+                return "\(conflict.message) Move the shortcut to “\(assignment.target.command.title)”?"
             case .reset(_, let name, let baseName):
                 return "Replace the shortcuts in \(name) with the \(baseName) defaults?"
             case .delete(_, let name):
-                return "This removes \(name) from Frame Review. If it is active, Frame Review Default takes its place."
+                return "This removes \(name) from the shortcut library. If it is active, \(ShortcutPreset.defaultName) takes its place."
             }
         }
     }
@@ -536,7 +542,7 @@ private struct ShortcutSetNameSheet: View {
     }
 }
 
-private struct ShortcutBindingLabel: View {
+struct ShortcutBindingLabel: View {
     let chord: ShortcutChord?
 
     var body: some View {
@@ -556,55 +562,30 @@ private struct ShortcutCommandGroup: Identifiable {
     var id: String { title }
 
     static func matching(_ search: String, in preset: ShortcutPreset, assignedOnly: Bool = false) -> [Self] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = normalizedShortcut(query)
-        let commands = ShortcutCommand.configurableCommands.filter { command in
-            let chord = preset.bindings[command]
-            guard !assignedOnly || chord != nil else { return false }
-            if query.isEmpty || command.menuPath.localizedCaseInsensitiveContains(query)
-                || command.title.localizedCaseInsensitiveContains(query)
-                || command.shortcutScopeTitle(for: chord).localizedCaseInsensitiveContains(query) {
-                return true
-            }
-            guard let chord else { return false }
-            return chord.displayLabel.localizedCaseInsensitiveContains(query)
-                || (!normalized.isEmpty && normalizedShortcut(chord.displayLabel).contains(normalized))
-        }
+        let candidates = ShortcutCommand.configurableCommands.filter { !assignedOnly || preset.bindings[$0] != nil }
+        let commands = CommandSearch.results(for: search, among: candidates, bindings: preset.bindings).map(\.command)
         let grouped = Dictionary(grouping: commands, by: \.menuGroup)
-        let menuOrder = ["Frame Review", "File", "Edit", "View", "Review", "Metadata", "Window", "Help"]
+        let menuOrder = ["File", "Edit", "View", "Review", "Metadata", "Window", "Help"]
         let extraGroups = grouped.keys.filter { !menuOrder.contains($0) }.sorted()
         return (menuOrder + extraGroups).compactMap { title in
             grouped[title].map { Self(title: title, commands: $0) }
         }
     }
 
-    private static func normalizedShortcut(_ text: String) -> String {
-        var result = text.lowercased().filter { !$0.isWhitespace }
-        if result.last == "+" { result.replaceSubrange(result.index(before: result.endIndex)..., with: "plus") }
-        if result.last == "-" { result.replaceSubrange(result.index(before: result.endIndex)..., with: "minus") }
-        let replacements = [
-            ("⌘", "command"), ("cmd", "command"), ("⌃", "control"), ("ctrl", "control"),
-            ("⌥", "option"), ("alt", "option"), ("⇧", "shift"), ("−", "minus"),
-            ("↩", "return"), ("←", "left"), ("→", "right"), ("↑", "up"), ("↓", "down")
-        ]
-        for (symbol, name) in replacements {
-            result = result.replacingOccurrences(of: symbol, with: name)
-        }
-        return result.filter { $0 != "+" && $0 != "-" }
-    }
 }
 
-private struct ShortcutKeyRecorder: NSViewRepresentable {
-    var isRecording: Bool
+/// Delivers window-local keys that AppKit would otherwise give to the active field editor.
+struct WindowKeyHandler: NSViewRepresentable {
+    var isEnabled: Bool
     var onKeyDown: (NSEvent) -> Bool
-    var cancel: () -> Void
+    var onDeactivate: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.onKeyDown = onKeyDown
-        view.cancel = cancel
-        view.isRecording = isRecording
+        view.onDeactivate = onDeactivate
+        view.isEnabled = isEnabled
     }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
@@ -613,8 +594,8 @@ private struct ShortcutKeyRecorder: NSViewRepresentable {
 
     final class MonitorView: NSView {
         var onKeyDown: ((NSEvent) -> Bool)?
-        var cancel: (() -> Void)?
-        var isRecording = false {
+        var onDeactivate: (() -> Void)?
+        var isEnabled = false {
             didSet { updateMonitor() }
         }
         private var monitor: Any?
@@ -626,7 +607,7 @@ private struct ShortcutKeyRecorder: NSViewRepresentable {
         }
 
         private func updateMonitor() {
-            guard isRecording, let window else {
+            guard isEnabled, let window else {
                 stopMonitoring()
                 return
             }
@@ -650,7 +631,7 @@ private struct ShortcutKeyRecorder: NSViewRepresentable {
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         }
 
-        @objc private func windowDidResignKey(_ notification: Notification) { cancel?() }
+        @objc private func windowDidResignKey(_ notification: Notification) { onDeactivate?() }
     }
 }
 
@@ -790,7 +771,7 @@ enum ShortcutSetFile {
     }
 }
 
-private extension ShortcutCommand {
+extension ShortcutCommand {
     func shortcutScopeTitle(for chord: ShortcutChord?) -> String {
         if scope == .application, let chord, !usesNativeShortcut(chord) { return "Review Canvas" }
         return scope.title

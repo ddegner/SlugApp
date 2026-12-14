@@ -7,11 +7,9 @@ CODE_SIGN_STYLE = Manual
 CODE_SIGN_IDENTITY = -
 CODE_SIGN_ENTITLEMENTS = Config/FrameReview.entitlements
 ENABLE_APP_SANDBOX = YES
-GENERATE_INFOPLIST_FILE = YES
+// Set the menu name in the plist while keeping the executable's product name.
+GENERATE_INFOPLIST_FILE = NO
 INFOPLIST_FILE = Config/FrameReview-Info.plist
-INFOPLIST_KEY_CFBundleDisplayName = Frame Review
-INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.photography
-INFOPLIST_KEY_NSAppleEventsUsageDescription = Frame Review adds selected photos to Capture One catalogs and lets your export plugins send files through apps such as Transmit.
 PRODUCT_BUNDLE_IDENTIFIER = com.degner.framereview
 PRODUCT_NAME = FrameReview
 ALWAYS_SEARCH_USER_PATHS = NO

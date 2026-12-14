@@ -363,12 +363,12 @@ extension Workspace {
             let message: String
             switch (status.phase == .checking, stage) {
             case (true, _):
-                message = "Frame Review stopped checking the catalog."
+                message = "Stopped checking the catalog."
             case (false, .importSubmitted):
-                message = "Frame Review stopped waiting for verification. Capture One may continue importing."
+                message = "Stopped waiting for verification. Capture One may continue importing."
             case (false, .creatingCatalog):
                 let target = status.destination ?? "the Capture One catalog"
-                message = "Frame Review stopped while Capture One may have been creating \(target)."
+                message = "The app stopped while Capture One may have been creating \(target)."
             case (false, .preflight):
                 message = ""
             }
@@ -376,7 +376,7 @@ extension Workspace {
             showJobOutcome(JobStatus(id: status.id, workflow: .captureOneCatalog, phase: .awaitingVerification,
                                      destination: status.destination, message: detail))
         } else {
-            let message = "The Capture One handoff stopped before Frame Review contacted Capture One."
+            let message = "The handoff stopped before the app contacted Capture One."
             showJobOutcome(JobStatus(id: status.id, workflow: .captureOneCatalog, phase: .stopped,
                                      destination: status.destination, message: message))
         }

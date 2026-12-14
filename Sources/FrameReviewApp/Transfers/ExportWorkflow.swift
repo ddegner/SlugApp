@@ -581,12 +581,13 @@ extension Workspace {
     }
 
     private func finishExportJob(_ record: ExportJobRecord) {
-        let failures = Dictionary(uniqueKeysWithValues: record.outcomes.filter { $0.status == .failed }.map { ($0.id, $0) })
+        let issues = Dictionary(uniqueKeysWithValues: record.outcomes.filter { $0.status != .accepted }.map { ($0.id, $0) })
         for capture in record.manifest.captures {
-            guard let failed = failures[capture.id] else { continue }
+            guard let issue = issues[capture.id], issue.status == .failed || issue.message != nil else { continue }
             let name = capture.files.first(where: { $0.kind == .raster || $0.kind == .raw })?.path.split(separator: "/").last
-            recordJobLog(jobID: record.id, workflow: .export, severity: .error, step: "Photo delivery",
-                         message: failed.message ?? "The exporter reported a failure for \(name ?? "a photo").",
+            let severity: JobLogSeverity = issue.status == .failed ? .error : .warning
+            recordJobLog(jobID: record.id, workflow: .export, severity: severity, step: "Photo delivery",
+                         message: issue.message ?? "The exporter reported a failure for \(name ?? "a photo").",
                          affectedPath: record.manifest.destination)
         }
         showJobOutcome(.exportOutcome(record))

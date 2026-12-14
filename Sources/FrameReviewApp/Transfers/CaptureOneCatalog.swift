@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import Darwin
+import FrameReviewCore
 import Synchronization
 
 struct CaptureOneVerificationPending: LocalizedError, Sendable {
@@ -154,7 +155,7 @@ enum CaptureOneCatalog {
         let destination = try await onScriptQueue { _ in
             do { return try existingCatalogURL(catalog) }
             catch CatalogError.catalogUnavailable {
-                throw pendingCatalog(catalog, detail: "Frame Review could not locate the catalog database on disk.")
+                throw pendingCatalog(catalog, detail: "Could not locate the catalog database on disk.")
             }
         }
         let processIdentifier = try await launchApplication(at: application)
@@ -635,7 +636,7 @@ enum CaptureOneCatalog {
             throw pendingCatalog(catalog, detail: "Capture One lists \(matches.count) of \(sourcePaths.count) requested originals so far.")
         }
         guard catalogDatabaseExists(at: catalog) else {
-            throw pendingCatalog(catalog, detail: "Frame Review could not locate the catalog database on disk.")
+            throw pendingCatalog(catalog, detail: "Could not locate the catalog database on disk.")
         }
     }
 
@@ -843,7 +844,7 @@ enum CaptureOneCatalog {
             case .captureOneNotReady:
                 "Capture One did not become ready for Automation. Open Capture One and respond to any dialogs before trying again."
             case .couldNotLaunch(let message):
-                "Frame Review could not open Capture One. \(message)"
+                "Could not open Capture One. \(message)"
             case .invalidName:
                 "Enter a catalog name without slashes or colons."
             case .invalidFolder:
@@ -853,7 +854,7 @@ enum CaptureOneCatalog {
             case .duplicateOriginal:
                 "The selection contains the same original photo more than once."
             case .automationDenied:
-                "Allow Frame Review to control Capture One in System Settings → Privacy & Security → Automation."
+                "Allow “\(AppMetadata.displayName)” to control Capture One in System Settings → Privacy & Security → Automation."
             case .automationPreflightFailed(let status):
                 "macOS could not check Automation access to Capture One (error \(status)). Open Capture One and check for any dialogs before trying again."
             case .invalidOriginal(let name):
@@ -861,7 +862,7 @@ enum CaptureOneCatalog {
             case .catalogExists(let name):
                 "\(name) already exists. Choose a different catalog name."
             case .catalogUnavailable(let path):
-                "Frame Review could not find a Capture One catalog database at \(path)."
+                "Could not find a Capture One catalog database at \(path)."
             case .catalogIdentityMismatch(let path):
                 "Capture One could not confirm that it opened the catalog at \(path). Another open catalog may have the same name."
             case .newCatalogNotEmpty(let path):

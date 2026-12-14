@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewCore
 import Observation
 
 struct ShortcutPreset: Identifiable, Equatable, Sendable {
@@ -9,6 +10,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
     var bindings: [ShortcutCommand: ShortcutChord]
 
     static let defaultID = "frame-review-default"
+    static let defaultName = "\(AppMetadata.displayName) Default"
 
     /// Keep the alternate built-in export keys on the photo surface. Custom sets own their bindings.
     var alternateExportShortcut: ShortcutChord? {
@@ -25,7 +27,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
                 .ingest: chord("g", .command), .rename: .windowMinimize, .moveToTrash: chord("delete", .command),
                 .copyPhotos: chord("y", .command), .exportPhotos: chord("e", .command),
                 .deselectPhotos: chord("d", .command),
-                .findByFilename: chord("f", .command), .singlePhoto: chord("o"),
+                .findByFilename: chord("f", .command), .findCommands: chord("k", .command), .singlePhoto: chord("o"),
                 .survey: chord("n"), .surveyOnSecondDisplay: chord("n", .shift),
                 .untagAll: chord("u", [.command, .shift]), .removeFromSurvey: chord("/"),
                 .compareHorizontally: chord("h"), .compareVertically: chord("v"),
@@ -86,7 +88,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
         }
 
         return [
-            preset(defaultID, "Frame Review Default"),
+            preset(defaultID, defaultName),
             preset("photo-mechanic", "Photo Mechanic", overriding: photoMechanic),
             preset("lightroom-classic", "Lightroom Classic", overriding: lightroom),
             preset("capture-one", "Capture One", overriding: captureOne),
@@ -99,26 +101,37 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
     }
 }
 
+struct ShortcutConflict: Equatable {
+    let chord: ShortcutChord
+    let commands: [ShortcutCommand]
+
+    var message: String {
+        let names = commands.map(\.menuPath).formatted(.list(type: .and))
+        return "\(chord.displayLabel) is assigned to \(names)."
+    }
+}
+
 enum ShortcutLibraryError: LocalizedError, Equatable {
-    case unknownPreset, readOnlyPreset, emptyName, repeatedName(String), damagedLibrary
+    case unknownPreset, readOnlyPreset, emptyName, repeatedName(String), damagedLibrary, activeSetChanged
     case unsupportedFile, incompleteSet, duplicateCommand(ShortcutCommand)
     case invalidShortcut(ShortcutCommand), reservedShortcut(String), requiresCommandOrControl(ShortcutCommand)
-    case conflict(String, [ShortcutCommand])
+    case conflict(ShortcutConflict)
 
     var errorDescription: String? {
         switch self {
         case .unknownPreset: "That shortcut set is unavailable."
         case .readOnlyPreset: "Duplicate this built-in shortcut set to edit it."
+        case .activeSetChanged: "The active shortcut set changed. Open the shortcut editor again."
         case .emptyName: "Enter a name for the shortcut set."
         case .repeatedName(let name): "A shortcut set named \(name) already exists."
-        case .damagedLibrary: "The shortcut library could not be opened. Frame Review left the original file in place."
-        case .unsupportedFile: "Choose a supported Frame Review shortcut set."
+        case .damagedLibrary: "The shortcut library could not be opened. The original file is still in place."
+        case .unsupportedFile: "Choose a supported shortcut set."
         case .incompleteSet: "The shortcut file is missing part of its command list."
         case .duplicateCommand(let command): "The shortcut file lists \(command.title) more than once."
         case .invalidShortcut(let command): "The shortcut for \(command.title) is invalid."
         case .reservedShortcut(let shortcut): "\(shortcut) is reserved for a standard keyboard action."
         case .requiresCommandOrControl(let command): "Include Command or Control in the shortcut for \(command.title) so it works while editing metadata."
-        case .conflict(let key, let commands): "\(key) is already assigned to \(commands.map(\.title).joined(separator: ", "))."
+        case .conflict(let conflict): conflict.message
         }
     }
 }
@@ -193,36 +206,52 @@ final class ShortcutLibrary {
         try commit(next)
     }
 
-    func conflicts(for chord: ShortcutChord, command: ShortcutCommand, in presetID: String) -> [ShortcutCommand] {
-        guard let bindings = preset(id: presetID)?.bindings else { return [] }
-        return Self.conflicts(for: chord, command: command, bindings: bindings)
-    }
-
-    func conflict(for chord: ShortcutChord, command: ShortcutCommand, in presetID: String) -> ShortcutCommand? {
-        conflicts(for: chord, command: command, in: presetID).first
+    func bindingConflict(for chord: ShortcutChord, command: ShortcutCommand, in presetID: String) throws -> ShortcutConflict? {
+        guard let preset = preset(id: presetID) else { throw ShortcutLibraryError.unknownPreset }
+        return try Self.bindingConflict(for: chord, command: command, bindings: preset.bindings)
     }
 
     func setBinding(_ chord: ShortcutChord?, for command: ShortcutCommand, in presetID: String,
-                    replacingConflict: Bool = false) throws {
+                    replacing approvedConflicts: [ShortcutCommand] = []) throws {
         let index = try customIndex(for: presetID)
         var next = state
-        var bindings = next.customPresets[index].bindings
-        if let chord {
-            try Self.validate(chord, for: command)
-            let conflicts = Self.conflicts(for: chord, command: command, bindings: bindings)
-            if !conflicts.isEmpty && !replacingConflict { throw ShortcutLibraryError.conflict(chord.displayLabel, conflicts) }
-            for conflict in conflicts { bindings.removeValue(forKey: conflict) }
-        }
-        bindings[command] = chord
+        let bindings = try Self.updatedBindings(next.customPresets[index].bindings, setting: chord, for: command,
+                                                replacing: approvedConflicts)
         guard bindings != next.customPresets[index].bindings else { return }
         next.customPresets[index].bindings = bindings
         try commit(next)
     }
 
-    func resetBinding(for command: ShortcutCommand, in presetID: String) throws {
+    func changeActiveBinding(_ chord: ShortcutChord, for command: ShortcutCommand, in presetID: String,
+                             replacing approvedConflicts: [ShortcutCommand] = []) throws {
+        let source = activePreset
+        guard source.id == presetID else { throw ShortcutLibraryError.activeSetChanged }
+        guard source.bindings[command] != chord else { return }
+        if source.isBuiltIn {
+            let bindings = try Self.updatedBindings(source.bindings, setting: chord, for: command,
+                                                    replacing: approvedConflicts)
+            try addPreset(name: uniqueName(startingWith: "\(source.name) Copy"), basePresetID: source.basePresetID,
+                          bindings: bindings, activate: true)
+        } else {
+            try setBinding(chord, for: command, in: presetID, replacing: approvedConflicts)
+        }
+    }
+
+    private static func updatedBindings(_ bindings: [ShortcutCommand: ShortcutChord], setting chord: ShortcutChord?,
+                                        for command: ShortcutCommand, replacing approvedConflicts: [ShortcutCommand]) throws -> [ShortcutCommand: ShortcutChord] {
+        var updated = bindings
+        if let chord, let conflict = try bindingConflict(for: chord, command: command, bindings: bindings) {
+            guard conflict.commands.allSatisfy(approvedConflicts.contains) else { throw ShortcutLibraryError.conflict(conflict) }
+            for existing in conflict.commands { updated.removeValue(forKey: existing) }
+        }
+        updated[command] = chord
+        return updated
+    }
+
+    func resetBinding(for command: ShortcutCommand, in presetID: String, replacing approvedConflicts: [ShortcutCommand] = []) throws {
         let index = try customIndex(for: presetID)
         let base = Self.basePreset(id: state.customPresets[index].basePresetID)
-        try setBinding(base.bindings[command], for: command, in: presetID)
+        try setBinding(base.bindings[command], for: command, in: presetID, replacing: approvedConflicts)
     }
 
     func resetPreset(_ id: String) throws {
@@ -247,13 +276,8 @@ final class ShortcutLibrary {
         }
         let bindings = try document.validatedBindings()
         let name = try Self.cleanedName(document.name)
-        var uniqueName = name
-        var suffix = 2
-        while nameExists(uniqueName) {
-            uniqueName = "\(name) (\(suffix))"
-            suffix += 1
-        }
-        return try addPreset(name: uniqueName, basePresetID: Self.basePreset(id: document.basePresetID).id, bindings: bindings)
+        return try addPreset(name: uniqueName(startingWith: name), basePresetID: Self.basePreset(id: document.basePresetID).id,
+                             bindings: bindings)
     }
 
     private func preset(id: String) -> ShortcutPreset? { presets.first { $0.id == id } }
@@ -264,16 +288,29 @@ final class ShortcutLibrary {
         throw ShortcutLibraryError.unknownPreset
     }
 
-    private func addPreset(name: String, basePresetID: String, bindings: [ShortcutCommand: ShortcutChord]) throws -> ShortcutPreset {
+    @discardableResult
+    private func addPreset(name: String, basePresetID: String, bindings: [ShortcutCommand: ShortcutChord],
+                           activate: Bool = false) throws -> ShortcutPreset {
         let new = ShortcutPreset(id: UUID().uuidString, name: name, basePresetID: basePresetID, isBuiltIn: false, bindings: bindings)
         var next = state
         next.customPresets.append(new)
+        if activate { next.activePresetID = new.id }
         try commit(next)
         return new
     }
 
     private func nameExists(_ name: String, excluding id: String? = nil) -> Bool {
         presets.contains { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    private func uniqueName(startingWith name: String) -> String {
+        var candidate = name
+        var suffix = 2
+        while nameExists(candidate) {
+            candidate = "\(name) (\(suffix))"
+            suffix += 1
+        }
+        return candidate
     }
 
     private func availableName(_ input: String, excluding id: String? = nil) throws -> String {
@@ -311,11 +348,18 @@ final class ShortcutLibrary {
         ShortcutPreset.builtIns.first { $0.id == id } ?? ShortcutPreset.builtIns[0]
     }
 
-    fileprivate nonisolated static func validate(_ chord: ShortcutChord, for command: ShortcutCommand) throws {
+    fileprivate nonisolated static func bindingConflict(for chord: ShortcutChord, command: ShortcutCommand,
+                                                       bindings: [ShortcutCommand: ShortcutChord]) throws -> ShortcutConflict? {
+        try validate(chord, for: command)
+        let conflicts = conflicts(for: chord, command: command, bindings: bindings)
+        return conflicts.isEmpty ? nil : ShortcutConflict(chord: chord, commands: conflicts)
+    }
+
+    private nonisolated static func validate(_ chord: ShortcutChord, for command: ShortcutCommand) throws {
         guard chord.isValid else { throw ShortcutLibraryError.invalidShortcut(command) }
         let isRenameShortcut = command == .rename && chord == .windowMinimize
         guard !chord.isReserved || isRenameShortcut else { throw ShortcutLibraryError.reservedShortcut(chord.displayLabel) }
-        if command.usesMetadataEditor && chord.modifiers.intersection([.command, .control]).isEmpty {
+        if (command.usesMetadataEditor || command == .findCommands) && chord.modifiers.intersection([.command, .control]).isEmpty {
             throw ShortcutLibraryError.requiresCommandOrControl(command)
         }
     }
@@ -391,9 +435,9 @@ private struct ShortcutSetDocument: Codable {
         for item in commands {
             guard seen.insert(item.command).inserted else { throw ShortcutLibraryError.duplicateCommand(item.command) }
             guard let binding = item.binding else { continue }
-            try ShortcutLibrary.validate(binding, for: item.command)
-            let conflicts = ShortcutLibrary.conflicts(for: binding, command: item.command, bindings: bindings)
-            guard conflicts.isEmpty else { throw ShortcutLibraryError.conflict(binding.displayLabel, conflicts) }
+            if let conflict = try ShortcutLibrary.bindingConflict(for: binding, command: item.command, bindings: bindings) {
+                throw ShortcutLibraryError.conflict(conflict)
+            }
             bindings[item.command] = binding
         }
         let missing = Set(ShortcutCommand.allCases).subtracting(seen)
@@ -402,7 +446,7 @@ private struct ShortcutSetDocument: Codable {
         guard missingSurvey.isEmpty || missingSurvey.count == surveyCommands.count else {
             throw ShortcutLibraryError.incompleteSet
         }
-        let legacyMissing = missing.subtracting([.moveToTrash]).subtracting(surveyCommands)
+        let legacyMissing = missing.subtracting([.moveToTrash, .findCommands]).subtracting(surveyCommands)
         let addedMetadata = Set(Self.addedMetadataCommands)
         let addedHistory = Set(Self.addedFolderHistoryCommands)
         guard legacyMissing.isEmpty || legacyMissing == addedMetadata || legacyMissing == addedHistory
@@ -411,7 +455,7 @@ private struct ShortcutSetDocument: Codable {
         }
         // Preserve the photographer’s bindings, including commands they explicitly cleared.
         let defaults = ShortcutLibrary.basePreset(id: basePresetID).bindings
-        for command in Self.addedMetadataCommands + [.moveToTrash] + surveyCommands where missing.contains(command) {
+        for command in Self.addedMetadataCommands + [.moveToTrash, .findCommands] + surveyCommands where missing.contains(command) {
             guard let binding = defaults[command],
                   ShortcutLibrary.conflicts(for: binding, command: command, bindings: bindings).isEmpty
             else { continue }

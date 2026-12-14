@@ -364,8 +364,8 @@ final class JobLog: @unchecked Sendable {
                 do { try self.file.loadIfNeeded() }
                 catch { storageError = error.localizedDescription }
                 let header = ReportHeader(
-                    appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-                    appBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                    appVersion: AppMetadata.version,
+                    appBuild: AppMetadata.build,
                     macOS: ProcessInfo.processInfo.operatingSystemVersionString,
                     copiedAt: Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt).format(.now),
                     retainedEntries: self.file.entries.count, storageError: storageError

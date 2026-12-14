@@ -510,8 +510,12 @@ struct ReviewComparisonMenu: View {
     var body: some View {
         let tab = workspace.activeTab
         let layout = window == .preview ? tab?.previewLayout ?? .single : .single
+        let lightTableHelp = workspace.shortcutHelp("Open \(ShortcutCommand.survey.title) for tagged photos", for: .survey)
         let horizontalHelp = workspace.shortcutHelp("Compare side by side", for: .compareHorizontally)
         let verticalHelp = workspace.shortcutHelp("stacked", for: .compareVertically)
+        let pairHelp = window == .preview
+            ? "\(horizontalHelp) or \(verticalHelp)"
+            : "Compare two photos side by side or stacked"
         Menu {
             choice(.survey, command: .survey, symbol: "rectangle.grid.2x2", selected: layout)
             choice(.horizontal, command: .compareHorizontally, symbol: "rectangle.split.2x1", selected: layout)
@@ -521,7 +525,7 @@ struct ReviewComparisonMenu: View {
         }
         .modifier(ReviewToolbarMenuAppearance())
         .accessibilityLabel("Compare")
-        .help(window == .preview ? "\(horizontalHelp) or \(verticalHelp)" : "Open Preview with two photos side by side or stacked")
+        .help("\(lightTableHelp). \(pairHelp).")
         .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true)
     }
 

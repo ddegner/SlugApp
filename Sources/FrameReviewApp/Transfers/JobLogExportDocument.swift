@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 final class JobLogExportDocument: WritableDocument {
     static let writableContentTypes: [UTType] = [.data]
-    static let defaultFilename = "Frame Review Log.jsonl"
+    static let defaultFilename = "Job Log.jsonl"
     private let log: JobLog
 
     init(log: JobLog) { self.log = log }

@@ -1,4 +1,5 @@
 import AppKit
+import FrameReviewCore
 import SwiftUI
 
 @main
@@ -134,7 +135,7 @@ struct FrameReviewApp: App {
         .restorationBehavior(.disabled)
         .commandsRemoved()
 
-        Window("Frame Review Help", id: "frame-review-help") {
+        Window(AppMetadata.helpTitle, id: "frame-review-help") {
             FrameReviewHelpView()
                 .frame(minWidth: 480, minHeight: 340)
                 .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
@@ -266,7 +267,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = includesTransfer ? "An export and a transfer are in progress." : "An export is in progress."
-        alert.informativeText = "The exporter may still deliver photos. After reopening Frame Review, check the result in Log or inspect the destination before resending."
+        alert.informativeText = "The exporter may still deliver photos. After reopening the app, check the result in Log or inspect the destination before resending."
         if includesTransfer {
             let transferMessage = isRename
                 ? " An interrupted rename can be finished from Log."
@@ -282,8 +283,8 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.messageText = "A transfer is in progress."
         alert.informativeText = isRename
-            ? "Finish the interrupted rename from Log after reopening Frame Review."
-            : "Verified copies stay where they are. Start a new transfer from the original files after reopening Frame Review."
+            ? "Finish the interrupted rename from Log after reopening the app."
+            : "Verified copies stay where they are. Start a new transfer from the original files after reopening the app."
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn
@@ -292,8 +293,8 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
     private static func confirmLeavingCaptureOne() -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Frame Review is waiting for Capture One."
-        alert.informativeText = "Capture One may continue importing after you quit. Check the catalog from the Log when you reopen Frame Review."
+        alert.messageText = "Waiting for Capture One"
+        alert.informativeText = "Capture One may continue importing after you quit. Check the catalog from Log when you reopen the app."
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Quit Anyway")
         return alert.runModal() == .alertSecondButtonReturn
@@ -450,6 +451,7 @@ private struct ReviewScene: ViewModifier {
                 if !blocked { applicationDelegate.openPendingFolders() }
             }
             .onDisappear(perform: unregisterScene)
+            .modifier(ReviewCommandPalettePresentation(workspace: workspace, role: role))
             .sheet(isPresented: Binding(
                 get: { workspace.customSortEditorWindow == role },
                 set: { if !$0, workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil } }
@@ -495,7 +497,7 @@ private struct ReviewScene: ViewModifier {
                     Text("Check the keyword quotes before saving.")
                 }
             }
-            .alert("Frame Review", isPresented: Binding(
+            .alert(AppMetadata.displayName, isPresented: Binding(
                 get: { workspace.noticeWindow == role && workspace.notice != nil },
                 set: { if !$0, workspace.noticeWindow == role { workspace.notice = nil } }
             )) {

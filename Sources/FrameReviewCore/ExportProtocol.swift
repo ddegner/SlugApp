@@ -518,7 +518,7 @@ public enum ExportProtocolError: LocalizedError, Equatable, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .unsupportedVersion(let version): "Frame Review does not support export protocol version \(version)."
+        case .unsupportedVersion(let version): "\(AppMetadata.displayName) does not support export protocol version \(version)."
         case .invalidDescriptor(let message), .invalidManifest(let message), .invalidResult(let message): message
         }
     }

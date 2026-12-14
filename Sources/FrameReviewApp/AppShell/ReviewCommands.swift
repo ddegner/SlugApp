@@ -53,6 +53,9 @@ struct ReviewCommands: Commands {
             historyItem(.undo)
             historyItem(.redo)
         }
+        CommandGroup(replacing: .appInfo) {
+            Button("About \(AppMetadata.displayName)", action: AppMetadata.showAboutPanel)
+        }
         CommandGroup(replacing: .newItem) {
             item(.openFolder)
             Menu("Open Recent") {
@@ -86,15 +89,16 @@ struct ReviewCommands: Commands {
         CommandGroup(after: .pasteboard) {
             item(.deselectPhotos)
             item(.findByFilename)
+            item(.findCommands)
         }
         CommandGroup(before: .toolbar) {
+            checked(.survey, selected: workspace.activeTab?.mode == .survey)
+            item(.surveyOnSecondDisplay)
+            Divider()
             item(.folderBack)
             item(.folderForward)
             Divider()
             Menu("Preview Layout") {
-                checked(.survey, selected: workspace.activeTab?.mode == .survey)
-                item(.surveyOnSecondDisplay)
-                Divider()
                 checked(.singlePhoto, selected: surfaceMode == .preview)
                 checked(.compareHorizontally, selected: surfaceMode == .compare && workspace.activeTab?.previewLayout == .horizontal)
                 checked(.compareVertically, selected: surfaceMode == .compare && workspace.activeTab?.previewLayout == .vertical)
@@ -135,7 +139,7 @@ struct ReviewCommands: Commands {
             item(.toggleTag)
             item(.removeFromSurvey)
             if let tab = workspace.activeTab, tab.mode == .survey {
-                Button("Reset Survey Rows", action: workspace.resetSurveyRows)
+                Button("Reset \(ShortcutCommand.survey.title) Rows", action: workspace.resetSurveyRows)
                     .disabled(!canUseReviewCommands || tab.survey.grouping.rows == nil || tab.arrangementLoading)
             }
             item(.untagAll)
@@ -180,7 +184,7 @@ struct ReviewCommands: Commands {
             item(.showLog)
         }
         CommandGroup(replacing: .help) {
-            Button("Frame Review Help") { openWindow(id: "frame-review-help") }
+            Button(AppMetadata.helpTitle) { openWindow(id: "frame-review-help") }
             item(.showShortcutHelp)
         }
     }

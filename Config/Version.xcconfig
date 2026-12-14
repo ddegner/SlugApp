@@ -1,3 +1,8 @@
 // The app and its embedded RAW preview service ship together.
 MARKETING_VERSION = 0.1.14
 CURRENT_PROJECT_VERSION = 15
+
+// The app bundle and About panel use this copy.
+APP_DISPLAY_NAME = Slug:
+APP_SUBTITLE = Ingest, cull & caption
+APP_ABOUT_TEXT = Make verified copies from camera cards, compare frames side by side, and deliver selects with their IPTC captions.

@@ -359,7 +359,7 @@ struct ExternalEditorPreferencesTests {
         let invalid = try #require(workspace.externalEditorPicker)
         workspace.finishExternalEditorPicker(invalid, result: .success([fixture.photos]))
         #expect(workspace.externalEditorPicker == nil && workspace.saved.externalEditorPath == nil)
-        #expect(workspace.notice == "Choose an installed application other than Frame Review.")
+        #expect(workspace.notice == "Choose another installed application.")
     }
 
     @Test func applicationPackageOpensInPlaceOrMovesCompanionsAndSupportsUndo() async throws {

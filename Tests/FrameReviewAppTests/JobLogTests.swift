@@ -410,7 +410,7 @@ struct JobLogTests {
             let log = JobLog(fileURL: path,
                              limits: .init(pending: 32, entries: 64, bytes: 65_536, coalescingMilliseconds: 10_000))
             let document = JobLogExportDocument(log: log)
-            #expect(JobLogExportDocument.defaultFilename == "Frame Review Log.jsonl")
+            #expect(JobLogExportDocument.defaultFilename == "Job Log.jsonl")
             // Even an early SwiftUI snapshot must not freeze the log before confirmation.
             let snapshot = try await document.snapshot(contentType: .data)
             let token = "while-dialog-open-\(UUID().uuidString)"

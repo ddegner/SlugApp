@@ -1,0 +1,328 @@
+import AppKit
+import SwiftUI
+
+struct ReviewCommandPalettePresentation: ViewModifier {
+    let workspace: Workspace
+    let role: ReviewWindow
+    @State private var pendingCommand: (command: ShortcutCommand, tab: UUID?)?
+
+    private var isPresented: Binding<Bool> {
+        Binding(get: { workspace.commandPaletteWindow == role }, set: { showing in
+            if !showing, workspace.commandPaletteWindow == role { workspace.commandPaletteWindow = nil }
+        })
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: isPresented, onDismiss: performPendingCommand) {
+                ReviewCommandPalette(workspace: workspace, role: role) { command in
+                    pendingCommand = (command, workspace.activeID)
+                    workspace.commandPaletteWindow = nil
+                }
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+                    // Keep the sheet fitted as results appear or disappear during typing.
+                    guard workspace.commandPaletteWindow == role,
+                          let sheet = workspace.windowRouter.window(for: role)?.attachedSheet,
+                          sheet.contentRect(forFrameRect: sheet.frame).size != size else { return }
+                    sheet.setContentSize(size)
+                }
+                .modifier(ReviewWindowSurface())
+                .presentationSizing(.fitted)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { notification in
+                guard notification.object as? NSWindow === workspace.windowRouter.window(for: role) else { return }
+                Task { @MainActor in performPendingCommand() }
+            }
+            .onDisappear {
+                if workspace.commandPaletteWindow == role { workspace.commandPaletteWindow = nil }
+                pendingCommand = nil
+            }
+    }
+
+    private func performPendingCommand() {
+        guard let request = pendingCommand, let window = workspace.windowRouter.window(for: role),
+              window.attachedSheet == nil else { return }
+        pendingCommand = nil
+        guard window.isVisible, workspace.activeID == request.tab,
+              workspace.permitsReviewCommands(in: window) else { return }
+        let action = workspace.reviewCommandAction(request.command, surfaceMode: surfaceMode)
+        if action.isEnabled { action.perform() }
+    }
+
+    private var surfaceMode: ReviewMode {
+        role == .contactSheet ? .grid : workspace.activeTab?.previewMode ?? .preview
+    }
+}
+
+private struct ReviewCommandPalette: View {
+    private static let rowHeight: CGFloat = 47
+    private static let starters: [ShortcutCommand] = [.showPreview, .survey, .batchTemplate]
+    private static let commands = ShortcutCommand.allCases.filter { $0 != .findCommands }
+
+    let workspace: Workspace
+    let role: ReviewWindow
+    let run: (ShortcutCommand) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var searchFocused: Bool
+    @State private var query = ""
+    @State private var selection: ShortcutCommand?
+    @State private var editing: ShortcutCommand?
+
+    private var surfaceMode: ReviewMode {
+        role == .contactSheet ? .grid : workspace.activeTab?.previewMode ?? .preview
+    }
+
+    private var isComposing: Bool {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
+    }
+
+    var body: some View {
+        Group {
+            if let editing {
+                PaletteShortcutEditor(command: editing, library: workspace.shortcutLibrary) { self.editing = nil }
+            } else {
+                search
+            }
+        }
+        .frame(width: 552)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var search: some View {
+        let bindings = workspace.shortcutLibrary.activePreset.bindings
+        let commands = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.starters : Self.commands
+        let matches = CommandSearch.results(for: query, among: commands, bindings: bindings)
+        let selected = matches.first { $0.command == selection } ?? matches.first
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField("Find a command or shortcut", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.title2)
+                    .focused($searchFocused)
+                    .accessibilityIdentifier("commandPaletteSearch")
+                    .onSubmit {
+                        let command = matches.first { $0.command == selection }?.command ?? matches.first?.command
+                        if !isComposing, let command { invoke(command) }
+                    }
+                if !query.isEmpty {
+                    Button("Clear Search", systemImage: "xmark.circle.fill") {
+                        query = ""
+                        searchFocused = true
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+                Button("Close Find Commands", systemImage: "xmark") { dismiss() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            Divider()
+
+            if matches.isEmpty {
+                Text("No matching commands")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+            } else {
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(matches) { result in
+                                row(result, selected: result.command == selected?.command, chord: bindings[result.command])
+                                    .id(result.id)
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                    }
+                    .frame(height: Self.rowHeight * CGFloat(min(6, matches.count)))
+                    .padding(.vertical, 7)
+                    .onChange(of: selected?.command) { _, command in
+                        if let command { scroll.scrollTo(command) }
+                    }
+                }
+            }
+        }
+        .background {
+            WindowKeyHandler(isEnabled: true, onKeyDown: { event in
+                guard !isComposing, !matches.isEmpty, let chord = ShortcutChord(event: event), chord.isUnmodified else { return false }
+                let step: Int
+                switch chord.key {
+                case "upArrow": step = -1
+                case "downArrow": step = 1
+                default: return false
+                }
+                let index = matches.firstIndex { $0.command == selection } ?? 0
+                selection = matches[max(0, min(index + step, matches.count - 1))].command
+                return true
+            })
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .onChange(of: query) { selection = nil }
+        .defaultFocus($searchFocused, true)
+        .task { searchFocused = true }
+        .onExitCommand { if !isComposing { dismiss() } }
+    }
+
+    private func row(_ result: CommandSearch.Result, selected: Bool, chord: ShortcutChord?) -> some View {
+        let command = result.command
+        let enabled = workspace.reviewCommandAction(command, surfaceMode: surfaceMode).isEnabled
+        let location = command.menuPath
+        let synonyms = result.synonyms.joined(separator: ", ")
+        let pathText = Text(verbatim: location).foregroundStyle(.secondary)
+        let synonymText = Text(verbatim: synonyms.isEmpty ? "" : " · \(synonyms)")
+            .foregroundStyle(Color.secondary.opacity(0.78))
+        let help = result.alias.map { "\(location)\n\($0.app) · \($0.title)" } ?? location
+        return Button {
+            selection = command
+            invoke(command)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(command.title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(enabled ? Color.primary : Color.secondary)
+                    Text("\(pathText)\(synonymText)")
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                ShortcutBindingLabel(chord: chord)
+                    .font(.callout)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.quaternary, in: .rect(cornerRadius: 5))
+            }
+            .padding(.horizontal, 11)
+            .frame(height: Self.rowHeight)
+            .contentShape(.rect)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.18))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .help(enabled ? help : "\(help)\nUnavailable in the current view")
+        .accessibilityIdentifier("commandPaletteResult.\(command.rawValue)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(enabled ? "" : "Unavailable in the current view")
+        .contextMenu {
+            if workspace.shortcutLibrary.loadError == nil, ShortcutCommand.configurableCommands.contains(command) {
+                Button("Change Keyboard Shortcut…") { editing = command }
+            }
+        }
+    }
+
+    private func invoke(_ command: ShortcutCommand) {
+        guard workspace.reviewCommandAction(command, surfaceMode: surfaceMode).isEnabled else { return }
+        run(command)
+    }
+}
+
+private struct PaletteShortcutEditor: View {
+    let command: ShortcutCommand
+    let library: ShortcutLibrary
+    let close: () -> Void
+    @State private var preset: ShortcutPreset
+    @State private var candidate: ShortcutChord?
+    @State private var conflict: ShortcutConflict?
+    @State private var recording = true
+    @State private var error: String?
+
+    init(command: ShortcutCommand, library: ShortcutLibrary, close: @escaping () -> Void) {
+        self.command = command
+        self.library = library
+        self.close = close
+        _preset = State(initialValue: library.activePreset)
+    }
+
+    var body: some View {
+        let proposedConflict = conflict
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Change Keyboard Shortcut")
+                .font(.headline)
+            LabeledContent(command.title) {
+                Button(recording ? "Press a shortcut" : candidate?.displayLabel ?? "Record Shortcut") {
+                    candidate = nil
+                    conflict = nil
+                    recording = true
+                    error = nil
+                }
+                .accessibilityIdentifier("commandPaletteRecordShortcut")
+            }
+            if let proposedConflict {
+                Text(proposedConflict.message)
+                    .font(.callout)
+                    .accessibilityIdentifier("commandPaletteShortcutConflict")
+            }
+            if preset.isBuiltIn {
+                Text("Saving creates and uses an editable copy of \(preset.name).")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            if let error {
+                Text(error).foregroundStyle(.red).font(.callout)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: close)
+                    .keyboardShortcut(.cancelAction)
+                Button(proposedConflict == nil ? "Save Shortcut" : "Replace Shortcut",
+                       role: proposedConflict == nil ? nil : .destructive) {
+                    save(replacing: proposedConflict?.commands ?? [])
+                }
+                .keyboardShortcut(proposedConflict == nil ? .defaultAction : nil)
+                .disabled(recording || candidate == nil || candidate == library.binding(for: command))
+                .accessibilityIdentifier("commandPaletteSaveShortcut")
+            }
+        }
+        .padding(18)
+        .background {
+            WindowKeyHandler(isEnabled: recording, onKeyDown: capture, onDeactivate: { recording = false })
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func capture(_ event: NSEvent) -> Bool {
+        guard !event.isARepeat, let chord = ShortcutChord(event: event) else { return true }
+        if chord == ShortcutChord(key: "escape") {
+            close()
+            return true
+        }
+        recording = false
+        do {
+            guard library.activePresetID == preset.id else { throw ShortcutLibraryError.activeSetChanged }
+            conflict = try library.bindingConflict(for: chord, command: command, in: preset.id)
+            candidate = chord
+        } catch {
+            self.error = error.localizedDescription
+        }
+        return true
+    }
+
+    private func save(replacing approvedConflicts: [ShortcutCommand]) {
+        guard let candidate else { return }
+        error = nil
+        do {
+            try library.changeActiveBinding(candidate, for: command, in: preset.id, replacing: approvedConflicts)
+            close()
+        } catch ShortcutLibraryError.conflict(let conflict) {
+            self.conflict = conflict
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

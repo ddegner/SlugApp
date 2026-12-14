@@ -483,8 +483,10 @@ struct WorkspaceStatusBar: View {
             Image(systemName: "photo")
                 .font(.system(size: 9))
                 .accessibilityHidden(true)
-            ReviewZoomSlider(value: $workspace.preferences.thumbnailSize, range: ReviewPreferences.thumbnailSizeRange,
-                             step: ReviewPreferences.thumbnailSizeStep, label: "Thumbnail Size")
+            ReviewZoomSlider(
+                value: Binding(get: { workspace.preferences.thumbnailSize }, set: workspace.setContactSheetThumbnailSize),
+                range: ReviewPreferences.thumbnailSizeRange, step: ReviewPreferences.thumbnailSizeStep, label: "Thumbnail Size"
+            )
             .frame(width: 80)
             .accessibilityLabel("Thumbnail Size")
             Image(systemName: "photo")

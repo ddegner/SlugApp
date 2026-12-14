@@ -167,6 +167,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var initialContactSheetViewportY: CGFloat?
     private var contactSheetViewportIsReady = false
     private var currentSize: Double = 174
+    private var pendingSelectionZoom: (size: Double, id: String)?
     private var thumbnailPinch: (scale: ContactSheetThumbnailPinch, anchor: ThumbnailResizeAnchor?)?
     private var pendingPinchResize: (width: Double, anchor: ThumbnailResizeAnchor)?
     private var firstDisplay = true
@@ -275,6 +276,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         contactSheetViewportIsReady = false
         scroll.closeFolderShelf()
         sheet.cancelArrangementPointer()
+        pendingSelectionZoom = nil
         resetThumbnailPinch()
         cancelViewportRatings()
 
@@ -352,6 +354,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         } else {
             scroll.closeFolderShelf()
             sheet.cancelArrangementPointer()
+            pendingSelectionZoom = nil
             resetThumbnailPinch()
             cancelPrefetch()
             for case let tile as PhotoTile in sheet.visibleItems() { tile.cancelVisible() }
@@ -435,6 +438,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         if changedSize, !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
         currentSize = size
 
+        if let pendingSelectionZoom, pendingSelectionZoom.size != size, size == workspace.preferences.thumbnailSize {
+            self.pendingSelectionZoom = nil
+        }
         let resizeAnchor = pendingPinchResize?.width == size ? pendingPinchResize?.anchor : nil
         if pendingPinchResize != nil, size == workspace.preferences.thumbnailSize { pendingPinchResize = nil }
         if changedSize {
@@ -480,6 +486,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                     if let resizeAnchor, currentSize == size, pendingFocusReveal == nil {
                         restoreThumbnailAnchor(resizeAnchor)
                     }
+                    centerSelectionAfterZoom()
                     revealPendingFocus()
                     scheduleViewportPrefetch()
                 }
@@ -491,6 +498,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         if changedSize, let resizeAnchor, pendingLayoutSnapshot == nil, pendingFocusReveal == nil {
             restoreThumbnailAnchor(resizeAnchor)
         }
+        centerSelectionAfterZoom()
         // Rescans can change revisions while leaving the diffable IDs unchanged.
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let visibleStarted = DispatchTime.now().uptimeNanoseconds
@@ -625,6 +633,32 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         contactSheetViewportIsReady = true
     }
 
+    func prepareSelectionForZoom(to size: Double) {
+        let previous = pendingSelectionZoom
+        pendingSelectionZoom = nil
+        guard allowsThumbnailWork, contactSheetViewportIsReady, size != currentSize,
+              let id = tab.focus, tab.selection.contains(id) else { return }
+        if pendingLayoutSnapshot == nil {
+            guard let index = data.indexPath(for: id), let frame = layout.frame(at: index),
+                  !frame.intersection(scroll.documentVisibleRect).isEmpty else { return }
+        } else if previous?.id != id {
+            return
+        }
+        pendingSelectionZoom = (size, id)
+    }
+
+    private func centerSelectionAfterZoom() {
+        guard pendingLayoutSnapshot == nil, let zoom = pendingSelectionZoom, zoom.size == currentSize else { return }
+        pendingSelectionZoom = nil
+        guard allowsThumbnailWork, workspace.activeTab === tab, tab.focus == zoom.id, tab.selection.contains(zoom.id),
+              let index = data.indexPath(for: zoom.id) else { return }
+        scroll.layoutSubtreeIfNeeded()
+        guard let frame = layout.frame(at: index) else { return }
+        pendingFocusReveal = nil
+        let viewport = scroll.documentVisibleRect
+        moveViewport(to: CGPoint(x: viewport.minX, y: frame.midY - viewport.height / 2))
+    }
+
     private func resetThumbnailPinch() {
         thumbnailPinch = nil
         pendingPinchResize = nil
@@ -650,6 +684,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
 
         if let resized = thumbnailPinch?.scale.resize(by: event.magnification, displayedWidth: width) {
+            pendingSelectionZoom = nil
             pendingPinchResize = thumbnailPinch?.anchor.map { (resized, $0) }
             workspace.preferences.thumbnailSize = resized
         }

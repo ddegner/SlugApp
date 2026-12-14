@@ -374,8 +374,8 @@ public enum ExportJobStagingError: LocalizedError, Equatable, Sendable {
         switch self {
         case .changedCapture(let name): "\(name) changed while preparing the export. Review the selection and try again."
         case .unsupportedCapture(let name): "No file matches the destination’s file selection for \(name)."
-        case .invalidStagingFolder: "Frame Review could not open the private export folder."
-        case .couldNotVerify(let name): "Frame Review could not verify its export copy of \(name)."
+        case .invalidStagingFolder: "\(AppMetadata.displayName) could not open the private export folder."
+        case .couldNotVerify(let name): "\(AppMetadata.displayName) could not verify its export copy of \(name)."
         case .jpegMetadata(let name, let reason): "Couldn’t embed saved XMP in \(name). \(reason)"
         }
     }

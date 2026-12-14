@@ -16,7 +16,7 @@ public enum PhotoMechanicTemplateError: LocalizedError, Equatable, Sendable {
         case .invalidValue(let field): "The Photo Mechanic template has an invalid or missing value for \(field)."
         case .coupledKeywordReplacement:
             "Photo Mechanic replaces flat and hierarchical keywords together. Choose Replace or Clear for both keyword fields before exporting."
-        case .unsupported(let fields): "The Photo Mechanic template cannot represent these operations in Frame Review: \(fields.joined(separator: ", "))."
+        case .unsupported(let fields): "The Photo Mechanic template cannot represent these operations in this app: \(fields.joined(separator: ", "))."
         }
     }
 }
@@ -146,7 +146,7 @@ public enum PhotoMechanicTemplate {
 
     public static func encode(_ patch: XMPPatch) throws -> Data {
         var unavailable: [String] = []
-        unavailable += patch.requiredTemplateVariables.sorted().map { "Frame Review variable {\($0)}" }
+        unavailable += patch.requiredTemplateVariables.sorted().map { "\(AppMetadata.displayName) variable {\($0)}" }
         if patch.label != .unchanged { unavailable.append("XMP Label") }
         let supported = Set(fields.map(\.field))
         let replaceFields = Set(patch.iptc.keys).subtracting([.photoMechanicColorClass, .photoMechanicTag, .hierarchicalKeywords])

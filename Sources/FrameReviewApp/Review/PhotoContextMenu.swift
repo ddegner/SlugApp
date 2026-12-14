@@ -49,7 +49,7 @@ struct FrozenMenuTarget {
 @MainActor
 struct PhotoContextActions {
     enum Action {
-        case preview, tag, rate(Int), color(LocalLabel), resetSurveyRows
+        case preview, survey, tag, rate(Int), color(LocalLabel), resetSurveyRows
         case copyMetadata, pasteMetadata, batchTemplate
         case editor, systemPreview, rename, reveal, trash
     }
@@ -98,8 +98,11 @@ struct PhotoContextActions {
             ? tab.canWrite && captures.allSatisfy { workspace.deliveryHandoffBlock(for: $0) == nil }
             : workspace.captureOneCatalogStatus == nil)
         var layout: [Entry] = [.item(Item(title: "Preview", action: .preview, enabled: canSelect))]
-        if window == .preview, tab.mode == .survey, tab.survey.grouping.rows != nil {
-            layout.append(.item(Item(title: "Reset Survey Rows", action: .resetSurveyRows, enabled: !tab.arrangementLoading)))
+        if window == .contactSheet || tab.mode != .survey {
+            layout.append(.item(Item(title: ShortcutCommand.survey.title, action: .survey, enabled: surveyAction.isEnabled)))
+        } else if tab.survey.grouping.rows != nil {
+            layout.append(.item(Item(title: "Reset \(ShortcutCommand.survey.title) Rows",
+                                     action: .resetSurveyRows, enabled: !tab.arrangementLoading)))
         }
         return layout + [
             .separator,
@@ -143,6 +146,9 @@ struct PhotoContextActions {
     func perform(_ action: Action) {
         guard targetsAreCurrent else { return }
         switch action {
+        case .survey:
+            let command = surveyAction
+            if command.isEnabled { command.perform() }
         case .resetSurveyRows: workspace.resetSurveyRows()
         case .copyMetadata: workspace.copyEditorialMetadata(from: capture)
         case .reveal: workspace.revealPhotos(captures)
@@ -164,10 +170,14 @@ struct PhotoContextActions {
                     if tab.canWrite { workspace.presentBatchTemplateWindow?() }
                 case .editor: workspace.openInEditor()
                 case .rename: workspace.beginRename(in: window)
-                case .copyMetadata, .reveal, .systemPreview, .trash, .resetSurveyRows: break
+                case .survey, .copyMetadata, .reveal, .systemPreview, .trash, .resetSurveyRows: break
                 }
             }
         }
+    }
+
+    private var surveyAction: ReviewCommandAction {
+        workspace.reviewCommandAction(.survey, surfaceMode: window == .contactSheet ? .grid : tab.previewMode)
     }
 
     private var targetsAreCurrent: Bool {

@@ -14,7 +14,7 @@ struct QualifiedRAWXMPLayout {
         }
 
         var unsupported: XMPStoreError {
-            .unsupportedRAWLayout("Frame Review could not verify this \(name) layout for embedding. Keep its XMP sidecar.")
+            .unsupportedRAWLayout("\(AppMetadata.displayName) could not verify this \(name) layout for embedding. Keep its XMP sidecar.")
         }
 
         var fileTooLarge: XMPStoreError {

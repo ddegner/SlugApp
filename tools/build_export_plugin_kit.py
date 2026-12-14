@@ -95,10 +95,11 @@ def build(output):
         kit.mkdir()
         for name in ["OpenInApplication", "CaptureOne"]:
             shutil.copytree(RESOURCES / "ExportPlugins" / name, kit / name)
-        for name in ("LocalFolder", "Transmit", "WPMediaUploader", "Nextcloud"):
+        for name in ("LocalFolder", "Transmit", "WPMediaUploader", "Nextcloud", "SFTP"):
             shutil.copytree(EXAMPLES / name, kit / name,
                             ignore=shutil.ignore_patterns("Build", "__pycache__", "*.pyc", ".DS_Store", "profile.json"))
         subprocess.run([EXAMPLES / "Nextcloud/build.sh", kit / "Nextcloud"], check=True)
+        subprocess.run([EXAMPLES / "SFTP/build.sh", kit / "SFTP"], check=True)
         guide = (RESOURCES / "ExportPluginGuide.md").read_text()
         (kit / "Plugin Guide.md").write_text(guide)
         (kit / "AGENTS.md").write_text(
@@ -124,9 +125,9 @@ def build(output):
         for test in ("test_kit.py", "test_transmit.py", "test_nextcloud.py"):
             shutil.copy2(EXAMPLES / test, tests / test)
         shutil.copy2(EXAMPLES / "README.md", kit / "Start Here.md")
-        for name in ["ExampleUploader", "CaptureOne", "OpenInApplication", "LocalFolder", "WPMediaUploader", "Transmit", "Nextcloud"]:
+        for name in ["ExampleUploader", "CaptureOne", "OpenInApplication", "LocalFolder", "WPMediaUploader", "Transmit", "Nextcloud", "SFTP"]:
             validate(kit / name)
-        for name in ("CaptureOne", "OpenInApplication", "WPMediaUploader", "Transmit", "Nextcloud"):
+        for name in ("CaptureOne", "OpenInApplication", "WPMediaUploader", "Transmit", "Nextcloud", "SFTP"):
             pack(kit / name, output / (name + ".zip"))
         pack(kit, output / "Export-Plugin-Kit.zip")
 

@@ -75,6 +75,7 @@ final class Workspace {
     @ObservationIgnored let reviewShortcutSurfaces = ReviewShortcutSurfaces()
     @ObservationIgnored let windowRouter = WindowRouter()
     @ObservationIgnored var presentShortcutHelp: (() -> Void)?
+    var commandPaletteWindow: ReviewWindow?
     let exports: ExportWorkflow
     @ObservationIgnored let operations: FileOperations?
     @ObservationIgnored let operationsError: String?
@@ -1758,8 +1759,16 @@ final class Workspace {
         let width = preferences.thumbnailSize + Double(steps) * ReviewPreferences.thumbnailSizeStep
         let bounded = min(max(width, range.lowerBound), range.upperBound)
         guard preferences.thumbnailSize != bounded else { return }
-        preferences.thumbnailSize = bounded
+        setContactSheetThumbnailSize(bounded)
         savePreferences()
+    }
+
+    func setContactSheetThumbnailSize(_ size: Double) {
+        guard preferences.thumbnailSize != size else { return }
+        if let tab = activeTab {
+            GridSurface.find(in: contactSheetWindow?.contentView, for: tab)?.owner?.prepareSelectionForZoom(to: size)
+        }
+        preferences.thumbnailSize = size
     }
 
     private func setFocusedPicked(_ picked: Bool, surfaceMode: ReviewMode?) {

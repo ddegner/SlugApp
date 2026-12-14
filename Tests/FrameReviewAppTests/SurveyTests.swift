@@ -8,6 +8,32 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct SurveyTests {
+    @Test func photoContextMenuOpensTheTaggedSetWithoutChangingSelection() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
+        let tagged = [frames[0], frames[3]]
+        workspace.setPicked(true, for: tagged, in: tab, surfaceMode: .grid)
+        workspace.select(frames[0].id, modifiers: [], surfaceMode: .grid)
+        workspace.select(frames[1].id, modifiers: .command, surfaceMode: .grid)
+        let selection = Set([frames[0].id, frames[1].id])
+        #expect(tab.selection == selection)
+        workspace.setFilenameQuery("portrait", in: tab)
+        #expect(!tab.visible.contains(frames[3]))
+
+        // Right-click the untagged photo in the selection.
+        let menu = ReviewPhotoMenu.make(for: PhotoContextActions(
+            workspace: workspace, tab: tab, capture: frames[1], window: .contactSheet
+        ))
+        #expect(menu.items.prefix(2).map(\.title) == ["Preview", "Light Table"])
+        #expect(menu.items[1].isEnabled)
+        menu.performActionForItem(at: 1)
+
+        #expect(tab.mode == .survey)
+        #expect(tab.survey.frames == tagged)
+        #expect(tab.selection == selection)
+    }
+
     @Test func sharedRatingIncludesTheHiddenThirdPortraitWithSheetFocused() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }

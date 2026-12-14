@@ -17,9 +17,13 @@ struct ShortcutLibraryTests {
             #expect(standard[.exportPhotos] == chord("e", .command))
             #expect(standard[.openInEditor] == nil)
             #expect(standard[.showPreview] == chord("r", .command))
+            #expect(presets.allSatisfy { $0.bindings[.findCommands] == chord("k", .command) })
             #expect(standard[.recheckFolder] == chord("/", .command))
             #expect(standard[.survey] == chord("n"))
             #expect(standard[.surveyOnSecondDisplay] == chord("n", .shift))
+            #expect(ShortcutCommand.survey.menuPath == "View → Light Table")
+            #expect(ShortcutCommand.surveyOnSecondDisplay.menuPath == "View → Light Table on Second Display")
+            #expect(ShortcutCommand.removeFromSurvey.title == "Remove from Light Table")
             #expect(standard[.removeFromSurvey] == chord("/"))
             #expect(standard[.untagAll] == chord("u", [.command, .shift]))
             #expect(standard[.compareHorizontally] == chord("h"))
@@ -84,6 +88,85 @@ struct ShortcutLibraryTests {
             try library.setBinding(chord("m", .command), for: .rename, in: custom.id)
             try library.selectPreset(custom.id)
             #expect(ShortcutLibrary(fileURL: url).binding(for: .rename) == chord("m", .command))
+        }
+    }
+
+    @Test func customizingTheActiveBuiltInCreatesAndActivatesOnePersistedCopy() throws {
+        try withLibrary { library, url in
+            let builtIn = library.activePreset
+            let conflict = chord("r", .command)
+            #expect(throws: ShortcutLibraryError.conflict(ShortcutConflict(chord: conflict, commands: [.showPreview]))) {
+                try library.changeActiveBinding(conflict, for: .showLog, in: builtIn.id)
+            }
+            #expect(library.presets == ShortcutPreset.builtIns)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+
+            try library.changeActiveBinding(conflict, for: .showLog, in: builtIn.id, replacing: [.showPreview])
+            let persisted = ShortcutLibrary(fileURL: url)
+            #expect(library.presets.count == ShortcutPreset.builtIns.count + 1)
+            #expect(persisted.activePreset == library.activePreset)
+            #expect(persisted.activePreset.basePresetID == builtIn.id)
+            #expect(persisted.binding(for: .showLog) == conflict)
+            #expect(persisted.binding(for: .showPreview) == nil)
+            #expect(persisted.presets.first == builtIn)
+            #expect(throws: ShortcutLibraryError.activeSetChanged) {
+                try library.changeActiveBinding(conflict, for: .recheckFolder, in: builtIn.id)
+            }
+
+            let active = library.activePreset
+            try library.changeActiveBinding(chord("b", [.command, .option]), for: .showLog, in: active.id)
+            #expect(ShortcutLibrary(fileURL: url).activePresetID == active.id)
+            #expect(library.presets.count == ShortcutPreset.builtIns.count + 1)
+        }
+    }
+
+    @Test func resettingAShortcutRequiresApprovalForItsCurrentOwner() throws {
+        try withLibrary { library, url in
+            let custom = try library.duplicatePreset(library.activePresetID, name: "Desk")
+            try library.selectPreset(custom.id)
+            let shortcut = chord("r", .command)
+            let currentPreview = chord("b", [.option, .command])
+            try library.setBinding(currentPreview, for: .showPreview, in: custom.id)
+            try library.setBinding(shortcut, for: .showLog, in: custom.id)
+
+            let firstConflict = ShortcutConflict(chord: shortcut, commands: [.showLog])
+            #expect(throws: ShortcutLibraryError.conflict(firstConflict)) {
+                try library.resetBinding(for: .showPreview, in: custom.id)
+            }
+            try library.setBinding(shortcut, for: .recheckFolder, in: custom.id, replacing: [.showLog])
+            let currentConflict = ShortcutConflict(chord: shortcut, commands: [.recheckFolder])
+            #expect(throws: ShortcutLibraryError.conflict(currentConflict)) {
+                try library.resetBinding(for: .showPreview, in: custom.id, replacing: firstConflict.commands)
+            }
+            #expect(library.binding(for: .showPreview) == currentPreview)
+            #expect(library.binding(for: .recheckFolder) == shortcut)
+
+            try library.resetBinding(for: .showPreview, in: custom.id, replacing: currentConflict.commands)
+            let reopened = ShortcutLibrary(fileURL: url)
+            #expect(reopened.binding(for: .showPreview) == shortcut)
+            #expect(reopened.binding(for: .recheckFolder) == nil)
+        }
+    }
+
+    @Test func existingShortcutSetsInheritFindCommandsOnlyWhenItsChordIsFree() throws {
+        try withLibrary { library, url in
+            let data = try library.exportPreset(ShortcutPreset.defaultID)
+            var document = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let entries = try #require(document["commands"] as? [[String: Any]])
+            let oldEntries = entries.filter { $0["command"] as? String != ShortcutCommand.findCommands.rawValue }
+
+            document["commands"] = oldEntries
+            let inherited = try library.importPreset(JSONSerialization.data(withJSONObject: document))
+            #expect(inherited.bindings[.findCommands] == chord("k", .command))
+
+            document["commands"] = replacing(.reverseSort, in: oldEntries, key: "k", modifiers: ["command"])
+            let occupied = try library.importPreset(JSONSerialization.data(withJSONObject: document))
+            #expect(occupied.bindings[.reverseSort] == chord("k", .command))
+            #expect(occupied.bindings[.findCommands] == nil)
+
+            try library.setBinding(nil, for: .findCommands, in: inherited.id)
+            try library.selectPreset(inherited.id)
+            #expect(ShortcutLibrary(fileURL: url).binding(for: .findCommands) == nil)
         }
     }
 
@@ -293,14 +376,15 @@ struct ShortcutLibraryTests {
             #expect(library.command(for: bare, scope: .contactSheet) == .editCustomSorts)
             #expect(library.command(for: bare, scope: .preview) == .pinReference)
             #expect(library.command(for: bare, scope: .application) == nil)
-            #expect(library.conflicts(for: bare, command: .toggleTag, in: custom.id) == [.pinReference, .editCustomSorts])
+            let conflict = ShortcutConflict(chord: bare, commands: [.pinReference, .editCustomSorts])
+            #expect(try library.bindingConflict(for: bare, command: .toggleTag, in: custom.id) == conflict)
 
             let before = library.activePreset
-            #expect(throws: ShortcutLibraryError.conflict("B", [.pinReference, .editCustomSorts])) {
-                try library.setBinding(bare, for: .toggleTag, in: custom.id)
+            #expect(throws: ShortcutLibraryError.conflict(conflict)) {
+                try library.setBinding(bare, for: .toggleTag, in: custom.id, replacing: [.pinReference])
             }
             #expect(library.activePreset == before)
-            try library.setBinding(bare, for: .toggleTag, in: custom.id, replacingConflict: true)
+            try library.setBinding(bare, for: .toggleTag, in: custom.id, replacing: conflict.commands)
             #expect(library.binding(for: .editCustomSorts) == nil)
             #expect(library.binding(for: .pinReference) == nil)
             #expect(library.command(for: bare, scope: .contactSheet) == .toggleTag)
@@ -308,12 +392,15 @@ struct ShortcutLibraryTests {
 
             let modified = chord("b", .command)
             try library.setBinding(modified, for: .findByFilename, in: custom.id)
-            #expect(library.conflicts(for: modified, command: .saveMetadata, in: custom.id) == [.findByFilename])
+            #expect(try library.bindingConflict(for: modified, command: .saveMetadata, in: custom.id)?.commands == [.findByFilename])
             #expect(throws: ShortcutLibraryError.requiresCommandOrControl(.saveMetadata)) {
                 try library.setBinding(bare, for: .saveMetadata, in: custom.id)
             }
             #expect(throws: ShortcutLibraryError.reservedShortcut("⌘Q")) {
                 try library.setBinding(chord("q", .command), for: .toggleTag, in: custom.id)
+            }
+            #expect(throws: ShortcutLibraryError.reservedShortcut("⌘M")) {
+                try library.bindingConflict(for: .windowMinimize, command: .toggleTag, in: custom.id)
             }
             #expect(throws: ShortcutLibraryError.reservedShortcut("⌃B")) {
                 try library.setBinding(chord("b", .control), for: .saveMetadata, in: custom.id)
@@ -392,7 +479,7 @@ struct ShortcutLibraryTests {
 
             var conflicting = document
             conflicting["commands"] = replacing(.tag, in: records, key: "t", modifiers: [])
-            #expect(throws: ShortcutLibraryError.conflict("T", [.toggleTag])) {
+            #expect(throws: ShortcutLibraryError.conflict(ShortcutConflict(chord: chord("t"), commands: [.toggleTag]))) {
                 try library.importPreset(JSONSerialization.data(withJSONObject: conflicting))
             }
 

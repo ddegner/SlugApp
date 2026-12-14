@@ -13,7 +13,7 @@ final class SurveyUITests: XCTestCase {
             app.typeKey("t", modifierFlags: [])
         }
         app.typeKey("n", modifierFlags: [])
-        let survey = app.windows["Survey"]
+        let survey = app.windows["Light Table"]
         func tagCount(_ count: Int) -> Bool {
             survey.descendants(matching: .any).matching(
                 NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Frame_", ".jpg")).count == count
@@ -31,7 +31,7 @@ final class SurveyUITests: XCTestCase {
             NSPredicate(format: "label == %@", ReviewUIFixture.filename(2))).firstMatch
         try await fixture.wait { photo.exists }
         let screenshot = XCTAttachment(screenshot: survey.screenshot())
-        screenshot.name = "Mixed portrait and landscape Survey"
+        screenshot.name = "Mixed portrait and landscape Light Table"
         screenshot.lifetime = .keepAlways
         add(screenshot)
         photo.doubleClick()

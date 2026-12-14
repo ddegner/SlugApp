@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewCore
 import Security
 import SwiftUI
 
@@ -36,7 +37,7 @@ enum GeoapifySettings {
         let data = Data(key.utf8)
         var item = keychainItem
         item[kSecValueData as String] = data
-        item[kSecAttrLabel as String] = "Frame Review Geoapify API Key"
+        item[kSecAttrLabel as String] = "\(AppMetadata.displayName) Geoapify API Key"
         var status = SecItemAdd(item as CFDictionary, nil)
         if status == errSecDuplicateItem {
             let changes = [kSecValueData as String: data]

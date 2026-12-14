@@ -848,7 +848,7 @@ struct CaptionTemplate: Codable, Equatable {
         var errorDescription: String? {
             switch self {
             case .unsupportedRating: "The template contains a rating outside the supported range of zero to five."
-            case .unsupportedAction: "The template contains a metadata action Frame Review cannot represent."
+            case .unsupportedAction: "The template contains a metadata action this app cannot represent."
             }
         }
     }

@@ -42,7 +42,7 @@ public enum OfflinePlaceError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .missingBaseline: "The bundled location data is unavailable."
-        case .invalidPack: "This file is not a readable Frame Review location pack."
+        case .invalidPack: "This file is not a readable location pack."
         case .duplicateCountry(let country): "More than one location pack is installed for \(country)."
         }
     }

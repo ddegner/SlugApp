@@ -174,7 +174,7 @@ extension ShortcutCommand {
         guard !chord.modifiers.intersection([.command, .control]).isEmpty else { return false }
         if scope == .application { return true }
         switch self {
-        case .findByFilename, .recheckFolder, .rename, .untagAll,
+        case .findByFilename, .findCommands, .recheckFolder, .rename, .untagAll,
              .copyPhotos, .exportPhotos, .openInEditor, .batchTemplate, .toggleFolders,
              .toggleDetails, .togglePanels, .folderBack, .folderForward:
             return true
@@ -239,6 +239,11 @@ extension Workspace {
         }
         guard !hasReviewModal, !transferReconnectIsKey else { return .unavailable }
         let window: ReviewWindow = surfaceMode == .grid ? .contactSheet : .preview
+        if command == .findCommands {
+            guard commandPaletteWindow == nil, let owner = windowRouter.window(for: window),
+                  NSApp?.keyWindow === owner, permitsReviewCommands(in: owner) else { return .unavailable }
+            return action { self.commandPaletteWindow = window }
+        }
         if command.scope == .preview, window != .preview { return .unavailable }
         if command.scope == .contactSheet, window != .contactSheet { return .unavailable }
         if let override = reviewShortcutSurfaces.action(command, in: window) { return override }

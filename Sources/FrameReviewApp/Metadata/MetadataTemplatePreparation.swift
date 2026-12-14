@@ -75,7 +75,7 @@ struct MetadataTemplatePreparation: Sendable {
         let ingestOnly = requiredVariables.intersection(["ingestdate", "ingestsequence"])
         guard !ingestOnly.isEmpty else { return nil }
         let tokens = ingestOnly.sorted().map { "{\($0)}" }.joined(separator: ", ")
-        return "Use \(tokens) in Ingest, where Frame Review can fill them in."
+        return "Use \(tokens) in Ingest, where the app can fill them in."
     }
 
     func inputIssue(slug: String) -> String? {

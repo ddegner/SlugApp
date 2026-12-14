@@ -1,0 +1,207 @@
+import XCTest
+
+@MainActor
+final class CommandPaletteUITests: XCTestCase {
+    func testLookUpAndRunPreviewThenCancelBackToThePhoto() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+
+        let search = try await openPalette(in: fixture)
+        let sheet = app.sheets.firstMatch
+        try await fixture.wait { sheet.exists }
+        let initialHeight = sheet.frame.height
+        app.typeText("Loupe View")
+        let preview = result("showPreview", in: app)
+        try await fixture.wait { preview.exists && preview.label.contains("Loupe View") }
+        XCTAssertTrue(preview.label.contains("Window → Preview · Loupe View, Viewer"))
+        XCTAssertTrue(preview.label.contains("⌘R"))
+        try await fixture.wait { sheet.frame.height < initialHeight - 50 }
+        let screenshot = XCTAttachment(screenshot: sheet.screenshot())
+        screenshot.name = "Find Commands - Compact Loupe View"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { !search.exists && fixture.preview.exists }
+        try await fixture.expectPhoto(1)
+
+        let previewSearch = try await openPalette(in: fixture)
+        app.typeText("Get Photos From Camera")
+        try await fixture.wait { self.result("ingest", in: app).exists }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !previewSearch.exists && fixture.preview.exists }
+        XCTAssertFalse(app.windows["Ingest"].exists)
+        app.typeKey(.rightArrow, modifierFlags: [])
+        try await fixture.expectPhoto(2)
+    }
+
+    func testRightClickChangesTheShortcutAndRunsWithTheNewKey() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+
+        let search = try await openPalette(in: fixture)
+        app.typeText("Loupe View")
+        let preview = result("showPreview", in: app)
+        try await editShortcut(for: preview, in: fixture)
+        XCTAssertFalse(fixture.preview.exists)
+
+        let record = app.buttons["commandPaletteRecordShortcut"]
+        let save = app.buttons["commandPaletteSaveShortcut"]
+        try await fixture.wait { record.exists && save.exists }
+        XCTAssertFalse(save.isEnabled)
+        app.typeKey("b", modifierFlags: [.option, .command])
+        try await fixture.wait { save.isEnabled && record.label.contains("⌥⌘B") }
+        save.click()
+        try await fixture.wait { search.exists && preview.label.contains("⌥⌘B") }
+
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !search.exists }
+        app.typeKey("b", modifierFlags: [.option, .command])
+        try await fixture.wait { fixture.preview.exists }
+        try await fixture.expectPhoto(1)
+    }
+
+    func testConflictNamesTheCurrentCommandAndCanBeCancelledOrReplaced() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let search = try await openPalette(in: fixture)
+        app.typeText("Loupe View")
+        let preview = result("showPreview", in: app)
+        let replace = app.buttons["commandPaletteSaveShortcut"]
+        let conflict = app.staticTexts["commandPaletteShortcutConflict"]
+
+        try await editShortcut(for: preview, in: fixture)
+        app.typeKey("j", modifierFlags: .command)
+        try await fixture.wait { conflict.exists && replace.isEnabled }
+        XCTAssertEqual(conflict.value as? String, "⌘J is assigned to Window → Log.")
+        XCTAssertEqual(replace.label, "Replace Shortcut")
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertFalse(search.exists)
+        app.buttons["Cancel"].click()
+        try await fixture.wait { search.exists && preview.label.contains("⌘R") }
+        app.buttons["Clear Search"].click()
+        app.typeText("Log")
+        let log = result("showLog", in: app)
+        try await fixture.wait { log.exists && log.label.contains("⌘J") }
+
+        app.buttons["Clear Search"].click()
+        app.typeText("Loupe View")
+        try await editShortcut(for: preview, in: fixture)
+        app.typeKey("j", modifierFlags: .command)
+        try await fixture.wait { conflict.exists && replace.isEnabled }
+        replace.click()
+        try await fixture.wait { search.exists && preview.label.contains("⌘J") }
+        app.buttons["Clear Search"].click()
+        app.typeText("Log")
+        try await fixture.wait { log.exists && log.label.contains("Unassigned") }
+
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !search.exists }
+        app.typeKey("j", modifierFlags: .command)
+        try await fixture.wait { fixture.preview.exists }
+        try await fixture.expectPhoto(1)
+    }
+
+    func testResettingAnOccupiedShortcutOffersReplacementInSettings() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let paletteSearch = try await openPalette(in: fixture)
+        app.typeText("Log")
+        let log = result("showLog", in: app)
+        try await editShortcut(for: log, in: fixture)
+        app.typeKey("r", modifierFlags: .command)
+        let paletteReplace = app.buttons["commandPaletteSaveShortcut"]
+        try await fixture.wait { paletteReplace.exists && paletteReplace.label == "Replace Shortcut" }
+        paletteReplace.click()
+        try await fixture.wait { paletteSearch.exists && log.label.contains("⌘R") }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !paletteSearch.exists }
+
+        app.typeKey(",", modifierFlags: .command)
+        let shortcuts = app.windows.descendants(matching: .any)["Keyboard Shortcuts"].firstMatch
+        try await fixture.wait { shortcuts.exists && shortcuts.isHittable }
+        shortcuts.click()
+        let search = app.textFields["Search keyboard shortcuts"]
+        try await fixture.wait { search.exists && search.isHittable }
+        search.click()
+        app.typeText("Loupe View")
+        let preview = app.buttons["Record Shortcut for Preview"]
+        try await fixture.wait { preview.exists && preview.isHittable }
+        XCTAssertEqual(preview.value as? String, "Unassigned")
+        preview.click()
+        try await fixture.wait { app.buttons["Recording Preview"].exists }
+        app.typeKey("r", modifierFlags: .command)
+
+        let replace = app.buttons["Replace Shortcut"].firstMatch
+        let message = "⌘R is assigned to Window → Log."
+        let conflict = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", message, message)).firstMatch
+        try await fixture.wait { conflict.exists && replace.exists && replace.isEnabled }
+        XCTAssertTrue((conflict.value as? String ?? conflict.label).contains("Move the shortcut to “Preview”?"))
+        app.buttons["Cancel"].firstMatch.click()
+        try await fixture.wait { !replace.exists && preview.value as? String == "Unassigned" }
+
+        let manage = app.menuButtons["Manage Shortcut for Preview"].firstMatch
+        try await fixture.wait { manage.exists && manage.isHittable }
+        manage.click()
+        app.menuItems["Reset Shortcut"].click()
+        try await fixture.wait { conflict.exists && replace.exists && replace.isEnabled }
+        replace.click()
+        try await fixture.wait { preview.value as? String == "⌘R" }
+        search.click()
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText("Log")
+        let logShortcut = app.buttons["Record Shortcut for Log"]
+        try await fixture.wait { logShortcut.exists && logShortcut.value as? String == "Unassigned" }
+    }
+
+    func testArrowAndReturnChooseThePickFilterWithoutTaggingAnotherPhoto() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let first = photo(1, in: app)
+        let second = photo(2, in: app)
+        app.typeKey("t", modifierFlags: [])
+        try await fixture.wait { (first.value as? String)?.contains(", Tagged,") == true }
+        second.click()
+
+        let search = try await openPalette(in: fixture)
+        app.typeText("pick")
+        try await fixture.wait { self.result("tag", in: app).exists && self.result("showTagged", in: app).exists }
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { !search.exists && first.exists && !second.exists }
+    }
+
+    private func openPalette(in fixture: ReviewUIFixture) async throws -> XCUIElement {
+        fixture.app.typeKey("k", modifierFlags: .command)
+        let search = fixture.app.textFields["commandPaletteSearch"].firstMatch
+        try await fixture.wait { search.exists && search.isHittable }
+        return search
+    }
+
+    private func result(_ command: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons["commandPaletteResult.\(command)"].firstMatch
+    }
+
+    private func editShortcut(for row: XCUIElement, in fixture: ReviewUIFixture) async throws {
+        try await fixture.wait { row.exists && row.isHittable }
+        row.rightClick()
+        let change = fixture.app.menuItems["Change Keyboard Shortcut…"]
+        try await fixture.wait { change.exists && change.isEnabled }
+        change.click()
+        try await fixture.wait { fixture.app.buttons["commandPaletteRecordShortcut"].exists }
+    }
+
+    private func photo(_ index: Int, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(index))).firstMatch
+    }
+}
