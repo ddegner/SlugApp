@@ -13,7 +13,7 @@ struct FolderPathComponent: Identifiable, Equatable {
             components.append(Self(url: location, title: location.path == "/" ? "/" : location.lastPathComponent))
             guard location.path != "/" else { break }
             let parent = location.deletingLastPathComponent()
-            guard parent.path != location.path else { break }
+            guard parent.path != "/", parent.path != location.path else { break }
             location = parent
         }
         return components.reversed()
@@ -24,6 +24,7 @@ struct FolderPathComponent: Identifiable, Equatable {
 struct FolderBrowserNavigationBar: View {
     let workspace: Workspace
     let window: ReviewWindow
+    let customizeStatusBar: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var showsProblem = false
 
@@ -106,18 +107,20 @@ struct FolderBrowserNavigationBar: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             HStack(spacing: 4) {
-                Menu("Ancestor folders", systemImage: "ellipsis") {
-                    ForEach(components.dropLast()) { component in
-                        Button(component.title) { navigate(to: component.url) }
-                            .help(component.url.path)
+                if components.count > 1 {
+                    Menu("Ancestor folders", systemImage: "ellipsis") {
+                        ForEach(components.dropLast()) { component in
+                            Button(component.title) { navigate(to: component.url) }
+                                .help(component.url.path)
+                        }
                     }
+                    .labelStyle(.iconOnly)
+                    .menuIndicator(.hidden)
+                    .focusable(false)
+                    .help(folder.path)
+                    .accessibilityIdentifier("folder-navigation-ancestors")
+                    separator
                 }
-                .labelStyle(.iconOnly)
-                .menuIndicator(.hidden)
-                .focusable(false)
-                .help(folder.path)
-                .accessibilityIdentifier("folder-navigation-ancestors")
-                separator
                 Text(verbatim: folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -134,6 +137,9 @@ struct FolderBrowserNavigationBar: View {
         .accessibilityIdentifier("review-folder-path")
         .contextMenu {
             Button("Copy Full Folder Path") { ReviewPasteboard.copy(folder.path) }
+            Divider()
+            Button("Customize Status Bar…", action: customizeStatusBar)
+                .disabled(interactionBlocked)
         }
     }
 

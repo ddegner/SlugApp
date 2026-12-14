@@ -96,11 +96,12 @@ struct FolderBrowserChromeTests {
     @Test func pathAncestorsRemainUnambiguousForRepeatedNamesAndUnicode() {
         let folder = URL(filePath: "/Volumes/Card/Shoots/Shoots/東京 selects", directoryHint: .isDirectory)
         let components = FolderPathComponent.ancestors(of: folder)
-        #expect(components.map(\.title) == ["/", "Volumes", "Card", "Shoots", "Shoots", "東京 selects"])
+        #expect(components.map(\.title) == ["Volumes", "Card", "Shoots", "Shoots", "東京 selects"])
         #expect(Set(components.map(\.id)).count == components.count)
-        #expect(components[3].url.path == "/Volumes/Card/Shoots")
-        #expect(components[4].url.path == "/Volumes/Card/Shoots/Shoots")
+        #expect(components[2].url.path == "/Volumes/Card/Shoots")
+        #expect(components[3].url.path == "/Volumes/Card/Shoots/Shoots")
         #expect(components.last?.url == folder.standardizedFileURL)
+        #expect(FolderPathComponent.ancestors(of: URL(filePath: "/Volumes")).map(\.title) == ["Volumes"])
         #expect(FolderPathComponent.ancestors(of: URL(filePath: "/")) == [FolderPathComponent(url: URL(filePath: "/"), title: "/")])
     }
 

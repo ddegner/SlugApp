@@ -88,7 +88,7 @@ struct WorkspaceView: View {
             if filenameFocus?.tabID != tabID { filenameFocus = nil }
         }
         .navigationTitle(workspace.activeTab?.title ?? "Contact Sheet")
-        .toolbar(id: "frame-review.contact-sheet") {
+        .toolbar(id: ReviewWindow.contactSheet.toolbarIdentifier) {
             reviewToolbarItem("contact-sheet.folder-name", in: colorScheme) {
                 ReviewToolbarTitle(title: workspace.activeTab?.title ?? "Contact Sheet", label: "Folder Name",
                                    representedURL: workspace.activeTab?.lease.url,
@@ -163,11 +163,7 @@ struct WorkspaceView: View {
     private var browsingActions: some CustomizableToolbarContent {
         let tab = workspace.activeTab
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
-        reviewToolbarItem("contact-sheet.filter", in: colorScheme) {
-            ReviewToolbarFilters(workspace: workspace, tab: tab)
-                .disabled(commandsBlocked)
-        }
-        .visibilityPriority(.high)
+        reviewToolbarFilterItems(in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
         ToolbarSpacer(.fixed, placement: .automatic)
         reviewToolbarItem("contact-sheet.sort", in: colorScheme) {
             ReviewToolbarSortMenu(workspace: workspace, tab: tab, surfaceMode: .grid)
@@ -427,23 +423,25 @@ struct WorkspaceStatusBar: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let tab = workspace.activeTab
-        let findStatus = tab.flatMap { $0.showsFilenameFind ? $0.filenameFindStatus : nil }
-        ReviewFooter(workspace: workspace, window: .contactSheet, height: 32) {
-            HStack(spacing: 10) {
-                FolderBrowserNavigationBar(workspace: workspace, window: .contactSheet)
-                if let tab, tab.canReviewPhotos {
-                    HStack(spacing: 10) {
-                        findCount(findStatus)
-                        browseOnly(tab)
-                        thumbnailSizeControl
-                        photoCounts(tab)
-                    }
-                    .layoutPriority(1)
-                }
+        let tab = workspace.activeTab.flatMap { $0.canReviewPhotos ? $0 : nil }
+        ReviewFooter(workspace: workspace, window: .contactSheet, height: 32, showsViewControls: tab != nil) { item in
+            if let tab {
+                statusBarItem(item, tab: tab)
+                    .font(.caption)
+                    .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
             }
-            .font(.caption)
-            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+        }
+    }
+
+    @ViewBuilder
+    private func statusBarItem(_ item: ReviewStatusBarItem, tab: ReviewTab) -> some View {
+        switch item {
+        case .findMatches: findCount(tab.showsFilenameFind ? tab.filenameFindStatus : nil)
+        case .browseOnly:
+            if !tab.canWrite { Label("Browse only", systemImage: "lock").fixedSize() }
+        case .thumbnailSize: thumbnailSizeControl
+        case .photoCount: photoCount(tab)
+        default: EmptyView()
         }
     }
 
@@ -462,19 +460,12 @@ struct WorkspaceStatusBar: View {
         }
     }
 
-    @ViewBuilder
-    private func browseOnly(_ tab: ReviewTab) -> some View {
-        if !tab.canWrite { Label("Browse only", systemImage: "lock").fixedSize() }
-    }
-
-    @ViewBuilder
-    private func photoCounts(_ tab: ReviewTab) -> some View {
+    private func photoCount(_ tab: ReviewTab) -> some View {
         ReviewFooterCount(
             number: tab.visible.count, total: tab.captures.count,
             label: "Photos in View",
             explanation: "\(tab.visible.count) of \(tab.captures.count) photos in view"
         )
-        ReviewFooterSelection(tab: tab)
     }
 
     private var thumbnailSizeControl: some View {
@@ -562,53 +553,6 @@ struct ReviewZoomSlider: View {
     }
 }
 
-struct ReviewFooter<Content: View>: View {
-    let workspace: Workspace
-    let window: ReviewWindow
-    let height: CGFloat
-    @ViewBuilder let content: () -> Content
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var emailRecord: ExportJobRecord?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 8) {
-                ReviewActivityControls(workspace: workspace, window: window)
-                if let status = workspace.reviewStatusMessage.text {
-                    Text(verbatim: status)
-                        .font(.caption)
-                        .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                        .lineLimit(1)
-                        .help(status)
-                        .accessibilityIdentifier("reviewFooterStatusMessage")
-                    if let copy = workspace.exports.copiedStatus, status == copy.text {
-                        if copy.single, let record = workspace.exports.record(for: copy.job),
-                           record.finishedLink != nil, record.draftStatus == nil, ExportEmailRequest.helper != nil {
-                            Button("Draft Email…") { emailRecord = record }
-                                .buttonStyle(.link).font(.caption)
-                        } else {
-                            Button("Show in Log") { workspace.openJobLog(jobID: copy.job) }
-                                .buttonStyle(.link).font(.caption)
-                        }
-                    }
-                }
-                content()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .padding(.leading, 6)
-            .padding(.trailing, 12)
-            .frame(height: height)
-            .sheet(item: $emailRecord) { record in
-                if let link = record.finishedLink {
-                    ExportEmailSheet(workflow: workspace.exports, record: record, link: link)
-                }
-            }
-            .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))
-        }
-    }
-}
-
 struct ReviewFooterCount: View {
     let number: Int
     let total: Int
@@ -628,64 +572,22 @@ struct ReviewFooterCount: View {
     }
 }
 
-struct ReviewFooterSelection: View {
-    let tab: ReviewTab
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        if !tab.selection.isEmpty {
-            // The position index changes with the visible layout and is not itself observed.
-            let _ = tab.layoutGeneration
-            let selected = tab.selection.count { tab.position[$0] != nil }
-            let hidden = tab.selection.count - selected
-            let summary = hidden == 0 ? "\(selected) selected" : "\(selected) selected in view, \(hidden) selected outside view"
-            Label {
-                Text(tab.mode == .survey && hidden > 0 ? "\(tab.selection.count) selected · \(hidden) hidden"
-                    : hidden == 0 ? "\(selected)" : "\(selected) / \(tab.selection.count)")
-                    .monospacedDigit()
-            } icon: {
-                Image(systemName: "checkmark.square")
-            }
-            .labelStyle(.titleAndIcon)
-            .font(.caption)
-            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("Selection")
-            .accessibilityValue(summary)
-            .help(summary)
-        }
-    }
-}
-
-struct ReviewToolbarFilters: View {
+struct ReviewToolbarFilterControl: View {
+    let filter: ReviewToolbarFilter
     let workspace: Workspace
     let tab: ReviewTab?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewToolbarSize) private var size
 
     var body: some View {
-        HStack(spacing: 6) {
-            scopeButton
-            separator
-            ratingStrip
-            separator
-            colorStrip
-            if let tab, !tab.filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                separator
-                Button(action: workspace.findFilename) {
-                    Label(tab.filenameQuery, systemImage: "magnifyingglass")
-                        .labelStyle(.titleAndIcon)
-                        .foregroundStyle(ReviewTheme.text(in: colorScheme))
-                        .lineLimit(1)
-                        .frame(maxWidth: 82)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Find Filter")
-                .accessibilityValue(tab.filenameQuery)
-                .help("Find filter (\(tab.filenameQuery))")
+        Group {
+            switch filter {
+            case .tag: scopeButton
+            case .stars: ratingStrip
+            case .colors: colorStrip
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .controlSize(.small)
         .font(.caption)
         .modifier(ReviewToolbarCapsule())
@@ -693,12 +595,6 @@ struct ReviewToolbarFilters: View {
     }
 
     private var controlHeight: CGFloat { size.symbolSize + 9 }
-
-    private var separator: some View {
-        Divider()
-            .frame(height: size.symbolSize)
-            .accessibilityHidden(true)
-    }
 
     private var scopeButton: some View {
         let scope = tab?.scope ?? .all

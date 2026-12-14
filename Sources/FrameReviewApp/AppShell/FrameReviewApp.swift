@@ -16,6 +16,7 @@ struct FrameReviewApp: App {
     init() {
         let configuration = ReviewLaunchConfiguration.current
         let defaults = configuration.defaults
+        ReviewToolbarFilter.migrateSavedLayouts(in: .standard)
         _workspace = State(initialValue: Workspace(supportDirectory: configuration.supportDirectory, defaults: defaults))
         _contactSheetToolbarLayout = AppStorage(wrappedValue: .standard, ReviewWindow.contactSheet.toolbarLayoutKey, store: defaults)
         _previewToolbarLayout = AppStorage(wrappedValue: .compact, ReviewWindow.preview.toolbarLayoutKey, store: defaults)

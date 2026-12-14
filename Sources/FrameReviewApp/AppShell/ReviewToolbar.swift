@@ -36,6 +36,7 @@ func reviewToolbarItem<Content: View>(_ id: String, in colorScheme: ColorScheme,
 
 extension ReviewWindow {
     var toolbarItemPrefix: String { self == .contactSheet ? "contact-sheet" : "preview" }
+    var toolbarIdentifier: String { "frame-review.\(toolbarItemPrefix)" }
     var toolbarLayoutKey: String { "reviewToolbar.\(rawValue).layout" }
     var toolbarSizeKey: String { "reviewToolbar.\(rawValue).size" }
     var toolbarLabelStyleKey: String { "reviewToolbar.\(rawValue).labels" }
@@ -45,6 +46,47 @@ extension ReviewWindow {
     }
 
     var toolbarTitleLabel: String { self == .contactSheet ? "Folder Name" : "Filename" }
+}
+
+enum ReviewToolbarFilter: String, CaseIterable {
+    case tag, stars, colors
+
+    func identifier(in window: ReviewWindow) -> String {
+        "\(window.toolbarItemPrefix).filter-\(rawValue)"
+    }
+
+    // Update AppKit's saved layout before it drops the retired item identifier.
+    static func migrateSavedLayouts(in defaults: UserDefaults) {
+        for window in [ReviewWindow.contactSheet, .preview] {
+            let key = "NSToolbar Configuration \(window.toolbarIdentifier)"
+            guard var configuration = defaults.dictionary(forKey: key) else { continue }
+            let oldItem = "\(window.toolbarItemPrefix).filter"
+            let newItems = allCases.map { $0.identifier(in: window) }
+            var changed = false
+            for field in ["TB Item Identifiers", "TB Default Item Identifiers"] {
+                guard let items = configuration[field] as? [String], items.contains(oldItem) else { continue }
+                configuration[field] = items.flatMap { $0 == oldItem ? newItems : [$0] }
+                changed = true
+            }
+            if changed { defaults.set(configuration, forKey: key) }
+        }
+    }
+}
+
+@MainActor
+func reviewToolbarFilterItems(
+    in window: ReviewWindow, workspace: Workspace, colorScheme: ColorScheme
+) -> some CustomizableToolbarContent {
+    let tab = workspace.activeTab
+    let disabled = workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
+    return ForEach(ReviewToolbarFilter.allCases, id: \.self) { filter in
+        reviewToolbarItem(filter.identifier(in: window), in: colorScheme) {
+            ReviewToolbarFilterControl(filter: filter, workspace: workspace, tab: tab)
+                .disabled(disabled)
+        }
+        .visibilityPriority(.high)
+        .defaultCustomization(window == .contactSheet ? .automatic : .hidden)
+    }
 }
 
 enum ReviewToolbarTitleIcon {
@@ -338,22 +380,39 @@ struct ReviewToolbarButton: View {
     let title: String
     let systemImage: String
     let help: String?
+    let value: String?
     let action: () -> Void
 
-    init(_ title: String, systemImage: String, help: String? = nil, action: @escaping () -> Void) {
+    init(_ title: String, systemImage: String, help: String? = nil, value: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.systemImage = systemImage
         self.help = help
+        self.value = value
         self.action = action
     }
 
     var body: some View {
         Button(action: action) {
-            ReviewToolbarLabel(title, systemImage: systemImage)
-                .modifier(ReviewToolbarCapsule(inset: 7))
+            Group {
+                if let value {
+                    HStack(spacing: 5) {
+                        ReviewToolbarLabel(title, systemImage: systemImage)
+                            .labelStyle(.iconOnly)
+                        Text(verbatim: value)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .frame(maxWidth: 82)
+                    }
+                    .fixedSize()
+                } else {
+                    ReviewToolbarLabel(title, systemImage: systemImage)
+                }
+            }
+            .modifier(ReviewToolbarCapsule(inset: 7))
         }
         .modifier(ReviewToolbarButtonAppearance())
         .accessibilityLabel(title)
+        .accessibilityValue(value ?? "")
         .help(help ?? title)
     }
 }
@@ -440,9 +499,11 @@ struct ReviewToolbarActionButton: View {
                                 help: workspace.shortcutHelp("Open in Editor", for: .openInEditor),
                                 action: commandAction.perform)
         case .findFilename:
+            let query = workspace.activeTab.flatMap { $0.hasFilenameQuery ? $0.filenameQuery : nil }
             ReviewToolbarButton("Find", systemImage: "magnifyingglass",
-                                help: workspace.shortcutHelp("Find by Filename", for: .findByFilename),
-                                action: commandAction.perform)
+                                help: workspace.shortcutHelp(query.map { "Find filter (\($0))" } ?? "Find by Filename",
+                                                             for: .findByFilename),
+                                value: query, action: commandAction.perform)
         }
     }
 }

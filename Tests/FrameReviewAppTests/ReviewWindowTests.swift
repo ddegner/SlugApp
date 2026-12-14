@@ -34,6 +34,7 @@ struct ReviewWindowTests {
             for (content, role, expectedCommand) in toolbars {
                 let host = NSHostingController(rootView: content)
                 host.sceneBridgingOptions = [.toolbars]
+                host.sizingOptions = []
                 let window = NSWindow(contentViewController: host)
                 window.isReleasedWhenClosed = false
                 window.setContentSize(NSSize(width: 1380, height: 600))
@@ -53,13 +54,20 @@ struct ReviewWindowTests {
                 let delegate = try #require(toolbar.delegate)
                 #expect(toolbar.centeredItemIdentifiers.isEmpty)
                 let defaults = try #require(delegate.toolbarDefaultItemIdentifiers?(toolbar))
+                let prefix = role.toolbarItemPrefix
+                let filters = ["filter-tag", "filter-stars", "filter-colors"].map {
+                    NSToolbarItem.Identifier("\(prefix).\($0)")
+                }
                 #expect(defaults.first == role.toolbarTitleIdentifier)
                 toolbar.itemIdentifiers = defaults
+                // The initial toolbar attachment can resize the test window.
+                window.setContentSize(NSSize(width: 1380, height: 600))
                 window.contentView?.superview?.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
                 if role == .contactSheet {
                     #expect(!defaults.contains(.init(expectedCommand)))
                     #expect(defaults.filter { $0 == .flexibleSpace }.count == 2)
+                    #expect(defaults.filter { filters.contains($0) } == filters)
                     let title = try #require(toolbar.items.first?.view)
                     let find = try #require(toolbar.items.first { $0.itemIdentifier.rawValue == "contact-sheet.find-filename" }?.view)
                     #expect(title.window === window)
@@ -83,20 +91,57 @@ struct ReviewWindowTests {
                 let commands = allowed.filter { $0 != .space && $0 != .flexibleSpace }
                 #expect(commands.contains(.init(expectedCommand)))
                 #expect(commands.contains(role.toolbarTitleIdentifier))
-                let prefix = role == .contactSheet ? "contact-sheet" : "preview"
-                let sharedCommands = ["folders", "open-folder", "ingest", "filter", "sort", "compare", "tag",
+                #expect(Set(filters).isSubset(of: Set(commands)))
+                #expect(!commands.contains(.init("\(prefix).filter")))
+                let sharedCommands = ["folders", "open-folder", "ingest", "sort", "compare", "tag",
                                       "rename", "copy-photos", "export-photos", "external-editor", "find-filename", "details"]
                 #expect(Set(sharedCommands.map { NSToolbarItem.Identifier("\(prefix).\($0)") }).isSubset(of: Set(commands)))
                 // AppKit aborts palette presentation when a command identifier appears twice.
                 #expect(Set(commands).count == commands.count)
                 // Finish resize and drag-registration updates before changing the native configuration.
                 try await Task.sleep(for: .milliseconds(100))
-                let customized: [NSToolbarItem.Identifier] = [role.toolbarTitleIdentifier, .flexibleSpace, .init(expectedCommand)]
-                toolbar.itemIdentifiers = customized
-                host.rootView = content
-                try await Task.sleep(for: .milliseconds(50))
-                #expect(window.toolbar === toolbar)
-                #expect(toolbar.itemIdentifiers == customized)
+                let minimal: [NSToolbarItem.Identifier] = [role.toolbarTitleIdentifier, .flexibleSpace, .init(expectedCommand)]
+                let reordered = [filters[2], role.toolbarTitleIdentifier, filters[1], .flexibleSpace, filters[0]]
+                let withoutStars = reordered.filter { $0 != filters[1] }
+                for customized in [reordered, withoutStars, minimal] {
+                    toolbar.itemIdentifiers = customized
+                    host.rootView = content
+                    try await Task.sleep(for: .milliseconds(50))
+                    #expect(window.toolbar === toolbar)
+                    #expect(toolbar.itemIdentifiers == customized)
+                    for filter in filters where customized.contains(filter) {
+                        #expect(toolbar.items.first { $0.itemIdentifier == filter }?.view?.window === window)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func savedToolbarLayoutsSplitCombinedFiltersInPlace(containsFilter: Bool) throws {
+        let suite = "FrameReview.ToolbarMigration.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        for role in [ReviewWindow.contactSheet, .preview] {
+            let key = "NSToolbar Configuration \(role.toolbarIdentifier)"
+            let prefix = role.toolbarItemPrefix
+            let title = role.toolbarTitleIdentifier.rawValue
+            let combined = "\(prefix).filter"
+            let separate = ["filter-tag", "filter-stars", "filter-colors"].map { "\(prefix).\($0)" }
+            let sort = "\(prefix).sort"
+            let oldDefault = role == .contactSheet ? [title, combined, sort] : [title]
+            let oldLayout = [sort] + (containsFilter ? [combined] : []) + [title]
+            defaults.set(["TB Item Identifiers": oldLayout, "TB Default Item Identifiers": oldDefault,
+                          "TB Is Shown": false, "TB Display Mode": 2], forKey: key)
+
+            for _ in 0..<2 {
+                ReviewToolbarFilter.migrateSavedLayouts(in: defaults)
+                let saved = try #require(defaults.dictionary(forKey: key))
+                #expect(saved["TB Item Identifiers"] as? [String] == [sort] + (containsFilter ? separate : []) + [title])
+                #expect(saved["TB Default Item Identifiers"] as? [String] == (role == .contactSheet ? [title] + separate + [sort] : [title]))
+                #expect(saved["TB Is Shown"] as? Bool == false)
+                #expect(saved["TB Display Mode"] as? Int == 2)
             }
         }
     }
