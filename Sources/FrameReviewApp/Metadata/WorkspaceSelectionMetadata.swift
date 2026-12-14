@@ -154,7 +154,7 @@ final class SelectionMetadataState {
 extension Workspace {
     var selectionMetadataScope: SelectionMetadataScope? {
         guard let tab = activeTab, tab.canReviewPhotos, tab.selectionSize == .multiple else { return nil }
-        let visibleIDs = tab.visibleSelectionIDs
+        let visibleIDs = tab.reviewSelectionIDs
         guard visibleIDs.count >= 2 else { return nil }
         return SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visibleIDs)
     }
@@ -196,6 +196,7 @@ extension Workspace {
         filenameQuery: String? = nil, marks projectedMarks: [String: LocalMark]? = nil
     ) -> Bool {
         let ids = selectedIDs ?? tab.selection
+        if tab.mode == .survey { return ids != tab.selection }
         let captures = ids.compactMap { tab.byID[$0] }
         let query = tab.makeFilenameFindQuery(filenameQuery ?? tab.filenameQuery)
         let projection = ReviewProjection.calculate(

@@ -153,7 +153,7 @@ struct BatchTemplateSelection: Equatable {
 
     @MainActor init?(tab: ReviewTab?) {
         guard let tab, tab.canReviewPhotos else { return nil }
-        let visible = tab.visibleSelectionIDs
+        let visible = tab.reviewSelectionIDs
         scope = SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visible)
         folder = tab.lease.url
         hiddenCount = tab.selection.count - visible.count
@@ -518,7 +518,7 @@ extension Workspace {
     private func batchScopeIssue(
         _ tab: ReviewTab, lease: FolderLease, selection: [String], captures: [PhotoCapture]
     ) -> BatchTemplateReviewError? {
-        guard activeTab === tab, tab.lease === lease, tab.canReviewPhotos, tab.visibleSelectionIDs == Set(selection) else {
+        guard activeTab === tab, tab.lease === lease, tab.canReviewPhotos, tab.reviewSelectionIDs == Set(selection) else {
             return BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
         if metadataRecoveryTabIDs.contains(tab.id) { return BatchTemplateReviewError(Self.metadataInspectionMessage) }

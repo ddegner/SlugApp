@@ -98,7 +98,7 @@ final class Workspace {
             if let tab = activeTab {
                 browser.touch(tab)
                 // A parent Contact Sheet and an open subfolder can contain the same captures.
-                if tab.completedOnce, tab.canReviewPhotos, tab.scope.filtersByTag || tab.usesFolderReviewMarks {
+                if tab.completedOnce, tab.canReviewPhotos, tab.scope.filtersByTag || tab.usesFolderReviewMarks || tab.mode == .survey {
                     tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
                 }
                 synchronizeCustomSort(in: tab)
@@ -298,8 +298,10 @@ final class Workspace {
         guard let tab = activeTab else { return false }
         return favorites.contains { $0.path == tab.lease.url.path }
     }
-    var focusedCapture: PhotoCapture? { activeTab?.focused }
-    var currentSelection: [PhotoCapture] { activeTab?.selectedVisibleCaptures ?? [] }
+    var surveyHasFocus = false
+    @ObservationIgnored let surveyPresentation = SurveyWindowPresentation()
+    var focusedCapture: PhotoCapture? { activeTab?.focused(in: activeReviewMode) }
+    var currentSelection: [PhotoCapture] { activeTab?.reviewSelection ?? [] }
 
     init(
         supportDirectory: URL? = nil,
@@ -419,6 +421,7 @@ final class Workspace {
     func saveWorkspace() { queueWorkspaceSave(retryingTags: false) }
 
     func saveTagChanges() {
+        if let tab = activeTab { refreshSurvey(in: tab) }
         tagWriteRevision += 1
         saveWorkspace()
     }
@@ -441,6 +444,7 @@ final class Workspace {
                     try await store.save(snapshot)
                     workspaceSaveError = nil
                     for (id, mark) in updates { marksStore.setLocalMark(mark, for: id) }
+                    if let tab = activeTab { refreshSurvey(in: tab) }
                     if pendingWorkspaceSave != nil { pendingWorkspaceSave = workspaceSaveSnapshot() }
                     result.resume()
                 } catch {
@@ -1465,6 +1469,10 @@ final class Workspace {
 
     func select(_ id: String, modifiers: NSEvent.ModifierFlags = [], surfaceMode: ReviewMode? = nil,
                 afterSelection: (@MainActor () -> Void)? = nil) {
+        if surfaceMode == .survey {
+            chooseSurvey(id, modifiers: modifiers, afterSelection: afterSelection)
+            return
+        }
         guard let tab = activeTab, tab.canReviewPhotos, tab.position[id] != nil else { return }
         let canFocus = (surfaceMode ?? tab.mode) != .compare || id != tab.reference
         let extending = modifiers.contains(.shift)
@@ -1494,17 +1502,25 @@ final class Workspace {
         }
     }
 
-    func selectAll() {
+    func selectAll(surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
-        let selection = Set(tab.visible.map(\.id))
-        if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
-                                           resume: { [weak self] in self?.selectAll() }) { return }
+        let survey = (surfaceMode ?? activeReviewMode) == .survey
+        let selection = Set((survey ? tab.survey.frames : tab.visible).map(\.id))
+        if deferSelectionMetadataDeparture(when: survey || selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
+                                           resume: { [weak self] in self?.selectAll(surfaceMode: surfaceMode) }) { return }
         tab.cancelPendingReviewPosition()
         tab.selection = selection
+        if survey, tab.scope == .selected { changeFilters() }
     }
 
     func moveFocus(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
+        if (surfaceMode ?? tab.mode) == .survey {
+            if let id = tab.survey.destination(delta, vertical: false) {
+                chooseSurvey(id, modifiers: extend ? .shift : [])
+            }
+            return
+        }
         if (surfaceMode ?? tab.mode) == .grid,
            let target = tab.navigationTarget(by: delta, surfaceMode: .grid, allowsCurrent: true),
            deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(
@@ -1531,15 +1547,19 @@ final class Workspace {
     }
 
     private func finishPreviewClose(revealInContactSheet: Bool) {
+        surveyPresentation.leaveSurvey()
+        surveyHasFocus = false
         let lastPresented = lastPresentedPreviewTarget
         lastPresentedPreviewTarget = nil
         previewSession?.cancelInteractions()
         previewPresentation.reset()
         previewMarkNotice = nil
         if let tab = activeTab {
+            let wasSurvey = tab.mode == .survey
+            restoreSurvey()
             tab.mode = .grid
             let presentedCapture = lastPresented.flatMap { $0.captureIfVisible(in: tab) }
-            if revealInContactSheet, tab.canReviewPhotos,
+            if !wasSurvey, revealInContactSheet, tab.canReviewPhotos,
                let capture = presentedCapture ?? tab.focused ?? tab.visibleSelectionOrFirst {
                 if tab.focus != capture.id {
                     tab.cancelPendingReviewPosition()
@@ -1564,6 +1584,13 @@ final class Workspace {
     }
 
     func reviewWindowDidBecomeKey(_ window: NSWindow) {
+        if window === previewWindow || window === contactSheetWindow {
+            surveyHasFocus = window === previewWindow
+            if activeTab?.mode == .survey {
+                surveyPresentation.updateSystemBars(for: window)
+                loadFocusedMetadata()
+            }
+        }
         if transferReconnectRequest != nil { transferReconnectKeyRevision += 1 }
         if window === contactSheetWindow { claimPendingNotice(in: .contactSheet) }
         else if window === previewWindow { claimPendingNotice(in: .preview) }
@@ -1616,6 +1643,7 @@ final class Workspace {
         let selectedID = preferSingleSelection && tab.selection.count == 1 ? tab.selection.first : nil
         let selected = selectedID.flatMap { id in tab.position[id].map { tab.visible[$0] } }
         guard let capture = selected ?? tab.focused ?? tab.visibleSelectionOrFirst else { return }
+        restoreSurvey()
         let focusChanged = tab.focus != capture.id
         tab.cancelPendingReviewPosition()
         tab.focusKeepingMultipleSelection(on: capture.id)
@@ -1629,7 +1657,9 @@ final class Workspace {
 
     func setPreviewLayout(_ layout: ReviewPreviewLayout, from window: ReviewWindow = .preview) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
+        if layout == .survey { showSurvey(); return }
         if layout == .single {
+            restoreSurvey()
             tab.mode = .preview
             if tab.focused == nil, let frame = tab.visibleSelectionOrFirst {
                 tab.cancelPendingReviewPosition()
@@ -1654,6 +1684,7 @@ final class Workspace {
     private func showComparison(layout: ReviewPreviewLayout? = nil, usingCurrentAsReference: Bool = false,
                                 presentWindow: Bool = true) {
         guard let tab = activeTab, let frames = tab.comparisonFrames(usingCurrentAsReference: usingCurrentAsReference) else { return }
+        restoreSurvey()
         let focusChanged = tab.focus != frames.candidate.id
         tab.cancelPendingReviewPosition()
         tab.reference = frames.reference.id
@@ -1671,13 +1702,16 @@ final class Workspace {
 
     func canToggleReviewTag(surfaceMode: ReviewMode) -> Bool {
         guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
+        if surfaceMode == .survey { return !tab.selectedSurveyFrames.isEmpty }
+        if tab.mode == .survey, !tab.reviewSelection.isEmpty { return true }
         if let focus = tab.focus, tab.position[focus] != nil { return true }
         return surfaceMode == .grid && tab.selection.contains { tab.position[$0] != nil }
     }
 
     func canSetReviewTag(_ picked: Bool, surfaceMode: ReviewMode) -> Bool {
         guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
-        if surfaceMode == .grid, tab.selection.contains(where: { tab.position[$0] != nil }) {
+        if surfaceMode == .survey { return !picked && !tab.selectedSurveyFrames.isEmpty }
+        if surfaceMode == .grid, !tab.reviewSelection.isEmpty {
             return canSetPickedForSelection(picked)
         }
         guard let focus = tab.focus, tab.position[focus] != nil else { return false }
@@ -1686,8 +1720,12 @@ final class Workspace {
 
     func setReviewTag(_ picked: Bool, surfaceMode: ReviewMode) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
+        if surfaceMode == .survey {
+            setPicked(picked, for: tab.selectedSurveyFrames, in: tab, surfaceMode: .survey)
+            return
+        }
         if surfaceMode == .grid {
-            let selection = currentSelection
+            let selection = tab.reviewSelection
             if !selection.isEmpty {
                 setPicked(picked, for: selection, in: tab, surfaceMode: .grid)
                 return
@@ -1699,8 +1737,12 @@ final class Workspace {
 
     func toggleReviewTag(surfaceMode: ReviewMode) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
+        if surfaceMode == .survey {
+            setPicked(false, for: tab.selectedSurveyFrames, in: tab, surfaceMode: .survey)
+            return
+        }
         if surfaceMode == .grid {
-            let selection = currentSelection
+            let selection = tab.reviewSelection
             if !selection.isEmpty {
                 let allTagged = selection.allSatisfy { marksStore.entry(for: $0.id).localMark?.picked == true }
                 setPicked(!allTagged, for: selection, in: tab, surfaceMode: .grid)
@@ -1739,7 +1781,7 @@ final class Workspace {
 
     func updateAfterMark(in tab: ReviewTab, refresh: Bool, advance: MarkAdvance?, surfaceMode: ReviewMode? = nil) {
         let mode = surfaceMode ?? tab.mode
-        let shouldAdvance = preferences.autoAdvance && tab.id == activeID && mode != .grid
+        let shouldAdvance = preferences.autoAdvance && tab.id == activeID && mode != .grid && mode != .survey
         let movement: MarkAdvance?
         if shouldAdvance || advance == .removedFocusedFrame {
             movement = advance
@@ -1758,16 +1800,17 @@ final class Workspace {
     func canSetPickedForSelection(_ picked: Bool) -> Bool {
         guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
         return tab.selection.contains { id in
-            tab.position[id] != nil && (marksStore.entry(for: id).localMark?.picked == true) != picked
+            (tab.mode == .survey ? tab.byID[id] != nil : tab.position[id] != nil) && (marksStore.entry(for: id).localMark?.picked == true) != picked
         }
     }
 
     func setPickedForSelection(_ picked: Bool, surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab else { return }
-        setPicked(picked, for: currentSelection, in: tab, surfaceMode: surfaceMode)
+        setPicked(picked, for: tab.reviewSelection, in: tab, surfaceMode: surfaceMode)
     }
 
-    private func setPicked(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab, surfaceMode: ReviewMode?) {
+    func setPicked(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab,
+                   surfaceMode: ReviewMode?, clearingFolder: Bool = false) {
         guard tagSaveIssue == nil, !captures.contains(where: {
             reviewHistoryBlocksWrites(to: $0.id) || pendingTrashCaptureIDs.contains($0.id) || trashingPhotoIDs.contains($0.id)
         }) else { return }
@@ -1782,11 +1825,26 @@ final class Workspace {
             marks[capture.id] = mark
         }
         guard !changes.isEmpty else { return }
-        if tab.scope.filtersByTag, deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, marks: marks),
-            resume: { [weak self] in self?.setPickedForSelection(picked, surfaceMode: surfaceMode) }) { return }
+        if deferSelectionMetadataDeparture(when: tab.mode == .survey ||
+            (tab.scope.filtersByTag && selectionMetadataScopeChanges(in: tab, marks: marks)),
+            resume: { [weak self, weak tab] in
+                guard let tab, self?.activeTab === tab, captures.allSatisfy({ tab.byID[$0.id] == $0 }) else { return }
+                self?.setPicked(picked, for: captures, in: tab, surfaceMode: surfaceMode, clearingFolder: clearingFolder)
+            }) { return }
+        let removesFromSurvey = surfaceMode == .survey && tab.mode == .survey && !clearingFolder && !picked
         tab.cancelPendingReviewPosition()
         marksStore.replaceLocalMarks(marks)
         saveTagChanges()
+        if removesFromSurvey {
+            // Filtering only changes visibility. An explicit cull also drops that frame from the edit.
+            let removed = Set(changes.map(\.capture.id))
+            if !tab.selection.isDisjoint(with: removed) {
+                tab.selection.subtract(removed)
+                if tab.selection.isEmpty, let next = tab.survey.focus { tab.chooseSurvey(next) }
+                if tab.scope == .selected { changeFilters() }
+            }
+            loadFocusedMetadata()
+        }
         recordTagAction(changes, in: tab)
         synchronizeCustomSort(in: tab, forceRefresh: true)
         if tab.scope.filtersByTag {

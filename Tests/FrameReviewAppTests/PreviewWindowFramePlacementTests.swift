@@ -7,6 +7,51 @@ struct PreviewWindowFramePlacementTests {
     private let secondary = CGRect(x: -1920, y: -80, width: 1920, height: 1040)
     private let minimum = CGSize(width: 620, height: 464)
 
+    @Test func surveyTargetsTheOtherDisplayOrUsesTheCurrentScreen() {
+        let screens = [primary, secondary]
+        #expect(PreviewWindowFramePlacement.surveyFrame(awayFrom: primary, screens: screens) == secondary)
+        #expect(PreviewWindowFramePlacement.surveyFrame(awayFrom: secondary, screens: screens) == primary)
+        #expect(PreviewWindowFramePlacement.surveyFrame(awayFrom: primary, screens: [primary]) == nil)
+        #expect(PreviewWindowFramePlacement.surveyFrame(awayFrom: nil, screens: []) == nil)
+    }
+
+    @MainActor
+    @Test func surveyCoversTheWholeScreenAndRestoresThePreviewWindow() throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.main)
+        let workspace = testWorkspace()
+        let name = "Frame Review Survey Test \(UUID())"
+        defer { NSWindow.removeFrame(usingName: name) }
+        let content = CGRect(x: screen.frame.midX - 350, y: screen.frame.midY - 250, width: 700, height: 500)
+        let window = NSWindow(contentRect: content, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let original = window.frame
+        let style = window.styleMask
+        let options = NSApp.presentationOptions
+        let presentation = workspace.surveyPresentation
+        defer { presentation.leaveSurvey(); window.close() }
+        #expect(window.setFrameAutosaveName(name))
+        for _ in 0..<2 {
+            presentation.request(otherDisplay: nil)
+            presentation.present(window, workspace: workspace)
+            var available = screen.frame
+            available.size.height -= screen.safeAreaInsets.top
+            #expect(window.frame == available)
+            #expect(window.contentView?.bounds.size == available.size)
+            #expect(window.childWindows?.map(\.frame) == [screen.frame])
+            #expect(window.titlebarAppearsTransparent)
+            #expect(window.standardWindowButton(.closeButton)?.isHidden == true)
+            #expect(window.canBecomeKey)
+            #expect(window.frameAutosaveName.isEmpty)
+        }
+        presentation.leaveSurvey()
+        #expect(window.childWindows?.isEmpty != false)
+        #expect(window.frame == original)
+        #expect(window.styleMask == style)
+        #expect(window.frameAutosaveName == name)
+        #expect(NSApp.presentationOptions == options)
+    }
+
     @Test func keepsPreviewOnItsConnectedSecondDisplay() {
         let frame = CGRect(x: -1800, y: 0, width: 1100, height: 800)
         #expect(PreviewWindowFramePlacement.fallbackFrame(for: frame, visibleFrames: [primary, secondary],

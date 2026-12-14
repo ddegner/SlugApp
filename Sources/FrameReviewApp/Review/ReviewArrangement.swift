@@ -100,6 +100,28 @@ struct ReviewArrangement: Codable, Equatable, Sendable {
         return forward.compactMap(\.currentID)
     }
 
+    /// Permute just the surveyed slots. Even temporarily unavailable photos keep their places.
+    mutating func arrangeSurvey(_ order: [String], captures: [Capture], reversed: Bool) -> [String]? {
+        let members = Set(order)
+        guard members.count == order.count, !members.isEmpty else { return nil }
+        var resolved = resolve(captures)
+        var slots: [Int] = []
+        var entries: [String: ResolvedEntry] = [:]
+        for (index, item) in resolved.enumerated() {
+            guard let id = item.currentID, members.contains(id) else { continue }
+            guard !item.entry.imageIdentities.isEmpty else { return nil }
+            slots.append(index)
+            entries[id] = item
+        }
+        guard slots.count == order.count, entries.count == order.count else { return nil }
+        for (slot, id) in zip(slots, reversed ? Array(order.reversed()) : order) {
+            guard let item = entries[id] else { return nil }
+            resolved[slot] = item
+        }
+        remember(resolved)
+        return resolved.compactMap(\.currentID)
+    }
+
     private mutating func remember(_ resolved: [ResolvedEntry]) {
         let next = resolved.map(\.entry).filter { !$0.imageIdentities.isEmpty }
         if entries != next { entries = next }

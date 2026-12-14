@@ -19,16 +19,43 @@ struct ReviewLocalLabelChange {
     let after: LocalLabel
 }
 
+struct SurveyRowChange {
+    weak var grouping: SurveyGrouping?
+    let before: [[String]]?
+    let after: [[String]]?
+
+    @MainActor init(_ grouping: SurveyGrouping, rows: [[String]]?) {
+        self.grouping = grouping
+        before = grouping.rows
+        after = rows
+    }
+
+    @MainActor func apply(_ direction: ReviewHistoryDirection) {
+        grouping?.rows = direction == .undo ? before : after
+    }
+
+    var overhead: Int {
+        [before, after].compactMap { $0 }.reduce(0) { total, rows in
+            total + rows.reduce(0) { $0 + 32 + $1.count * 32 }
+        }
+    }
+}
+
 struct ReviewArrangementChange {
     let folder: String
     let before: ReviewArrangement?
     let after: ReviewArrangement
+    var surveySort: ReviewSort?
+    var surveyReverse = false
+    var surveyCustomSlot: Int?
+    var surveyRows: SurveyRowChange?
 }
 
 enum ReviewHistoryEffect {
     case metadata(files: [MetadataFileChange], labels: [ReviewLocalLabelChange])
     case tags([ReviewTagChange])
     case arrangement(ReviewArrangementChange)
+    case surveyRows(SurveyRowChange)
     case files(ReviewFileHistory)
     case folders([ReviewFolderHistory])
 
@@ -36,7 +63,9 @@ enum ReviewHistoryEffect {
         switch self {
         case .metadata(_, let labels): labels.count * 256
         case .tags(let changes): changes.reduce(0) { $0 + 256 + $1.capture.primary.url.path.utf8.count }
-        case .arrangement(let change): (change.before?.historyByteCount ?? 0) + change.after.historyByteCount
+        case .arrangement(let change):
+            (change.before?.historyByteCount ?? 0) + change.after.historyByteCount + (change.surveyRows?.overhead ?? 0)
+        case .surveyRows(let change): change.overhead
         case .files(let change): change.byteCount
         case .folders(let changes): changes.count * 1_024
         }
@@ -121,9 +150,13 @@ final class ReviewUndoHistory {
     }
 
     func next(_ direction: ReviewHistoryDirection) -> ReviewHistoryAction? {
-        switch direction {
-        case .undo: applied.last
-        case .redo: applied.contains(where: { !$0.settled }) ? nil : reversed.last?.action
+        func active(_ action: ReviewHistoryAction) -> Bool {
+            if case .surveyRows(let change) = action.effect { return change.grouping != nil }
+            return true
+        }
+        return switch direction {
+        case .undo: applied.last(where: { active($0) })
+        case .redo: applied.contains(where: { !$0.settled }) ? nil : reversed.last(where: { active($0.action) })?.action
         }
     }
 

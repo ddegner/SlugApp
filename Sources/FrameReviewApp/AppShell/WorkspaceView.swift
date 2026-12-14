@@ -639,7 +639,8 @@ struct ReviewFooterSelection: View {
             let hidden = tab.selection.count - selected
             let summary = hidden == 0 ? "\(selected) selected" : "\(selected) selected in view, \(hidden) selected outside view"
             Label {
-                Text(hidden == 0 ? "\(selected)" : "\(selected) / \(tab.selection.count)")
+                Text(tab.mode == .survey && hidden > 0 ? "\(tab.selection.count) selected · \(hidden) hidden"
+                    : hidden == 0 ? "\(selected)" : "\(selected) / \(tab.selection.count)")
                     .monospacedDigit()
             } icon: {
                 Image(systemName: "checkmark.square")

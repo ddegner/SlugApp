@@ -11,7 +11,18 @@ struct PreviewWindowView: View {
     @State private var commandContext = ReviewWindowCommandContext()
     @State private var previewSession = PreviewSession()
     @State private var showsFilmstrip = true
-    @State private var panelsAreHidden = false
+    @State private var normalPanelsHidden = false
+    @State private var surveyPanelsHidden = true
+    @State private var surveyShowsFolders = false
+    @State private var surveyShowsDetails = true
+    @State private var surveyShowsFilmstrip = true
+    private var isSurvey: Bool { workspace.activeTab?.mode == .survey }
+    private var panelsAreHidden: Bool {
+        get { isSurvey ? surveyPanelsHidden : normalPanelsHidden }
+        nonmutating set {
+            if isSurvey { surveyPanelsHidden = newValue } else { normalPanelsHidden = newValue }
+        }
+    }
     @State private var foldersHaveFocus = false
 
     init(workspace: Workspace) {
@@ -27,7 +38,7 @@ struct PreviewWindowView: View {
 
     var body: some View {
         let tab = workspace.activeTab
-        let mode: ReviewMode = tab?.mode == .compare ? .compare : .preview
+        let mode: ReviewMode = tab?.previewMode ?? .preview
         let content = tab.flatMap {
             $0.canReviewPhotos
                 ? PreviewContent(
@@ -36,9 +47,9 @@ struct PreviewWindowView: View {
                     colorScheme: colorScheme) : nil
         }
         let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
-        let folders = panelBinding($showsFolders, pane: .folders)
-        let details = panelBinding($showsDetails, pane: .details)
-        let filmstrip = panelBinding($showsFilmstrip, pane: filmstripPosition == .bottom ? .filmstripBottom : .filmstripLeft)
+        let folders = panelBinding(isSurvey ? $surveyShowsFolders : $showsFolders, pane: .folders)
+        let details = panelBinding(isSurvey ? $surveyShowsDetails : $showsDetails, pane: .details)
+        let filmstrip = panelBinding(isSurvey ? $surveyShowsFilmstrip : $showsFilmstrip, pane: filmstripPosition == .bottom ? .filmstripBottom : .filmstripLeft)
         previewSurface(content, tab: tab, folders: folders, details: details, filmstrip: filmstrip)
             .toolbar(id: "frame-review.preview") {
                 reviewToolbarItem("preview.filename", in: colorScheme) {
@@ -118,7 +129,8 @@ struct PreviewWindowView: View {
                 }
                 .defaultCustomization(.hidden)
             }
-            .modifier(ReviewToolbarTheme())
+            .modifier(ReviewToolbarTheme(hideBackground: isSurvey))
+            .toolbarVisibility(isSurvey ? .hidden : .automatic, for: .windowToolbar)
     }
 
     @ToolbarContentBuilder
@@ -142,7 +154,20 @@ struct PreviewWindowView: View {
                                             context: commandContext, details: details) {
                 shortcutActions(content, folders: folders, details: details, filmstrip: filmstrip)
             })
-            .onAppear { workspace.previewSession = previewSession }
+            .onAppear {
+                workspace.previewSession = previewSession
+                surveyPanelsHidden = true
+            }
+            .onChange(of: isSurvey) { _, enabled in
+                if enabled {
+                    surveyPanelsHidden = true
+                    surveyShowsFolders = false
+                    surveyShowsDetails = true
+                    surveyShowsFilmstrip = true
+                } else {
+                    workspace.surveyPresentation.leaveSurvey()
+                }
+            }
             .onDisappear {
                 workspace.clearWindowCommands(commandContext, for: .preview)
                 previewSession.cancelInteractions()
@@ -152,6 +177,7 @@ struct PreviewWindowView: View {
                 if !visible.contains(.folders) { foldersHaveFocus = false }
             }
             .onChange(of: tab?.id) { _, _ in
+                tab?.survey.isInspecting = false
                 previewSession = PreviewSession()
                 workspace.previewSession = previewSession
             }
@@ -185,21 +211,23 @@ struct PreviewWindowView: View {
             PreviewPaneHost(
                 workspace: workspace, session: previewSession, commands: commandContext,
                 configuration: .init(
-                    folders: !panelsAreHidden && showsFolders ? paneSizes[.folders] : nil,
-                    details: !panelsAreHidden && showsDetails ? paneSizes[.details] : nil,
-                    filmstrip: !panelsAreHidden && showsFilmstrip && content?.tab.visible.isEmpty == false
+                    folders: !panelsAreHidden && (isSurvey ? surveyShowsFolders : showsFolders) ? paneSizes[.folders] : nil,
+                    details: !panelsAreHidden && (isSurvey ? surveyShowsDetails : showsDetails) ? paneSizes[.details] : nil,
+                    filmstrip: !panelsAreHidden && (isSurvey ? surveyShowsFilmstrip : showsFilmstrip) && content?.tab.previewFrames.isEmpty == false
                         ? paneSizes[strip] : nil,
                     position: filmstripPosition, isPreview: true),
                 foldersHaveFocus: foldersHaveFocus, enabled: !workspace.hasReviewModal,
                 setFoldersFocus: { foldersHaveFocus = $0 }, sizeChanged: { pane, extent in paneSizes[pane] = extent }
             ).equatable()
-                .overlay(alignment: .top) { ReviewToolbarShadow() }
-            ReviewFooter(workspace: workspace, window: .preview, height: 34) {
-                HStack(spacing: 10) {
-                    FolderBrowserNavigationBar(workspace: workspace, window: .preview)
-                    if let content {
-                        PreviewInformationBar(content: content)
-                            .layoutPriority(1)
+                .overlay(alignment: .top) { if !isSurvey { ReviewToolbarShadow() } }
+            if !isSurvey {
+                ReviewFooter(workspace: workspace, window: .preview, height: 34) {
+                    HStack(spacing: 10) {
+                        FolderBrowserNavigationBar(workspace: workspace, window: .preview)
+                        if let content {
+                            PreviewInformationBar(content: content)
+                                .layoutPriority(1)
+                        }
                     }
                 }
             }
@@ -214,6 +242,11 @@ struct PreviewWindowView: View {
             set: { visible in
                 let apply: @MainActor () -> Void = {
                     if !visible { workspace.prepareFocusForHiding([pane], in: .preview) }
+                    if visible, isSurvey, surveyPanelsHidden {
+                        surveyShowsDetails = false
+                        surveyShowsFolders = false
+                        surveyShowsFilmstrip = false
+                    }
                     if visible { panelsAreHidden = false }
                     preference.wrappedValue = visible
                 }
@@ -233,7 +266,7 @@ struct PreviewWindowView: View {
             if hidden { workspace.prepareFocusForHiding([.folders, .details, .filmstripBottom, .filmstripLeft], in: .preview) }
             panelsAreHidden = hidden
         }
-        if hidden, showsDetails, let tab = workspace.activeTab,
+        if hidden, (isSurvey ? surveyShowsDetails : showsDetails), let tab = workspace.activeTab,
             workspace.deferSelectionMetadataDeparture(in: tab.id, window: .preview, resume: apply)
         {
             return
@@ -243,6 +276,7 @@ struct PreviewWindowView: View {
 
     private func resetLayout() {
         workspace.prepareFocusForHiding([.folders, .filmstripLeft], in: .preview)
+        if isSurvey { surveyPanelsHidden = true; return }
         panelsAreHidden = false
         showsFolders = false
         showsDetails = true
@@ -268,7 +302,7 @@ private struct PreviewWindowCommands: ViewModifier {
         let registration = ReviewWindowCommandRegistration(
             tabID: tab?.id, sessionID: ObjectIdentifier(session), presentation: current.mapValues(\.presentation))
         content
-            .navigationTitle(tab?.focused?.storageStem ?? "Preview")
+            .navigationTitle(tab?.mode == .survey ? "Survey" : tab?.previewFocused?.storageStem ?? "Preview")
             .focusedSceneValue(\.reviewWindowCommands, context)
             .onChange(of: registration, initial: true) { _, _ in
                 context.update(actions: current, revealDetails: { details.wrappedValue = true })
@@ -282,9 +316,9 @@ private struct PreviewFilename: View {
     let tab: ReviewTab?
 
     var body: some View {
-        let capture = tab?.focused
+        let capture = tab?.mode == .survey ? nil : tab?.previewFocused
         ReviewToolbarTitle(
-            title: capture?.storageStem ?? "Preview", label: "Filename", representedURL: capture?.primary.url,
+            title: tab?.mode == .survey ? "Survey" : capture?.storageStem ?? "Preview", label: "Filename", representedURL: capture?.primary.url,
             rename: tab.flatMap { tab in
                 guard tab.canWrite, workspace.canStartInlinePhotoRename, let capture else { return nil }
                 return { name in workspace.renamePhotoInline(capture, stem: name, in: tab) }
@@ -334,7 +368,7 @@ private struct PreviewPaneContents: View {
             tab.canReviewPhotos
                 ? PreviewContent(
                     workspace: workspace, tab: tab,
-                    mode: tab.mode == .compare ? .compare : .preview, session: session, colorScheme: colorScheme) : nil
+                    mode: tab.previewMode, session: session, colorScheme: colorScheme) : nil
         }
         PreviewFocusScope(
             workspace: workspace, session: session, commands: input.commands,
@@ -398,7 +432,16 @@ private struct PreviewCanvasView: View {
     let focus: FocusState<PreviewFocus?>.Binding
     let showsMarks: Bool
 
-    var body: some View { content.canvas(showsMarks: showsMarks, focus: focus) }
+    var body: some View {
+        if content.mode == .survey, !content.tab.survey.isInspecting {
+            SurveyCanvas(workspace: content.workspace, tab: content.tab, focus: focus)
+        } else {
+            content.canvas(showsMarks: showsMarks && content.mode != .survey, focus: focus)
+                .onChange(of: content.session.magnification) { _, value in
+                    if value == .fit, content.mode == .survey { content.tab.survey.isInspecting = false }
+                }
+        }
+    }
 }
 
 @MainActor
@@ -410,7 +453,7 @@ private struct PreviewContent {
     let colorScheme: ColorScheme
 
     func canvas(showsMarks: Bool, focus: FocusState<PreviewFocus?>.Binding) -> some View {
-        let focused = tab.focused
+        let focused = tab.previewFocused
         let focusIsReference = mode == .compare && focused != nil && focused?.id == tab.reference
         let spacing: CGFloat = focusIsReference ? 0 : 1
         let layout =
@@ -464,7 +507,7 @@ private struct PreviewContent {
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             if session.eyeZoomStatus == message { session.eyeZoomStatus = nil }
         }
-        .onChange(of: tab.focused?.primary) { _, _ in resetInspectionGestures() }
+        .onChange(of: tab.previewFocused?.primary) { _, _ in resetInspectionGestures() }
         .onChange(of: tab.pinned) { _, _ in session.cancelInteractions() }
         .onChange(of: ObjectIdentifier(tab.lease)) { _, _ in resetInspectionGestures() }
         .onChange(of: session.magnification) { _, _ in resetEyeZoom() }
@@ -472,7 +515,13 @@ private struct PreviewContent {
     }
 
     var shortcutActions: [ShortcutCommand: ReviewCommandAction] {
-        let hasPhoto = tab.focused != nil
+        let hasPhoto = tab.previewFocused != nil
+        if mode == .survey {
+            let zoom = ReviewCommandAction(isEnabled: hasPhoto) { workspace.inspectSurvey() }
+            let restore = ReviewCommandAction(isEnabled: tab.survey.isInspecting) { workspace.restoreSurvey() }
+            return [.zoomIn: zoom, .actualSize: zoom, .zoomOut: restore, .fit: restore,
+                    .toggleFit: tab.survey.isInspecting ? restore : zoom, .zoomToEye: .unavailable]
+        }
         return [
             .zoomIn: .init(isEnabled: hasPhoto) { stepZoom(by: 1) },
             .zoomOut: .init(isEnabled: hasPhoto) { stepZoom(by: -1) },
@@ -503,7 +552,7 @@ private struct PreviewContent {
                     .fontWeight(session.magnification == .pixels ? .semibold : .regular)
                     .help(workspace.shortcutHelp("Show one photo pixel per display pixel", for: .actualSize))
             }
-            .disabled(tab.focused == nil)
+            .disabled(tab.previewFocused == nil)
             framePosition
         }
         .buttonStyle(.borderless)
@@ -586,12 +635,12 @@ private struct PreviewContent {
     }
 
     private var canZoomToEye: Bool {
-        tab.focused != nil && session.eyeZoomRequest == nil && !workspace.hasReviewModal && !workspace.isQuitting
+        tab.previewFocused != nil && session.eyeZoomRequest == nil && !workspace.hasReviewModal && !workspace.isQuitting
     }
 
     private func zoomToEye() {
         guard canZoomToEye, workspace.keyReviewWindow == .preview, workspace.activeTab === tab,
-            let capture = tab.focused
+            let capture = tab.previewFocused
         else { return }
         session.cancelInteractions()
         session.eyeZoomStatus = nil
@@ -609,7 +658,7 @@ private struct PreviewContent {
         guard session.eyeZoomRequest?.token == request.token else { return }
         session.eyeZoomRequest = nil
         guard workspace.keyReviewWindow == .preview, workspace.activeTab === tab,
-            tab.focused?.id == request.capture.id, tab.focused?.primary == request.capture.primary,
+            tab.previewFocused?.id == request.capture.id, tab.previewFocused?.primary == request.capture.primary,
             ObjectIdentifier(tab.lease) == request.leaseID, !workspace.hasReviewModal, !workspace.isQuitting,
             session.magnification == request.magnification, session.candidate.anchor == request.anchor
         else { return }
@@ -661,7 +710,7 @@ private struct PreviewMarkOverlay: View {
 
     private var canMark: Bool {
         !workspace.hasReviewModal && !workspace.isQuitting && workspace.activeTab === tab
-            && tab.focused?.id == capture.id
+            && tab.previewFocused?.id == capture.id
     }
 
     private func tagAndColor(canLabel: Bool) -> some View {
@@ -670,7 +719,7 @@ private struct PreviewMarkOverlay: View {
         return HStack(spacing: 8) {
             ReviewMarkTagButton(picked: mark.picked) {
                 guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }
-                workspace.togglePick(surfaceMode: mode)
+                workspace.toggleReviewTag(surfaceMode: mode)
             }
             InspectorLabelPicker(current: label) {
                 guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }
@@ -721,8 +770,9 @@ struct PreviewMarkTarget: Equatable {
     }
 
     @MainActor func captureIfVisible(in tab: ReviewTab) -> PhotoCapture? {
-        guard let index = tab.position[captureID] else { return nil }
-        let capture = tab.visible[index]
+        guard let capture = tab.byID[captureID],
+              tab.position[captureID] != nil || (tab.mode == .survey && tab.survey.position[captureID] != nil)
+        else { return nil }
         return self == PreviewMarkTarget(tab: tab, capture: capture) ? capture : nil
     }
 }
@@ -1185,7 +1235,7 @@ private struct PreviewPane: View {
 
     private var isCurrentCapture: Bool {
         guard let tab = workspace.activeTab, tab.lease === lease else { return false }
-        return (acceptsKeys ? tab.focused : tab.pinned) == capture
+        return (acceptsKeys ? tab.previewFocused : tab.pinned) == capture
     }
 
     private func viewerDescription(for display: ReviewImage?, isOriginal: Bool) -> String? {
@@ -1198,8 +1248,8 @@ private struct PreviewPane: View {
 
     private var currentNavigation: (tab: ReviewTab, mode: ReviewMode)? {
         guard let capture, let navigation, workspace.activeTab === navigation.tab,
-            navigation.tab.lease === lease, navigation.tab.focused == capture,
-            navigation.mode == (navigation.tab.mode == .compare ? .compare : .preview)
+            navigation.tab.lease === lease, navigation.tab.previewFocused == capture,
+            navigation.mode == navigation.tab.previewMode
         else { return nil }
         return navigation
     }
@@ -1210,7 +1260,7 @@ private struct PreviewPane: View {
     }
 
     private func thumbnailLookahead(current: ReviewImageRequest, pairedJPEG: Bool) -> PreviewLookaheadWork? {
-        guard let (tab, mode) = currentNavigation, let capture, let position = tab.position[capture.id] else {
+        guard let (tab, mode) = currentNavigation, let capture, let position = tab.previewPosition[capture.id] else {
             return nil
         }
         func nearby(by direction: Int) -> [ReviewImageRequest] {

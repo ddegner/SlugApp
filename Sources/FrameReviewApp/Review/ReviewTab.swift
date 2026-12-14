@@ -65,6 +65,7 @@ final class ReviewTab: Identifiable {
         didSet {
             selectionBeforeRange = nil
             updateSelectionSize()
+            followSurveySelection()
         }
     }
 
@@ -105,9 +106,68 @@ final class ReviewTab: Identifiable {
     var showsFilenameFind = false
     var filenameQuery = ""
     private var filenameFindCounts = ReviewProjection.FindCounts()
-    var mode: ReviewMode = .grid
+    var mode: ReviewMode = .grid {
+        didSet {
+            if oldValue == .survey, mode != .survey { survey.endSession() }
+        }
+    }
+    let survey = SurveyState()
+    var previewMode: ReviewMode { mode == .grid ? .preview : mode }
+    var previewFocused: PhotoCapture? { focused(in: previewMode) }
+    func focused(in surface: ReviewMode) -> PhotoCapture? { surface == .survey ? survey.focused : focused }
+    var previewFrames: [PhotoCapture] { mode == .survey ? survey.frames : visible }
+    var previewPosition: [String: Int] { mode == .survey ? survey.position : position }
+    var previewFocus: String? { mode == .survey ? survey.focus : focus }
+
+    /// Survey and Contact Sheet edit the entire shared selection, including filtered photos.
+    /// Outside Survey, preserve the usual visible-only behavior.
+    var reviewSelection: [PhotoCapture] {
+        guard mode == .survey else { return selectedVisibleCaptures }
+        guard canReviewPhotos, !selection.isEmpty else { return [] }
+        if selection.count == 1, let id = selection.first { return byID[id].map { [$0] } ?? [] }
+        return selection.compactMap { survey.folderPosition[$0] }.sorted().map { survey.folderOrder[$0] }
+    }
+
+    var reviewSelectionIDs: Set<String> {
+        mode == .survey ? selection.filter { byID[$0] != nil } : visibleSelectionIDs
+    }
+
+    var selectedSurveyFrames: [PhotoCapture] { survey.frames.filter { selection.contains($0.id) } }
+
+    func followSurveySelection() {
+        guard mode == .survey else { return }
+        guard survey.focus.map(selection.contains) != true else { return }
+        if let focus, selection.contains(focus), survey.position[focus] != nil { survey.focus = focus }
+        else if let first = survey.frames.first(where: { selection.contains($0.id) }) { survey.focus = first.id }
+    }
+
+    func chooseSurvey(_ id: String, modifiers: NSEvent.ModifierFlags = []) {
+        guard let i = survey.position[id] else { return }
+        cancelPendingReviewPosition()
+        if modifiers.contains(.shift), let start = anchor.flatMap({ survey.position[$0] }) ?? survey.focus.flatMap({ survey.position[$0] }) {
+            anchor = survey.frames[start].id
+            let base = selectionBeforeRange ?? selection
+            selection = base.union(survey.frames[min(start, i)...max(start, i)].map(\.id))
+            selectionBeforeRange = base
+        } else {
+            anchor = id
+            selection = modifiers.contains(.command) ? selection.symmetricDifference([id]) : [id]
+        }
+        survey.focus = selection.contains(id) ? id : selectedSurveyFrames.first?.id ?? id
+        if let active = survey.focus, position[active] != nil { focus = active }
+    }
+
+    func refreshSurvey(marks: [String: LocalMark], ratings: [String: Int],
+                       labels: [String: String], knownLabelIDs: Set<String>) {
+        guard mode == .survey else { return }
+        let order = unfilteredOrder(marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
+        survey.replace(order, marks: marks)
+        followSurveySelection()
+    }
+
     var comparisonIsVertical = false
     var previewLayout: ReviewPreviewLayout {
+        if mode == .survey { return .survey }
         guard mode == .compare else { return .single }
         return comparisonIsVertical ? .vertical : .horizontal
     }
@@ -400,6 +460,7 @@ final class ReviewTab: Identifiable {
         captures[index] = revised
         byID[captureID] = revised
         if let visibleIndex = position[captureID] { visible[visibleIndex] = revised }
+        if mode == .survey { survey.update(revised) }
     }
 
     private func migrateAmbiguousMarks(_ marks: [String: LocalMark]) -> [String: LocalMark]? {
@@ -427,7 +488,9 @@ final class ReviewTab: Identifiable {
         afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil,
         focusFirstVisibleIfNeeded: Bool = false
     ) {
-        let focusMode = surfaceMode ?? mode
+        refreshSurvey(marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
+        let requestedMode = surfaceMode ?? mode
+        let focusMode: ReviewMode = requestedMode == .survey ? .grid : requestedMode
         let previousIndex = afterMark.flatMap { _ in focus.flatMap { position[$0] } }
         let previousOrder = previousIndex != nil ? visible : []
         let query = makeFilenameFindQuery(filenameQuery)
@@ -468,6 +531,18 @@ final class ReviewTab: Identifiable {
             focus = visible.first { selection.contains($0.id) && isCandidate($0, in: focusMode) }?.id
                 ?? visible.first { isCandidate($0, in: focusMode) }?.id
         }
+    }
+
+    /// Keep sorting identical to the sheet while ignoring all browsing filters.
+    func unfilteredOrder(marks: [String: LocalMark], ratings: [String: Int], labels: [String: String],
+                         knownLabelIDs: Set<String>) -> [PhotoCapture] {
+        ReviewProjection.calculate(
+            captures, filters: .init(scope: .all, selectedIDs: [],
+                                     ratings: Self.allRatings, colors: Self.allColors),
+            marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs,
+            query: makeFilenameFindQuery(""), names: nil, sort: sort, dates: dates,
+            orderedIDs: orderedReviewIDs, reverse: reverse
+        ).captures
     }
 
     private var orderedReviewIDs: [String] {
@@ -515,7 +590,10 @@ final class ReviewTab: Identifiable {
         anchor = choice.anchor
         selection = choice.ids
         selectionBeforeRange = choice.rangeBase
-        if focusTarget { focus = id }
+        if focusTarget {
+            focus = id
+            if mode == .survey, selection.contains(id), survey.position[id] != nil { survey.focus = id }
+        }
     }
 
     func selectionAfterChoosing(_ id: String, extending: Bool, toggling: Bool) -> Set<String> {
@@ -536,6 +614,11 @@ final class ReviewTab: Identifiable {
 
     func navigationTarget(by delta: Int, surfaceMode: ReviewMode, allowsCurrent: Bool = false,
                           from startingID: PhotoCapture.ID? = nil) -> PhotoCapture? {
+        if surfaceMode == .survey {
+            guard let i = (startingID ?? survey.focus).flatMap({ survey.position[$0] }) else { return nil }
+            let target = min(max(0, i + delta), survey.frames.count - 1)
+            return allowsCurrent || i != target ? survey.frames[target] : nil
+        }
         guard !visible.isEmpty else { return nil }
         let origin = startingID ?? focus
         let index = origin.flatMap { position[$0] }
@@ -566,7 +649,8 @@ final class ReviewTab: Identifiable {
     ) -> String? {
         guard let next = captionDestination(from: id, surfaceMode: surfaceMode, direction: direction, canEdit: canEdit)
         else { return nil }
-        focusKeepingMultipleSelection(on: next.id, preserveHiddenSelection: true)
+        if surfaceMode == .survey { chooseSurvey(next.id) }
+        else { focusKeepingMultipleSelection(on: next.id, preserveHiddenSelection: true) }
         return next.id
     }
 
@@ -590,7 +674,9 @@ final class ReviewTab: Identifiable {
     func captionDestination(
         from id: String, surfaceMode: ReviewMode, direction: Int = 1, canEdit: (PhotoCapture) -> Bool
     ) -> PhotoCapture? {
-        guard let index = position[id] else { return nil }
+        let visible = surfaceMode == .survey ? survey.frames : self.visible
+        let positions = surfaceMode == .survey ? survey.position : position
+        guard let index = positions[id] else { return nil }
         let useShortlist = selection.count > 1 && selection.contains(id)
         func isEligible(_ capture: PhotoCapture) -> Bool {
             isCandidate(capture, in: surfaceMode) && (!useShortlist || selection.contains(capture.id)) && canEdit(capture)

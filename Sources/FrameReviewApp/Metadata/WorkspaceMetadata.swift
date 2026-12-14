@@ -399,7 +399,7 @@ extension Workspace {
     func finishFocusedMetadataWrite(_ id: String, in tab: ReviewTab) {
         marksStore.endWrite(id)
         resumeMetadataAutosave(afterWriteTo: id)
-        guard activeTab === tab, let capture = tab.focused, capture.id == id,
+        guard activeTab === tab, let capture = focusedCapture, capture.id == id,
               marksStore.entry(for: id).error == nil, inspectorDraft(for: capture) == nil else { return }
         loadFocusedMetadata()
     }
@@ -525,7 +525,7 @@ extension Workspace {
     @discardableResult
     func recheckMetadataVersion(_ capture: PhotoCapture) -> Task<Void, Never>? {
         let id = capture.id
-        guard let tab = activeTab, tab.focused?.id == id, !capture.hasAmbiguousCompanions,
+        guard let tab = activeTab, focusedCapture?.id == id, !capture.hasAmbiguousCompanions,
               let draft = draftStore.session(for: id).draft, draft.isDirty,
               !marksStore.entry(for: id).isPending else { return nil }
         let lease = tab.lease
@@ -588,7 +588,7 @@ extension Workspace {
     ) {
         guard let tab = activeTab else { return }
         if marksStore.entry(for: capture.id).isPending, advance, hasScheduledMetadataAutosave(for: capture),
-           tab.focus == capture.id, draftStore.session(for: capture.id).draft?.invalidKeywordInput == nil {
+           tab.focused(in: surfaceMode ?? activeReviewMode)?.id == capture.id, draftStore.session(for: capture.id).draft?.invalidKeywordInput == nil {
             finishMetadataAutosave(for: capture.id)
             let sourceMode = surfaceMode ?? tab.mode
             if let next = advanceMetadata(in: tab, from: capture.id, surfaceMode: sourceMode, direction: direction) {
@@ -619,7 +619,7 @@ extension Workspace {
         if !draft.isDirty, paste == nil {
             guard advance, inspectorDraft(for: capture) != nil,
                   !marksStore.entry(for: capture.id).isPending, marksStore.entry(for: capture.id).error == nil,
-                  tab.focused?.id == capture.id,
+                  tab.focused(in: surfaceMode ?? activeReviewMode)?.id == capture.id,
                   let next = advanceMetadata(
                       in: tab, from: capture.id, surfaceMode: surfaceMode ?? tab.mode, direction: direction
                   ) else { return }
@@ -660,7 +660,7 @@ extension Workspace {
             }
             await pendingEditorialCopy?.value
             @MainActor func advanceIfStillFocused() {
-                guard advance, activeTab === tab, tab.focus == id,
+                guard advance, activeTab === tab, tab.focused(in: sourceMode)?.id == id,
                       let next = advanceMetadata(in: tab, from: id, surfaceMode: sourceMode, direction: direction)
                 else { return }
                 loadFocusedMetadata()
@@ -756,8 +756,9 @@ extension Workspace {
     }
 
     func toggleRating(_ number: Int, surfaceMode: ReviewMode? = nil) {
-        let selection = currentSelection
-        let targets = selection.isEmpty && activeTab?.selection.isEmpty == true ? focusedCapture.map { [$0] } ?? [] : selection
+        let selection = activeTab?.reviewSelection ?? []
+        let targets = selection.isEmpty && activeTab?.mode != .survey && activeTab?.selection.isEmpty == true
+            ? activeTab?.focused.map { [$0] } ?? [] : selection
         guard !targets.isEmpty else { return }
         let alreadyRated = targets.allSatisfy { (requestedRating(for: $0.id) ?? marksStore.entry(for: $0.id).rating ?? 0) == number }
         rate(alreadyRated ? 0 : number, surfaceMode: surfaceMode)
@@ -777,13 +778,13 @@ extension Workspace {
     @discardableResult
     private func submitReviewMark(_ value: ReviewMarkValue, surfaceMode: ReviewMode?) -> Task<Void, Never>? {
         guard let tab = activeTab else { return nil }
-        let selection = currentSelection
+        let selection = tab.reviewSelection
         if selection.count > 1 {
             let hidesSelection = switch value {
             case .rating(let rating): !tab.includesRating(rating)
             case .label(let label): !tab.includesColor(label == .none ? "" : label.title, local: .none, isKnown: true)
             }
-            if hidesSelection, deferSelectionMetadataDeparture(resume: { [weak self] in
+            if tab.mode != .survey, hidesSelection, deferSelectionMetadataDeparture(resume: { [weak self] in
                 _ = self?.submitReviewMark(value, surfaceMode: surfaceMode)
             }) { return nil }
             let blocked = selection.first { capture in
@@ -810,7 +811,7 @@ extension Workspace {
                             return
                         }
                     }
-                    guard activeTab === tab, tab.lease === lease, currentSelection == selection,
+                    guard activeTab === tab, tab.lease === lease, tab.reviewSelection == selection,
                           preferences.metadataWriteMode == policy,
                           selection.allSatisfy({ canWriteMetadata(for: $0, in: tab) && !marksStore.entry(for: $0.id).isPending }) else {
                         reportMetadataSaveIssue("The selection changed while checking the metadata edit.", at: lease.url)
@@ -821,7 +822,7 @@ extension Workspace {
             }
             return submitSelectedReviewMarks(value, selection: selection, in: tab, surfaceMode: surfaceMode)
         }
-        guard let capture = selection.first ?? (tab.selection.isEmpty ? tab.focused : nil) else { return nil }
+        guard let capture = selection.first ?? (tab.mode != .survey && tab.selection.isEmpty ? tab.focused : nil) else { return nil }
         return submitReviewMark(value, for: capture, in: tab, surfaceMode: surfaceMode)
     }
 

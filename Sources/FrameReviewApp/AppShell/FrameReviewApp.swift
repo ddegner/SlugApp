@@ -52,6 +52,10 @@ struct FrameReviewApp: App {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
+                    .ignoresSafeArea(.container, edges: workspace.activeTab?.mode == .survey ? .all : [])
+                    .background {
+                        if workspace.activeTab?.mode == .survey { Color(nsColor: ReviewTheme.canvas).ignoresSafeArea() }
+                    }
             }
             .defaultSize(width: 1160, height: 800)
             .windowResizability(.contentMinSize)
@@ -701,6 +705,12 @@ struct ReviewWindowRegistration: NSViewRepresentable {
                 guard let self, let window, self.window === window else { return }
                 self.register(window)
                 self.workspace?.claimPendingNotice(in: self.role)
+                if self.role == .preview {
+                    DispatchQueue.main.async { [weak self, weak window] in
+                        guard let window else { return }
+                        self?.workspace?.placeSurveyWindow(window)
+                    }
+                }
             }
         }
 

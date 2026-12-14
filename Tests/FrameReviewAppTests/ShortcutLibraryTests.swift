@@ -18,6 +18,10 @@ struct ShortcutLibraryTests {
             #expect(standard[.openInEditor] == nil)
             #expect(standard[.showPreview] == chord("r", .command))
             #expect(standard[.recheckFolder] == chord("/", .command))
+            #expect(standard[.survey] == chord("n"))
+            #expect(standard[.surveyOnSecondDisplay] == chord("n", .shift))
+            #expect(standard[.removeFromSurvey] == chord("/"))
+            #expect(standard[.untagAll] == chord("u", [.command, .shift]))
             #expect(standard[.compareHorizontally] == chord("h"))
             #expect(standard[.compareVertically] == chord("v"))
             #expect(standard[.toggleTag] == chord("t"))
@@ -176,6 +180,24 @@ struct ShortcutLibraryTests {
             let reopened = ShortcutLibrary(fileURL: url)
             #expect(reopened.loadError == nil)
             #expect(reopened.activePreset == imported)
+        }
+    }
+
+    @Test func legacySetsGainSurveyCommandsWithoutReplacingCustomKeys() throws {
+        try withLibrary { library, _ in
+            let data = try library.exportPreset(ShortcutPreset.defaultID)
+            var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let records = try #require(legacy["commands"] as? [[String: Any]])
+            let added = ["survey", "surveyOnSecondDisplay", "untagAll", "removeFromSurvey"]
+            let old = records.filter { !added.contains($0["command"] as? String ?? "") }
+            legacy["name"] = "Before Survey"
+            legacy["commands"] = replacing(.toggleTag, in: old, key: "n", modifiers: [])
+            let imported = try library.importPreset(JSONSerialization.data(withJSONObject: legacy))
+            #expect(imported.bindings[.toggleTag] == chord("n"))
+            #expect(imported.bindings[.survey] == nil)
+            #expect(imported.bindings[.surveyOnSecondDisplay] == chord("n", .shift))
+            #expect(imported.bindings[.untagAll] == chord("u", [.command, .shift]))
+            #expect(imported.bindings[.removeFromSurvey] == chord("/"))
         }
     }
 

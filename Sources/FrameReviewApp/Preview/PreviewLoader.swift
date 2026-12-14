@@ -54,7 +54,7 @@ final class PreviewLoader {
                    priority: ReviewImagePriority, isReference: Bool) {
         // An old view update must never replace a target already committed by a newer key event.
         guard tab.byID[capture.id] == capture,
-              (isReference ? tab.pinned : tab.focused) == capture else { return }
+              (isReference ? tab.pinned : tab.previewFocused) == capture else { return }
         self.demand = demand
         if target?.capture != capture || target?.lease != ObjectIdentifier(tab.lease) || target?.tabID != tab.id {
             accept(capture, in: tab, using: media)

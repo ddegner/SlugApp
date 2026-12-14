@@ -3,7 +3,7 @@ import Foundation
 extension Workspace {
     func publishPreviewTargets() {
         guard let session = previewSession, previewPresentation.isActive,
-              let tab = activeTab, tab.canReviewPhotos else { return }
+              let tab = activeTab, tab.canReviewPhotos, tab.mode != .survey else { return }
         let current = tab.focus.flatMap { tab.byID[$0] }
         session.candidateLoader.accept(current, in: tab, using: media)
         if tab.mode != .compare, session.magnification == .fit, session.candidate.gestureZoom == nil,

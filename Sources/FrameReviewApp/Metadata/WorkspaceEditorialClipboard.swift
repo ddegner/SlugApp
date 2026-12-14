@@ -58,7 +58,7 @@ extension Workspace {
             guard let session else { return true }
             return session.isLoading || session.canStagePaste
         }
-        guard let capture = tab.focused, canWriteMetadata(for: capture, in: tab),
+        guard let capture = focusedCapture, canWriteMetadata(for: capture, in: tab),
               !marksStore.entry(for: capture.id).isPending, editorialPastes[capture.id] == nil,
               let draft = inspectorDraft(for: capture) else { return false }
         return !draft.isDirty
@@ -109,7 +109,7 @@ extension Workspace {
             } else {
                 _ = stageSelectionMetadataPaste(clipboard.snapshot, sourceName: clipboard.sourceName, in: scope)
             }
-        } else if let capture = tab.focused, let draft = inspectorDraft(for: capture) {
+        } else if let capture = focusedCapture, let draft = inspectorDraft(for: capture) {
             editorialPastes[capture.id] = SingleEditorialPaste(
                 tabID: tab.id, capture: capture, expectedSidecarVersion: draft.snapshot.version, clipboard: clipboard
             )

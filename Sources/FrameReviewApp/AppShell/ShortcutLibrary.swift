@@ -26,6 +26,8 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
                 .copyPhotos: chord("y", .command), .exportPhotos: chord("e", .command),
                 .deselectPhotos: chord("d", .command),
                 .findByFilename: chord("f", .command), .singlePhoto: chord("o"),
+                .survey: chord("n"), .surveyOnSecondDisplay: chord("n", .shift),
+                .untagAll: chord("u", [.command, .shift]), .removeFromSurvey: chord("/"),
                 .compareHorizontally: chord("h"), .compareVertically: chord("v"),
                 .zoomIn: chord("+", .command), .zoomOut: chord("-", .command), .toggleFit: chord("z"),
                 .zoomToEye: chord("e", [.command, .shift]), .linkZoom: chord("l"),
@@ -395,7 +397,12 @@ private struct ShortcutSetDocument: Codable {
             bindings[item.command] = binding
         }
         let missing = Set(ShortcutCommand.allCases).subtracting(seen)
-        let legacyMissing = missing.subtracting([.moveToTrash])
+        let surveyCommands: [ShortcutCommand] = [.survey, .surveyOnSecondDisplay, .untagAll, .removeFromSurvey]
+        let missingSurvey = missing.intersection(surveyCommands)
+        guard missingSurvey.isEmpty || missingSurvey.count == surveyCommands.count else {
+            throw ShortcutLibraryError.incompleteSet
+        }
+        let legacyMissing = missing.subtracting([.moveToTrash]).subtracting(surveyCommands)
         let addedMetadata = Set(Self.addedMetadataCommands)
         let addedHistory = Set(Self.addedFolderHistoryCommands)
         guard legacyMissing.isEmpty || legacyMissing == addedMetadata || legacyMissing == addedHistory
@@ -404,7 +411,7 @@ private struct ShortcutSetDocument: Codable {
         }
         // Preserve the photographer’s bindings, including commands they explicitly cleared.
         let defaults = ShortcutLibrary.basePreset(id: basePresetID).bindings
-        for command in Self.addedMetadataCommands + [.moveToTrash] where missing.contains(command) {
+        for command in Self.addedMetadataCommands + [.moveToTrash] + surveyCommands where missing.contains(command) {
             guard let binding = defaults[command],
                   ShortcutLibrary.conflicts(for: binding, command: command, bindings: bindings).isEmpty
             else { continue }

@@ -179,11 +179,13 @@ enum ReviewMode: String, CaseIterable, Identifiable {
     case grid = "Grid"
     case preview = "Preview"
     case compare = "Compare"
+    case survey = "Survey"
     var id: String { rawValue }
 }
 
 enum ReviewPreviewLayout: Equatable {
     case single
+    case survey
     case horizontal
     case vertical
 }

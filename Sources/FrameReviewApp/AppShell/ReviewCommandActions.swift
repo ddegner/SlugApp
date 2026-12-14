@@ -174,7 +174,7 @@ extension ShortcutCommand {
         guard !chord.modifiers.intersection([.command, .control]).isEmpty else { return false }
         if scope == .application { return true }
         switch self {
-        case .findByFilename, .recheckFolder, .rename,
+        case .findByFilename, .recheckFolder, .rename, .untagAll,
              .copyPhotos, .exportPhotos, .openInEditor, .batchTemplate, .toggleFolders,
              .toggleDetails, .togglePanels, .folderBack, .folderForward:
             return true
@@ -205,7 +205,7 @@ extension Workspace {
 
     func permitsPreviewMark(in surfaceMode: ReviewMode?, for capture: PhotoCapture?) -> Bool {
         guard (surfaceMode ?? activeTab?.mode) != .grid else { return true }
-        if let window = previewWindow, let tab = activeTab, let capture, let current = tab.focused,
+        if let window = previewWindow, let tab = activeTab, let capture, let current = tab.previewFocused,
            previewPresentation.window === window,
            let target = previewPresentation.readyTarget,
            target == PreviewMarkTarget(tab: tab, capture: current),
@@ -224,7 +224,7 @@ extension Workspace {
               reviewShortcutSurfaces.acceptsMetadataTextShortcuts(in: role, owner: owner),
               let chord = ShortcutChord(event: event)
         else { return false }
-        let mode: ReviewMode = role == .contactSheet ? .grid : activeTab?.mode == .compare ? .compare : .preview
+        let mode: ReviewMode = role == .contactSheet ? .grid : activeTab?.previewMode ?? .preview
         return routeReviewKey(ReviewKeyEvent(chord: chord, repeating: event.isARepeat),
                               surface: .metadata, mode: mode)
     }
@@ -246,17 +246,23 @@ extension Workspace {
 
         let tab = activeTab
         var canReview: Bool { tab?.canReviewPhotos == true }
-        var capture: PhotoCapture? { tab?.focused }
+        var capture: PhotoCapture? { tab?.focused(in: surfaceMode) }
+        var canMark: Bool {
+            if tab?.mode == .survey {
+                return canReview && tab?.reviewSelection.isEmpty == false && (surfaceMode == .grid || capture != nil)
+            }
+            return canReview && capture != nil
+        }
         if let filter = command.filter {
             return action(canReview) { self.applyReviewFilter(filter) }
         }
         if let rating = command.rating {
-            return markAction(canReview && capture != nil, in: surfaceMode, for: capture) {
+            return markAction(canMark, in: surfaceMode, for: capture) {
                 self.rate(rating, surfaceMode: surfaceMode)
             }
         }
         if let color = command.color {
-            return markAction(canReview && capture != nil, in: surfaceMode, for: capture) {
+            return markAction(canMark, in: surfaceMode, for: capture) {
                 self.setLabel(color, surfaceMode: surfaceMode)
             }
         }
@@ -306,6 +312,15 @@ extension Workspace {
         case .deselectPhotos:
             return action(canReview && tab?.selectionSize != .empty) { self.clearSelection(surfaceMode: surfaceMode) }
         case .findByFilename: return action(canReview) { self.findFilename() }
+        case .survey, .surveyOnSecondDisplay:
+            return action(canReview) { self.showSurvey(onSecondDisplay: command == .surveyOnSecondDisplay) }
+        case .untagAll:
+            return action(canUntagAll) { self.untagAll() }
+        case .removeFromSurvey:
+            guard let tab, tab.mode == .survey, let capture, tab.survey.position[capture.id] != nil else { return .unavailable }
+            return markAction(canReview && tagSaveIssue == nil, in: surfaceMode, for: capture) {
+                self.removeSurveyPhoto(capture)
+            }
         case .singlePhoto:
             return action(canReview && (surfaceMode == .compare || capture != nil)) { self.setPreviewLayout(.single) }
         case .compareHorizontally:
@@ -332,6 +347,9 @@ extension Workspace {
         case .previousFrame, .nextFrame:
             guard let tab, canReview else { return .unavailable }
             let delta = command == .previousFrame ? -1 : 1
+            if surfaceMode == .survey {
+                return action(!tab.survey.frames.isEmpty) { self.moveFocus(by: delta, surfaceMode: .survey) }
+            }
             return action(tab.navigationTarget(by: delta, surfaceMode: surfaceMode) != nil) {
                 self.moveFocus(by: delta, surfaceMode: surfaceMode)
             }

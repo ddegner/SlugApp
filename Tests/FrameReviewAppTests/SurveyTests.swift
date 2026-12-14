@@ -1,0 +1,442 @@
+import AppKit
+import FrameReviewCore
+import Foundation
+import Testing
+import SwiftUI
+import UniformTypeIdentifiers
+@testable import FrameReviewApp
+
+@MainActor
+struct SurveyTests {
+    @Test func sharedRatingIncludesTheHiddenThirdPortraitWithSheetFocused() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let frames = fixture.photos
+        workspace.setPicked(true, for: Array(frames.prefix(4)), in: tab, surfaceMode: .grid)
+        #expect(fixture.key("n", mode: .grid))
+        #expect(tab.mode == .survey)
+        workspace.chooseSurvey(frames[0].id)
+        workspace.chooseSurvey(frames[1].id, modifiers: .command)
+        workspace.chooseSurvey(frames[2].id, modifiers: .command)
+        let ids = Set(frames.prefix(3).map(\.id))
+        #expect(tab.selection == ids)
+        workspace.setFilenameQuery("portrait", in: tab)
+        workspace.surveyHasFocus = false
+        #expect(tab.visible.count == 2)
+        #expect(tab.visibleSelectionIDs.count == 2)
+        #expect(tab.survey.frames.count == 4)
+        #expect(workspace.selectionMetadataScope?.captureIDs == ids)
+        #expect(workspace.currentSelection.map(\.id) == frames.prefix(3).map(\.id))
+        #expect(tab.survey.focus == frames[2].id)
+        #expect(fixture.key("5", mode: .grid))
+        #expect(workspace.focusedMetadataWrites.count == 3)
+        for write in workspace.focusedMetadataWrites.values { await write.value }
+        for (i, photo) in frames.enumerated() {
+            let snapshot = try await workspace.metadata.read(photo.sidecar)
+            #expect((snapshot.metadata.rating ?? 0) == (i < 3 ? 5 : 0))
+        }
+        #expect(tab.selection == ids)
+        #expect(tab.survey.frames.count == 4)
+        #expect(fixture.key("rightArrow", mode: .survey))
+        #expect(tab.selection == [frames[3].id])
+        #expect(tab.survey.focus == frames[3].id)
+        workspace.closePreview()
+        #expect(tab.mode == .grid)
+        #expect(tab.selection == [frames[3].id])
+        #expect(workspace.currentSelection.isEmpty)
+    }
+
+    @Test func emptySurveyFollowsTagsAndUntagAllIsOneUndoableFolderEdit() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let frames = fixture.photos
+        workspace.showSurvey()
+        #expect(tab.survey.frames.isEmpty)
+        let outside = "unrelated-folder"
+        workspace.marksStore.setLocalMark(LocalMark(picked: true), for: outside)
+        workspace.marksStore.setLocalMark(LocalMark(label: .blue), for: frames[3].id)
+        workspace.selectAll(surfaceMode: .grid)
+        workspace.toggleReviewTag(surfaceMode: .grid)
+        #expect(tab.survey.frames == frames)
+        workspace.chooseSurvey(frames[0].id)
+        workspace.chooseSurvey(frames[2].id, modifiers: .shift)
+        #expect(tab.selection.count == 3)
+        workspace.setFilenameQuery("portrait", in: tab)
+        let selection = tab.selection
+        #expect(tab.visible.count == 2)
+        #expect(ShortcutCommand.untagAll.title == "Untag All")
+        workspace.reviewCommandAction(.untagAll, surfaceMode: .grid).perform()
+        #expect(tab.survey.frames.isEmpty)
+        #expect(tab.selection == selection)
+        #expect(workspace.marksStore.entry(for: frames[3].id).localMark?.label == .blue)
+        #expect(workspace.marksStore.entry(for: outside).localMark?.picked == true)
+        await workspace.writeTask?.value
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(tab.survey.frames == frames)
+        #expect(tab.selection == selection)
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        #expect(tab.survey.frames.isEmpty)
+        for frame in frames { #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path)) }
+    }
+
+    @Test func arrowsAndInspectionFollowTaggedOrderAndRemovalAdvances() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let frames = fixture.photos
+        let session = PreviewSession()
+        workspace.previewSession = session
+        workspace.setPicked(true, for: [frames[0], frames[2], frames[3], frames[4]], in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.chooseSurvey(frames[0].id)
+        tab.survey.tiles = SurveyLayout.frames(aspects: [1, 1, 1, 1], in: CGSize(width: 900, height: 900))
+        #expect(fixture.key("downArrow", mode: .survey))
+        #expect(tab.survey.focus == frames[3].id)
+        workspace.inspectSurvey(at: CGPoint(x: 0.3, y: 0.6))
+        #expect(session.magnification == .pixels)
+        #expect(fixture.key("rightArrow", mode: .survey))
+        #expect(tab.survey.focus == frames[4].id)
+        #expect(session.candidate.anchor.image == CGPoint(x: 0.3, y: 0.6))
+        #expect(fixture.key("escape", mode: .survey))
+        #expect(tab.mode == .survey && !tab.survey.isInspecting)
+        #expect(session.magnification == .fit)
+        let window = try makePresentedPreviewWindow(workspace, tab: tab, capture: frames[4])
+        defer { window.contentView = nil }
+        #expect(fixture.key("/", mode: .survey))
+        #expect(tab.survey.focus == frames[3].id)
+        #expect(tab.selection == [frames[3].id])
+        workspace.chooseSurvey(frames[0].id)
+        workspace.removeSurveyPhoto(frames[0])
+        #expect(tab.survey.focus == frames[2].id)
+        #expect(tab.selection == [frames[2].id])
+        #expect(fixture.key("a", .command, mode: .survey))
+        #expect(tab.selection == [frames[2].id, frames[3].id])
+        #expect(fixture.key("/", mode: .grid))
+        #expect(tab.survey.frames == [frames[3]])
+        #expect(tab.selection == [frames[3].id])
+        #expect(fixture.key("d", .command, mode: .survey))
+        #expect(tab.selection.isEmpty)
+        #expect(tab.survey.frames.count == 1)
+    }
+
+    @Test func rowOnlyChangesUndoAndResetWithoutTouchingSortOrSavedSequence() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let f = fixture.photos, ids = f.map(\.id)
+        workspace.setPicked(true, for: f, in: tab, surfaceMode: .grid)
+        let tags = try #require(workspace.reviewUndoHistory.next(.undo))
+        try #require(await tags.result())
+        tab.sort = .filename
+        workspace.showSurvey()
+        #expect(tab.survey.rowCounts == nil)
+        let rows = [Array(ids.prefix(4)), [ids[4]]]
+        try #require(workspace.moveSurveyPhotos(into: rows, in: tab))
+        #expect(tab.survey.rowCounts == [4, 1])
+        #expect(!workspace.moveSurveyPhotos(into: rows, in: tab))
+        #expect(tab.sort == .filename)
+        #expect(tab.arrangement == nil)
+        workspace.setFilenameQuery("portrait", in: tab)
+        workspace.showSurvey()
+        #expect(tab.survey.rowCounts == [4, 1])
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(tab.survey.rowCounts == nil)
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        #expect(tab.survey.rowCounts == [4, 1])
+        workspace.resetSurveyRows()
+        #expect(tab.survey.rowCounts == nil)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(tab.survey.rowCounts == [4, 1])
+        workspace.setPicked(false, for: [f[1]], in: tab, surfaceMode: .survey)
+        #expect(tab.survey.rowCounts == [3, 1])
+        workspace.setPicked(true, for: [f[1]], in: tab, surfaceMode: .grid)
+        #expect(tab.survey.rowCounts == [4, 1])
+        workspace.closePreview()
+        workspace.showSurvey()
+        #expect(tab.survey.rowCounts == nil)
+        #expect(tab.survey.frames == f)
+        #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+        #expect(tab.arrangement == nil)
+    }
+
+    @Test func firstDragUsesPersistedSlotsAndUndoRestoresFilenameSort() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let f = fixture.photos
+        workspace.makeArrangement(in: tab)
+        #expect(workspace.moveArrangement([f[3].id], to: 0, in: tab))
+        #expect(await workspace.flushArrangementSaves())
+        let before = try #require(tab.arrangement)
+        #expect(before.historyOrder == [f[3], f[0], f[1], f[2], f[4]].map(\.id))
+        tab.sort = .filename
+        workspace.resetArrangement(in: tab)
+        workspace.changeFilters()
+        workspace.setPicked(true, for: [f[0], f[2], f[4]], in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.setFilenameQuery("portrait", in: tab)
+        #expect(tab.survey.frames == [f[0], f[2], f[4]])
+        try #require(workspace.moveSurveyPhotos(into: [[f[4].id], [f[0].id, f[2].id]], in: tab))
+        await tab.arrangementTask?.value
+        #expect(tab.survey.rowCounts == [1, 2])
+        #expect(await workspace.flushArrangementSaves())
+        #expect(tab.sort == .arrangement)
+        #expect(tab.survey.frames == [f[4], f[0], f[2]])
+        let expected = [f[3], f[4], f[1], f[0], f[2]].map(\.id)
+        #expect(tab.arrangementIDs == expected)
+        let key = try #require(tab.arrangementFolderIdentity)
+        #expect(try await workspace.arrangementStore.load(for: key)?.historyOrder == expected)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(tab.sort == .filename)
+        #expect(tab.arrangement == before)
+        #expect(tab.survey.rowCounts == nil)
+        #expect(tab.survey.frames == [f[0], f[2], f[4]])
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        #expect(tab.sort == .arrangement)
+        #expect(tab.arrangementIDs == expected)
+        #expect(tab.survey.rowCounts == [1, 2])
+    }
+
+    @Test func relaunchKeepsTheSavedArrangementAndTagsWhileTheSheetIsFiltered() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let f = fixture.photos
+        let folder = tab.lease.url
+        workspace.setPicked(true, for: [f[0], f[2], f[4]], in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.setFilenameQuery("portrait", in: tab)
+        try #require(workspace.moveSurveyPhotos(into: [[f[4].id, f[0].id], [f[2].id]], in: tab))
+        await tab.arrangementTask?.value
+        if let save = workspace.flushPendingSaves() { #expect(await save.value) }
+        workspace.closePreview()
+        workspace.close(tab)
+        let reopened = testWorkspace(supportDirectory: fixture.root.appending(path: "Support", directoryHint: .isDirectory))
+        reopened.addTab(FolderLease(folder))
+        let restored = try #require(reopened.activeTab)
+        defer { reopened.close(restored) }
+        while let scan = restored.scanTask { await scan.value }
+        while let load = restored.arrangementTask { await load.value }
+        reopened.showSurvey()
+        #expect(restored.sort == .arrangement)
+        #expect(restored.survey.rowCounts == nil)
+        #expect(restored.survey.frames.map(\.id) == [f[4].id, f[0].id, f[2].id])
+        #expect(restored.survey.folderOrder.map(\.id) == [f[4], f[1], f[0], f[3], f[2]].map(\.id))
+    }
+
+    @Test func firstReverseDragSeedsTheEntireFolderEvenWhenTheSheetIsEmpty() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let f = fixture.photos
+        tab.reverse = true
+        workspace.setPicked(true, for: [f[0], f[2], f[4]], in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.setFilenameQuery("nothing-matches", in: tab)
+        #expect(tab.visible.isEmpty)
+        #expect(tab.survey.frames == [f[4], f[2], f[0]])
+        #expect(!workspace.moveSurveyPhotos(into: [[f[4].id, f[0].id]], in: tab))
+        try #require(workspace.moveSurveyPhotos(into: [[f[2].id, f[0].id], [f[4].id]], in: tab))
+        await tab.arrangementTask?.value
+        #expect(await workspace.flushArrangementSaves())
+        #expect(tab.survey.folderOrder == [f[2], f[3], f[0], f[1], f[4]])
+        #expect(tab.survey.frames == [f[2], f[0], f[4]])
+    }
+
+    @Test func hostedCanvasFitsJPEGsAndReturnsFromFullWindowInspectionWithPreferencesIntact() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let f = fixture.photos
+        workspace.setPicked(true, for: Array(f.prefix(4)), in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.chooseSurvey(f[2].id)
+        workspace.setFilenameQuery("portrait", in: tab)
+        let frame = NSRect(x: 0, y: 0, width: 1040, height: 760)
+        let window = CanvasWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace))
+        host.frame = frame
+        window.contentView = host
+        workspace.windowRouter.register(window, as: .preview)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func waitFor(_ test: () -> Bool) async throws -> Bool {
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                if test() { return true }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+            return false
+        }
+        let target = PreviewMarkTarget(tab: tab, capture: f[2])
+        try #require(await waitFor {
+            let tiles = tab.survey.tiles
+            return tiles.count == 4 && tiles[0].width < tiles[0].height && tiles[1].width > tiles[1].height &&
+                workspace.previewPresentation.target == target && workspace.previewPresentation.image != nil
+        })
+        let commands = try #require(workspace.windowCommands(for: .preview))
+        #expect(commands.presentation[.toggleDetails]?.isChecked == false)
+        #expect(commands.presentation[.toggleFilmstrip]?.isChecked == false)
+        #expect(commands.presentation[.toggleFolders]?.isChecked == false)
+        #expect(fixture.key("=", .command, mode: .survey))
+        try #require(await waitFor {
+            tab.survey.isInspecting && workspace.previewSession?.magnification == .pixels &&
+                workspace.previewSession?.candidateLoader.rendered?.captureID == f[2].id
+        })
+        #expect(fixture.key("-", .command, mode: .survey))
+        try #require(await waitFor { !tab.survey.isInspecting && workspace.previewPresentation.target == target })
+        workspace.reviewCommandAction(.togglePanels, surfaceMode: .survey).perform()
+        try #require(await waitFor { commands.presentation[.toggleDetails]?.isChecked == true })
+        workspace.reviewCommandAction(.togglePanels, surfaceMode: .survey).perform()
+        try #require(await waitFor { commands.presentation[.toggleDetails]?.isChecked == false })
+        workspace.setPreviewLayout(.single)
+        try #require(await waitFor { commands.presentation[.toggleDetails]?.isChecked == true })
+    }
+
+    @Test func hostedDragPreviewsWithoutEditingAndCommitsOnlyTheFinalLayout() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.setPicked(true, for: photos, in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.chooseSurvey(photos[0].id)
+        let frame = NSRect(x: 0, y: 0, width: 1120, height: 720)
+        let window = CanvasWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace))
+        host.frame = frame
+        window.contentView = host
+        workspace.windowRouter.register(window, as: .preview)
+        defer { window.orderOut(nil); window.contentView = nil }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            if tab.survey.tiles.count == photos.count, let first = tab.survey.tiles.first,
+               first.width < first.height, workspace.previewPresentation.image != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let surface = try #require(descendants(host).compactMap { $0 as? SurveyPointerSurface.Surface }.first)
+        let first = try #require(tab.survey.tiles.first)
+        let start = CGPoint(x: first.midX, y: first.midY)
+        let end = CGPoint(x: surface.bounds.midX, y: surface.bounds.maxY - 4)
+        let right = CGPoint(x: surface.bounds.maxX - 5, y: first.midY)
+        func event(_ type: NSEvent.EventType, at p: CGPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: surface.convert(p, to: nil), modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let original = tab.survey.frames
+        let previousSort = tab.sort
+        let previousSelection = tab.selection
+        surface.mouseDown(with: try event(.leftMouseDown, at: start))
+        surface.mouseDragged(with: try event(.leftMouseDragged, at: right))
+        let held = try #require(surface.input?.lift)
+        #expect(held.changed)
+        #expect(held.slots[photos[1].id] != tab.survey.tiles[1])
+        surface.mouseDragged(with: try event(.leftMouseDragged, at: end))
+        #expect(held.board.rows.last == [photos[0].id])
+        #expect(tab.survey.frames == original && tab.survey.rowCounts == nil)
+        #expect(tab.sort == previousSort && tab.selection == previousSelection)
+        #expect(fixture.key("escape", mode: .survey))
+        surface.mouseUp(with: try event(.leftMouseUp, at: end))
+        #expect(surface.input?.lift == nil && tab.survey.cancelDrag == nil)
+        #expect(tab.mode == .survey && tab.survey.frames == original && tab.survey.rowCounts == nil)
+        #expect(tab.sort == previousSort && tab.selection == previousSelection && tab.arrangementTask == nil)
+
+        surface.mouseDown(with: try event(.leftMouseDown, at: start))
+        surface.mouseDragged(with: try event(.leftMouseDragged, at: right))
+        surface.mouseDragged(with: try event(.leftMouseDragged, at: end))
+        let preview = try #require(surface.input?.lift?.board)
+        surface.mouseUp(with: try event(.leftMouseUp, at: end))
+        await tab.arrangementTask?.value
+        #expect(await workspace.flushArrangementSaves())
+        #expect(tab.survey.frames.map(\.id) == preview.ids)
+        #expect(tab.survey.rowCounts == preview.rows.map(\.count))
+        #expect(tab.survey.cancelDrag == nil)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(tab.survey.frames == original && tab.survey.rowCounts == nil && tab.sort == previousSort)
+    }
+
+    private final class CanvasWindow: NSWindow {
+        override var isVisible: Bool { true }
+    }
+
+    @Test func surveyLeavesSpaceBetweenPhotosAndAlongTheDisplayEdges() throws {
+        let size = CGSize(width: 1800, height: 1200)
+        let tiles = SurveyLayout.frames(aspects: Array(repeating: 1.5, count: 4), in: size)
+        try #require(tiles.count == 4)
+        #expect(tiles[1].minX - tiles[0].maxX >= 24)
+        #expect(tiles[2].minY - tiles[0].maxY == 24)
+        #expect(tiles[0].minX >= 24 && tiles[0].minY >= 24)
+        #expect(tiles[3].maxX <= size.width - 24 && tiles[3].maxY <= size.height - 24)
+    }
+
+    @Test func eachRowFitsUncroppedWithoutOverlap() throws {
+        for count in [1, 2, 3, 5, 6, 7, 32, 60, 100] {
+            for size in [CGSize(width: 600, height: 840), CGSize(width: 1490, height: 750), CGSize(width: 320, height: 250)] {
+                let ratios: [CGFloat] = (0..<count).map { [0.67, 1, 1.5, 2.4, 0.45][$0 % 5] }
+                let tiles = SurveyLayout.frames(aspects: ratios, in: size)
+                try #require(tiles.count == count)
+                for (i, tile) in tiles.enumerated() {
+                    #expect(tile.height > 0)
+                    if i > 0, tile.minY == tiles[i - 1].minY { #expect(tile.height == tiles[i - 1].height) }
+                    #expect(abs(tile.width / tile.height - ratios[i]) < 0.0001)
+                    #expect(CGRect(origin: .zero, size: size).contains(tile))
+                    #expect(!tiles.prefix(i).contains { $0.intersects(tile) })
+                }
+            }
+        }
+    }
+
+    @MainActor private struct Fixture {
+        let root: URL
+        let workspace: Workspace
+        let tab: ReviewTab
+        let photos: [PhotoCapture]
+
+        init() async throws {
+            root = FileManager.default.temporaryDirectory.appending(path: "Survey-" + UUID().uuidString)
+            let folder = root.appending(path: "Photos", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (i, name) in ["A-portrait", "B-portrait", "C", "D", "E"].enumerated() {
+                let width = i == 0 ? 320 : 720, height = 480
+                let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+                context.setFillColor(CGColor(red: CGFloat(i) / 5, green: 0.3, blue: 0.7, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                let url = folder.appending(path: name + ".jpg")
+                let jpeg = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+                CGImageDestinationAddImage(jpeg, try #require(context.makeImage()), nil)
+                try #require(CGImageDestinationFinalize(jpeg))
+            }
+            workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+            workspace.transferWorkflow.reservations = [:]
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.addTab(FolderLease(folder))
+            tab = try #require(workspace.activeTab)
+            while let scan = tab.scanTask { await scan.value }
+            await tab.allRatingsTask?.value
+            photos = tab.visible
+            try #require(photos.count == 5)
+        }
+
+        func key(_ key: String, _ modifiers: ShortcutModifiers = [], mode: ReviewMode) -> Bool {
+            workspace.routeReviewKey(.init(chord: .init(key: key, modifiers: modifiers)),
+                                     surface: mode == .grid ? .grid : .canvas, mode: mode)
+        }
+
+        func close() {
+            if workspace.activeTab === tab { workspace.close(tab) }
+            try? FileManager.default.removeItem(at: root)
+        }
+    }
+}

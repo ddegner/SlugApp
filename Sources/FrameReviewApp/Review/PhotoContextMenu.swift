@@ -30,9 +30,10 @@ struct FrozenMenuTarget {
         return capture
     }
 
-    func isStillFocused(_ capture: PhotoCapture) -> Bool {
-        workspace.activeTab === tab && tab.lease === lease
-            && tab.focused?.id == capture.id && tab.focused?.primary.url == capture.primary.url
+    func isStillFocused(_ capture: PhotoCapture, in window: ReviewWindow = .preview) -> Bool {
+        let focused = window == .preview ? tab.previewFocused : tab.focused
+        return workspace.activeTab === tab && tab.lease === lease
+            && focused?.id == capture.id && focused?.primary.url == capture.primary.url
     }
 
     func choosePreviewFrame(opensReference: Bool = false, modifiers: NSEvent.ModifierFlags = []) {
@@ -48,7 +49,7 @@ struct FrozenMenuTarget {
 @MainActor
 struct PhotoContextActions {
     enum Action {
-        case preview, tag, rate(Int), color(LocalLabel)
+        case preview, tag, rate(Int), color(LocalLabel), resetSurveyRows
         case copyMetadata, pasteMetadata, batchTemplate
         case editor, systemPreview, rename, reveal, trash
     }
@@ -80,14 +81,15 @@ struct PhotoContextActions {
         self.capture = capture
         self.window = window
         frozen = FrozenMenuTarget(workspace: workspace, tab: tab, capture: capture)
-        captures = tab.position[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture)
+        let positions = window == .preview ? tab.previewPosition : tab.position
+        captures = positions[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture)
         tagPhotos = captures.contains { workspace.marksStore.entry(for: $0.id).localMark?.picked != true }
     }
 
     var entries: [Entry] {
         let count = captures.count
         let subject = count == 1 ? "Photo" : "\(count) Photos"
-        let canSelect = tab.position[capture.id] != nil
+        let canSelect = (window == .preview ? tab.previewPosition : tab.position)[capture.id] != nil
         let canWriteMarks = canSelect && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
         let canRename = canSelect && workspace.renameProblem(for: captures, in: tab) == nil
         let editor = workspace.externalEditorTarget
@@ -95,8 +97,11 @@ struct PhotoContextActions {
         let canUseEditor = canSelect && (editor == .captureOne
             ? tab.canWrite && captures.allSatisfy { workspace.deliveryHandoffBlock(for: $0) == nil }
             : workspace.captureOneCatalogStatus == nil)
-        return [
-            .item(Item(title: "Preview", action: .preview, enabled: canSelect)),
+        var layout: [Entry] = [.item(Item(title: "Preview", action: .preview, enabled: canSelect))]
+        if window == .preview, tab.mode == .survey, tab.survey.grouping.rows != nil {
+            layout.append(.item(Item(title: "Reset Survey Rows", action: .resetSurveyRows, enabled: !tab.arrangementLoading)))
+        }
+        return layout + [
             .separator,
             .item(Item(title: "\(tagPhotos ? "Tag" : "Untag") \(count == 1 ? "Frame" : subject)", action: .tag,
                        enabled: canSelect && workspace.tagSaveIssue == nil)),
@@ -138,6 +143,7 @@ struct PhotoContextActions {
     func perform(_ action: Action) {
         guard targetsAreCurrent else { return }
         switch action {
+        case .resetSurveyRows: workspace.resetSurveyRows()
         case .copyMetadata: workspace.copyEditorialMetadata(from: capture)
         case .reveal: workspace.revealPhotos(captures)
         case .systemPreview: workspace.openPhotosInPreview(captures, lease: frozen.lease)
@@ -146,7 +152,8 @@ struct PhotoContextActions {
             withSelection {
                 let mode: ReviewMode = window == .contactSheet ? .grid : tab.mode
                 switch action {
-                case .preview: workspace.openPreview()
+                case .preview:
+                    if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
                 case .tag:
                     if captures.count == 1 { workspace.setReviewTag(tagPhotos, surfaceMode: mode) }
                     else { workspace.setPickedForSelection(tagPhotos, surfaceMode: mode) }
@@ -157,7 +164,7 @@ struct PhotoContextActions {
                     if tab.canWrite { workspace.presentBatchTemplateWindow?() }
                 case .editor: workspace.openInEditor()
                 case .rename: workspace.beginRename(in: window)
-                case .copyMetadata, .reveal, .systemPreview, .trash: break
+                case .copyMetadata, .reveal, .systemPreview, .trash, .resetSurveyRows: break
                 }
             }
         }
@@ -168,10 +175,11 @@ struct PhotoContextActions {
               tab.lease === frozen.lease, tab.canReviewPhotos, !captures.isEmpty else { return false }
         let visibleTargets = captures.allSatisfy {
             tab.byID[$0.id] == $0 && (tab.position[$0.id] != nil
+                || tab.mode == .survey && (tab.survey.position[$0.id] != nil || tab.selection.contains($0.id))
                 || window == .preview && tab.mode == .compare && tab.reference == $0.id)
         }
         let ids = Set(captures.map(\.id))
-        guard visibleTargets, captures.count == 1 || tab.visibleSelectionIDs == ids else {
+        guard visibleTargets, captures.count == 1 || tab.reviewSelectionIDs == ids else {
             workspace.notice = "The photos changed. Open their menu and try again."
             return false
         }
@@ -179,21 +187,23 @@ struct PhotoContextActions {
     }
 
     private func withSelection(_ perform: @escaping @MainActor () -> Void) {
-        guard tab.position[capture.id] != nil else { return }
+        let inSurvey = window == .preview && tab.mode == .survey
+        guard (inSurvey ? tab.survey.position : tab.position)[capture.id] != nil else { return }
         let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
         let complete: @MainActor () -> Void = {
-            guard self.targetsAreCurrent, self.frozen.isStillFocused(self.capture),
-                  self.tab.visibleSelectionIDs == Set(self.captures.map(\.id)) else { return }
+            guard self.targetsAreCurrent, self.frozen.isStillFocused(self.capture, in: self.window),
+                  self.tab.reviewSelectionIDs == Set(self.captures.map(\.id)) else { return }
             if opensPin { self.workspace.setPreviewLayout(.single) }
             perform()
         }
-        if tab.visibleSelectionIDs == Set(captures.map(\.id)) {
+        if tab.reviewSelectionIDs == Set(captures.map(\.id)) {
             tab.cancelPendingReviewPosition()
-            tab.focus = capture.id
+            if inSurvey { tab.survey.focus = capture.id }
+            if tab.position[capture.id] != nil { tab.focus = capture.id }
             workspace.loadFocusedMetadata()
             complete()
         } else {
-            workspace.select(capture.id, modifiers: [], surfaceMode: .grid, afterSelection: complete)
+            workspace.select(capture.id, modifiers: [], surfaceMode: inSurvey ? .survey : .grid, afterSelection: complete)
         }
     }
 
@@ -201,8 +211,8 @@ struct PhotoContextActions {
         workspace.windowCommands(for: window)?.revealDetails?()
         Task { @MainActor in
             if captures.count == 1 { await workspace.focusedMetadataTask?.value }
-            guard targetsAreCurrent, frozen.isStillFocused(capture),
-                  tab.visibleSelectionIDs == Set(captures.map(\.id)) else { return }
+            guard targetsAreCurrent, frozen.isStillFocused(capture, in: window),
+                  tab.reviewSelectionIDs == Set(captures.map(\.id)) else { return }
             if workspace.canPasteEditorialMetadata {
                 workspace.pasteEditorialMetadata()
             } else {
@@ -242,5 +252,43 @@ struct PhotoContextMenu: View {
     private func isTrash(_ item: PhotoContextActions.Item) -> Bool {
         if case .trash = item.action { return true }
         return false
+    }
+}
+
+@MainActor
+final class ReviewPhotoMenu: NSMenu {
+    static func make(for actions: PhotoContextActions) -> NSMenu {
+        let menu = ReviewPhotoMenu()
+        menu.autoenablesItems = false
+        func menuItem(_ command: PhotoContextActions.Item) -> NSMenuItem {
+            let item = NSMenuItem(title: command.title, action: #selector(performPhotoMenuAction(_:)), keyEquivalent: "")
+            item.representedObject = (actions, command.action)
+            item.target = menu
+            item.isEnabled = command.enabled
+            item.state = command.checked == true ? .on : .off
+            return item
+        }
+        for entry in actions.entries {
+            switch entry {
+            case .item(let command): menu.addItem(menuItem(command))
+            case .separator: menu.addItem(.separator())
+            case .submenu(let title, let commands):
+                let submenu = NSMenu(title: title)
+                submenu.autoenablesItems = false
+                commands.forEach { submenu.addItem(menuItem($0)) }
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.submenu = submenu
+                item.isEnabled = commands.contains(where: \.enabled)
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+
+    @objc private func performPhotoMenuAction(_ sender: NSMenuItem) {
+        guard sender.isEnabled,
+              let (actions, action) = sender.representedObject as? (PhotoContextActions, PhotoContextActions.Action)
+        else { return }
+        actions.perform(action)
     }
 }

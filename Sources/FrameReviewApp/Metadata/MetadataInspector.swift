@@ -331,7 +331,7 @@ struct MetadataInspector: View {
 
     private var displayedCapture: PhotoCapture? {
         if let snapshot = deferredSnapshot { return snapshot.capture }
-        return tab.focused
+        return tab.focused(in: surfaceMode ?? workspace.activeReviewMode)
     }
 
     private func displayedDraft(for capture: PhotoCapture) -> MetadataDraft? {
@@ -349,7 +349,7 @@ struct MetadataInspector: View {
         guard coalescesBackgroundPresentation else { return true }
         guard workspace.activeTab === tab, deferredSnapshot == nil else { return false }
         // Inspector popovers and controls can legitimately own the key window while committing.
-        return presentation.permitsEditing(capture, current: tab.focused, in: tab.id)
+        return presentation.permitsEditing(capture, current: tab.focused(in: surfaceMode ?? workspace.activeReviewMode), in: tab.id)
     }
 
     private func editableMetadataDraft(for capture: PhotoCapture) -> MetadataDraft? {
@@ -532,7 +532,7 @@ struct MetadataInspector: View {
 
     private func permitsSectionMove(for capture: PhotoCapture) -> Bool {
         !workspace.hasReviewModal && !workspace.isQuitting && configuredSection == nil
-            && workspace.activeTab === tab && tab.focused?.id == capture.id && permitsEditing(capture)
+            && workspace.activeTab === tab && tab.focused(in: surfaceMode ?? workspace.activeReviewMode)?.id == capture.id && permitsEditing(capture)
     }
 
     private func sectionReordering(_ section: InspectorSection, for capture: PhotoCapture,
@@ -992,7 +992,7 @@ struct MetadataInspector: View {
         guard deferredSnapshot == nil, let request = focusRestoration, workspace.activeID == request.target.tabID,
               !sectionDrag.isDragging, configuredSection == nil, layout.expanded.contains(.metadata),
               visibleMetadataFields.contains(request.target.field.inspectorField),
-              let capture = tab.focused, capture.id == request.target.captureID,
+              let capture = tab.focused(in: surfaceMode ?? workspace.activeReviewMode), capture.id == request.target.captureID,
               !workspace.marksStore.entry(for: capture.id).isPending, workspace.inspectorDraft(for: capture) != nil,
               workspace.canWriteMetadata(for: capture, in: tab) else { return nil }
         return request

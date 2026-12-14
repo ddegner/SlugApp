@@ -51,6 +51,10 @@ extension Workspace {
     private func executeReviewKey(_ event: ReviewKeyEvent, surface: ReviewKeySurface,
                                   mode: ReviewMode, verticalGridStep: Int?,
                                   composing: Bool, completing: Bool) -> Bool {
+        if mode == .survey, let cancel = activeTab?.survey.cancelDrag {
+            if event.chord.key == "escape" { cancel(); return true }
+            if event.chord.modifiers.isEmpty { return true }
+        }
         let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
         let preset = shortcutLibrary.activePreset
         let context = ReviewKeyContext(
@@ -58,10 +62,19 @@ extension Workspace {
             blocked: isQuitting || hasReviewModal, composing: composing, completing: completing,
             activityIsOpen: activityPresentation?.window == role,
             findIsOpen: activeTab?.showsFilenameFind == true,
-            singleSelection: currentSelection.count == 1, verticalGridStep: verticalGridStep,
+            singleSelection: activeTab?.reviewSelection.count == 1, verticalGridStep: verticalGridStep,
             alternateExportShortcut: preset.alternateExportShortcut, bindings: preset.bindings)
         switch ReviewKeyRouter.route(event, in: context) {
-        case .ignored: return false
+        case .ignored:
+            // Presets with modified navigation keys still allow spatial navigation in Survey.
+            if mode == .survey, !context.blocked, !composing, !completing, context.canReview,
+               surface == .canvas || surface == .filmstrip, event.chord.modifiers.isEmpty,
+               ["leftArrow", "rightArrow"].contains(event.chord.key),
+               !preset.bindings.values.contains(event.chord) {
+                moveFocus(by: event.chord.key == "leftArrow" ? -1 : 1, surfaceMode: .survey)
+                return true
+            }
+            return false
         case .consumed: return true
         case .intent(let intent):
             ReviewTrace.record("routed", id: ReviewTrace.interaction)
@@ -71,15 +84,21 @@ extension Workspace {
                 guard action.isEnabled else { return false }
                 action.perform()
             case .move(let delta, let extend, let choosesSingle):
-                if choosesSingle, let tab = activeTab,
+                if mode == .survey, let tab = activeTab {
+                    let vertical = ["upArrow", "downArrow"].contains(event.chord.key)
+                    if let id = tab.survey.destination(delta, vertical: vertical) {
+                        chooseSurvey(id, modifiers: extend ? .shift : [])
+                    }
+                } else if choosesSingle, let tab = activeTab,
                    let capture = tab.navigationTarget(by: delta, surfaceMode: mode, allowsCurrent: true) {
                     select(capture.id, modifiers: [], surfaceMode: mode)
                 } else if !choosesSingle, delta != 0 {
                     moveFocus(by: delta, extend: extend, surfaceMode: mode)
                 }
-            case .selectAll: selectAll()
+            case .selectAll: selectAll(surfaceMode: mode)
             case .openPreview: openPreviewFromContactSheet()
             case .closePreview:
+                if mode == .survey, activeTab?.survey.isInspecting == true { restoreSurvey(); return true }
                 let needsContactSheet = previewWindow != nil && contactSheetWindow?.isVisible != true
                 closePreview()
                 if needsContactSheet { showGrid() }

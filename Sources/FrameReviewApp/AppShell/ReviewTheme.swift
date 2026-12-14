@@ -95,6 +95,7 @@ private struct ReviewInputOutline: ViewModifier {
 struct ReviewToolbarTheme: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     var hideTitle = true
+    var hideBackground = false
 
     func body(content: Content) -> some View {
         Group {
@@ -105,7 +106,7 @@ struct ReviewToolbarTheme: ViewModifier {
             }
         }
         .toolbarBackground(ReviewTheme.background(ReviewTheme.toolbar, in: colorScheme, light: .bar), for: .windowToolbar)
-        .toolbarBackgroundVisibility(colorScheme == .dark ? .visible : .automatic, for: .windowToolbar)
+        .toolbarBackgroundVisibility(hideBackground ? .hidden : colorScheme == .dark ? .visible : .automatic, for: .windowToolbar)
     }
 }
 

@@ -199,6 +199,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case editCustomSorts, makeArrangement, reverseSort
     case toggleFolders, toggleDetails, toggleFilmstrip, filmstripBottom, filmstripLeft, togglePanels, resetLayout
     case previousFrame, nextFrame, toggleTag, tag, untag
+    case survey, surveyOnSecondDisplay, removeFromSurvey, untagAll
     case rate0, rate1, rate2, rate3, rate4, rate5
     case colorNone, colorRed, colorOrange, colorYellow, colorGreen, colorBlue, colorPink, colorPurple, colorTrash
     case focusCaption, saveMetadata, saveAndNext, saveAndPrevious, copyMetadata, pasteMetadata
@@ -282,7 +283,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .openFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
              .ingest, .rename, .copyPhotos, .exportPhotos, .openInEditor, .revealInFinder, .moveToTrash: "File"
         case .deselectPhotos, .findByFilename: "Edit"
-        case .previousFrame, .nextFrame, .toggleTag, .tag, .untag,
+        case .previousFrame, .nextFrame, .toggleTag, .tag, .untag, .removeFromSurvey, .untagAll,
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
              .colorNone, .colorRed, .colorOrange, .colorYellow, .colorGreen, .colorBlue, .colorPink, .colorPurple, .colorTrash: "Review"
         case .focusCaption, .saveMetadata, .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
@@ -303,7 +304,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         else if Self.filterColorCommands.contains(self) { group = ["Filter Photos", "Color Labels"] }
         else {
             group = switch self {
-            case .singlePhoto, .compareHorizontally, .compareVertically: ["Preview Layout"]
+            case .singlePhoto, .compareHorizontally, .compareVertically, .survey, .surveyOnSecondDisplay: ["Preview Layout"]
             case .clearFilters: ["Filter Photos"]
             case .sortFilename, .sortCaptureTime, .sortModifiedTime, .sortColor, .sortRating, .sortArrangement,
                  .editCustomSorts, .makeArrangement, .reverseSort: ["Sort By"]
@@ -338,6 +339,10 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .moveToTrash: "Move to Trash…"
         case .deselectPhotos: "Deselect Photos"
         case .findByFilename: "Find by Filename…"
+        case .survey: "Survey"
+        case .surveyOnSecondDisplay: "Survey on Second Display"
+        case .untagAll: "Untag All"
+        case .removeFromSurvey: "Remove from Survey"
         case .singlePhoto: "Single Photo"
         case .compareHorizontally: "Compare Horizontally"
         case .compareVertically: "Compare Vertically"

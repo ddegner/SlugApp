@@ -19,7 +19,7 @@ struct ReviewCommands: Commands {
 
     private var surfaceMode: ReviewMode {
         if activeReviewWindow != .preview { return .grid }
-        return workspace.activeTab?.mode == .compare ? .compare : .preview
+        return workspace.activeTab?.previewMode ?? .preview
     }
 
     private func historyItem(_ direction: ReviewHistoryDirection) -> some View {
@@ -92,11 +92,13 @@ struct ReviewCommands: Commands {
             item(.folderForward)
             Divider()
             Menu("Preview Layout") {
+                checked(.survey, selected: workspace.activeTab?.mode == .survey)
+                item(.surveyOnSecondDisplay)
+                Divider()
                 checked(.singlePhoto, selected: surfaceMode == .preview)
                 checked(.compareHorizontally, selected: surfaceMode == .compare && workspace.activeTab?.previewLayout == .horizontal)
                 checked(.compareVertically, selected: surfaceMode == .compare && workspace.activeTab?.previewLayout == .vertical)
             }
-            .disabled(activeReviewWindow != .preview)
             Menu("Zoom") {
                 item(.zoomIn)
                 item(.zoomOut)
@@ -131,6 +133,12 @@ struct ReviewCommands: Commands {
             item(.nextFrame)
             Divider()
             item(.toggleTag)
+            item(.removeFromSurvey)
+            if let tab = workspace.activeTab, tab.mode == .survey {
+                Button("Reset Survey Rows", action: workspace.resetSurveyRows)
+                    .disabled(!canUseReviewCommands || tab.survey.grouping.rows == nil || tab.arrangementLoading)
+            }
+            item(.untagAll)
             Menu("Set Rating") {
                 ForEach(ShortcutCommand.ratingCommands, id: \.self) { item($0) }
             }

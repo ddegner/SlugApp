@@ -162,7 +162,7 @@ struct PreviewViewport: View {
 
     private var permitsInteraction: Bool {
         guard !workspace.hasReviewModal, !workspace.isQuitting, let tab = workspace.activeTab,
-            let capture, (isReference ? tab.pinned : tab.focused) == capture
+            let capture, (isReference ? tab.pinned : tab.previewFocused) == capture
         else { return false }
         return true
     }

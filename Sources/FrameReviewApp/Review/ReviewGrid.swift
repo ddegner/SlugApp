@@ -1077,37 +1077,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             }
         }
         let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: capture, window: .contactSheet)
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        func menuItem(_ command: PhotoContextActions.Item) -> NSMenuItem {
-            let item = NSMenuItem(title: command.title, action: #selector(performPhotoMenuAction(_:)), keyEquivalent: "")
-            item.representedObject = (actions, command.action)
-            item.target = self
-            item.isEnabled = command.enabled
-            item.state = command.checked == true ? .on : .off
-            return item
-        }
-        for entry in actions.entries {
-            switch entry {
-            case .item(let command): menu.addItem(menuItem(command))
-            case .separator: menu.addItem(.separator())
-            case .submenu(let title, let commands):
-                let submenu = NSMenu(title: title)
-                submenu.autoenablesItems = false
-                commands.forEach { submenu.addItem(menuItem($0)) }
-                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                item.submenu = submenu
-                item.isEnabled = commands.contains(where: \.enabled)
-                menu.addItem(item)
-            }
-        }
-        return menu
-    }
-
-    @objc private func performPhotoMenuAction(_ sender: NSMenuItem) {
-        guard sender.isEnabled,
-              let (actions, action) = sender.representedObject as? (PhotoContextActions, PhotoContextActions.Action)
-        else { return }
-        actions.perform(action)
+        return ReviewPhotoMenu.make(for: actions)
     }
 }

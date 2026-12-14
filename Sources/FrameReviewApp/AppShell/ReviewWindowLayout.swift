@@ -31,6 +31,7 @@ struct PreviewWindowFrameRegistration: NSViewRepresentable {
                     autosave = PreviewWindowFrameAutosave(name: "Frame Review Preview", defaults: workspace?.defaults ?? .standard)
                 }
                 autosave?.attach(window, visibleFrames: visibleFrames)
+                workspace?.placeSurveyWindow(window)
             }
         }
     }
@@ -64,7 +65,8 @@ final class PreviewWindowFrameAutosave {
                     forName: notification, object: window, queue: .main
                 ) { [weak self, weak window] _ in
                     MainActor.assumeIsolated {
-                        guard let self, let window else { return }
+                        guard let self, let window, window.isMovable,
+                              !window.styleMask.contains(.fullScreen) else { return }
                         self.defaults.set(window.frameDescriptor, forKey: "NSWindow Frame " + self.name)
                     }
                 })
@@ -89,6 +91,11 @@ final class PreviewWindowFrameAutosave {
 }
 
 enum PreviewWindowFramePlacement {
+    static func surveyFrame(awayFrom sheet: CGRect?, screens: [CGRect]) -> CGRect? {
+        guard screens.count > 1, let primary = sheet ?? screens.first else { return nil }
+        return screens.first { $0 != primary }
+    }
+
     static func fallbackFrame(for frame: CGRect, visibleFrames: [CGRect], minimumSize: CGSize) -> CGRect? {
         guard let primary = visibleFrames.first else { return nil }
         let titleHeight: CGFloat = 24
@@ -104,5 +111,121 @@ enum PreviewWindowFramePlacement {
         let x = max(primary.minX, primary.midX - width / 2)
         let y = min(primary.midY - height / 2, primary.maxY - height)
         return CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+/// Present in the current Space so the other display can keep receiving Contact Sheet keys.
+/// The screen-sized frame must never replace the regular Preview's saved window placement.
+@MainActor
+final class SurveyWindowPresentation: NSObject {
+    private struct Previous {
+        let frame: CGRect
+        let style: NSWindow.StyleMask
+        let autosave: NSWindow.FrameAutosaveName
+        let shadow: Bool
+        let movable: Bool
+        let transparentTitle: Bool
+        let hiddenButtons: [NSWindow.ButtonType]
+        let options: NSApplication.PresentationOptions
+    }
+
+    private weak var window: NSWindow?
+    private var previous: Previous?
+    private var backdrop: NSWindow?
+    private let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+    private var pending = false
+    private var target: CGRect?
+
+    func request(otherDisplay: CGRect?) {
+        target = otherDisplay
+        pending = true
+    }
+
+    func present(_ window: NSWindow, workspace: Workspace) {
+        guard pending, let screen = window.screen ?? workspace.contactSheetWindow?.screen ?? NSScreen.main else { return }
+        pending = false
+        if self.window !== window, !window.styleMask.contains(.fullScreen) {
+            self.window = window
+            previous = Previous(frame: window.frame, style: window.styleMask, autosave: window.frameAutosaveName,
+                                shadow: window.hasShadow, movable: window.isMovable,
+                                transparentTitle: window.titlebarAppearsTransparent,
+                                hiddenButtons: buttons.filter { window.standardWindowButton($0)?.isHidden == true },
+                                options: NSApp.presentationOptions)
+            if !window.frameAutosaveName.isEmpty { window.setFrameAutosaveName("") }
+            // AppKit requires a titled window to regain keyboard focus from Contact Sheet.
+            window.isMovable = false
+            window.styleMask = [.titled, .closable, .fullSizeContentView]
+            window.titlebarAppearsTransparent = true
+            for type in buttons { window.standardWindowButton(type)?.isHidden = true }
+            window.hasShadow = false
+            // A borderless backing fills the notch area and the rounded corners of the key window.
+            let backing = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: true)
+            backing.backgroundColor = ReviewTheme.canvas
+            backing.ignoresMouseEvents = true
+            backing.hasShadow = false
+            backing.isExcludedFromWindowsMenu = true
+            backing.isReleasedWhenClosed = false
+            backing.setAccessibilityElement(false)
+            window.addChildWindow(backing, ordered: .below)
+            backdrop = backing
+            NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
+                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        }
+        if self.window === window {
+            updateSystemBars(for: window)
+            fit(to: NSScreen.screens.first { $0.frame == target } ?? screen)
+        }
+        if target != nil {
+            if let sheet = workspace.contactSheetWindow {
+                sheet.makeKeyAndOrderFront(nil)
+                workspace.focusPhoto(in: .contactSheet)
+            } else { workspace.presentReviewWindow?(.contactSheet) }
+        }
+        target = nil
+    }
+
+    func updateSystemBars(for key: NSWindow) {
+        guard let previous, let window else { return }
+        let showSurvey = key === window || key.screen != window.screen
+        let options: NSApplication.PresentationOptions = showSurvey ? [.autoHideDock, .autoHideMenuBar] : previous.options
+        if NSApp.presentationOptions != options { NSApp.presentationOptions = options }
+    }
+
+    private func fit(to screen: NSScreen) {
+        guard let window else { return }
+        var safeFrame = screen.frame
+        safeFrame.size.height -= screen.safeAreaInsets.top
+        if window.frame != safeFrame { window.setFrame(safeFrame, display: true) }
+        // Child windows move with their parent. Always align the backing after moving Preview.
+        if let backdrop, backdrop.frame != screen.frame { backdrop.setFrame(screen.frame, display: true) }
+    }
+
+    @objc private func displaysChanged() {
+        if let screen = window?.screen ?? NSScreen.main { fit(to: screen) }
+    }
+
+    func leaveSurvey() {
+        target = nil
+        pending = false
+        NotificationCenter.default.removeObserver(self)
+        guard let previous else { return }
+        self.previous = nil
+        NSApp.presentationOptions = previous.options
+        if let backdrop {
+            window?.removeChildWindow(backdrop)
+            backdrop.orderOut(nil)
+            self.backdrop = nil
+        }
+        guard let window else { return }
+        self.window = nil
+        window.styleMask = previous.style
+        window.titlebarAppearsTransparent = previous.transparentTitle
+        for type in buttons { window.standardWindowButton(type)?.isHidden = previous.hiddenButtons.contains(type) }
+        window.hasShadow = previous.shadow
+        window.isMovable = previous.movable
+        let fallback = PreviewWindowFramePlacement.fallbackFrame(
+            for: previous.frame, visibleFrames: NSScreen.screens.map(\.visibleFrame), minimumSize: window.minSize)
+        window.setFrame(fallback ?? previous.frame, display: window.isVisible)
+        if !previous.autosave.isEmpty { window.setFrameAutosaveName(previous.autosave) }
     }
 }

@@ -23,14 +23,14 @@ extension Workspace {
 
     func beginPairedJPEGMetadataImport(in window: ReviewWindow) {
         guard canBeginPairedJPEGMetadataImport, let tab = activeTab else { return }
-        pairedJPEGImport = PairedJPEGImportRequest(window: window, tabID: tab.id, selection: tab.visibleSelectionIDs)
+        pairedJPEGImport = PairedJPEGImportRequest(window: window, tabID: tab.id, selection: tab.reviewSelectionIDs)
     }
 
     func preparePairedJPEGMetadataImport(
         _ mode: PairedJPEGMetadataImportMode, request: PairedJPEGImportRequest
     ) async throws -> BatchTemplateReview {
         guard pairedJPEGImport?.id == request.id, activeTab?.id == request.tabID,
-              activeTab?.visibleSelectionIDs == request.selection else {
+              activeTab?.reviewSelectionIDs == request.selection else {
             throw BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
         return try await preparePairedJPEGMetadataImport(mode)

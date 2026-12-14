@@ -253,6 +253,9 @@ extension Workspace {
             try await replayHistoryTags(changes, direction: direction, jobID: jobID)
         case .arrangement(let change):
             try await replayHistoryArrangement(change, direction: direction)
+            change.surveyRows?.apply(direction)
+        case .surveyRows(let change):
+            change.apply(direction)
         case .files(let change):
             try await replayHistoryFiles(change, direction: direction, jobID: jobID)
         case .folders(let changes):

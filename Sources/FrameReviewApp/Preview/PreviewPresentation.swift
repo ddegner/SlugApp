@@ -161,7 +161,7 @@ struct PreviewDisplayObserver: NSViewRepresentable {
         func showCachedFit(_ frame: PreviewLoadedFrame, for capture: PhotoCapture, in tab: ReviewTab) {
             guard fits, let workspace, let window, workspace.previewWindow === window,
                   workspace.previewPresentation.owner == owner, !bounds.isEmpty,
-                  workspace.activeTab === tab, tab.focused == capture,
+                  workspace.activeTab === tab, tab.previewFocused == capture,
                   frame.leaseID == ObjectIdentifier(tab.lease), frame.belongs(to: capture),
                   frame.request.representation == .fit else { return }
             let next = PreviewMarkTarget(tab: tab, capture: capture)
@@ -196,7 +196,7 @@ struct PreviewDisplayObserver: NSViewRepresentable {
         func submit() {
             guard let workspace, let window, workspace.previewWindow === window, !bounds.isEmpty else { return }
             let current = workspace.activeTab.flatMap { tab in
-                tab.focused.map { PreviewMarkTarget(tab: tab, capture: $0) }
+                tab.previewFocused.map { PreviewMarkTarget(tab: tab, capture: $0) }
             }
             guard target == current else { return }
             let presentation = workspace.previewPresentation
@@ -207,7 +207,7 @@ struct PreviewDisplayObserver: NSViewRepresentable {
                 traceGeneration = generation
                 traceID = workspace.activeTab?.navigationTraceID ?? 0
                 ReviewTrace.record("image_submitted", id: traceID,
-                                   capture: workspace.activeTab?.focused?.filename ?? "")
+                                   capture: workspace.activeTab?.previewFocused?.filename ?? "")
             }
             visibilityChanged()
             guard presentation.isActive, target != nil, image != nil, presentation.readyTarget != target else { return }
@@ -240,7 +240,7 @@ struct PreviewDisplayObserver: NSViewRepresentable {
             workspace.lastPresentedPreviewTarget = target
             // This is a display-link acknowledgment, not a measurement of observed screen pixels.
             ReviewTrace.record("display_acknowledged", id: traceID,
-                               capture: workspace.activeTab?.focused?.filename ?? "")
+                               capture: workspace.activeTab?.previewFocused?.filename ?? "")
             link.isPaused = true
         }
 

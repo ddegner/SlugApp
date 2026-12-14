@@ -327,7 +327,10 @@ extension Workspace {
         addTab(lease, reauthorizing: reauthorizing, restoringPosition: true, recordsBrowserVisit: false)
         guard let context = activeTab, context.lease.url.path == lease.url.path,
               browser.isCurrentRequest(request) else { return }
-        if let previewMode, previewMode != .grid { context.mode = previewMode }
+        if let previewMode, previewMode != .grid {
+            context.mode = previewMode
+            refreshSurvey(in: context)
+        }
         if let addRoot { _ = sidebarRoots.add(addRoot) }
         folderReconnectProblems[location.reference.path] = nil
         let resolved = FolderBrowserLocation(reference: folderReference(for: lease), authorization: location.authorization)

@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewCore
 import Observation
 
 @MainActor @Observable
@@ -27,6 +28,11 @@ final class ReviewMarksStore {
     private var labelRevision: UInt64 = 0
     private var errorRevision: UInt64 = 0
     private var pendingRevision: UInt64 = 0
+
+    func hasTags(in photos: [PhotoCapture]) -> Bool {
+        _ = localRevision
+        return photos.contains { entries[$0.id]?.localMark?.picked == true }
+    }
 
     func entry(for id: String) -> ReviewMarksEntry {
         if let entry = entries[id] { return entry }

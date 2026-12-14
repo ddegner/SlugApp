@@ -24,12 +24,12 @@ struct PreviewFilmstrip: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let captures = tab.visible
-            let positions = tab.position
+            let captures = tab.previewFrames
+            let positions = tab.previewPosition
             let lease = tab.lease
             let cross = position.crossAxisExtent(of: proxy.size)
             let geometry = geometryCache.geometry(
-                layout: tab.layoutGeneration, count: captures.count,
+                layout: mode == .survey ? tab.survey.layoutGeneration : tab.layoutGeneration, count: captures.count,
                 cross: cross, position: position, revision: measuredRevision
             ) { index in
                 aspects[source(captures[index])]
@@ -59,7 +59,7 @@ struct PreviewFilmstrip: View {
                                 choose: { opensReference, modifiers in
                                     // Select immediately, but keep the off-center tile under
                                     // the pointer so a second click hits the same filename.
-                                    if tab.focus != capture.id { clickedID = capture.id }
+                                    if tab.previewFocus != capture.id { clickedID = capture.id }
                                     focus.wrappedValue = .filmstrip
                                     FrozenMenuTarget(workspace: workspace, tab: tab, capture: capture)
                                         .choosePreviewFrame(opensReference: opensReference, modifiers: modifiers)
@@ -118,7 +118,7 @@ struct PreviewFilmstrip: View {
                     center(geometry, viewport: proxy.size)
                 }
             }
-            .onChange(of: tab.focus, initial: true) { _, current in
+            .onChange(of: tab.previewFocus, initial: true) { _, current in
                 if clickedID != current { clickedID = nil }
                 centersFocus = true
                 center(geometry, viewport: proxy.size)
@@ -129,10 +129,10 @@ struct PreviewFilmstrip: View {
                 catch { return }
                 guard self.clickedID == clickedID else { return }
                 self.clickedID = nil
-                if centersFocus, tab.focus == clickedID { center(geometry, viewport: proxy.size) }
+                if centersFocus, tab.previewFocus == clickedID { center(geometry, viewport: proxy.size) }
             }
             .onChange(of: workspace.previewPresentation.readyTarget) { _, target in
-                guard let capture = tab.focused, target == PreviewMarkTarget(tab: tab, capture: capture) else { return }
+                guard let capture = tab.previewFocused, target == PreviewMarkTarget(tab: tab, capture: capture) else { return }
                 centersFocus = true
                 center(geometry, viewport: proxy.size)
             }
@@ -143,7 +143,7 @@ struct PreviewFilmstrip: View {
             .onChange(of: proxy.size) { _, size in
                 guard isVisible, !isResizing else { return }
                 if centersFocus { center(geometry, viewport: size) }
-                else if let anchor = leadingAnchor, let index = tab.position[anchor.id], let frame = geometry.frame(at: index) {
+                else if let anchor = leadingAnchor, let index = tab.previewPosition[anchor.id], let frame = geometry.frame(at: index) {
                     let point = position.scrollsHorizontally
                         ? CGPoint(x: frame.minX + padding.leading - anchor.offset, y: 0)
                         : CGPoint(x: 0, y: frame.minY + padding.leading - anchor.offset)
@@ -161,7 +161,7 @@ struct PreviewFilmstrip: View {
                 guard !isResizing else { return }
                 if centersFocus {
                     center(geometry, viewport: proxy.size)
-                } else if let anchor = leadingAnchor, let index = tab.position[anchor.id],
+                } else if let anchor = leadingAnchor, let index = tab.previewPosition[anchor.id],
                     let frame = geometry.frame(at: index)
                 {
                     let point =
@@ -221,11 +221,11 @@ struct PreviewFilmstrip: View {
     }
 
     private func center(_ geometry: OriginalAspectGeometry, viewport: CGSize) {
-        guard isVisible, !isResizing, let id = tab.focus, id != clickedID, let index = tab.position[id],
+        guard isVisible, !isResizing, let id = tab.previewFocus, id != clickedID, let index = tab.previewPosition[id],
             let rect = geometry.frame(at: index)
         else { return }
         let padding = Self.endPadding(
-            geometry: geometry, count: tab.visible.count, viewport: viewport, position: position)
+            geometry: geometry, count: tab.previewFrames.count, viewport: viewport, position: position)
         let point = Self.centeredPoint(
             for: rect, viewport: viewport, position: position, leadingPadding: padding.leading)
         guard visible != CGRect(origin: point, size: viewport) else { return }

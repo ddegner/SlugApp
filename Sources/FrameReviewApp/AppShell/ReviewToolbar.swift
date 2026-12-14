@@ -488,8 +488,8 @@ struct PreviewTagToolbarButton: View {
 
     var body: some View {
         let tab = workspace.activeTab
-        let mode: ReviewMode = tab?.mode == .compare ? .compare : .preview
-        let capture = tab?.focused
+        let mode: ReviewMode = tab?.previewMode ?? .preview
+        let capture = tab?.previewFocused
         let tagged = capture.flatMap { workspace.marksStore.entry(for: $0.id).localMark?.picked } == true
         let disabled = workspace.hasReviewModal || workspace.isQuitting || capture == nil
         ReviewToolbarButton(
@@ -513,6 +513,7 @@ struct ReviewComparisonMenu: View {
         let horizontalHelp = workspace.shortcutHelp("Compare side by side", for: .compareHorizontally)
         let verticalHelp = workspace.shortcutHelp("stacked", for: .compareVertically)
         Menu {
+            choice(.survey, command: .survey, symbol: "rectangle.grid.2x2", selected: layout)
             choice(.horizontal, command: .compareHorizontally, symbol: "rectangle.split.2x1", selected: layout)
             choice(.vertical, command: .compareVertically, symbol: "rectangle.split.1x2", selected: layout)
         } label: {
@@ -521,8 +522,7 @@ struct ReviewComparisonMenu: View {
         .modifier(ReviewToolbarMenuAppearance())
         .accessibilityLabel("Compare")
         .help(window == .preview ? "\(horizontalHelp) or \(verticalHelp)" : "Open Preview with two photos side by side or stacked")
-        .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
-                  || (layout == .single && !workspace.canOpenComparison))
+        .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true)
     }
 
     private func choice(_ layout: ReviewPreviewLayout, command: ShortcutCommand, symbol: String,
@@ -532,6 +532,7 @@ struct ReviewComparisonMenu: View {
         })) {
             Label(command.title, systemImage: symbol)
         }
+        .disabled(layout != .survey && !workspace.canOpenComparison && selected != .horizontal && selected != .vertical)
     }
 }
 
