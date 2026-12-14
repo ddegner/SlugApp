@@ -120,7 +120,7 @@ enum SurveyLayout {
         guard !ratios.isEmpty, size.width > 0, size.height > 0 else { return [] }
         let shortSide = min(size.width, size.height)
         // Leave a consistent matte around each photograph, shrinking it for large sets.
-        let gap = min(24, max(12, shortSide * 0.022), shortSide / (6 * ceil(sqrt(CGFloat(ratios.count)))))
+        let gap = min(36, max(18, shortSide * 0.033), shortSide / (4 * ceil(sqrt(CGFloat(ratios.count)))))
         if let rowCounts, rowCounts.allSatisfy({ $0 > 0 }), rowCounts.reduce(0, +) == ratios.count {
             return fitRows(rowCounts, ratios: ratios, in: size, gap: gap)
         }
