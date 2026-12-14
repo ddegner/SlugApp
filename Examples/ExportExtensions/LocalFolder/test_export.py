@@ -62,15 +62,30 @@ class LocalFolderPerformerTests(unittest.TestCase):
         self.assertEqual(process.returncode, 1, process.stderr)
         return process.stderr
 
+    def test_flat_output_uses_resolved_destination_once(self):
+        self.document["protocolVersion"] = 2
+        self.prepare(("Frame.ARW", "raw", b"RAW"), ("Frame.xmp", "xmp", b"XMP"))
+        self.assertEqual([r["status"] for r in self.invoke()], ["accepted"])
+        self.assertEqual({f.name: f.read_bytes() for f in self.output.iterdir()}, {"Frame.ARW": b"RAW", "Frame.xmp": b"XMP"})
+        self.invoke(success=False)
+
+    def test_flat_output_stops_before_any_write_on_collision(self):
+        self.document["protocolVersion"] = 2
+        self.prepare(("First.jpg", "raster", b"jpg"))
+        self.prepare(("Last.xmp", "xmp", b"xmp"))
+        (self.output / "LAST.xmp").write_bytes(b"old")
+        self.assertEqual([r["status"] for r in self.invoke()], ["failed", "failed"])
+        self.assertEqual({f.name: f.read_bytes() for f in self.output.iterdir()}, {"LAST.xmp": b"old"})
+
     def test_descriptor_matches_contract(self):
         descriptor = json.loads((EXAMPLE / "extension.json").read_text(encoding="utf-8"))
         self.assertEqual(descriptor, {
-            "protocolVersion": 1,
+            "protocolVersion": 2,
             "identifier": self.document["extensionIdentifier"],
             "displayName": "Local Folder",
             "destinationKind": "folder",
             "destinationLabel": "Folder",
-            "supportsRetry": True,
+            "defaultFileTypes": ["jpeg"],
             "acceptedFileKinds": ["raw", "raster", "xmp", "adjustment", "audio"],
             "options": [],
         })
@@ -255,8 +270,8 @@ class LocalFolderPerformerTests(unittest.TestCase):
     def test_unsupported_version_and_traversal_fail_before_any_writes(self):
         self.prepare(("One.jpg", "raster", b"JPEG"))
         identifier, _, _ = self.prepare(("Two.jpg", "raster", b"JPEG"))
-        self.document["protocolVersion"] = 2
-        self.assertIn("v1 Local Folder manifest", self.invoke(success=False))
+        self.document["protocolVersion"] = 3
+        self.assertIn("v1 or v2 Local Folder manifest", self.invoke(success=False))
         self.document["protocolVersion"] = 1
         self.document["captures"][1]["files"][0]["path"] = f"files/{identifier}/../Two.jpg"
         self.assertIn("Prepared paths", self.invoke(success=False))

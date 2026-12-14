@@ -37,6 +37,9 @@ final class CaptureOneDelivery {
         receipts.values.sorted { $0.startedAt > $1.startedAt }.compactMap(\.unverifiedStatus)
     }
 
-    func dismissRequest() { request = nil }
+    func dismissRequest() {
+        request?.afterVerification = nil
+        request = nil
+    }
     func publishReceipts(_ value: [UUID: CaptureOneCatalogReceipt]) { receipts = value }
 }

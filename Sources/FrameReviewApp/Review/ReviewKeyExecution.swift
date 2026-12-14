@@ -52,13 +52,14 @@ extension Workspace {
                                   mode: ReviewMode, verticalGridStep: Int?,
                                   composing: Bool, completing: Bool) -> Bool {
         let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
+        let preset = shortcutLibrary.activePreset
         let context = ReviewKeyContext(
             surface: surface, canReview: activeTab?.canReviewPhotos == true,
             blocked: isQuitting || hasReviewModal, composing: composing, completing: completing,
             activityIsOpen: activityPresentation?.window == role,
             findIsOpen: activeTab?.showsFilenameFind == true,
             singleSelection: currentSelection.count == 1, verticalGridStep: verticalGridStep,
-            bindings: shortcutLibrary.activePreset.bindings)
+            alternateExportShortcut: preset.alternateExportShortcut, bindings: preset.bindings)
         switch ReviewKeyRouter.route(event, in: context) {
         case .ignored: return false
         case .consumed: return true

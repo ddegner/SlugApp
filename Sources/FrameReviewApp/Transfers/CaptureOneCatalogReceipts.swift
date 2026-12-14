@@ -26,9 +26,10 @@ struct CaptureOneCatalogReceipt: Codable, Equatable, Identifiable, Sendable {
     var detail: String?
     var allowOtherImages: Bool?
     var importNotSubmitted: Bool?
+    var batchID: UUID?
 
     var canRetryImport: Bool {
-        guard phase != .verified else { return false }
+        guard batchID == nil, phase != .verified else { return false }
         // Older Add attempts could retain this flag after submitting a retry.
         if importNotSubmitted == true { return phase == .needsAttention || allowOtherImages != true }
         // Older versions reported this exact error before configuring or submitting an import.
@@ -41,7 +42,7 @@ struct CaptureOneCatalogReceipt: Codable, Equatable, Identifiable, Sendable {
     }
 
     var unverifiedStatus: JobStatus? {
-        guard phase != .verified else { return nil }
+        guard batchID == nil, phase != .verified else { return nil }
         return JobStatus(
             id: id, workflow: .captureOneCatalog,
             phase: phase == .awaitingVerification ? .awaitingVerification : .needsAttention,

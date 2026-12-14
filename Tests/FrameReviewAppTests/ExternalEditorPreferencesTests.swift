@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FrameReviewCore
 import Testing
@@ -117,6 +118,140 @@ struct ExternalEditorPreferencesTests {
         await workspace.writeTask?.value
     }
 
+    @Test func twoClientPresetsForOneApplicationKeepIndependentFileChoicesAfterReload() async throws {
+        let fixture = try Fixture(["A.ARW", "A.JPG", "B.NEF", "C.JPG"])
+        defer { fixture.remove() }
+        try await fixture.saveCaption()
+        let app = try fixture.makeEditor()
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        tab.selection = Set(tab.visible.map(\.id))
+        tab.focus = tab.visible.first?.id
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        #expect(draft.destinations.items.map(\.nativePlugin) == [.openInApplication, .captureOneCatalog])
+        var client = try ExportDestination.application(app)
+        #expect(client.nativePlugin == .openInApplication)
+        client.name = "Client A"
+        client.files = .rawOnly
+        try draft.destinations.put(client)
+        var copy = draft.destinations.duplicate(client)
+        #expect(copy.id != client.id && copy.files == .rawOnly && copy.target == client.target)
+        #expect(draft.destinations.selected == client)
+        copy.name = "Client B"
+        copy.files = .jpegOnly
+        try draft.destinations.put(copy)
+        workspace.saveDestinations(draft)
+        let json = try JSONEncoder().encode(workspace.saved)
+        var saved = try JSONDecoder().decode(SavedWorkspace.self, from: json)
+        var preferences = ExternalEditorPreferences()
+        preferences.setFiles(.allImageOriginals, for: .other, customPath: app.path)
+        saved.externalEditorPreferences = preferences
+        draft.destinations = .load(from: saved)
+        #expect(draft.destinations.selected == copy)
+        var sends = [[String]]()
+        for id in [client.id, copy.id] {
+            draft.chooseDestination(id)
+            try await workspace.sendToApplication(draft) { urls, chosen, _ in
+                #expect(chosen.path == app.path)
+                sends.append(urls.map(\.lastPathComponent))
+            }
+        }
+        #expect(sends == [["A.ARW", "B.NEF"], ["A.JPG", "C.JPG"]])
+        draft.destinations.removeSelected()
+        #expect(draft.destinations.items.contains(client))
+        #expect(workspace.exports.records.isEmpty)
+        await workspace.writeTask?.value
+    }
+
+    @Test func legacyEditorFileChoiceIsFrozenOnSaveAndApplicationCanBeChanged() throws {
+        let fixture = try Fixture([])
+        defer { fixture.remove() }
+        let app = try fixture.makeEditor(identifier: "com.degner.WordpressMediaUploader")
+        var preferences = ExternalEditorPreferences()
+        preferences.setFiles(.rawOnly, for: .photoshop, customPath: nil)
+        var saved = SavedWorkspace()
+        saved.externalEditorPreferences = preferences
+        let old = ExportDestination(name: "Client", target: .editor(.photoshop))
+        saved.exportDestinations = .init(items: [old], selection: old.id)
+        var restored = ExportDestinations.load(from: saved)
+        var item = try #require(restored.selected)
+        #expect(item.files == .rawOnly && item.nativePlugin == .openInApplication)
+        try item.changeApplication(to: app)
+        #expect(item.name == old.name && item.id == old.id && item.files == .jpegOnly)
+        #expect(try item.applicationURL().path == app.path)
+        try restored.put(item)
+        #expect(restored.items.count == 1)
+        #expect(try restored.duplicate(item).applicationURL().path == app.path)
+        #expect(throws: HandoffAdmissionError.self) { try item.changeApplication(to: fixture.photos) }
+        #expect(item == restored.selected)
+    }
+
+    @Test func wordpressHandoffWaitsForPendingEmbeddedCaption() async throws {
+        let fixture = try Fixture(["Lead.JPG"])
+        defer { fixture.remove() }
+        let image = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 12, pixelsHigh: 8,
+                                                  bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false,
+                                                  isPlanar: false, colorSpaceName: .deviceRGB,
+                                                  bytesPerRow: 0, bitsPerPixel: 0))
+        let original = fixture.photos.appending(path: "Lead.JPG")
+        try #require(image.representation(using: .jpeg, properties: [:])).write(to: original)
+        let app = try fixture.makeEditor(identifier: "com.degner.WordpressMediaUploader")
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+        let capture = try #require(tab.visible.first)
+        workspace.select(capture.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        try #require(workspace.inspectorDraft(for: capture) != nil)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let preset = try ExportDestination.application(app)
+        try draft.destinations.put(preset)
+        draft.chooseDestination(preset.id)
+        let caption = "Saved before opening the application"
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = caption }
+        #expect(workspace.hasScheduledMetadataAutosave(for: capture))
+        let snapshot = fixture.root.appending(path: "AtLaunch.JPG")
+        try await workspace.sendToApplication(draft) { files, _, _ in
+            #expect(files.map(\.path) == [original.path])
+            do { try FileManager.default.copyItem(at: original, to: snapshot) }
+            catch { Issue.record(error) }
+        }
+        let embedded = try await XMPStore().readEmbedded(snapshot)
+        #expect(embedded.caption == caption)
+        await workspace.writeTask?.value
+    }
+
+    @Test func wordpressDestinationHandsOffOnlyExistingJPEGOriginals() async throws {
+        let fixture = try Fixture(["A.ARW", "A.JPG", "B.NEF", "C.JPG", "D.JPG"])
+        defer { fixture.remove() }
+        try await fixture.saveCaption()
+        let app = try fixture.makeEditor(identifier: "com.degner.WordpressMediaUploader")
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let batch = tab.visible.filter { ["A.ARW", "B.NEF", "C.JPG"].contains($0.filename) }
+        try #require(batch.count == 3)
+        tab.selection = Set(batch.map(\.id))
+        tab.focus = batch.first?.id
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let destination = try ExportDestination.application(app)
+        #expect(destination.files == .jpegOnly)
+        try draft.destinations.put(destination)
+        draft.chooseDestination(destination.id)
+        workspace.select(try #require(tab.visible.last).id, surfaceMode: .grid)
+        var handedOff: [URL] = []
+        try await workspace.sendToApplication(draft) { files, application, source in
+            #expect(application.path == app.path)
+            #expect(source === tab.lease)
+            handedOff = files
+        }
+        #expect(handedOff.map(\.path) == ["A.JPG", "C.JPG"].map { fixture.photos.appending(path: $0).path })
+        #expect(workspace.exports.records.isEmpty)
+        await workspace.writeTask?.value
+    }
+
     @Test func captureOneCommandUsesItsOwnFileChoice() async throws {
         let fixture = try Fixture(["A.ARW", "A.JPG", "B.NEF", "C.JPG", "D.JPG"])
         defer { fixture.remove() }
@@ -227,6 +362,166 @@ struct ExternalEditorPreferencesTests {
         #expect(workspace.notice == "Choose an installed application other than Frame Review.")
     }
 
+    @Test func applicationPackageOpensInPlaceOrMovesCompanionsAndSupportsUndo() async throws {
+        let stem = "FrameReviewMove-\(UUID())"
+        let names = ["ARW", "JPG", "WAV", "ACR"].map { stem + "." + $0 }
+        let fixture = try Fixture(names + ["Unmatched.NEF"])
+        defer { fixture.remove() }
+        let manager = FileManager.default
+        let xmp = fixture.photos.appending(path: stem + ".xmp")
+        let writer = XMPStore()
+        let version = try await writer.read(xmp).version
+        _ = try await writer.apply(XMPPatch(caption: .set("Studio")), to: xmp, expected: version)
+        let leaves = names + [xmp.lastPathComponent]
+        let expected = try leaves.map { try Data(contentsOf: fixture.photos.appending(path: $0)) }
+        defer { fixture.cleanTrash(stem: stem) }
+        let app = try fixture.makeEditor()
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let package = try ExportNativePackage.bundled("OpenInApplication")
+        draft.nativePackages = [package]
+        let place = try #require(package.presets.first { $0.mode == .openInPlace })
+        var original = try package.destination(place, application: app)
+        original.files = .jpegOnly
+        try draft.destinations.put(original)
+        draft.chooseDestination(original.id)
+        var calls = [[URL]]()
+        let launch: Workspace.ExportApplicationLauncher = { urls, application, lease in
+            #expect(application.path == app.path)
+            #expect(PhotoLibrary.canonicalPath(for: lease.url) == (calls.isEmpty ? fixture.photos.path : fixture.root.path))
+            calls.append(urls)
+        }
+        try await workspace.sendToApplication(draft, launch: launch)
+        let jpeg = stem + ".JPG"
+        #expect(calls == [[fixture.photos.appending(path: jpeg)]])
+        #expect(try leaves.map { try Data(contentsOf: fixture.photos.appending(path: $0)) } == expected)
+
+        let move = try #require(package.presets.first { $0.mode == .moveAndOpen })
+        var item = try package.destination(move, application: app)
+        item.files = .jpegOnly
+        #expect(throws: HandoffAdmissionError.self) { try draft.destinations.put(item) }
+        try draft.setDestinationFolder(fixture.root)
+        draft.subfolderPattern = "{folder} Selects"
+        item.applicationMove = try draft.applicationMoveSettings(for: item)
+        try draft.destinations.put(item)
+        draft.destinations = try JSONDecoder().decode(ExportDestinations.self, from: JSONEncoder().encode(draft.destinations))
+        draft.chooseDestination(item.id)
+        #expect(item.previewTarget(in: draft) == "Photos Selects")
+        #expect(draft.destinations.items.contains(original))
+        #expect(draft.destinations.duplicate(item).applicationMove == item.applicationMove)
+        try await workspace.sendToApplication(draft, launch: launch)
+        await tab.scanTask?.value
+        let output = fixture.root.appending(path: "Photos Selects")
+        #expect(calls.count == 2 && calls.last?.map(PhotoLibrary.canonicalPath(for:)) == [output.appending(path: jpeg).path])
+        #expect(try leaves.map { try Data(contentsOf: output.appending(path: $0)) } == expected)
+        #expect(leaves.allSatisfy { !manager.fileExists(atPath: fixture.photos.appending(path: $0).path) })
+        #expect(tab.captures.map(\.filename) == ["Unmatched.NEF"])
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty && !workspace.runningTransfer && workspace.dropJobStatus == nil)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        await tab.scanTask?.value
+        #expect(try leaves.map { try Data(contentsOf: fixture.photos.appending(path: $0)) } == expected)
+        #expect(leaves.allSatisfy { !manager.fileExists(atPath: output.appending(path: $0).path) })
+        await workspace.writeTask?.value
+    }
+
+    @Test func moveUndoRefusesAChangedImageEvenIfSizeAndDateAreRestored() async throws {
+        let stem = "FrameReviewChanged-\(UUID())"
+        let name = stem + ".JPG"
+        let fixture = try Fixture([name])
+        defer { fixture.cleanTrash(stem: stem); fixture.remove() }
+        let manager = FileManager.default
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        var item = try ExportDestination.application(fixture.makeEditor())
+        item.applicationMove = .init()
+        try draft.setDestinationFolder(fixture.root)
+        item.applicationMove = try draft.applicationMoveSettings(for: item)
+        try draft.destinations.put(item)
+        draft.chooseDestination(item.id)
+        try await workspace.sendToApplication(draft) { _, _, _ in }
+        await tab.scanTask?.value
+        let output = fixture.root.appending(path: name)
+        let modified = try #require(try output.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        var data = try Data(contentsOf: output)
+        data[0] ^= 0xff
+        let file = try FileHandle(forWritingTo: output)
+        try file.write(contentsOf: data)
+        try file.close()
+        try manager.setAttributes([.modificationDate: modified], ofItemAtPath: output.path)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        await tab.scanTask?.value
+        #expect(workspace.jobOutcomes.contains { $0.phase == .failed })
+        #expect(!manager.fileExists(atPath: fixture.photos.appending(path: name).path))
+        #expect(try Data(contentsOf: output) == data)
+        await workspace.writeTask?.value
+    }
+
+    @Test(arguments: ["conflict", "companion", "missingFolder", "changedFolder", "staleSource", "protected", "selection", "writeFailure", "appGone"])
+    func movePreflightsTheWholeSelectionAndNeverLaunchesOnFailure(_ problem: String) async throws {
+        let stem = "FrameReviewBlocked-\(UUID())"
+        let names = [stem + "A.JPG", stem + "B.JPG"]
+        let fixture = try Fixture(names)
+        defer { fixture.remove() }
+        let manager = FileManager.default
+        let app = try fixture.makeEditor()
+        let (workspace, tab) = try await fixture.open { item, checkpoint in
+            if problem == "writeFailure", checkpoint == .beforePublish, item.source.lastPathComponent == names.last {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let output = fixture.root.appending(path: "Output", directoryHint: .isDirectory)
+        try manager.createDirectory(at: output, withIntermediateDirectories: true)
+        var item = try ExportDestination.application(app)
+        item.applicationMove = .init()
+        try draft.setDestinationFolder(output)
+        item.applicationMove = try draft.applicationMoveSettings(for: item)
+        try draft.destinations.put(item)
+        draft.chooseDestination(item.id)
+        let collision = output.appending(path: problem == "companion" ? stem + "B.xmp" : names[1])
+        let second = fixture.photos.appending(path: names[1])
+        switch problem {
+        case "conflict", "companion": try Data("Existing".utf8).write(to: collision)
+        case "missingFolder": draft.clearDestinationFolder()
+        case "changedFolder":
+            try manager.moveItem(at: output, to: fixture.root.appending(path: "Previous"))
+            try manager.createDirectory(at: output, withIntermediateDirectories: true)
+        case "staleSource": try Data("Different".utf8).write(to: second)
+        case "protected": await workspace.operations?.setCaptureOneProtectedSources([second])
+        case "selection": tab.selection.removeAll()
+        case "appGone": try manager.removeItem(at: app)
+        default: break
+        }
+        let before = try names.map { try Data(contentsOf: fixture.photos.appending(path: $0)) }
+        var sent = false
+        do {
+            try await workspace.sendToApplication(draft) { _, _, _ in sent = true }
+            Issue.record("A blocked move was accepted.")
+        } catch {
+            if problem == "writeFailure" { #expect(error.localizedDescription.contains("Originals stayed in place")) }
+            #expect(!sent)
+        }
+        await tab.scanTask?.value
+        #expect(try names.map { try Data(contentsOf: fixture.photos.appending(path: $0)) } == before)
+        if problem == "conflict" || problem == "companion" {
+            #expect(try Data(contentsOf: collision) == Data("Existing".utf8))
+        }
+        #expect(manager.fileExists(atPath: output.appending(path: names[0]).path) == (problem == "writeFailure"))
+        #expect(workspace.handoffAdmissionCaptureIDs.isEmpty && !workspace.runningTransfer && workspace.dropJobStatus == nil)
+        await workspace.writeTask?.value
+    }
+
     private struct Fixture {
         let root: URL
         let photos: URL
@@ -244,13 +539,13 @@ struct ExternalEditorPreferencesTests {
             }
         }
 
-        @MainActor func workspace() throws -> Workspace {
+        @MainActor func workspace(fault: @escaping FileOperations.FaultInjection = { _, _ in }) throws -> Workspace {
             let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
-            return testWorkspace(supportDirectory: support, folderAccess: FolderAccess(defaults: defaults))
+            return testWorkspace(supportDirectory: support, transferFault: fault, folderAccess: FolderAccess(defaults: defaults))
         }
 
-        @MainActor func open() async throws -> (Workspace, ReviewTab) {
-            let workspace = try workspace()
+        @MainActor func open(fault: @escaping FileOperations.FaultInjection = { _, _ in }) async throws -> (Workspace, ReviewTab) {
+            let workspace = try workspace(fault: fault)
             let tab = ReviewTab(lease: FolderLease(photos))
             workspace.folderTabs.append(tab)
             workspace.folderTabs.activate(tab.id)
@@ -262,18 +557,32 @@ struct ExternalEditorPreferencesTests {
             return (workspace, tab)
         }
 
-        func makeEditor() throws -> URL {
+        func saveCaption() async throws {
+            let writer = XMPStore()
+            let url = photos.appending(path: "A.XMP")
+            let version = try await writer.read(url).version
+            _ = try await writer.apply(XMPPatch(caption: .set("Test caption")), to: url, expected: version)
+        }
+
+        func makeEditor(identifier: String = "org.framereview.test.retoucher") throws -> URL {
             let app = root.appending(path: "Retoucher.app", directoryHint: .isDirectory)
             let executable = app.appending(path: "Contents/MacOS/Retoucher")
             try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
             try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-            let info = ["CFBundleIdentifier": "org.framereview.test.retoucher", "CFBundlePackageType": "APPL",
+            let info = ["CFBundleIdentifier": identifier, "CFBundlePackageType": "APPL",
                         "CFBundleName": "Retoucher", "CFBundleExecutable": "Retoucher"]
             try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
                 .write(to: app.appending(path: "Contents/Info.plist"))
             return app
+        }
+
+        func cleanTrash(stem: String) {
+            let manager = FileManager.default
+            guard let trash = try? manager.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: photos, create: false),
+                  let files = try? manager.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) else { return }
+            for file in files where file.lastPathComponent.hasPrefix(stem) { try? manager.removeItem(at: file) }
         }
 
         func remove() {

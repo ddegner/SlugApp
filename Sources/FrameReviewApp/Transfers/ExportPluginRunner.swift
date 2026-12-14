@@ -38,6 +38,7 @@ struct ExportPluginIdentity: Codable, Equatable, Sendable {
 struct ExportPluginDiscovery: Sendable {
     let plugins: [InstalledExportPlugin]
     let issues: [String]
+    var native: [ExportNativePackage] = []
 }
 
 enum ExportPluginRunner {
@@ -62,6 +63,7 @@ enum ExportPluginRunner {
         let children = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
                                                                    options: .skipsHiddenFiles)
         var plugins: [InstalledExportPlugin] = []
+        var native: [(ExportNativePackage, String)] = []
         var issues: [String] = []
         for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let name = child.lastPathComponent
@@ -72,23 +74,24 @@ enum ExportPluginRunner {
                     throw RunnerError.invalidPackage(name, "The installed folder must be a directory rather than a symbolic link.")
                 }
                 guard kind == S_IFDIR else { continue }
-                guard let plugin = try readPlugin(in: child) else {
-                    throw RunnerError.invalidPackage(name, "extension.json is missing.")
+                if let plugin = try readPlugin(in: child, onNative: { native.append(($0, name)) }) {
+                    plugins.append(plugin)
                 }
-                plugins.append(plugin)
             } catch let error as RunnerError {
                 issues.append(error.localizedDescription)
             } catch {
                 issues.append(RunnerError.invalidPackage(name, error.localizedDescription).localizedDescription)
             }
         }
-        let packagesByID = Dictionary(grouping: plugins, by: \.id)
-        for id in packagesByID.keys.sorted() {
-            guard let packages = packagesByID[id], packages.count > 1 else { continue }
-            let names = packages.map { $0.executable.deletingLastPathComponent().lastPathComponent }
-            issues.append(RunnerError.duplicateIdentifier(id, names).localizedDescription)
+        let names = plugins.map { ($0.id, $0.executable.deletingLastPathComponent().lastPathComponent) }
+            + native.map { ($0.0.id, $0.1) }
+        let grouped = Dictionary(grouping: names, by: \.0)
+        for id in grouped.keys.sorted() {
+            guard let matches = grouped[id], matches.count > 1 else { continue }
+            issues.append(RunnerError.duplicateIdentifier(id, matches.map(\.1)).localizedDescription)
         }
-        return ExportPluginDiscovery(plugins: plugins.filter { packagesByID[$0.id]?.count == 1 }, issues: issues)
+        return ExportPluginDiscovery(plugins: plugins.filter { grouped[$0.id]?.count == 1 }, issues: issues,
+                                     native: native.map(\.0).filter { grouped[$0.id]?.count == 1 })
     }
 
     /// Waits for the helper to exit. The caller separately reads and validates its receipt.
@@ -139,7 +142,7 @@ enum ExportPluginRunner {
         return current
     }
 
-    private static func readPlugin(in package: URL) throws -> InstalledExportPlugin? {
+    private static func readPlugin(in package: URL, onNative: ((ExportNativePackage) -> Void)? = nil) throws -> InstalledExportPlugin? {
         let name = package.lastPathComponent
         let directory = open(package.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { throw RunnerError.invalidPackage(name, "Could not open the installed folder.") }
@@ -148,11 +151,29 @@ enum ExportPluginRunner {
             var opened = stat()
             guard fstat(directory, &opened) == 0 else { throw POSIXError(.EIO) }
             let packageVersion = ExportPluginFileVersion(opened)
-            guard let descriptorState = try state(named: "extension.json", in: directory) else { return nil }
+            guard let descriptorState = try state(named: "extension.json", in: directory) else {
+                throw RunnerError.invalidPackage(name, "extension.json is missing.")
+            }
             guard descriptorState.st_mode & S_IFMT == S_IFREG else {
                 throw RunnerError.invalidPackage(name, "extension.json must be a regular file.")
             }
             let descriptorVersion = ExportPluginFileVersion(descriptorState)
+            let data = try readDescriptor(in: directory, expected: descriptorVersion)
+            struct Header: Decodable { let type: String? }
+            let decoder = JSONDecoder()
+            let type = try decoder.decode(Header.self, from: data).type
+            if type == "nativeAction" {
+                guard try state(named: "export", in: directory) == nil else {
+                    throw RunnerError.invalidPackage(name, "Native actions cannot include an export executable.")
+                }
+                let native = try decoder.decode(ExportNativePackage.self, from: data)
+                try native.validate()
+                onNative?(native)
+                return nil
+            }
+            guard type == nil || type == "executable" else {
+                throw RunnerError.invalidPackage(name, "Unknown plugin type.")
+            }
             let script = package.appending(path: "export", directoryHint: .notDirectory)
             guard let scriptState = try state(named: "export", in: directory), scriptState.st_mode & S_IFMT == S_IFREG,
                   scriptState.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH) != 0,
@@ -160,7 +181,8 @@ enum ExportPluginRunner {
                 throw RunnerError.invalidPackage(name, "export must be an executable regular file.")
             }
             let executableVersion = ExportPluginFileVersion(scriptState)
-            let descriptor = try readDescriptor(in: directory, expected: descriptorVersion)
+            let descriptor = try decoder.decode(ExportPluginDescriptor.self, from: data)
+            try descriptor.validate()
             let packageMembers: Data? = if descriptor.supportsRetry == true {
                 try? PackageMemberProof.digest(in: directory)
             } else { nil }
@@ -281,7 +303,7 @@ enum ExportPluginRunner {
         }
     }
 
-    private static func readDescriptor(in directory: Int32, expected: ExportPluginFileVersion) throws -> ExportPluginDescriptor {
+    private static func readDescriptor(in directory: Int32, expected: ExportPluginFileVersion) throws -> Data {
         let file = openat(directory, "extension.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else { throw currentPOSIXError() }
         let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
@@ -293,9 +315,7 @@ enum ExportPluginRunner {
               let data = try handle.read(upToCount: maximum + 1), data.count == current.st_size else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let descriptor = try JSONDecoder().decode(ExportPluginDescriptor.self, from: data)
-        try descriptor.validate()
-        return descriptor
+        return data
     }
 
     private static func state(at url: URL) throws -> stat? {

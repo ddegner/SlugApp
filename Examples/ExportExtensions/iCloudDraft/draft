@@ -1,0 +1,5 @@
+#!/bin/sh
+# This optional, separately installed action has no access to the export manifest.
+set -eu
+dir="${0%/*}"
+exec "$(/usr/bin/plutil -extract python raw "$dir/profile.json")" -I -B "$dir/draft.py" "$@"

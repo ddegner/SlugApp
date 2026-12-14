@@ -104,10 +104,10 @@ struct FrameReviewApp: App {
             ExportWindowView(workspace: workspace)
                 .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
         }
-        .defaultSize(width: 590, height: 355)
+        .defaultSize(width: 420, height: 298)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
-        .windowResizability(.contentMinSize)
+        .windowResizability(.contentSize)
         .commandsRemoved()
 
         Window("Log", id: JobLogView.windowID) {

@@ -8,6 +8,202 @@ import Testing
 
 @MainActor
 struct ExportWorkflowTests {
+    @Test func editingCopiesOfBothNativePresetsLeavesThePickerUnchanged() async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let original = draft.destinations
+        var move = try #require(original.items.first { $0.nativePlugin == .openInApplication })
+        let folder = FolderLease(fixture.root)
+        move.applicationMove = try .init(folder: .init(path: PhotoLibrary.canonicalPath(for: folder.url), bookmark: folder.bookmarkData()),
+                                         subfolderPattern: "{folder} Selects")
+        for item in original.items + [move] {
+            let plugin = try #require(item.nativePlugin)
+            var copy = original.duplicate(item)
+            copy.name = item.name + " · Client 2"
+            copy.files = .jpegOnly
+            if plugin == .captureOneCatalog {
+                copy.name = "Capture One Selects"
+                copy.files = .primaryOriginal
+                copy.catalogName = "{folder} Selects"
+                copy.catalogBehavior = .addOrCreate
+            }
+            let panel = ExportDestinationSetup(item: copy, draft: draft, workspace: workspace)
+                .environment(\.colorScheme, .dark)
+                .background(Color(nsColor: .windowBackgroundColor))
+            let host = NSHostingView(rootView: panel)
+            let height: CGFloat = copy.movesOriginals ? 461 : (plugin == .openInApplication ? 267 : 303)
+            let rect = NSRect(x: 0, y: 0, width: 470, height: height)
+            let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            for _ in 0..<4 {
+                host.layoutSubtreeIfNeeded()
+                host.displayIfNeeded()
+                await Task.yield()
+            }
+            if ProcessInfo.processInfo.environment["FRAME_REVIEW_EXPORT_QA_DIRECTORY"] != nil {
+                try await Task.sleep(for: .milliseconds(180))
+                host.layoutSubtreeIfNeeded()
+                host.displayIfNeeded()
+            }
+            #expect(host.fittingSize.width <= rect.width)
+            #expect(host.fittingSize.height <= rect.height)
+            #expect(draft.destinations == original)
+            if let dir = ProcessInfo.processInfo.environment["FRAME_REVIEW_EXPORT_QA_DIRECTORY"] {
+                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let file = URL(filePath: dir, directoryHint: .isDirectory).appending(path: (copy.movesOriginals ? "moveAndOpen" : plugin.rawValue) + ".png")
+                try #require(bitmap.representation(using: .png, properties: [:])).write(to: file)
+            }
+        }
+        await workspace.writeTask?.value
+    }
+
+    @Test func savedDestinationsRestoreIndependentPresetsAndNeverFallBackToAnotherPlugin() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, source) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        let plugin = try makeSetupPlugin(in: fixture, folderDestination: false, options: [
+            .init(key: "profile", label: "Account", kind: .text, required: true),
+            .init(key: "share", label: "Create link", kind: .boolean, defaultValue: .flag(false))
+        ])
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        #expect(draft.destinations.items.map(\.name) == ["Adobe Photoshop", "Capture One"])
+        #expect(draft.destinations.moving(by: -1) == draft.destinations.selection)
+        draft.chooseDestination(draft.destinations.moving(by: 1))
+        #expect(draft.destinations.selected?.target == .editor(.captureOne))
+        draft.plugins = [plugin]
+        draft.select(plugin.id)
+        draft.destinationText = "Client 1/Finals"
+        draft.filenamePattern = "Client_{sequence}"
+        draft.options = ["profile": .text("Studio"), "share": .flag(true)]
+        let clientOne = ExportDestination(name: "Client 1", target: .plugin(try draft.pluginSettings()))
+        try draft.destinations.put(clientOne)
+        var clientTwo = draft.destinations.duplicate(clientOne)
+        #expect(clientTwo.id != clientOne.id && clientTwo.plugin == clientOne.plugin)
+        #expect(draft.destinations.selected == clientOne)
+        #expect(draft.canEditSelectedDestination)
+        draft.destinationText = "Client 2/Proofs"
+        draft.filenamePattern = ""
+        draft.options = ["profile": .text("Press"), "share": .flag(false)]
+        clientTwo.name = "Client 2"
+        clientTwo.target = .plugin(try draft.pluginSettings())
+        try draft.destinations.put(clientTwo)
+        var duplicate = clientTwo
+        duplicate.id = UUID()
+        #expect(throws: HandoffAdmissionError.self) { try draft.destinations.put(duplicate) }
+        draft.chooseDestination(clientOne.id)
+        workspace.saveDestinations(draft)
+        let restored = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace.saved))
+        #expect(restored.exportDestinations == draft.destinations)
+        draft.destinations = ExportDestinations.load(from: restored)
+        draft.chooseDestination(clientOne.id)
+        #expect(draft.options == ["profile": .text("Studio"), "share": .flag(true)])
+        #expect(draft.destination == "Client 1/Finals")
+        #expect(draft.destinations.selected?.plugin?.folderName == "Finals")
+        #expect(try draft.exampleFilename() == "Client_0001.JPG")
+        let first = try #require(draft.captures.first)
+        let job = try await ExportJobStager.prepare(captures: draft.captures, descriptor: plugin.descriptor,
+                                                    destination: draft.destination, options: draft.options, jobID: UUID(),
+                                                    jobsRoot: fixture.store.jobsRoot, filenameStem: draft.filenameStem)
+        let file = try #require(job.manifest.captures.first?.files.first)
+        #expect(file.path.hasSuffix("/Client_0001.JPG"))
+        let staged = fixture.store.jobDirectory(job.manifest.jobID).appending(path: file.path)
+        #expect(try Data(contentsOf: staged) == Data(contentsOf: source.appending(path: first.filename)))
+        try job.revalidate()
+        draft.chooseDestination(clientTwo.id)
+        #expect(draft.destination == "Client 2/Proofs")
+        #expect(draft.options == ["profile": .text("Press"), "share": .flag(false)])
+        #expect(try draft.exampleFilename() == nil)
+        draft.plugins = []
+        draft.chooseDestination(clientOne.id)
+        #expect(!draft.canStart && draft.pluginID == nil && draft.error != nil)
+        #expect(!draft.canEditSelectedDestination)
+        draft.destinations.removeSelected()
+        #expect(draft.destinations.selected == clientTwo)
+        #expect(FileManager.default.fileExists(atPath: plugin.executable.path))
+        await workspace.writeTask?.value
+    }
+
+    @Test func savedFolderPresetReopensOnlyTheFolderItWasGiven() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        let draft = ExportDraft(source: tab.lease, captures: [tab.captures[0]])
+        let plugin = try makeSetupPlugin(in: fixture, folderDestination: true)
+        draft.plugins = [plugin]
+        draft.select(plugin.id)
+        let folder = fixture.root.appending(path: "Finals", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try draft.setDestinationFolder(folder)
+        var settings = try draft.pluginSettings()
+        #expect(settings.bookmark != nil)
+        draft.select(nil)
+        draft.restore(settings)
+        #expect(draft.canStart && draft.destinationSnapshot == IngestDirectorySnapshot(folder))
+        settings.bookmark = Data("invalid".utf8)
+        draft.restore(settings)
+        #expect(!draft.canStart && draft.destinationFolder == nil && draft.error != nil)
+        await workspace.writeTask?.value
+    }
+
+    @Test func editorDestinationsKeepFrozenSelectionAndCurrentEditorPreferences() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        let preferred = workspace.externalEditorTarget
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        workspace.select(tab.captures[1].id, surfaceMode: .grid)
+        draft.chooseDestination(draft.destinations.items.first(where: { $0.target == .editor(.captureOne) })?.id)
+        try await workspace.sendToApplication(draft) { _, _, _ in Issue.record("Capture One requires catalog setup") }
+        let request = try #require(workspace.captureOneCatalogRequest)
+        #expect(request.reviewedCaptures.map(\.id) == [tab.captures[0].id])
+        #expect(workspace.externalEditorTarget == preferred)
+        workspace.catalogDelivery.request = nil
+        await workspace.writeTask?.value
+    }
+
+    @Test func batchLinkWaitsForCompleteReceiptAndSurvivesReopeningTheLog() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let job = fixture.manifest
+        let url = "https://service.example/s/photos"
+        let results = job.captures.map { ExportCaptureResult(id: $0.id, status: .accepted) }
+        _ = try await fixture.store.register(job, exporterName: "Client")
+        func write(_ captures: [ExportCaptureResult]) throws {
+            try fixture.writeResult(.init(jobID: job.jobID, extensionIdentifier: job.extensionIdentifier,
+                                          captures: captures, shareURL: url))
+        }
+        try write([results[0]])
+        #expect(try await fixture.store.reconcile(job.jobID).shareURL == nil)
+        try fixture.writeResult(.init(jobID: job.jobID, extensionIdentifier: job.extensionIdentifier,
+                                      captures: results, shareURL: "file:///local"))
+        let delivered = try await fixture.store.reconcile(job.jobID)
+        #expect(delivered.accepted == results.count)
+        #expect(delivered.shareURL == nil && delivered.message?.contains("invalid sharing link") == true)
+        try write(results)
+        #expect(try await fixture.store.reconcile(job.jobID, runnerReturned: true).shareURL == url)
+        let reopened = ExportJobStore(root: fixture.root)
+        #expect(try await reopened.record(job.jobID).shareURL == url)
+        try fixture.writeResult(fixture.result([]))
+        #expect(try await reopened.reconcile(job.jobID).shareURL == url)
+    }
+
     @Test func prelaunchOwnershipAndCancellationDoNotAcceptAReceipt() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -66,7 +262,7 @@ struct ExportWorkflowTests {
         let registered = try await fixture.store.register(fixture.manifest, exporterName: "Local Folder")
         let id = fixture.manifest.captures[0].id
         try Data("{\"captures\":".utf8).write(to: fixture.resultFile, options: .atomic)
-        let malformed = try await fixture.store.reconcile(registered.id, runnerReturned: true)
+        let malformed = try await fixture.store.reconcile(registered.id)
         #expect(malformed.outcomes.isEmpty)
         #expect(malformed.pending == 3)
         #expect(malformed.message != nil)
@@ -140,6 +336,28 @@ struct ExportWorkflowTests {
         #expect(durable.runnerReturned)
     }
 
+    @Test func savedBatchActionsRequireConfirmedDeliveryEvenAfterReopening() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let job = fixture.manifest
+        let manifest = ExportJobManifest(protocolVersion: 2, jobID: job.jobID, extensionIdentifier: job.extensionIdentifier,
+                                         destination: job.destination, captures: job.captures)
+        var record = try await fixture.store.register(manifest, exporterName: "Client")
+        let saved = fixture.root.appending(path: "Records/\(job.jobID.uuidString).json")
+        let reopened = ExportJobStore(root: fixture.root)
+        record.galleryURL = "https://delivery.example/gallery"
+        try JSONEncoder().encode(record).write(to: saved, options: .atomic)
+        await #expect(throws: CocoaError.self) { try await reopened.record(job.jobID) }
+        record.galleryURL = nil
+        record.catalogPath = "/tmp/Example.cocatalog"
+        record.outcomes = [.init(id: job.captures[0].id, status: .accepted)]
+        try JSONEncoder().encode(record).write(to: saved, options: .atomic)
+        await #expect(throws: CocoaError.self) { try await reopened.record(job.jobID) }
+        record.outcomes = job.captures.map { .init(id: $0.id, status: .accepted) }
+        try JSONEncoder().encode(record).write(to: saved, options: .atomic)
+        #expect(try await reopened.record(job.jobID).catalogPath == "/tmp/Example.cocatalog")
+    }
+
     @Test func aLegacyRetryRecordStillPreservesAcceptedOutcomes() async throws {
         let (fixture, registration) = try await Fixture.legacyRetry()
         defer { fixture.remove() }
@@ -168,9 +386,9 @@ struct ExportWorkflowTests {
         try fixture.writeResult(fixture.result([failed]))
         let checked = try await reopened.reconcile(jobID)
         #expect(checked.outcomes == [accepted])
-        #expect(checked.message?.contains("previously accepted") == true)
+        #expect(checked.revision == saved.revision)
         try fixture.writeResult(fixture.result([accepted, failed]))
-        #expect(try await reopened.reconcile(jobID).outcomes == [accepted, failed])
+        #expect(try await reopened.reconcile(jobID).outcomes == [accepted])
         #expect(FileManager.default.fileExists(atPath: fixture.preparedDirectory.path))
     }
 
@@ -240,9 +458,6 @@ struct ExportWorkflowTests {
         let record = try #require(workspace.exports.records.first)
         #expect(draft.error == nil)
         #expect(workspace.exports.draft == nil)
-        #expect(workspace.exports.pendingWindowDismissalID == record.id)
-        #expect(workspace.exports.consumePendingWindowDismissal(record.id))
-        #expect(!workspace.exports.consumePendingWindowDismissal(record.id))
         #expect(record.accepted == 1)
         #expect(try Data(contentsOf: source.appending(path: "First.JPG")) == Data("First.JPG".utf8))
         await workspace.writeTask?.value
@@ -263,19 +478,9 @@ struct ExportWorkflowTests {
         firstDraft.select(plugin.id)
         firstDraft.destinationText = "/chosen/output"
 
-        var dismissCount = 0
-        var closeButtonEnabledAtDismissal: Bool?
-        var isPreparingAtDismissal: Bool?
-        var hostWindow: NSWindow?
-
-        let host = NSHostingController(rootView: ExportWindowView(workspace: workspace) {
-            dismissCount += 1
-            isPreparingAtDismissal = workspace.exports.isPreparing
-            closeButtonEnabledAtDismissal = hostWindow?.standardWindowButton(.closeButton)?.isEnabled
-        })
+        let host = NSHostingController(rootView: ExportWindowView(workspace: workspace))
         host.sceneBridgingOptions = .all
         let window = NSWindow(contentViewController: host)
-        hostWindow = window
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 560, height: 380))
         window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
@@ -320,32 +525,26 @@ struct ExportWorkflowTests {
         }
         host.view.layoutSubtreeIfNeeded()
         #expect(workspace.exports.isPreparing)
-        #expect(workspace.exports.pendingWindowDismissalID == nil)
-        #expect(dismissCount == 0)
+        #expect(workspace.exports.pickerWindow === window)
+        #expect(window.isVisible)
 
         releasePreparation?.resume()
         releasePreparation = nil
         try await waitForExport(workspace)
 
-        for _ in 0..<40 where dismissCount == 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try await Task.sleep(for: .milliseconds(60))
-        #expect(dismissCount == 1)
-        #expect(isPreparingAtDismissal == false)
+        #expect(!window.isVisible)
+        #expect(!workspace.exports.windowVisible)
         #expect(workspace.exports.draft == nil)
-        #expect(workspace.exports.pendingWindowDismissalID == nil)
-        _ = closeButtonEnabledAtDismissal
+        #expect(workspace.exports.records.first?.accepted == 1)
 
-        // Simulate scene closing and reopening for a fresh draft.
-        workspace.exports.windowClosed()
+        // Reuse the same host as a SwiftUI Window scene can on the next Command-E.
         workspace.select(tab.captures[1].id, surfaceMode: .grid)
         workspace.beginExport()
-        workspace.exports.windowVisible = true
+        window.orderBack(nil)
+        #expect(window.isVisible)
         let secondDraft = try #require(workspace.exports.draft)
         #expect(secondDraft.id != firstDraft.id)
         #expect(secondDraft.captures == [tab.captures[1]])
-        #expect(workspace.exports.pendingWindowDismissalID == nil)
 
         // Wait for the fresh draft's `.task(id: draft.id)` plugin load to settle.
         for _ in 0..<30 where workspace.exports.loadingPlugins {
@@ -364,10 +563,9 @@ struct ExportWorkflowTests {
         )
         try await waitForExport(workspace)
         try await Task.sleep(for: .milliseconds(60))
-        #expect(dismissCount == 1)
+        #expect(window.isVisible)
         #expect(workspace.exports.draft === secondDraft)
         #expect(secondDraft.error == "Export preparation stopped.")
-        #expect(workspace.exports.pendingWindowDismissalID == nil)
     }
 
     @Test func changedExporterIsRejectedInSetupBeforeStaging() async throws {
@@ -387,7 +585,6 @@ struct ExportWorkflowTests {
         workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("A changed exporter launched.") })
         try await waitForExport(workspace)
         #expect(workspace.exports.draft === draft)
-        #expect(workspace.exports.pendingWindowDismissalID == nil)
         #expect(draft.error?.contains("changed") == true)
         #expect(workspace.exports.records.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: workspace.exports.store.jobsRoot.path))
@@ -519,7 +716,6 @@ struct ExportWorkflowTests {
         try await waitForExport(workspace)
 
         #expect(workspace.exports.draft === draft)
-        #expect(workspace.exports.pendingWindowDismissalID == nil)
         #expect(draft.error?.contains(dirty ? "Save the metadata draft for First.JPG" : "Wait for the metadata save for First.JPG") == true)
         #expect(try await workspace.exports.store.recent().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: workspace.exports.store.jobDirectory(jobID).path))
@@ -582,7 +778,6 @@ struct ExportWorkflowTests {
         try await waitForExport(workspace)
 
         #expect(workspace.exports.draft === draft)
-        #expect(workspace.exports.pendingWindowDismissalID == nil)
         #expect(draft.error?.contains(replaceDestination ? "destination changed" : "First.JPG") == true)
         #expect(workspace.exports.records.isEmpty)
         await workspace.focusedMetadataTask?.value
@@ -613,7 +808,7 @@ struct ExportWorkflowTests {
     }
 
     @Test(arguments: [false, true])
-    func startingOverAfterFailureExportsTheWholeSelectionAsANewJob(sameDestination: Bool) async throws {
+    func eachExplicitExportRunsOnceWithANewManifest(sameDestination: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
@@ -644,19 +839,7 @@ struct ExportWorkflowTests {
                 let result = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier, captures: outcomes)
                 try JSONEncoder().encode(result).write(to: resultURL, options: .atomic)
             }
-            if sameDestination, !fails {
-                workspace.startExport(draft, runPlugin: { _, _, _, _ in
-                    Issue.record("An export was launched before its resend was confirmed.")
-                })
-                try await waitForExport(workspace)
-                let warning = try #require(draft.resendWarning)
-                #expect(warning.destination == draft.destination)
-                #expect(warning.accepted == 1 && warning.failed == 1)
-                #expect(try await workspace.exports.store.recent().map(\.id) == [warning.jobID])
-                workspace.startExport(draft, confirmingResend: warning, runPlugin: launch)
-            } else {
-                workspace.startExport(draft, runPlugin: launch)
-            }
+            workspace.startExport(draft, runPlugin: launch)
             try await waitForExport(workspace)
         }
 
@@ -680,7 +863,7 @@ struct ExportWorkflowTests {
         #expect(try sources.map { try Data(contentsOf: $0.url) } == original)
     }
 
-    @Test func exportWithoutReceiptAwaitsResultAndCanCheckTheSameJobAfterRelaunch() async throws {
+    @Test func missingReceiptEndsWithUnconfirmedDeliveryAndNoRelaunchOrReplay() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
@@ -698,13 +881,13 @@ struct ExportWorkflowTests {
         #expect(record.runnerReturned)
         #expect(record.accepted == 0)
         #expect(workspace.displayedJobStatus?.id == record.id)
-        #expect(workspace.displayedJobStatus?.phase == .awaitingResult)
+        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
         #expect(workspace.displayedJobStatus?.message?.hasPrefix("Delivery unknown.") == true)
         await workspace.jobLog.flush()
 
         let relaunched = testWorkspace(supportDirectory: fixture.root.appending(path: "Support", directoryHint: .isDirectory))
         let before = await relaunched.jobLog.snapshot(matching: .init(jobID: record.id))
-        #expect(Set(before.entries.map(\.step)) == ["Start", "Awaiting export result"])
+        #expect(Set(before.entries.map(\.step)) == ["Start", "Needs attention"])
         #expect(before.entries.allSatisfy { $0.workflow == .export })
 
         let manifest = record.manifest
@@ -716,25 +899,13 @@ struct ExportWorkflowTests {
         try await relaunched.exports.loadRecord(record.id)
         #expect(relaunched.exports.record(for: record.id)?.accepted == 0)
         #expect(relaunched.exports.record(for: record.id)?.revision == record.revision)
-        workspace.checkExportResult(record.id)
-        try await waitForExportReceipt(after: record.revision, jobID: record.id, in: workspace)
-        #expect(workspace.displayedJobStatus?.id == record.id)
-        #expect(workspace.displayedJobStatus?.phase == .done)
-
-        relaunched.checkExportResult(record.id)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while relaunched.exports.records.first?.accepted != 1 && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
         #expect(relaunched.exports.records.map(\.id) == [record.id])
-        #expect(relaunched.exports.records.first?.accepted == 1)
-        #expect(relaunched.displayedJobStatus?.phase == .done)
-        await relaunched.jobLog.flush()
+        #expect(relaunched.exports.activity == nil)
         let after = await relaunched.jobLog.snapshot(matching: .init(jobID: record.id))
-        #expect(after.entries.contains { $0.step == "Check Result" && $0.message.hasPrefix("1 exported") })
+        #expect(after.entries.map(\.id) == before.entries.map(\.id))
     }
 
-    @Test func aCooperativelyStoppedReceiptStaysStoppedAfterChecksAndRelaunch() async throws {
+    @Test func aCooperativelyStoppedReceiptStaysStoppedAfterRelaunch() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
@@ -782,23 +953,19 @@ struct ExportWorkflowTests {
         #expect(initial.accepted == 1 && initial.pending == 1 && initial.failed == 0)
         #expect(initial.cooperativeStopRequested == true)
         #expect(workspace.displayedJobStatus?.phase == .stopped)
-        var revision = initial.revision
-        for _ in 0..<2 {
-            workspace.checkExportResult(id)
-            try await waitForExportReceipt(after: revision, jobID: id, in: workspace)
-            #expect(workspace.displayedJobStatus?.phase == .stopped)
-            revision = try #require(workspace.exports.record(for: id)?.revision)
-        }
+        try await workspace.exports.loadRecord(id)
+        #expect(workspace.exports.record(for: id)?.revision == initial.revision)
         await workspace.jobLog.flush()
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
         let relaunched = testWorkspace(supportDirectory: support)
-        relaunched.checkExportResult(id)
-        try await waitForExportReceipt(after: revision, jobID: id, in: relaunched)
-        #expect(relaunched.displayedJobStatus?.phase == .stopped)
+        try await relaunched.exports.loadRecord(id)
+        let saved = try #require(relaunched.exports.record(for: id))
+        #expect(saved.revision == initial.revision)
+        #expect(JobStatus.exportOutcome(saved).phase == .stopped)
         await relaunched.jobLog.flush()
         let log = await relaunched.jobLog.snapshot(matching: .init(jobID: id))
         #expect(log.entries.count { $0.step == "Stop requested" } == 1)
-        #expect(log.entries.count { $0.step == "Check Result" } == 3)
+        #expect(!log.entries.contains { $0.step == "Check Result" })
         #expect(!log.entries.contains { $0.step == "Awaiting export result" })
     }
 
@@ -829,7 +996,7 @@ struct ExportWorkflowTests {
         #expect(log.entries.isEmpty)
     }
 
-    @Test func aFailedResultCheckDoesNotAppearOnTheNextExport() async throws {
+    @Test func missingHistoricalReceiptsHaveNoEffectOnTheNextExport() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
@@ -844,19 +1011,12 @@ struct ExportWorkflowTests {
         let record = support.appending(path: "Export/Records/\(previousID.uuidString).json")
         try FileManager.default.removeItem(at: record)
 
-        let check = try #require(workflow.checkResult(previousID))
         workflow.activity = .sending(successorID, stopRequested: false)
-        await check.value
-
+        await #expect(throws: (any Error).self) { try await workflow.loadRecord(previousID) }
         #expect(workspace.displayedJobStatus?.id == successorID)
         #expect(workspace.displayedJobStatus?.message == nil)
         #expect(workflow.jobError(for: successorID) == nil)
-        #expect(workflow.jobError(for: previousID) != nil)
-        await workspace.jobLog.flush()
-        let events = await workspace.jobLog.snapshot(matching: .init(errorsOnly: true))
-        #expect(events.entries.map(\.jobID) == [previousID])
-        #expect(events.entries.first?.step == "Check Result")
-        #expect(events.entries.first?.affectedPath == previous.manifest.destination)
+        #expect(workflow.record(for: previousID)?.revision == previous.revision)
     }
 
     @Test(arguments: [false, true])
@@ -927,7 +1087,8 @@ struct ExportWorkflowTests {
     }
 
     private func makeSetupPlugin(
-        in fixture: Fixture, folderDestination: Bool, acceptedFileKinds: [ExportFileKind] = [.raster], supportsRetry: Bool? = nil
+        in fixture: Fixture, folderDestination: Bool, acceptedFileKinds: [ExportFileKind] = [.raster],
+        options: [ExportOptionDefinition] = [], supportsRetry: Bool? = nil
     ) throws -> InstalledExportPlugin {
         let directory = fixture.root.appending(path: "Extensions", directoryHint: .isDirectory)
         let package = directory.appending(path: "Fixture", directoryHint: .isDirectory)
@@ -935,7 +1096,7 @@ struct ExportWorkflowTests {
         let descriptor = ExportPluginDescriptor(identifier: "example.review-fixture", displayName: "Review Fixture",
                                                 destinationLabel: "Destination",
                                                 destinationKind: folderDestination ? .folder : nil,
-                                                acceptedFileKinds: acceptedFileKinds, supportsRetry: supportsRetry)
+                                                acceptedFileKinds: acceptedFileKinds, options: options, supportsRetry: supportsRetry)
         try JSONEncoder().encode(descriptor).write(to: package.appending(path: "extension.json"))
         let program = package.appending(path: "export")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: program)
@@ -949,15 +1110,6 @@ struct ExportWorkflowTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(!workspace.exports.isWorking)
-    }
-
-    private func waitForExportReceipt(after revision: Int, jobID: UUID, in workspace: Workspace) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while (workspace.exports.records.first { $0.id == jobID }?.revision ?? -1) <= revision,
-              ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try #require((workspace.exports.records.first { $0.id == jobID }?.revision ?? -1) > revision)
     }
 
     private struct Fixture {
@@ -1101,7 +1253,7 @@ extension ExportWorkflowTests {
         #expect(jobs.count == 22)
     }
 
-    @Test func checkingAnExportResultReservesActionsUntilItSettles() async throws {
+    @Test func readingTheLogIsReadOnlyAndNeverResumesTheExport() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let jobLog = JobLog(fileURL: fixture.root.appending(path: "log.ndjson"))
@@ -1113,19 +1265,10 @@ extension ExportWorkflowTests {
         try #require(previous.pending > 0)
         try await workflow.loadRecord(id)
 
-        let otherID = UUID()
-        let check = try #require(workflow.checkResult(id))
-        #expect(workflow.checkingResultID == id)
-        #expect(!workflow.isWorking)
-        #expect(workflow.checkResult(id) == nil)
-        #expect(workflow.checkResult(otherID) == nil)
-        #expect(!workflow.canPerformJobAction)
-        #expect(workflow.activity == nil)
-        await check.value
-        #expect(workflow.checkingResultID == nil)
+        try await workflow.loadRecord(id)
         #expect(workflow.canPerformJobAction)
+        #expect(workflow.activity == nil)
         #expect(workflow.record(for: id)?.outcomes == previous.outcomes)
-        #expect(workflow.record(for: id)?.revision == previous.revision + 1)
-        #expect(workflow.jobError(for: otherID) == nil)
+        #expect(workflow.record(for: id)?.revision == previous.revision)
     }
 }

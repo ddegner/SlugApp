@@ -3,6 +3,41 @@ import FrameReviewCore
 import Testing
 
 struct ExportProtocolTests {
+    @Test func bundledAgentExamplesRoundTripAndRejectUnsafeLinks() throws {
+        let guide = try String(contentsOf: #require(ExportProtocol.pluginGuideURL), encoding: .utf8)
+        let examples = guide.components(separatedBy: "```json\n").dropFirst().map {
+            Data($0.components(separatedBy: "\n```")[0].utf8)
+        }
+        try #require(examples.count == 4)
+        let descriptor = try JSONDecoder().decode(ExportPluginDescriptor.self, from: examples[1])
+        let job = try JSONDecoder().decode(ExportJobManifest.self, from: examples[2])
+        try job.validate(against: descriptor)
+        let result = try JSONDecoder().decode(ExportJobResult.self, from: examples[3])
+        try result.validate(against: job)
+        #expect(result.shareURL == "https://delivery.example/s/client-1")
+        let path = "/tmp/Studio Selects.cocatalog"
+        let valid = ExportJobResult(protocolVersion: 2, jobID: job.jobID, extensionIdentifier: job.extensionIdentifier,
+                                    captures: result.captures, galleryURL: "https://delivery.example/gallery", catalogPath: path,
+                                    values: ["clientID": "123"])
+        try valid.validate(against: job)
+        #expect(valid.validatedCatalogPath == path && valid.validatedValues?["clientID"] == "123")
+        let badMetadata = ExportJobResult(protocolVersion: 2, jobID: job.jobID, extensionIdentifier: job.extensionIdentifier,
+                                          captures: result.captures, galleryURL: "file:///tmp/Test", catalogPath: "/tmp/../wrong.cocatalog",
+                                          values: ["bad key": "value"])
+        #expect(badMetadata.hasInvalidOutputs && badMetadata.validatedCatalogPath == nil)
+        #expect(badMetadata.validatedGalleryURL == nil && badMetadata.validatedValues == nil)
+        try badMetadata.validateDelivery(against: job)
+        #expect(throws: ExportProtocolError.self) { try badMetadata.validate(against: job) }
+        let wrongVersion = ExportJobResult(protocolVersion: 1, jobID: job.jobID, extensionIdentifier: job.extensionIdentifier,
+                                           captures: result.captures)
+        #expect(throws: ExportProtocolError.self) { try wrongVersion.validateDelivery(against: job) }
+        for invalid in ["file:///private/path", "http://delivery.example/link", "https://u:p@delivery.example/a", "https:///missing"] {
+            let bad = ExportJobResult(protocolVersion: job.protocolVersion, jobID: job.jobID, extensionIdentifier: job.extensionIdentifier,
+                                      captures: result.captures, shareURL: invalid)
+            #expect(throws: ExportProtocolError.self) { try bad.validate(against: job) }
+        }
+    }
+
     @Test func localFolderDescriptorAndIndependentReceiptUseTheSameContract() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let descriptorURL = root.appending(path: "Examples/ExportExtensions/LocalFolder/extension.json")
@@ -10,11 +45,12 @@ struct ExportProtocolTests {
         let descriptor = try decoder.decode(ExportPluginDescriptor.self, from: Data(contentsOf: descriptorURL))
         try descriptor.validate()
         #expect(descriptor.identifier == "org.framereview.local-folder")
+        #expect(descriptor.defaultTypes == [.jpeg])
         #expect(descriptor.effectiveDestinationKind == .folder)
         #expect(descriptor.acceptedFileKinds == [.raw, .raster, .xmp, .adjustment, .audio])
         let manifest = try decoder.decode(ExportJobManifest.self, from: Data("""
         {
-          "protocolVersion": 1,
+          "protocolVersion": 2,
           "jobID": "A0F285FF-4959-4FDE-ADCB-922B14854397",
           "extensionIdentifier": "org.framereview.local-folder",
           "destination": "/absolute/output",
@@ -35,13 +71,13 @@ struct ExportProtocolTests {
 
         let receipt = try decoder.decode(ExportJobResult.self, from: Data("""
         {
-          "protocolVersion": 1,
+          "protocolVersion": 2,
           "jobID": "A0F285FF-4959-4FDE-ADCB-922B14854397",
           "extensionIdentifier": "org.framereview.local-folder",
           "captures": [{
             "id": "34b36154-339c-4016-a951-f08a5b8c989e",
             "status": "accepted",
-            "outputIdentifier": "a0f285ff-4959-4fde-adcb-922b14854397/34b36154-339c-4016-a951-f08a5b8c989e"
+            "outputIdentifier": "Frame.JPG"
           }]
         }
         """.utf8))
@@ -80,7 +116,7 @@ struct ExportProtocolTests {
     }
 
     @Test func invalidDescriptorVersionsAndOptionDefinitionsAreRejected() throws {
-        #expect(throws: ExportProtocolError.unsupportedVersion(2)) { try descriptor(version: 2).validate() }
+        #expect(throws: ExportProtocolError.unsupportedVersion(3)) { try descriptor(version: 3).validate() }
         for invalid in [
             descriptor(identifier: "../extension"),
             descriptor(acceptedKinds: []),
@@ -116,7 +152,7 @@ struct ExportProtocolTests {
         ] {
             #expect(throws: ExportProtocolError.self) { try invalid.validate(against: folder) }
         }
-        #expect(throws: ExportProtocolError.unsupportedVersion(2)) { try manifest(version: 2).validate(against: folder) }
+        #expect(throws: ExportProtocolError.unsupportedVersion(3)) { try manifest(version: 3).validate(against: folder) }
     }
 
     @Test func manifestRejectsMisplacedPathsCollisionsAndUnusableMembers() throws {

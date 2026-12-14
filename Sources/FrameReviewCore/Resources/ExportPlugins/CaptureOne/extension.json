@@ -1,0 +1,25 @@
+{
+  "protocolVersion": 2,
+  "identifier": "org.framereview.capture-one",
+  "displayName": "Capture One",
+  "type": "nativeAction",
+  "action": "captureOneCatalog",
+  "presets": [
+    {
+      "name": "Capture One",
+      "files": "primaryOriginal",
+      "location": "currentFolder",
+      "catalogName": "{folder}",
+      "behavior": "addOrCreate",
+      "mixedValues": "ask"
+    },
+    {
+      "name": "Capture One Selects",
+      "files": "primaryOriginal",
+      "location": "currentFolder",
+      "catalogName": "{folder} Selects",
+      "behavior": "addOrCreate",
+      "mixedValues": "ask"
+    }
+  ]
+}

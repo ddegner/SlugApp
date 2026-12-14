@@ -182,7 +182,7 @@ final class Workspace {
     @ObservationIgnored private var activityKeyboardDismissal: ReviewActivityPresentation?
     let jobActivityClock = ReviewJobActivityClock()
     var readingFolderListings: [UUID: String] = [:]
-    var runningTransfer: Bool { transferWorkflow.isRunning }
+    var runningTransfer: Bool { transferWorkflow.isRunning || exports.applicationMoveTask != nil }
 
     private enum QuitPhase { case idle, confirming, stopping }
     @ObservationIgnored private var quitPhase = QuitPhase.idle

@@ -5,6 +5,105 @@ import Testing
 @testable import FrameReviewCore
 
 struct ExportJobStagingTests {
+    @Test func stagesEachFileCombinationAndDisclosesOnlyChosenOriginalPaths() async throws {
+        try await withFolders { source, jobs in
+            for ext in ["JPG", "ARW", "xmp"] {
+                try Data(ext.utf8).write(to: source.appending(path: "Frame." + ext))
+            }
+            let captures = try await readCaptures(source)
+            try #require(captures.count == 1)
+            let capture = try #require(captures.first)
+            let descriptor = ExportPluginDescriptor(protocolVersion: 2, identifier: "org.example.types", displayName: "Delivery",
+                destinationLabel: "Folder", acceptedFileKinds: [.raster, .raw, .xmp], requestedFields: [.originalPaths],
+                fileTypes: [.jpeg, .raw, .xmp], defaultFileTypes: [.jpeg])
+            #expect(descriptor.defaultTypes == [.jpeg])
+            #expect(throws: ExportProtocolError.self) { try descriptor.validateSelection([]) }
+            #expect(throws: ExportProtocolError.self) { try descriptor.validateSelection([.otherRaster]) }
+            let choices: [Set<ExportFileType>] = [[.jpeg], [.raw], [.xmp], [.jpeg, .raw], [.jpeg, .xmp],
+                                                  [.raw, .xmp], [.jpeg, .raw, .xmp]]
+            for selected in choices {
+                let paths = try await ExportMetadataField.photoValues([.originalPaths], for: capture,
+                    accepted: Set(descriptor.acceptedFileKinds), date: .now, timeZone: .current, reader: XMPStore(), fileTypes: selected)
+                let expected = capture.files.filter { selected.contains(ExportFileType($0)) }
+                #expect(paths["originalPaths"] == expected.map(\.url.path))
+                let disclosure = ExportDisclosure(enabled: [.originalPaths], photos: [capture.id: paths])
+                let job = try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Shoot",
+                    options: [:], jobID: UUID(), jobsRoot: jobs, filenameStem: { _, _ in "Client_0001" },
+                    disclosure: disclosure, fileTypes: selected)
+                try job.revalidate()
+                let staged = try #require(job.manifest.captures.first)
+                #expect(staged.files.count == selected.count)
+                #expect(staged.metadata == paths)
+                #expect(staged.files.map(\.kind) == expected.map { ExportFileKind($0.kind) })
+                for (file, original) in zip(staged.files, expected) {
+                    #expect(file.path.hasSuffix("/Client_0001." + original.url.pathExtension))
+                    #expect(try Data(contentsOf: original.url) == Data(original.url.pathExtension.utf8))
+                }
+            }
+        }
+    }
+
+    @Test func contextRequiresBothTheDeclarationAndTheSavedGrant() async throws {
+        try await withFolders { source, jobs in
+            let image = source.appending(path: "Sample.jpg")
+            try Data("photo".utf8).write(to: image)
+            try Data("extra".utf8).write(to: source.appending(path: "Sample.xmp"))
+            let captures = try await readCaptures(source)
+            let capture = try #require(captures.first)
+            let descriptor = ExportPluginDescriptor(protocolVersion: 2, identifier: "com.example.delivery", displayName: "Delivery",
+                                                    destinationLabel: "Folder", acceptedFileKinds: [.raster],
+                                                    requestedFields: [.originalPaths, .folder])
+            let invalid: [ExportDisclosure] = [
+                .init(context: ["folder": "unapproved"]),
+                .init(enabled: [.folder], photos: [capture.id: ["originalPaths": [image.path]]]),
+                .init(enabled: [.folderPath], context: ["folderPath": source.path])
+            ]
+            for disclosure in invalid {
+                let id = UUID()
+                await #expect(throws: ExportProtocolError.self) {
+                    try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Samples",
+                                                      options: [:], jobID: id, jobsRoot: jobs, disclosure: disclosure)
+                }
+                #expect(!FileManager.default.fileExists(atPath: jobs.appending(path: id.uuidString).path))
+            }
+            let photo = try await ExportMetadataField.photoValues([.originalPaths], for: capture, accepted: [.raster],
+                                                                   date: .now, timeZone: .current, reader: XMPStore())
+            let approved = ExportDisclosure(enabled: [.originalPaths], photos: [capture.id: photo])
+            let job = try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Samples",
+                                                       options: [:], jobID: UUID(), jobsRoot: jobs, disclosure: approved)
+            #expect(job.manifest.context == nil)
+            #expect(job.manifest.captures.first?.metadata == ["originalPaths": [capture.primary.url.path]])
+            #expect(job.manifest.captures.first?.files.count == 1)
+        }
+    }
+
+    @Test func renameIncludesCompanionsAndRejectsDuplicateOrUnsafeNamesBeforeStaging() async throws {
+        try await withFolders { source, jobs in
+            for name in ["One.JPG", "One.XMP", "Two.JPG"] {
+                try Data(name.utf8).write(to: source.appending(path: name))
+            }
+            let captures = try await readCaptures(source)
+            let descriptor = ExportPluginDescriptor(identifier: "com.example.delivery", displayName: "Delivery",
+                                                    destinationLabel: "Folder", acceptedFileKinds: [.raster, .xmp])
+            for invalidName in ["same", "../escape", "unsafe:name"] {
+                let id = UUID()
+                await #expect(throws: ExportProtocolError.self) {
+                    try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Samples",
+                                                      options: [:], jobID: id, jobsRoot: jobs, filenameStem: { _, _ in invalidName })
+                }
+                #expect(!FileManager.default.fileExists(atPath: jobs.appending(path: id.uuidString).path))
+            }
+            let job = try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Samples",
+                                                       options: [:], jobID: UUID(), jobsRoot: jobs,
+                                                       filenameStem: { _, index in "Photo_\(index)" })
+            try job.revalidate()
+            for (index, item) in job.manifest.captures.enumerated() {
+                #expect(item.files.allSatisfy { $0.path.contains("/Photo_\(index).") })
+            }
+            #expect(job.manifest.captures.flatMap(\.files).count == 3)
+        }
+    }
+
     @Test func publishesOnlyAcceptedMembersWithExactNamesAndIndependentBytes() async throws {
         try await withFolders { source, jobs in
             let rasterName = PhotoLibrary.caseSensitiveNames(at: source) ? "Résumé Frame.JpG" : "RÉSUMÉ frame.JpG"

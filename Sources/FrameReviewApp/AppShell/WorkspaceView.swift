@@ -567,6 +567,7 @@ struct ReviewFooter<Content: View>: View {
     let height: CGFloat
     @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var colorScheme
+    @State private var emailRecord: ExportJobRecord?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -580,6 +581,16 @@ struct ReviewFooter<Content: View>: View {
                         .lineLimit(1)
                         .help(status)
                         .accessibilityIdentifier("reviewFooterStatusMessage")
+                    if let copy = workspace.exports.copiedStatus, status == copy.text {
+                        if copy.single, let record = workspace.exports.record(for: copy.job),
+                           record.finishedLink != nil, record.draftStatus == nil, ExportEmailRequest.helper != nil {
+                            Button("Draft Email…") { emailRecord = record }
+                                .buttonStyle(.link).font(.caption)
+                        } else {
+                            Button("Show in Log") { workspace.openJobLog(jobID: copy.job) }
+                                .buttonStyle(.link).font(.caption)
+                        }
+                    }
                 }
                 content()
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -587,6 +598,11 @@ struct ReviewFooter<Content: View>: View {
             .padding(.leading, 6)
             .padding(.trailing, 12)
             .frame(height: height)
+            .sheet(item: $emailRecord) { record in
+                if let link = record.finishedLink {
+                    ExportEmailSheet(workflow: workspace.exports, record: record, link: link)
+                }
+            }
             .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))
         }
     }

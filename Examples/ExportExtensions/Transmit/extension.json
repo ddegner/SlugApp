@@ -1,0 +1,33 @@
+{
+  "protocolVersion": 2,
+  "identifier": "org.framereview.transmit-sftp",
+  "displayName": "Transmit SFTP",
+  "type": "executable",
+  "destinationLabel": "Transmit favorite",
+  "destinationKind": "text",
+  "acceptedFileKinds": [
+    "raster",
+    "raw",
+    "xmp"
+  ],
+  "options": [
+    {
+      "key": "favoriteID",
+      "kind": "text",
+      "label": "Favorite ID (optional)"
+    },
+    {
+      "key": "subfolder",
+      "kind": "subfolder",
+      "label": "Subfolder"
+    }
+  ],
+  "fileTypes": [
+    "jpeg",
+    "raw",
+    "xmp"
+  ],
+  "defaultFileTypes": [
+    "jpeg"
+  ]
+}

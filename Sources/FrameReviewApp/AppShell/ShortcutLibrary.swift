@@ -10,13 +10,21 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
 
     static let defaultID = "frame-review-default"
 
+    /// Keep the alternate built-in export keys on the photo surface. Custom sets own their bindings.
+    var alternateExportShortcut: ShortcutChord? {
+        guard isBuiltIn else { return nil }
+        let quick = ShortcutChord(key: "e", modifiers: .command)
+        let alternate = bindings[.exportPhotos] == quick ? ShortcutChord(key: "x", modifiers: [.command, .control]) : quick
+        return bindings.values.contains(alternate) ? nil : alternate
+    }
+
     static let builtIns: [Self] = {
         let standard: [ShortcutCommand: ShortcutChord] = {
             var bindings: [ShortcutCommand: ShortcutChord] = [
                 .openFolder: chord("o", .command), .recheckFolder: chord("/", .command),
                 .ingest: chord("g", .command), .rename: .windowMinimize, .moveToTrash: chord("delete", .command),
-                .copyPhotos: chord("y", .command), .exportPhotos: chord("x", [.control, .command]),
-                .openInEditor: chord("e", .command), .deselectPhotos: chord("d", .command),
+                .copyPhotos: chord("y", .command), .exportPhotos: chord("e", .command),
+                .deselectPhotos: chord("d", .command),
                 .findByFilename: chord("f", .command), .singlePhoto: chord("o"),
                 .compareHorizontally: chord("h"), .compareVertically: chord("v"),
                 .zoomIn: chord("+", .command), .zoomOut: chord("-", .command), .toggleFit: chord("z"),

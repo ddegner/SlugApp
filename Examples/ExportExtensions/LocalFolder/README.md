@@ -29,7 +29,7 @@ The manifest uses job-scoped UUIDs and paths relative to the job folder. The cap
 
 ```json
 {
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "jobID": "A0F285FF-4959-4FDE-ADCB-922B14854397",
   "extensionIdentifier": "org.framereview.local-folder",
   "destination": "/absolute/output",
@@ -48,8 +48,6 @@ The manifest uses job-scoped UUIDs and paths relative to the job folder. The cap
 
 The result repeats `protocolVersion`, `jobID`, and `extensionIdentifier`. Each entry in `captures` gives the ID and an `accepted`, `failed`, or `pending` status. An accepted entry supplies the destination-relative `outputIdentifier`. A failed entry can include a concise `message`.
 
-Request a cooperative stop by creating a regular file named `stop` in the job folder. Leave the marker in place until the helper exits. The helper checks it while reading and copying. Captures verified before the stop keep their accepted receipts, and unfinished captures stay pending. When running the helper directly, wait for it to exit before removing the marker and repeating the command with the same manifest. The helper can then verify files that were published before the stop and copy missing files for unresolved captures.
+The protocol 2 helper writes directly to the resolved destination, including any subfolder created by Frame Review. Choose the files and optional renaming pattern in the preset. The destination filesystem must support hard links. All filenames and sizes are checked first. A name collision stops delivery. Each verified copy is published exclusively.
 
-In Frame Review, use **Check Result** in **Window → Log** to read the latest receipt for the original job without running the helper again. To send photos again, start a new export from the originals. Each subsequent export gets its own job ID and manifest. Frame Review asks for confirmation before resending the full selection to the same destination when an earlier attempt may have started and remains incomplete.
-
-The program puts each capture under a job and capture ID directory in the chosen destination. It publishes completed files exclusively and reports a differing existing file as a conflict. Retain `result.json` when repeating the helper directly with the same manifest. A validated accepted entry records an earlier delivery, so the helper skips that capture even if the delivery has moved or its prepared files have been reclaimed. The helper verifies existing bytes for unresolved captures before accepting them and preserves accepted entries if the destination is unavailable. It stops before copying if the existing receipt has invalid identity or capture entries. Destination filesystems need hard-link support for publication. Only one process can run a job at a time. Read the receipt for per-capture results even after a successful process exit.
+A regular file named `stop` in the job directory stops work between chunks. Read the receipt to distinguish completed captures from partial ones. The helper claims the result file before copying and refuses a second invocation. The legacy v1 layout is retained for older manifests only.

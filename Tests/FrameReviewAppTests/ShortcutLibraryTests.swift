@@ -14,6 +14,8 @@ struct ShortcutLibraryTests {
             let standard = presets[0].bindings
             #expect(standard[.ingest] == chord("g", .command))
             #expect(standard[.copyPhotos] == chord("y", .command))
+            #expect(standard[.exportPhotos] == chord("e", .command))
+            #expect(standard[.openInEditor] == nil)
             #expect(standard[.showPreview] == chord("r", .command))
             #expect(standard[.recheckFolder] == chord("/", .command))
             #expect(standard[.compareHorizontally] == chord("h"))

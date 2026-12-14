@@ -1,0 +1,11 @@
+{
+  "protocolVersion": 2,
+  "identifier": "org.framereview.open-in-application",
+  "displayName": "Open in Application",
+  "type": "nativeAction",
+  "action": "openInApplication",
+  "presets": [
+    { "name": "Open in Place", "files": "primaryOriginal", "mode": "openInPlace" },
+    { "name": "Move and Open", "files": "primaryOriginal", "mode": "moveAndOpen" }
+  ]
+}

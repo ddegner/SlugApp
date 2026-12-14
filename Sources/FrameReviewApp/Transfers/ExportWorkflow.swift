@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import FrameReviewCore
 import Observation
 
@@ -24,10 +24,23 @@ final class ExportDraft: Identifiable {
 
     let id = UUID()
     let source: FolderLease
+    var reviewWindow: ReviewWindow = .contactSheet
+    var destinations = ExportDestinations()
+    var filenamePattern = ""
+    let namingDate: Date
+    let namingTimeZone: TimeZone
     private(set) var captures: [PhotoCapture]
     private let capturePositions: [String: Int]
     var plugins: [InstalledExportPlugin] = []
     var pluginIssues: [String] = []
+    var nativePackages: [ExportNativePackage] = []
+    var enabledFields = Set<ExportMetadataField>()
+    var fileTypes = Set<ExportFileType>() {
+        didSet { if fileTypes != oldValue { updateScope() } }
+    }
+    var subfolderPattern = ""
+    var resolution = ExportResolution()
+    var valuePrompt: ExportValuePrompt?
     var pluginID: String?
     private(set) var destinationFolder: FolderLease?
     private(set) var destinationSnapshot: IngestDirectorySnapshot?
@@ -36,11 +49,13 @@ final class ExportDraft: Identifiable {
     var embedSavedXMP: Bool
     var scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
     var error: String?
-    var pendingResendWarning: ExportResendWarning?
 
-    init(source: FolderLease, captures: [PhotoCapture], embedSavedXMP: Bool = false) {
+    init(source: FolderLease, captures: [PhotoCapture], embedSavedXMP: Bool = false,
+         namingDate: Date = Date(), namingTimeZone: TimeZone = .current) {
         self.source = source
         self.captures = captures
+        self.namingDate = namingDate
+        self.namingTimeZone = namingTimeZone
         capturePositions = Dictionary(captures.enumerated().map { ($0.element.id, $0.offset) },
                                       uniquingKeysWith: { first, _ in first })
         self.embedSavedXMP = embedSavedXMP
@@ -49,7 +64,7 @@ final class ExportDraft: Identifiable {
     var plugin: InstalledExportPlugin? { plugins.first { $0.id == pluginID } }
 
     var offersSavedXMP: Bool {
-        guard let kinds = plugin?.descriptor.acceptedFileKinds, kinds.contains(.raster), !kinds.contains(.xmp) else { return false }
+        guard fileTypes.contains(.jpeg), !fileTypes.contains(.xmp) else { return false }
         return captures.contains { $0.raster.flatMap(MetadataEmbeddingFormat.init(image:)) == .jpeg }
     }
 
@@ -58,16 +73,19 @@ final class ExportDraft: Identifiable {
         return destinationText
     }
 
-    var resendWarning: ExportResendWarning? {
-        guard let warning = pendingResendWarning, warning.exporterID == pluginID,
-              warning.destination == destination else { return nil }
-        return warning
+    var expectsShareURL: Bool {
+        guard let descriptor = plugin?.descriptor else { return false }
+        guard descriptor.providesShareURL == true else { return false }
+        if let option = descriptor.options.first(where: { $0.noShareValue != nil }), let value = option.noShareValue {
+            return options[option.key] != .text(value)
+        }
+        return true
     }
 
     var canStart: Bool {
         guard let descriptor = plugin?.descriptor, !destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               scope.includedFiles > 0, scope.incompatibleCaptures == 0 else { return false }
-        return (try? descriptor.validateOptions(options)) != nil
+        return (try? descriptor.validateSelection(fileTypes)) != nil && (try? descriptor.validateOptions(options)) != nil
     }
 
     func select(_ id: String?) {
@@ -76,15 +94,18 @@ final class ExportDraft: Identifiable {
         destinationSnapshot = nil
         destinationText = ""
         error = nil
-        pendingResendWarning = nil
         options = [:]
+        enabledFields = []
+        fileTypes = []
+        subfolderPattern = ""
         scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
         guard let descriptor = plugin?.descriptor else { return }
+        fileTypes = descriptor.defaultTypes
+        if descriptor.directDestination != nil { destinationText = "{folder}" }
         options = Dictionary(uniqueKeysWithValues: descriptor.options.compactMap { definition in
             let value = definition.defaultValue ?? (definition.isRequired && definition.kind == .boolean ? .flag(false) : nil)
             return value.map { (definition.key, $0) }
         })
-        updateScope()
     }
 
     func advanceMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
@@ -95,22 +116,21 @@ final class ExportDraft: Identifiable {
     }
 
     func updateScope() {
-        guard let descriptor = plugin?.descriptor else { return }
-        let kinds = Set(descriptor.acceptedFileKinds)
+        guard plugin != nil else { return }
         var included = 0
         var omitted = 0
         var incompatible = 0
         for capture in captures {
-            var hasImage = false
+            var hasMatch = false
             for file in capture.files {
-                if kinds.contains(ExportFileKind(file.kind)) {
+                if fileTypes.contains(ExportFileType(file)) {
                     included += 1
-                    hasImage = hasImage || file.kind.isImage
+                    hasMatch = true
                 } else {
                     omitted += 1
                 }
             }
-            if !hasImage { incompatible += 1 }
+            if !hasMatch { incompatible += 1 }
         }
         scope = Scope(includedFiles: included, omittedFiles: omitted, incompatibleCaptures: incompatible)
     }
@@ -121,6 +141,11 @@ final class ExportDraft: Identifiable {
         destinationFolder = lease
         destinationSnapshot = snapshot
         error = nil
+    }
+
+    func clearDestinationFolder() {
+        destinationFolder = nil
+        destinationSnapshot = nil
     }
 }
 
@@ -148,14 +173,19 @@ final class ExportWorkflow {
     private let jobLog: JobLog
     var draft: ExportDraft?
     var activity: Activity?
+    var applicationMoveTask: Task<[URL], Error>?
     var waitingForMetadata = false
-    private(set) var checkingResultID: UUID?
     var records: [ExportJobRecord] = []
     private var loadingPluginDraftID: UUID?
     private var jobIssues: [UUID: Issue] = [:]
     var windowVisible = false
-    private(set) var pendingWindowDismissalID: UUID?
+    @ObservationIgnored weak var pickerWindow: NSWindow?
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored var copyLinks: @MainActor (String) -> Bool = { text in
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(text, forType: .string)
+    }
+    var copiedStatus: (text: String, job: UUID, single: Bool)?
 
     init(root: URL, jobLog: JobLog) {
         store = ExportJobStore(root: root)
@@ -167,7 +197,11 @@ final class ExportWorkflow {
         return false
     }
     var isWorking: Bool { activity != nil }
-    var canPerformJobAction: Bool { !isWorking && checkingResultID == nil }
+    private var stopRequested: Bool {
+        if case .sending(_, true) = activity { return true }
+        return false
+    }
+    var canPerformJobAction: Bool { !isWorking && applicationMoveTask == nil }
     var loadingPlugins: Bool { draft != nil && loadingPluginDraftID == draft?.id }
 
     func record(for jobID: UUID) -> ExportJobRecord? { records.first { $0.id == jobID } }
@@ -186,12 +220,18 @@ final class ExportWorkflow {
             let previous = draft.plugin
             let plugins = discovery.plugins
             draft.plugins = plugins
+            draft.nativePackages = discovery.native
             draft.pluginIssues = discovery.issues
+            if draft.destinations.selection != nil {
+                draft.chooseDestination(draft.destinations.selection)
+                return
+            }
             if let previous, let match = plugins.first(where: { $0.id == previous.id }),
                match.descriptor == previous.descriptor { return }
             draft.select(plugins.first?.id)
         case .failure(let error):
             draft.plugins = []
+            draft.nativePackages = []
             draft.pluginIssues = []
             draft.select(nil)
             draft.error = error.localizedDescription
@@ -204,64 +244,42 @@ final class ExportWorkflow {
         upsert(record)
     }
 
-    @discardableResult
-    func checkResult(
-        _ id: UUID, onSuccess: @escaping @MainActor (ExportJobRecord) -> Void = { _ in }
-    ) -> Task<Void, Never>? {
-        guard canPerformJobAction else { return nil }
-        checkingResultID = id
-        resetIssues(for: id)
-        return Task {
-            defer { checkingResultID = nil }
-            do {
-                let record = try await store.reconcile(id)
-                upsert(record)
-                onSuccess(record)
-            } catch {
-                jobIssues[id]?.message = logFailure(error, step: "Check Result", jobID: id)
-            }
-        }
-    }
-
     func start(
-        _ draft: ExportDraft, confirmingResend: ExportResendWarning? = nil,
+        _ draft: ExportDraft,
         runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
         prepareMetadata: @escaping @MainActor () async throws -> Void = {},
         admitRegistration: @escaping @MainActor () throws -> (@MainActor () -> Void) = { {} },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
-        onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in }
+        onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
+        onLinksCopied: @escaping @MainActor (UUID, Int) -> Void = { _, _ in }
     ) {
         guard canPerformJobAction, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
         let jobID = UUID()
-        let destination = draft.destination
-        let options = draft.options
+        let naming = draft.exportNaming()
+        let displayName = draft.destinations.selected?.plugin?.descriptor.identifier == plugin.id
+            ? draft.destinations.selected?.name ?? plugin.descriptor.displayName : plugin.descriptor.displayName
         let embedSavedJPEG = draft.offersSavedXMP && draft.embedSavedXMP
-        var source: FolderLease? = draft.source
+        let expectsShareURL = draft.expectsShareURL
+        let autoCopy = expectsShareURL &&
+            draft.destinations.selected?.plugin?.descriptor == plugin.descriptor &&
+            draft.destinations.selected?.copyLinkAutomatically == true
         let destinationFolder = draft.destinationFolder
         let destinationSnapshot = draft.destinationSnapshot
-        if let destinationSnapshot {
-            let privatePaths = store.jobsRoot.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
-            if destinationSnapshot.url.pathComponents.starts(with: privatePaths) {
-                draft.error = "Choose a destination outside Frame Review’s export staging folder."
-                return
-            }
-        }
-        pendingWindowDismissalID = nil
         activity = .preparing(jobID, completed: 0, total: draft.captures.count)
         draft.error = nil
-        draft.pendingResendWarning = nil
         resetIssues(for: jobID)
         task = Task { [weak self] in
             guard let self else { return }
+            var prepared: [(job: StagedExportJob, folder: IngestDirectorySnapshot?)] = []
+            var registered = 0
             defer {
-                publishOutcome(id: jobID, handler: onOutcome)
                 activity = nil
                 task = nil
-                if !windowVisible { self.draft = nil }
+                draft.resolution = .init()
+                if !(pickerWindow?.isVisible ?? windowVisible), self.draft === draft { self.draft = nil }
                 withExtendedLifetime(destinationFolder) {}
             }
             do {
-                try await store.validateResend(exporterID: plugin.id, destination: destination, confirmation: confirmingResend)
                 try await ExportPluginRunner.verifyInstallation(plugin)
                 if let destinationFolder {
                     try await Self.validateDestination(destinationFolder, snapshot: destinationSnapshot)
@@ -269,65 +287,124 @@ final class ExportWorkflow {
                 try await prepareMetadata()
                 try Task.checkCancellation()
                 let captures = draft.captures
-                guard draft.plugin?.descriptor == plugin.descriptor else {
+                guard draft.plugin?.descriptor == plugin.descriptor, draft.fileTypes == naming.fileTypes else {
                     throw HandoffAdmissionError(reason: "The exporter changed. Check the export setup and start again.")
                 }
                 draft.updateScope()
-                let staged: StagedExportJob
-                do {
-                    defer { source = nil }
-                    staged = try await prepare(captures, source: source, plugin: plugin, destination: destination,
-                                               options: options, jobID: jobID, embedSavedJPEG: embedSavedJPEG)
+                guard draft.scope.incompatibleCaptures == 0 else {
+                    throw HandoffAdmissionError(reason: "Some photos have no matching files. Check the file selection.")
                 }
-                let record: ExportJobRecord
-                do {
-                    if let destinationFolder {
-                        try await Self.validateDestination(destinationFolder, snapshot: destinationSnapshot)
-                    }
+                let groups = try await naming.groups(captures)
+                let batchID = groups.count > 1 ? UUID() : nil
+                let privateDirectory = store.jobsRoot.deletingLastPathComponent().resolvingSymlinksInPath()
+                for group in groups {
+                    try plugin.descriptor.validateOptions(group.options)
+                }
+                // Finish preparing every group before sending the first one.
+                var count = 0
+                for (index, group) in groups.enumerated() {
                     try Task.checkCancellation()
-                    guard draft.captures == captures else {
-                        throw HandoffAdmissionError(reason: "Metadata changed while preparing this export. Start the export again.")
-                    }
-                    guard draft.plugin?.descriptor == plugin.descriptor else {
-                        throw HandoffAdmissionError(reason: "The exporter changed. Check the export setup and start again.")
-                    }
-                    let releaseAdmission = try admitRegistration()
-                    defer { releaseAdmission() }
-                    record = try await store.register(staged.manifest, exporterName: plugin.descriptor.displayName,
-                                                      expectedStagingIdentity: staged.directoryIdentity,
-                                                      preparedCopies: staged.preparedCopies,
-                                                      resendConfirmation: confirmingResend)
-                } catch {
-                    await Task.detached(priority: .utility) { staged.discardBeforeLaunch() }.value
-                    throw error
-                }
-                upsert(record)
-                if Task.isCancelled {
-                    upsert(try await store.finishBeforeLaunch(jobID, message: "Stopped before the exporter started."))
-                    return
-                }
-                self.draft = nil
-                activity = .sending(jobID, stopRequested: false)
-                pendingWindowDismissalID = jobID
-                onAccepted(record)
-                do {
-                    try await launch(plugin, jobID: jobID, runPlugin: runPlugin) {
-                        try staged.revalidate()
-                        if let destinationFolder, IngestDirectorySnapshot(destinationFolder.url) != destinationSnapshot {
-                            throw ExportProtocolError.invalidManifest("The destination changed. Choose it again before exporting.")
+                    let folder: IngestDirectorySnapshot?
+                    if let destinationSnapshot {
+                        folder = try await ExportSubfolder.prepare(group.destination, in: destinationSnapshot,
+                                                                   excluding: privateDirectory)
+                    } else { folder = nil }
+                    let disclosure = ExportDisclosure(enabled: naming.enabled, context: group.context, photos: group.metadata)
+                    let staged = try await ExportJobStager.prepare(
+                        captures: group.captures, descriptor: plugin.descriptor, destination: group.destination,
+                        options: group.options, jobID: index == 0 ? jobID : UUID(), jobsRoot: store.jobsRoot,
+                        embedSavedJPEG: embedSavedJPEG, filenameStem: group.filenameStem, disclosure: disclosure,
+                        batchID: batchID, fileTypes: naming.fileTypes
+                    ) { [weak self, count] completed, _ in
+                        Task { @MainActor in
+                            if case let .preparing(id, previous, total) = self?.activity, id == jobID,
+                               count + completed > previous {
+                                self?.activity = .preparing(jobID, completed: count + completed, total: total)
+                            }
                         }
                     }
-                } catch let error as ExportPluginRunner.BeforeLaunch {
-                    upsert(try await store.finishBeforeLaunch(jobID, message: error.localizedDescription, refused: true))
-                    return
+                    count += group.captures.count
+                    prepared.append((staged, folder))
                 }
-            } catch let warning as ExportResendWarning {
-                draft.pendingResendWarning = warning
+                for (staged, folder) in prepared {
+                    try Task.checkCancellation()
+                    if case .sending(_, true) = activity { break }
+                    let id = staged.manifest.jobID
+                    if let destinationFolder { try await Self.validateDestination(destinationFolder, snapshot: destinationSnapshot) }
+                    guard draft.captures == captures, draft.plugin?.descriptor == plugin.descriptor,
+                          draft.fileTypes == naming.fileTypes else {
+                        throw HandoffAdmissionError(reason: "Metadata or plugin changed during export. Review the selection.")
+                    }
+                    if case .sending(_, true) = activity { break }
+                    let record: ExportJobRecord
+                    do {
+                        let release = try admitRegistration()
+                        defer { release() }
+                        record = try await store.register(staged.manifest, exporterName: displayName,
+                                                          expectedStagingIdentity: staged.directoryIdentity,
+                                                          preparedCopies: staged.preparedCopies, batchID: batchID,
+                                                          expectsShareURL: expectsShareURL)
+                    }
+                    registered += 1
+                    upsert(record)
+                    defer { publishOutcome(id: id, handler: onOutcome) }
+                    if Task.isCancelled || stopRequested {
+                        upsert(try await store.finishBeforeLaunch(id, message: "Stopped before the exporter started."))
+                        break
+                    }
+                    activity = .sending(id, stopRequested: false)
+                    // Dismiss the actual picker while it still has content. A SwiftUI
+                    // dismissal request can be ignored while the close button is disabled.
+                    if registered == 1, self.draft === draft {
+                        pickerWindow?.close()
+                        self.draft = nil
+                    }
+                    onAccepted(record)
+                    do {
+                        try await launch(plugin, jobID: id, runPlugin: runPlugin) {
+                            try staged.revalidate()
+                            if let folder, IngestDirectorySnapshot(folder.url) != folder {
+                                throw ExportProtocolError.invalidManifest("The destination changed. Choose it again before exporting.")
+                            }
+                        }
+                    } catch let error as ExportPluginRunner.BeforeLaunch {
+                        upsert(try await store.finishBeforeLaunch(id, message: error.localizedDescription, refused: true))
+                        break
+                    }
+                    guard let outcome = self.record(for: id), !outcome.deliveryUnknown,
+                          outcome.cooperativeStopRequested != true, outcome.interruptedOnQuit != true else { break }
+                    if outcome.expectsShareURL == true && outcome.finishedLinks.isEmpty { break }
+                }
+                // Only the live, complete batch may change the clipboard. Never copy from history.
+                if autoCopy, !stopRequested, !Task.isCancelled, registered == prepared.count,
+                   let last = prepared.last?.job.manifest.jobID {
+                    let groups = prepared.map { self.record(for: $0.job.manifest.jobID)?.finishedLinks ?? [] }
+                    let links = groups.flatMap { $0 }
+                    if groups.allSatisfy({ !$0.isEmpty }), Set(links).count == links.count {
+                        if copyLinks(links.joined(separator: "\n")) {
+                            onLinksCopied(last, links.count)
+                        } else {
+                            jobIssues[last, default: Issue()].message = "Clipboard unavailable. Use Copy Link in the Log."
+                            jobLog.record(.init(jobID: last, workflow: .export, severity: .error,
+                                                step: "Copy Link", message: "Could not copy the verified link."))
+                        }
+                    }
+                }
+            } catch let prompt as ExportValuePrompt {
+                draft.valuePrompt = prompt
             } catch is CancellationError {
                 self.draft?.error = "Export preparation stopped."
             } catch {
                 if let draft = self.draft { draft.error = error.localizedDescription }
                 else { jobIssues[jobID]?.message = logFailure(error, step: "Finish Export", jobID: jobID) }
+            }
+            if registered < prepared.count {
+                let unused = prepared.dropFirst(registered).map(\.job)
+                if registered > 0 {
+                    jobLog.record(.init(jobID: jobID, workflow: .export, severity: .error, step: "Remaining destinations",
+                                        message: "\(unused.count) destinations were not sent."))
+                }
+                await Task.detached(priority: .utility) { unused.forEach { $0.discardBeforeLaunch() } }.value
             }
         }
     }
@@ -362,22 +439,6 @@ final class ExportWorkflow {
         upsert(try await store.reconcile(jobID, runnerReturned: true, runnerIssue: issue))
     }
 
-    private func prepare(
-        _ captures: [PhotoCapture], source: FolderLease?, plugin: InstalledExportPlugin, destination: String,
-        options: [String: ExportOptionValue], jobID: UUID, embedSavedJPEG: Bool
-    ) async throws -> StagedExportJob {
-        defer { withExtendedLifetime(source) {} }
-        return try await ExportJobStager.prepare(captures: captures, descriptor: plugin.descriptor,
-                                                 destination: destination, options: options, jobID: jobID,
-                                                 jobsRoot: store.jobsRoot, embedSavedJPEG: embedSavedJPEG) { [weak self] completed, total in
-            Task { @MainActor in
-                if case let .preparing(id, previous, _) = self?.activity, id == jobID, completed > previous {
-                    self?.activity = .preparing(jobID, completed: completed, total: total)
-                }
-            }
-        }
-    }
-
     func stop(jobID: UUID? = nil) async {
         if let jobID, activity?.jobID != jobID { return }
         switch activity {
@@ -392,6 +453,8 @@ final class ExportWorkflow {
     }
 
     func stopForQuit() async {
+        // A verified move must finish retiring the reviewed sources before exit.
+        _ = await applicationMoveTask?.result
         guard case let .sending(id, stopRequested) = activity else {
             await stop()
             return
@@ -432,7 +495,7 @@ final class ExportWorkflow {
         return message
     }
 
-    private func upsert(_ record: ExportJobRecord) {
+    func upsert(_ record: ExportJobRecord) {
         if let index = records.firstIndex(where: { $0.id == record.id }) {
             if records[index].revision <= record.revision { records[index] = record }
         } else {
@@ -441,19 +504,9 @@ final class ExportWorkflow {
         }
     }
 
-    func consumePendingWindowDismissal(_ id: UUID) -> Bool {
-        guard pendingWindowDismissalID == id, !isPreparing else { return false }
-        pendingWindowDismissalID = nil
-        return true
-    }
-
-    func clearPendingWindowDismissal() {
-        pendingWindowDismissalID = nil
-    }
-
-    func windowClosed() {
+    func windowClosed(_ window: NSWindow) {
+        guard pickerWindow === window else { return }
         windowVisible = false
-        pendingWindowDismissalID = nil
         if !isWorking { draft = nil }
     }
 }
@@ -471,16 +524,18 @@ extension Workspace {
             else { openJobLog(jobID: activity.jobID) }
             return
         }
-        exports.clearPendingWindowDismissal()
         if exports.draft == nil, let tab = activeTab {
-            exports.draft = ExportDraft(source: tab.lease, captures: currentSelection,
-                                        embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
+            let draft = ExportDraft(source: tab.lease, captures: currentSelection,
+                                    embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
+            draft.reviewWindow = keyReviewWindow
+            draft.destinations = .load(from: saved)
+            exports.draft = draft
         }
-        presentExportWindow?()
+        if exports.draft != nil { presentExportWindow?() }
     }
 
     func startExport(
-        _ draft: ExportDraft, confirmingResend: ExportResendWarning? = nil,
+        _ draft: ExportDraft,
         runPlugin: @escaping ExportWorkflow.PluginLauncher = ExportPluginRunner.launch
     ) {
         guard exports.draft === draft, exports.canPerformJobAction else { return }
@@ -498,7 +553,7 @@ extension Workspace {
                 throw HandoffAdmissionError(reason: block)
             }
         }
-        exports.start(draft, confirmingResend: confirmingResend, runPlugin: runPlugin, prepareMetadata: { [weak self] in
+        exports.start(draft, runPlugin: runPlugin, prepareMetadata: { [weak self] in
             guard let self else { throw CancellationError() }
             if needsDeliveryMetadataWait(for: draft.captures) {
                 exports.waitingForMetadata = true
@@ -518,26 +573,11 @@ extension Workspace {
                          affectedPath: record.manifest.destination)
         }, onOutcome: { [weak self] record in
             self?.finishExportJob(record)
+        }, onLinksCopied: { [weak self] job, count in
+            let text = count == 1 ? "Link copied" : "\(count) links copied"
+            self?.exports.copiedStatus = (text, job, count == 1)
+            self?.postReviewStatus(text, duration: .seconds(6))
         })
-    }
-
-    func checkExportResult(_ id: UUID) {
-        guard !isQuitting else { return }
-        exports.checkResult(id) { [weak self] record in
-            self?.updateCheckedExport(record)
-        }
-    }
-
-    private func updateCheckedExport(_ record: ExportJobRecord) {
-        if let draft = exports.draft, draft.pendingResendWarning?.jobID == record.id {
-            draft.pendingResendWarning = record.resendWarning
-        }
-        let status = JobStatus.exportOutcome(record)
-        recordJobLog(jobID: record.id, workflow: .export, step: "Check Result", message: status.message ?? status.headline,
-                     affectedPath: record.manifest.destination)
-        if jobOutcomes.first(where: { $0.id == record.id }) != status {
-            showJobOutcome(status)
-        }
     }
 
     private func finishExportJob(_ record: ExportJobRecord) {

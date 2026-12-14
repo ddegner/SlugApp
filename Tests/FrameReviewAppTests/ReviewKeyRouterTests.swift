@@ -2,6 +2,24 @@ import Testing
 @testable import FrameReviewApp
 
 struct ReviewKeyRouterTests {
+    @Test func commandEIsAvailableInEveryBuiltInAndCustomShortcutsStayExplicit() {
+        let quick = ShortcutChord(key: "e", modifiers: .command)
+        for preset in ShortcutPreset.builtIns {
+            let alias = preset.alternateExportShortcut
+            #expect(preset.bindings[.exportPhotos] == quick || alias == quick)
+            if let alias {
+                for surface in [ReviewKeySurface.grid, .canvas, .filmstrip] {
+                    let keys = ReviewKeyContext(surface: surface, alternateExportShortcut: alias, bindings: preset.bindings)
+                    #expect(ReviewKeyRouter.route(.init(chord: alias), in: keys) == .intent(.command(.exportPhotos)))
+                    #expect(ReviewKeyRouter.route(.init(chord: alias, repeating: true), in: keys) == .consumed)
+                }
+            }
+            let custom = ShortcutPreset(id: "test", name: "Custom", basePresetID: preset.id, isBuiltIn: false,
+                                        bindings: preset.bindings)
+            #expect(custom.alternateExportShortcut == nil)
+        }
+    }
+
     private func context(_ surface: ReviewKeySurface) -> ReviewKeyContext {
         ReviewKeyContext(surface: surface, bindings: ShortcutPreset.builtIns[0].bindings)
     }
