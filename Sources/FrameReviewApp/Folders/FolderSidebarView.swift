@@ -331,7 +331,7 @@ struct FolderSidebarView: View {
             return moveSelection(1, rows: rows)
         }
         .onKeyPress(.rightArrow, phases: .down) { _ in
-            guard let selection, visibleIDs.contains(selection),
+            guard !isInteractionBlocked, let selection, visibleIDs.contains(selection),
                   let node = rows.node(for: selection), let child = node.children.first else { return .ignored }
             if node.isExpanded {
                 let childID: RowID
@@ -343,13 +343,15 @@ struct FolderSidebarView: View {
                 disclosureSelection = childID
                 assignSelection(childID, visibleIDs: visibleIDs)
             } else {
+                disclosureSelection = selection
                 setFolderExpanded(true, node: node, row: selection)
             }
             return .handled
         }
         .onKeyPress(.leftArrow, phases: .down) { _ in
-            guard let selection, visibleIDs.contains(selection) else { return .ignored }
+            guard !isInteractionBlocked, let selection, visibleIDs.contains(selection) else { return .ignored }
             if let node = rows.node(for: selection), node.isExpanded, !node.children.isEmpty {
+                disclosureSelection = selection
                 setFolderExpanded(false, node: node, row: selection)
             } else if let parent = rows.parent(of: selection), visibleIDs.contains(parent) {
                 disclosureSelection = parent
