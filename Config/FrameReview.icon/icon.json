@@ -1,49 +1,61 @@
 {
   "fill" : {
     "linear-gradient" : [
-      "extended-gray:1.00000,1.00000",
-      "extended-srgb:0.00000,0.53333,1.00000,1.00000"
+      "display-p3:0.07812,0.09455,0.12426,1.00000",
+      "display-p3:0.00000,0.00000,0.00000,1.00000"
     ]
   },
   "groups" : [
     {
       "layers" : [
         {
+          "glass" : false,
+          "image-name" : "Pencil Loop in Front.png",
+          "name" : "Pencil Loop in Front",
+          "opacity" : 0.9
+        },
+        {
+          "blend-mode" : "normal",
+          "fill" : "automatic",
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "Selected Photograph.png",
+          "name" : "Selected Photograph"
+        },
+        {
+          "glass" : false,
+          "image-name" : "Pencil Loop Behind.png",
+          "name" : "Pencil Loop Behind",
+          "opacity" : 0.89
+        },
+        {
           "blend-mode" : "lighten",
           "glass" : false,
           "image-name" : "Perimeter Glow.png",
           "name" : "Perimeter Glow",
-          "opacity" : 1
+          "opacity" : 0.18
         },
         {
-          "blend-mode" : "hard-light",
           "glass" : false,
-          "image-name" : "Grease Pencil.png",
-          "name" : "Grease Pencil",
-          "opacity" : 0.91,
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
-              0,
-              58
-            ]
-          }
+          "image-name" : "Gutter Shade.png",
+          "name" : "Gutter Shade",
+          "opacity" : 0.3
         },
         {
           "blend-mode" : "darken",
           "glass" : false,
           "image-name" : "Contact Sheet.png",
           "name" : "Contact Sheet",
-          "opacity" : 0.83
+          "opacity" : 1
         },
         {
           "blend-mode" : "lighten",
           "image-name" : "Light Table.png",
           "name" : "Light Table",
-          "opacity" : 0.5
+          "opacity" : 0
         }
       ],
-      "name" : "Artwork",
+      "name" : "Light Table Artwork",
       "shadow" : {
         "kind" : "neutral",
         "opacity" : 0.5
