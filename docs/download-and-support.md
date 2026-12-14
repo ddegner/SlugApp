@@ -1,13 +1,13 @@
-# Frame Review download and support
+# Download and support for Slug:
 
-Frame Review is a Mac app for reviewing photo folders, captioning selects, and making verified copies. It requires an Apple silicon Mac with macOS 27.0 or later.
+Slug: is a Mac app for reviewing photo folders, captioning selects, and making verified copies. It requires an Apple silicon Mac with macOS 27.0 or later.
 
 ## Download and install
 
-1. Download the ZIP and its SHA-256 file from [Frame Review releases](https://github.com/ddegner/FrameReview/releases). Private builds require access to the release repository.
+1. Download the ZIP and its SHA-256 file from [Releases](https://github.com/ddegner/FrameReview/releases). Private builds require access to the release repository.
 2. Save both files in the same folder and run `shasum -a 256 -c <checksum-file>` in that folder, replacing `<checksum-file>` with the downloaded SHA-256 filename.
-3. Unzip the archive, drag Frame Review into Applications, and open it there.
-4. To upgrade, quit Frame Review and replace the app in Applications. Use **Open Folder** again if macOS asks you to renew access to a folder.
+3. Unzip the archive, drag **Slug:** into Applications, and open it there.
+4. To upgrade, quit the app and replace it in Applications. Use **Open Folder** again if macOS asks you to renew access to a folder.
 
 ## Work with files
 

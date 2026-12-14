@@ -58,7 +58,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		F0000000000000000000000A /* FrameReview.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FrameReview.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F0000000000000000000000A /* Slug:.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Slug:.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		F00000000000000000000012 /* Config/FrameReview.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/FrameReview.xcconfig; sourceTree = "<group>"; };
 		F00000000000000000000013 /* Config/FrameReview.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = Config/FrameReview.icon; sourceTree = "<group>"; };
 		F00000000000000000000017 /* FrameReviewRawPreviewService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; includeInIndex = 0; path = FrameReviewRawPreviewService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -118,7 +118,7 @@
 		F00000000000000000000006 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				F0000000000000000000000A /* FrameReview.app */,
+				F0000000000000000000000A /* Slug:.app */,
 				F10000000000000000000003 /* FrameReviewUITestHost.app */,
 				F10000000000000000000004 /* FrameReviewUITests.xctest */,
 				F00000000000000000000017 /* FrameReviewRawPreviewService.xpc */,
@@ -150,8 +150,8 @@
 			packageProductDependencies = (
 				F0000000000000000000000E /* FrameReviewCore */,
 			);
-			productName = FrameReview;
-			productReference = F0000000000000000000000A /* FrameReview.app */;
+			productName = "Slug:";
+			productReference = F0000000000000000000000A /* Slug:.app */;
 			productType = "com.apple.product-type.application";
 		};
 		F00000000000000000000016 /* FrameReviewRawPreviewService */ = {

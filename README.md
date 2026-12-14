@@ -1,4 +1,4 @@
-# Frame Review
+# Slug:
 
 A local Apple silicon macOS app for culling photo folders, captioning selects, opening photos in an external editor, and making verified copies.
 
@@ -6,7 +6,7 @@ A local Apple silicon macOS app for culling photo folders, captioning selects, o
 
 ## Run
 
-Build this checkout and open `Build/Release/FrameReview.app`, or open `FrameReview.xcodeproj` in Xcode 27.2 and run the **FrameReview** scheme. The app targets macOS 27 on arm64. The local build uses sandboxed folder access. Reauthorize a folder through **Open Folder** if a rebuilt app loses access to a bookmark.
+Build this checkout and open `Build/Release/Slug:.app`, or open `FrameReview.xcodeproj` in Xcode 27.2 and run the **FrameReview** scheme. The app targets macOS 27 on arm64. The local build uses sandboxed folder access. Reauthorize a folder through **Open Folder** if a rebuilt app loses access to a bookmark.
 
 The main checkout includes Details field navigation, a shared folder browser, native field reordering, file-dialog fixes, and shared activity controls. Apps in `Build/Test-Air` and separate candidate checkouts are older snapshots; source changes do not update those apps automatically.
 
@@ -91,7 +91,7 @@ xcodebuild -project FrameReview.xcodeproj -scheme FrameReview -configuration Rel
 swift test --no-parallel
 ```
 
-Release builds strip unused code and symbols before signing. Keep `FrameReview.app.dSYM` and `FrameReviewRawPreviewService.xpc.dSYM` from the same build for crash reports. Xcode writes both beside the app. Use Debug when attaching the debugger.
+Release builds strip unused code and symbols before signing. Keep `Slug:.app.dSYM` and `FrameReviewRawPreviewService.xpc.dSYM` from the same build for crash reports. Xcode writes both beside the app. Use Debug when attaching the debugger.
 
 The Release app links the `FrameReviewCore` Swift package. The test suite exercises progressive folder scans, companion grouping, stale source protection, media decoding and caches, XMP round-trips, and interrupted APFS operations. Use disposable media and destination folders for additional tests.
 

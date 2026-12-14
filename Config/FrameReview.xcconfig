@@ -7,9 +7,10 @@ CODE_SIGN_STYLE = Manual
 CODE_SIGN_IDENTITY = -
 CODE_SIGN_ENTITLEMENTS = Config/FrameReview.entitlements
 ENABLE_APP_SANDBOX = YES
-// Set the menu name in the plist while keeping the executable's product name.
 GENERATE_INFOPLIST_FILE = NO
 INFOPLIST_FILE = Config/FrameReview-Info.plist
 PRODUCT_BUNDLE_IDENTIFIER = com.degner.framereview
-PRODUCT_NAME = FrameReview
+PRODUCT_NAME = $(APP_DISPLAY_NAME)
+EXECUTABLE_NAME = FrameReview
+PRODUCT_MODULE_NAME = FrameReview
 ALWAYS_SEARCH_USER_PATHS = NO
