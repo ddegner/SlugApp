@@ -70,6 +70,7 @@ final class PhotoTile: NSCollectionViewItem {
     private let overlay = PhotoTileOverlay()
     private static let imageBackground = NSColor.black.withAlphaComponent(0.22).cgColor
     private var lastPresentation: Presentation?
+    private var zoomHighlightDismissal: Task<Void, Never>?
     private(set) var request: ReviewImageRequest?
     private var load: Task<Void, Never>?
     private weak var imageLease: FolderLease?
@@ -111,10 +112,12 @@ final class PhotoTile: NSCollectionViewItem {
         return true
     }
 
-    var dragImage: NSImage? {
+    var thumbnailImage: CGImage? {
         guard let image = pixelsView.layer?.contents, CFGetTypeID(image as CFTypeRef) == CGImage.typeID else { return nil }
-        return NSImage(cgImage: image as! CGImage, size: .zero)
+        return (image as! CGImage)
     }
+
+    var dragImage: NSImage? { thumbnailImage.map { NSImage(cgImage: $0, size: .zero) } }
     var showsThumbnailPlaceholder = false
     var imageReady: (() -> Void)?
 
@@ -168,7 +171,8 @@ final class PhotoTile: NSCollectionViewItem {
 
     func show(
         capture: PhotoCapture, request: ReviewImageRequest?, mark: LocalMark, rating: Int?, selected: Bool, focused: Bool,
-        workspace: Workspace, lease: FolderLease, deferThumbnailUpgrade: @escaping () -> Bool = { false }
+        workspace: Workspace, lease: FolderLease, retainedThumbnail: CGImage? = nil,
+        deferThumbnailUpgrade: @escaping () -> Bool = { false }
     ) {
         _ = view
         if pendingIngestFilename != nil {
@@ -198,7 +202,9 @@ final class PhotoTile: NSCollectionViewItem {
             return
         }
         if sourceChanged {
-            pixelsView.layer?.contents = workspace.media.peekCachedThumbnail(for: request)?.image
+            pixelsView.layer?.contents = retainedThumbnail ?? workspace.media.peekCachedThumbnail(for: request)?.image
+        } else if pixelsView.layer?.contents == nil, let retainedThumbnail {
+            pixelsView.layer?.contents = retainedThumbnail
         }
         guard load == nil else { return }
         updateThumbnailPresentation()
@@ -237,6 +243,17 @@ final class PhotoTile: NSCollectionViewItem {
                 updateThumbnailPresentation()
                 load = nil
             }
+        }
+    }
+
+    func flashZoomHighlight() {
+        overlay.showsZoomHighlight = true
+        zoomHighlightDismissal?.cancel()
+        zoomHighlightDismissal = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(420)) }
+            catch { return }
+            self?.overlay.showsZoomHighlight = false
+            self?.zoomHighlightDismissal = nil
         }
     }
 
@@ -337,6 +354,9 @@ final class PhotoTile: NSCollectionViewItem {
         activeNameField?.cancelEditing()
         activeNameField = nil
         cancelVisible()
+        zoomHighlightDismissal?.cancel()
+        zoomHighlightDismissal = nil
+        overlay.showsZoomHighlight = false
         captureID = nil
         pendingIngestFilename = nil
         lastPresentation = nil

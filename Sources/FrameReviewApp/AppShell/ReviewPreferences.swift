@@ -7,7 +7,6 @@ import OSLog
 
 struct ReviewPreferences: Codable, Equatable {
     static let thumbnailSizeRange: ClosedRange<Double> = 36...442
-    static let thumbnailSizeStep: Double = 14
 
     var autoAdvance = true
     var thumbnailSize: Double = 174

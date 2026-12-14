@@ -335,11 +335,12 @@ extension Workspace {
         case .pinReference:
             return action(surfaceMode == .compare && canPinComparisonReference) { self.pinReference() }
         case .zoomIn, .zoomOut:
+            guard surfaceMode == .grid, canReview else { return .unavailable }
             let direction = command == .zoomIn ? 1 : -1
             let range = ReviewPreferences.thumbnailSizeRange
-            let canStep = direction > 0 ? preferences.thumbnailSize < range.upperBound
-                : preferences.thumbnailSize > range.lowerBound
-            return action(surfaceMode == .grid && canReview && canStep) { self.adjustContactSheetZoom(by: direction) }
+            let size = contactSheetZoomSize
+            let canStep = direction > 0 ? size < range.upperBound : size > range.lowerBound
+            return action(canStep) { self.adjustContactSheetZoom(by: direction) }
         case .clearFilters:
             guard let tab, canReview else { return .unavailable }
             return action(tab.filterSummary != nil) { self.clearReviewFilters(in: tab) }

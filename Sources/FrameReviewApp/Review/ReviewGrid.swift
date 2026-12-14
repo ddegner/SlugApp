@@ -65,36 +65,14 @@ struct ReviewGrid: NSViewControllerRepresentable {
         controller.surfaceMode = surfaceMode
         controller.lease = lease
         controller.setNativeSplitResizing(isSplitResizing)
-        controller.update(generation: layout, size: thumbnailSize, revealRequest: revealRequest,
+        controller.update(generation: layout, revealRequest: revealRequest,
                           ingestPresentation: ingestPresentation)
     }
 
     static func dismantleNSViewController(_ controller: GridController, coordinator: ()) {
         controller.removePhotoNavigationFocus()
+        controller.stopThumbnailZoom()
         controller.cancelPrefetch()
-    }
-}
-
-struct ContactSheetThumbnailPinch {
-    private var width: Double
-
-    init(width: Double) {
-        self.width = width
-    }
-
-    mutating func resize(by magnification: Double, displayedWidth: Double) -> Double? {
-        guard magnification.isFinite, magnification != 0 else { return nil }
-        let range = ReviewPreferences.thumbnailSizeRange
-        let step = ReviewPreferences.thumbnailSizeStep
-        // Retain fractional changes between the slider's size detents.
-        width = min(max(width * (1 + magnification), range.lowerBound), range.upperBound)
-        if width == range.lowerBound || width == range.upperBound {
-            return width == displayedWidth ? nil : width
-        }
-        guard abs(width - displayedWidth) >= step / 2 else { return nil }
-        let steps = ((width - range.lowerBound) / step).rounded()
-        let snapped = min(range.upperBound, range.lowerBound + steps * step)
-        return snapped == displayedWidth ? nil : snapped
     }
 }
 
@@ -102,7 +80,7 @@ struct ArrangementDropTarget: Equatable {
     let boundary: Int
     let indicator: CGRect
 
-    init?(point: CGPoint, tiles: [(index: Int, frame: CGRect)]) {
+    init?(point: CGPoint, tiles: [(index: Int, frame: CGRect)], horizontalGap: CGFloat) {
         let tile = tiles.min { lhs, rhs in
             let leftY = Self.distance(point.y, minimum: lhs.frame.minY, maximum: lhs.frame.maxY)
             let rightY = Self.distance(point.y, minimum: rhs.frame.minY, maximum: rhs.frame.maxY)
@@ -114,7 +92,7 @@ struct ArrangementDropTarget: Equatable {
         guard let tile, !tile.frame.isEmpty else { return nil }
         let before = point.x < tile.frame.midX
         boundary = tile.index + (before ? 0 : 1)
-        let halfGap = OriginalAspectGeometry.spacing / 2
+        let halfGap = horizontalGap / 2
         let center = before ? tile.frame.minX - halfGap : tile.frame.maxX + halfGap
         indicator = CGRect(x: center - 1.5, y: tile.frame.minY + 4, width: 3, height: max(1, tile.frame.height - 8))
     }
@@ -134,8 +112,29 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private struct ThumbnailResizeAnchor {
         let id: String
-        let verticalFraction: CGFloat
-        let viewportOffset: CGFloat
+        let fractionY: CGFloat
+        var viewportY: CGFloat
+
+        init(id: String, frame: CGRect, pointY: CGFloat, viewport: CGRect) {
+            let y = min(frame.maxY, max(frame.minY, pointY))
+            self.id = id
+            fractionY = (y - frame.minY) / frame.height
+            viewportY = y - viewport.minY
+        }
+    }
+
+    private struct ThumbnailPinch {
+        let startingSide: CGFloat
+        let sizing: ContactSheetZoomSizing
+        let cursorOffsetY: CGFloat
+        var anchor: ThumbnailResizeAnchor?
+        var requestedSide: CGFloat
+    }
+
+    private struct ThumbnailZoomPreview {
+        let anchor: ThumbnailResizeAnchor?
+        let pixels: Int
+        var thumbnail: (request: ReviewImageRequest, image: CGImage)?
     }
 
     let workspace: Workspace
@@ -166,10 +165,14 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var scheduledFocusReveal = false
     private var initialContactSheetViewportY: CGFloat?
     private var contactSheetViewportIsReady = false
-    private var currentSize: Double = 174
-    private var pendingSelectionZoom: (size: Double, id: String)?
-    private var thumbnailPinch: (scale: ContactSheetThumbnailPinch, anchor: ThumbnailResizeAnchor?)?
-    private var pendingPinchResize: (width: Double, anchor: ThumbnailResizeAnchor)?
+    private var lastContactSheetViewport: CGRect?
+    private var viewportResizeContext: (anchor: ThumbnailResizeAnchor, focus: String?, time: TimeInterval)?
+    private var pendingSelectionZoom: (size: Double, anchor: ThumbnailResizeAnchor)?
+    private var thumbnailPinch: ThumbnailPinch?
+    private var thumbnailZoomPreview: ThumbnailZoomPreview?
+    private var thumbnailZoomDisplayLink: CADisplayLink?
+    private let thumbnailZoomOverlay = ContactSheetZoomOverlay(frame: .zero)
+    private var keyboardZoomSettlement: Task<Void, Never>?
     private var firstDisplay = true
     private var displayedThumbnail = false
     private var contactSheetSplitIsResizing = false
@@ -178,6 +181,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private weak var observedContactSheetWindow: NSWindow?
     private var contactSheetAllowsThumbnailWork = false
     private let itemName = NSUserInterfaceItemIdentifier("FrameReviewPhotoTile")
+
+    var liveZoomSize: Double? {
+        keyboardZoomSettlement != nil || thumbnailPinch != nil ? layout.preferredWidth : nil
+    }
 
     private var allowsThumbnailWork: Bool {
         return contactSheetAllowsThumbnailWork &&
@@ -200,6 +207,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     override func loadView() {
         scroll.owner = self
         scroll.documentView = sheet
+        scroll.addSubview(thumbnailZoomOverlay, positioned: .above, relativeTo: scroll.contentView)
         scroll.setAccessibilityIdentifier("contact-sheet-scroll")
         scroll.drawsBackground = false
         updateScrollAxes()
@@ -264,7 +272,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        layout.updateViewportSize(scroll.contentSize)
+        layout.updateViewportSize(scroll.contentView.bounds.size)
 
             refreshContactSheetRenditionIfNeeded()
         revealPendingFocus()
@@ -273,11 +281,13 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     override func viewWillDisappear() {
         super.viewWillDisappear()
         removePhotoNavigationFocus()
-        contactSheetViewportIsReady = false
         scroll.closeFolderShelf()
         sheet.cancelArrangementPointer()
         pendingSelectionZoom = nil
-        resetThumbnailPinch()
+        stopThumbnailZoom()
+        contactSheetViewportIsReady = false
+        lastContactSheetViewport = nil
+        viewportResizeContext = nil
         cancelViewportRatings()
 
     }
@@ -332,6 +342,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     @objc private func contactSheetResignedKey(_ notification: Notification) {
         sheet.cancelArrangementPointer()
+        finishThumbnailZoomForInteraction()
     }
 
     private func refreshContactSheetVisibility() {
@@ -348,14 +359,16 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             scheduledFocusReveal = false
             lease = tab.lease
             layout.invalidateGeometry()
-            update(generation: tab.layoutGeneration, size: workspace.preferences.thumbnailSize,
+            update(generation: tab.layoutGeneration,
                    revealRequest: tab.contactSheetReveal, ingestPresentation: tab.ingestGridPresentation)
             scheduleViewportRatings()
         } else {
             scroll.closeFolderShelf()
             sheet.cancelArrangementPointer()
             pendingSelectionZoom = nil
-            resetThumbnailPinch()
+            lastContactSheetViewport = nil
+            viewportResizeContext = nil
+            stopThumbnailZoom()
             cancelPrefetch()
             for case let tile as PhotoTile in sheet.visibleItems() { tile.cancelVisible() }
         }
@@ -395,7 +408,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     func update(
-        generation: Int, size: Double, revealRequest: ContactSheetRevealRequest? = nil,
+        generation: Int, revealRequest: ContactSheetRevealRequest? = nil,
         ingestPresentation: IngestGridPresentation? = nil
     ) {
         loadViewIfNeeded()
@@ -432,21 +445,18 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             }
             scheduledFocusReveal = false
         }
-        let changedSize = currentSize != size
         let changedIngestPresentation = ingestPresentation != self.ingestPresentation
         let changedItems = generation != layoutGeneration || changedIngestPresentation
-        if changedSize, !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
-        currentSize = size
-
-        if let pendingSelectionZoom, pendingSelectionZoom.size != size, size == workspace.preferences.thumbnailSize {
-            self.pendingSelectionZoom = nil
-        }
-        let resizeAnchor = pendingPinchResize?.width == size ? pendingPinchResize?.anchor : nil
-        if pendingPinchResize != nil, size == workspace.preferences.thumbnailSize { pendingPinchResize = nil }
+        if changedItems, liveZoomSize != nil { stopThumbnailZoom() }
+        let size = workspace.preferences.thumbnailSize
+        let changedSize = liveZoomSize == nil && layout.preferredWidth != size
         if changedSize {
-            layout.preferredWidth = size
+            if !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
+            if let pendingSelectionZoom, pendingSelectionZoom.size != size { self.pendingSelectionZoom = nil }
+            layout.setPreferredWidth(size)
         }
         if changedItems {
+            viewportResizeContext = nil
             #if FRAME_REVIEW_PROFILE_PREVIEW
             let snapshotStarted = DispatchTime.now().uptimeNanoseconds
             var appliedSnapshot = false
@@ -483,10 +493,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                     pendingLayoutSnapshot = nil
                     layout.invalidateGeometry()
                     restoreContactSheetViewport()
-                    if let resizeAnchor, currentSize == size, pendingFocusReveal == nil {
-                        restoreThumbnailAnchor(resizeAnchor)
-                    }
-                    centerSelectionAfterZoom()
+                    restoreSelectionAfterZoom()
                     revealPendingFocus()
                     scheduleViewportPrefetch()
                 }
@@ -495,10 +502,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                 #endif
             }
         }
-        if changedSize, let resizeAnchor, pendingLayoutSnapshot == nil, pendingFocusReveal == nil {
-            restoreThumbnailAnchor(resizeAnchor)
-        }
-        centerSelectionAfterZoom()
+        restoreSelectionAfterZoom()
         // Rescans can change revisions while leaving the diffable IDs unchanged.
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let visibleStarted = DispatchTime.now().uptimeNanoseconds
@@ -592,6 +596,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         guard workspace.handleKey(event, verticalGridStep: verticalStep(for: event), surfaceMode: surfaceMode) else {
             return false
         }
+        if tab.focus != previous || tab.selection != previousSelection { finishThumbnailZoomForInteraction() }
         if let focus = tab.focus, focus != previous, pendingLayoutSnapshot == nil,
            let index = data.indexPath(for: focus), let frame = layout.frame(at: index) {
             scroll.closeFolderShelf()
@@ -631,88 +636,257 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             moveViewport(to: CGPoint(x: scroll.documentVisibleRect.minX, y: y))
         }
         contactSheetViewportIsReady = true
+        lastContactSheetViewport = scroll.documentVisibleRect
     }
 
     func prepareSelectionForZoom(to size: Double) {
+        finishThumbnailZoomForInteraction()
+        guard workspace.preferences.thumbnailSize != size else { return }
         let previous = pendingSelectionZoom
         pendingSelectionZoom = nil
-        guard allowsThumbnailWork, contactSheetViewportIsReady, size != currentSize,
+        guard allowsThumbnailWork, contactSheetViewportIsReady,
+              let grid = layout.thumbnailGrid, ContactSheetZoomSizing(width: grid.viewportWidth).side(forPreference: size) != grid.side,
               let id = tab.focus, tab.selection.contains(id) else { return }
         if pendingLayoutSnapshot == nil {
-            guard let index = data.indexPath(for: id), let frame = layout.frame(at: index),
-                  !frame.intersection(scroll.documentVisibleRect).isEmpty else { return }
-        } else if previous?.id != id {
-            return
+            guard let anchor = selectionZoomAnchor(in: scroll.documentVisibleRect, frameAt: layout.frame(at:)) else { return }
+            pendingSelectionZoom = (size, anchor)
+        } else if let previous, previous.anchor.id == id {
+            pendingSelectionZoom = (size, previous.anchor)
         }
-        pendingSelectionZoom = (size, id)
     }
 
-    private func centerSelectionAfterZoom() {
-        guard pendingLayoutSnapshot == nil, let zoom = pendingSelectionZoom, zoom.size == currentSize else { return }
+    private func restoreSelectionAfterZoom() {
+        guard pendingLayoutSnapshot == nil, let zoom = pendingSelectionZoom, zoom.size == layout.preferredWidth else { return }
         pendingSelectionZoom = nil
-        guard allowsThumbnailWork, workspace.activeTab === tab, tab.focus == zoom.id, tab.selection.contains(zoom.id),
-              let index = data.indexPath(for: zoom.id) else { return }
+        guard allowsThumbnailWork, workspace.activeTab === tab,
+              tab.focus == zoom.anchor.id, tab.selection.contains(zoom.anchor.id),
+              let index = data.indexPath(for: zoom.anchor.id) else { return }
         scroll.layoutSubtreeIfNeeded()
-        guard let frame = layout.frame(at: index) else { return }
-        pendingFocusReveal = nil
-        let viewport = scroll.documentVisibleRect
-        moveViewport(to: CGPoint(x: viewport.minX, y: frame.midY - viewport.height / 2))
+        scrollToZoomAnchor(zoom.anchor, at: index)
     }
 
-    private func resetThumbnailPinch() {
-        thumbnailPinch = nil
-        pendingPinchResize = nil
+    func zoomThumbnailsFromKeyboard(by steps: Int) -> Bool {
+        guard allowsThumbnailWork, contactSheetViewportIsReady else { return false }
+        if thumbnailPinch != nil { finishThumbnailPinch() }
+        if keyboardZoomSettlement == nil, layout.setPreferredWidth(workspace.preferences.thumbnailSize) {
+            scroll.layoutSubtreeIfNeeded()
+            restoreSelectionAfterZoom()
+        }
+        guard let current = layout.thumbnailGrid else { return false }
+        let sizing = ContactSheetZoomSizing(width: current.viewportWidth)
+        let size = ContactSheetZoomSizing.keyboardSize(from: current.side, by: steps)
+        guard sizing.side(forPreference: size) != current.side else { return true }
+
+        pendingSelectionZoom = nil
+        if thumbnailZoomPreview == nil {
+            viewportResizeContext = nil
+            let viewport = scroll.documentVisibleRect
+            let center = CGPoint(x: viewport.midX, y: viewport.midY)
+            beginThumbnailZoom(around: selectionZoomAnchor(in: viewport, frameAt: layout.frame(at:)) ?? thumbnailAnchor(at: center))
+        }
+        keyboardZoomSettlement?.cancel()
+        keyboardZoomSettlement = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(90)) }
+            catch { return }
+            self?.settleThumbnailZoom()
+        }
+        renderThumbnailZoom(to: size, anchor: thumbnailZoomPreview?.anchor)
+        return true
+    }
+
+    private func selectionZoomAnchor(
+        in viewport: CGRect, frameAt: (IndexPath) -> CGRect?
+    ) -> ThumbnailResizeAnchor? {
+        guard let id = tab.focus, tab.selection.contains(id),
+              let index = data.indexPath(for: id), let frame = frameAt(index) else { return nil }
+        let visible = frame.intersection(viewport)
+        guard !visible.isEmpty else { return nil }
+        return ThumbnailResizeAnchor(id: id, frame: frame, pointY: visible.midY, viewport: viewport)
     }
 
     func handleThumbnailPinch(_ event: NSEvent) -> Bool {
         guard allowsThumbnailWork, workspace.activeID == tab.id, !workspace.isQuitting,
               let window = view.window, workspace.permitsReviewInteraction(in: window) else {
-            resetThumbnailPinch()
+            if thumbnailPinch != nil { finishThumbnailPinch() }
             return false
         }
         let phase = event.phase
         if phase.contains(.cancelled) {
-            thumbnailPinch = nil
+            finishThumbnailPinch()
             return true
         }
 
-        let width = workspace.preferences.thumbnailSize
         // Remaining events from an interrupted gesture cannot start a new resize.
         if phase.contains(.began) {
+            finishThumbnailZoomForInteraction()
+            guard let grid = layout.thumbnailGrid else { return true }
             let point = sheet.convert(event.locationInWindow, from: nil)
-            thumbnailPinch = (ContactSheetThumbnailPinch(width: width), thumbnailAnchor(at: point))
+            let viewport = scroll.documentVisibleRect
+            let sizing = ContactSheetZoomSizing(width: grid.viewportWidth)
+            pendingSelectionZoom = nil
+            let anchor = thumbnailAnchor(at: point)
+            let cursorOffsetY = anchor.map { $0.viewportY - (point.y - viewport.minY) } ?? 0
+            thumbnailPinch = ThumbnailPinch(startingSide: grid.side, sizing: sizing, cursorOffsetY: cursorOffsetY,
+                                            anchor: anchor, requestedSide: grid.side)
         }
 
-        if let resized = thumbnailPinch?.scale.resize(by: event.magnification, displayedWidth: width) {
-            pendingSelectionZoom = nil
-            pendingPinchResize = thumbnailPinch?.anchor.map { (resized, $0) }
-            workspace.preferences.thumbnailSize = resized
+        guard var pinch = thumbnailPinch else { return true }
+        let previousSide = pinch.requestedSide
+        let magnification = event.magnification
+        if magnification.isFinite, magnification != 0 {
+            pinch.requestedSide = pinch.sizing.side(forPreference: pinch.requestedSide * (1 + 1.3 * magnification))
         }
-        if phase.contains(.ended) { thumbnailPinch = nil }
+        let previousY = pinch.anchor?.viewportY
+        let point = sheet.convert(event.locationInWindow, from: nil)
+        let viewport = scroll.documentVisibleRect
+        if viewport.contains(point) {
+            pinch.anchor?.viewportY = point.y - viewport.minY + pinch.cursorOffsetY
+        }
+        thumbnailPinch = pinch
+        if phase.contains(.ended) {
+            finishThumbnailPinch()
+        } else if pinch.requestedSide != previousSide || (thumbnailZoomPreview != nil && pinch.anchor?.viewportY != previousY) {
+            requestPinchFrame(pinch)
+        }
         return true
     }
 
     private func thumbnailAnchor(at point: CGPoint) -> ThumbnailResizeAnchor? {
         let viewport = scroll.documentVisibleRect
+        let columnCenter = layout.thumbnailGrid.map { grid in
+            grid.x(of: grid.column(nearestTo: point.x)) + grid.side / 2
+        } ?? point.x
         let tile = sheet.indexPathForItem(at: point).flatMap { indexPath in
             layout.frame(at: indexPath).map { (indexPath: indexPath, frame: $0) }
         } ?? layout.itemFrames(in: viewport).min {
-            (abs($0.frame.midY - point.y), abs($0.frame.midX - point.x))
-                < (abs($1.frame.midY - point.y), abs($1.frame.midX - point.x))
+            (abs($0.frame.midY - point.y), abs($0.frame.midX - columnCenter))
+                < (abs($1.frame.midY - point.y), abs($1.frame.midX - columnCenter))
         }
-        guard let tile, tile.frame.height > 0, let id = data.itemIdentifier(for: tile.indexPath) else { return nil }
-        let frame = tile.frame
-        let y = min(max(point.y, frame.minY), frame.maxY)
-        return ThumbnailResizeAnchor(id: id, verticalFraction: (y - frame.minY) / frame.height,
-                                     viewportOffset: y - viewport.minY)
+        guard let tile, !tile.frame.isEmpty, let id = data.itemIdentifier(for: tile.indexPath) else { return nil }
+        return ThumbnailResizeAnchor(id: id, frame: tile.frame, pointY: point.y, viewport: viewport)
     }
 
-    private func restoreThumbnailAnchor(_ anchor: ThumbnailResizeAnchor) {
-        scroll.layoutSubtreeIfNeeded()
-        guard let index = data.indexPath(for: anchor.id),
-              let frame = layout.frame(at: index) else { return }
-        let y = frame.minY + anchor.verticalFraction * frame.height - anchor.viewportOffset
-        moveViewport(to: CGPoint(x: scroll.contentView.bounds.minX, y: y))
+    private func thumbnailTile(for id: String) -> PhotoTile? {
+        guard let index = data.indexPath(for: id), let item = sheet.item(at: index) as? PhotoTile,
+              item.captureID == id else { return nil }
+        return item
+    }
+
+    private func beginThumbnailZoom(around anchor: ThumbnailResizeAnchor?) {
+        guard thumbnailZoomPreview == nil else { return }
+        let item = anchor.flatMap { thumbnailTile(for: $0.id) }
+        let pixels = (visibleThumbnailRendition ?? thumbnailRendition()).pixels
+        let thumbnail = item?.request.flatMap { request in
+            item?.thumbnailImage.map { image in (request, image) }
+        }
+        thumbnailZoomPreview = ThumbnailZoomPreview(anchor: anchor, pixels: pixels, thumbnail: thumbnail)
+        cancelViewportRatings()
+        viewportPrefetch?.cancel()
+        viewportPrefetch = nil
+        cancelImagePrefetch()
+    }
+
+    private func requestPinchFrame(_ pinch: ThumbnailPinch) {
+        if let link = thumbnailZoomDisplayLink {
+            link.isPaused = false
+            return
+        }
+        // Present the first change immediately, then coalesce input at the display cadence.
+        renderPinch(pinch)
+        guard thumbnailPinch != nil, view.window?.occlusionState.contains(.visible) == true else { return }
+        let link = sheet.displayLink(target: self, selector: #selector(displayThumbnailPinch(_:)))
+        link.isPaused = true
+        link.add(to: .main, forMode: .common)
+        thumbnailZoomDisplayLink = link
+    }
+
+    @objc private func displayThumbnailPinch(_ link: CADisplayLink) {
+        link.isPaused = true
+        if let pinch = thumbnailPinch { renderPinch(pinch) }
+    }
+
+    private func renderPinch(_ pinch: ThumbnailPinch) {
+        guard let current = layout.thumbnailGrid, current.viewportWidth == pinch.sizing.width else { return }
+        let changesSize = pinch.requestedSide != current.side
+        guard changesSize || thumbnailZoomPreview != nil else { return }
+        beginThumbnailZoom(around: pinch.anchor)
+        let size = changesSize ? pinch.requestedSide : layout.preferredWidth
+        renderThumbnailZoom(to: size, anchor: pinch.anchor)
+    }
+
+    private func renderThumbnailZoom(to size: Double, anchor: ThumbnailResizeAnchor?) {
+        guard allowsThumbnailWork, !scroll.contentView.bounds.isEmpty else { return }
+        let index = anchor.flatMap { data.indexPath(for: $0.id) }
+        NSAnimationContext.runAnimationGroup { context in
+            context.allowsImplicitAnimation = false
+            layout.zoomPreviewAnchor = index
+            if layout.setPreferredWidth(size) {
+                // Update the clip's scroll limits now and let AppKit lay out tile views for display.
+                let documentSize = layout.collectionViewContentSize
+                if sheet.frame.size != documentSize { sheet.setFrameSize(documentSize) }
+            }
+            if let anchor, let index, thumbnailZoomPreview != nil { scrollToZoomAnchor(anchor, at: index) }
+            guard let preview = thumbnailZoomPreview else { return }
+            let viewport = scroll.documentVisibleRect
+            thumbnailZoomOverlay.present(in: scroll.contentView.frame, viewport: viewport, items: layout.itemFrames(in: viewport),
+                                         anchor: index, image: preview.thumbnail?.image)
+        }
+    }
+
+    private func scrollToZoomAnchor(_ anchor: ThumbnailResizeAnchor, at index: IndexPath) {
+        guard let frame = layout.frame(at: index) else { return }
+        if pendingFocusReveal == anchor.id { pendingFocusReveal = nil }
+        let y = frame.minY + anchor.fractionY * frame.height - anchor.viewportY
+        moveViewport(to: CGPoint(x: 0, y: y))
+    }
+
+    private func finishThumbnailPinch() {
+        guard let pinch = thumbnailPinch else { return }
+        renderPinch(pinch)
+        if let grid = layout.thumbnailGrid, grid.viewportWidth == pinch.sizing.width, grid.side != pinch.startingSide {
+            workspace.commitContactSheetThumbnailSize(layout.preferredWidth)
+        }
+        settleThumbnailZoom()
+    }
+
+    func finishThumbnailZoomForInteraction() {
+        viewportResizeContext = nil
+        guard liveZoomSize != nil else { return }
+        if thumbnailPinch != nil { finishThumbnailPinch() }
+        else { settleThumbnailZoom() }
+    }
+
+    private func settleThumbnailZoom() {
+        let anchor = thumbnailZoomPreview?.anchor
+        let restoresTileViews = !thumbnailZoomOverlay.isHidden
+        stopThumbnailZoom()
+        if restoresTileViews {
+            scroll.layoutSubtreeIfNeeded()
+            if let anchor { thumbnailTile(for: anchor.id)?.flashZoomHighlight() }
+        }
+        refreshContactSheetRenditionIfNeeded()
+        scheduleViewportRatings()
+        scheduleViewportPrefetch()
+    }
+
+    fileprivate func stopThumbnailZoom() {
+        let keyboardSize = keyboardZoomSettlement == nil ? nil : layout.preferredWidth
+        keyboardZoomSettlement?.cancel()
+        keyboardZoomSettlement = nil
+        let wasPinching = thumbnailPinch != nil
+        thumbnailPinch = nil
+        thumbnailZoomDisplayLink?.invalidate()
+        thumbnailZoomDisplayLink = nil
+        if thumbnailZoomPreview != nil {
+            thumbnailZoomPreview = nil
+            thumbnailZoomOverlay.dismiss()
+            layout.zoomPreviewAnchor = nil
+            visibleThumbnailRendition = nil
+            if contactSheetViewportIsReady { tab.contactSheetViewportY = max(0, scroll.documentVisibleRect.minY) }
+            if !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
+        }
+        if let keyboardSize { workspace.commitContactSheetThumbnailSize(keyboardSize) }
+        else if wasPinching { layout.setPreferredWidth(workspace.preferences.thumbnailSize) }
     }
 
     private static func thumbnailPixelBucket(for extent: CGFloat, scale: CGFloat) -> Int {
@@ -722,14 +896,13 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private func thumbnailRendition() -> ThumbnailRendition {
         let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let viewportWidth = scroll.contentView.bounds.width
         let pixels: Int
-        if let contactSheetSplitPixels {
+        if let thumbnailZoomPreview {
+            pixels = thumbnailZoomPreview.pixels
+        } else if let contactSheetSplitPixels {
             pixels = contactSheetSplitPixels
         } else {
-            let side = if viewportWidth > 0 {
-                OriginalAspectGeometry.contactSheetColumns(width: viewportWidth, preferredWidth: currentSize).side
-            } else { CGFloat(currentSize) }
+            let side = layout.thumbnailSide ?? layout.preferredWidth
             pixels = Self.thumbnailPixelBucket(for: side, scale: scale)
         }
         return ThumbnailRendition(
@@ -789,14 +962,22 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
     }
 
-    private func configure(_ item: PhotoTile, with capture: PhotoCapture) {
+    private func configureAccessibilitySelection(_ item: PhotoTile, id: String) {
+        item.accessibilitySelect = { [weak self] in
+            guard let self, !workspace.hasReviewModal else { return }
+            finishThumbnailZoomForInteraction()
+            selectFrame(id)
+        }
+    }
+
+    private func configure(_ item: PhotoTile, with capture: PhotoCapture, rendition: ThumbnailRendition? = nil) {
         let id = capture.id
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let loads = item.profileLoads
         #endif
         let request: ReviewImageRequest?
         if allowsThumbnailWork {
-            let rendition = thumbnailRendition()
+            let rendition = rendition ?? thumbnailRendition()
             request = reviewRequest(
                 capture, representation: .thumbnail, pixels: rendition.pixels, pairedJPEG: rendition.pairedJPEG
             )
@@ -804,8 +985,13 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             request = nil
         }
 
-        item.imageReady = { [weak self] in
+        item.imageReady = { [weak self, weak item] in
             guard let self else { return }
+            if thumbnailZoomPreview?.anchor?.id == id, let item, item.captureID == id,
+               let request = item.request, let image = item.thumbnailImage {
+                thumbnailZoomPreview?.thumbnail = (request, image)
+                thumbnailZoomOverlay.setPhoto(image)
+            }
             if !displayedThumbnail {
                 displayedThumbnail = true
                 workspace.signposter.emitEvent("FirstThumbnailLayerAssignment")
@@ -814,14 +1000,14 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                 profile.recordThumbnail(at: index)
             }
         }
-        item.accessibilitySelect = { [weak self] in
-            guard let self, !workspace.hasReviewModal else { return }
-            selectFrame(id)
-        }
+        configureAccessibilitySelection(item, id: id)
+        let previewImage = thumbnailZoomPreview?.anchor?.id == id ? thumbnailZoomPreview?.thumbnail : nil
+        let entry = workspace.marksStore.entry(for: id)
         item.show(
-            capture: capture, request: request, mark: workspace.marksStore.entry(for: id).localMark ?? LocalMark(),
-            rating: workspace.marksStore.entry(for: id).rating, selected: tab.selection.contains(id),
+            capture: capture, request: request, mark: entry.localMark ?? LocalMark(),
+            rating: entry.rating, selected: tab.selection.contains(id),
             focused: tab.focus == id, workspace: workspace, lease: lease,
+            retainedThumbnail: previewImage?.request == request ? previewImage?.image : nil,
             deferThumbnailUpgrade: { [weak self] in
                 guard let time = self?.lastSweepTime else { return false }
                 return ProcessInfo.processInfo.systemUptime - time < 0.12
@@ -834,14 +1020,14 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     @discardableResult
     private func configureVisibleTiles() -> Int {
-        guard allowsThumbnailWork else { return 0 }
+        guard allowsThumbnailWork, thumbnailZoomPreview == nil else { return 0 }
         let rendition = thumbnailRendition()
         visibleThumbnailRendition = rendition
         reconcileImagePrefetch(for: rendition)
         let visibleItems = sheet.visibleItems()
         for case let item as PhotoTile in visibleItems {
             if let id = item.captureID, tab.position[id] != nil, let capture = tab.byID[id] {
-                configure(item, with: capture)
+                configure(item, with: capture, rendition: rendition)
             } else if let index = sheet.indexPath(for: item), let id = data.itemIdentifier(for: index) {
                 configure(item, for: id)
             }
@@ -910,7 +1096,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         guard viewport.contains(point) else { return nil }
         let nearbyTiles = layout.itemFrames(in: viewport.insetBy(dx: 0, dy: -OriginalAspectGeometry.spacing))
             .map { ($0.indexPath.item, $0.frame) }
-        return ArrangementDropTarget(point: point, tiles: nearbyTiles)
+        guard let gap = layout.thumbnailGrid?.horizontalGap else { return nil }
+        return ArrangementDropTarget(point: point, tiles: nearbyTiles, horizontalGap: gap)
     }
 
     func scrollArrangement(toward point: NSPoint) -> Bool {
@@ -945,7 +1132,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func prefetchThumbnails(at indexPaths: [IndexPath], limit: Int) {
-        guard allowsThumbnailWork else { return }
+        guard allowsThumbnailWork, thumbnailZoomPreview == nil else { return }
         let rendition = thumbnailRendition()
         reconcileImagePrefetch(for: rendition)
         let pipeline = workspace.media
@@ -1004,7 +1191,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func scheduleViewportPrefetch() {
-        guard allowsThumbnailWork, pendingLayoutSnapshot == nil, viewportPrefetch == nil else { return }
+        guard allowsThumbnailWork, thumbnailZoomPreview == nil,
+              pendingLayoutSnapshot == nil, viewportPrefetch == nil else { return }
         viewportPrefetch = Task(priority: .utility) { [weak self] in
             do { try await Task.sleep(for: .milliseconds(24)) }
             catch { return }
@@ -1042,7 +1230,19 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     @objc private func viewportDidChange(_ notification: Notification) {
-        layout.updateViewportSize(scroll.contentSize)
+        let viewport = scroll.documentVisibleRect
+        let previous = lastContactSheetViewport
+        lastContactSheetViewport = viewport
+        let previousThumbnailSize = layout.preferredWidth
+        layout.updateViewportSize(scroll.contentView.bounds.size)
+        if notification.name == NSView.frameDidChangeNotification,
+           !thumbnailZoomOverlay.isHidden, thumbnailZoomOverlay.frame != scroll.contentView.frame {
+            stopThumbnailZoom()
+        }
+        if let previous, previous.width != viewport.width {
+            restoreViewportAfterReflow(from: previous, to: viewport, previousThumbnailSize: previousThumbnailSize)
+        }
+        guard thumbnailZoomPreview == nil else { return }
         if contactSheetViewportIsReady, pendingLayoutSnapshot == nil {
             let viewport = scroll.documentVisibleRect
             let y = max(0, viewport.minY)
@@ -1053,6 +1253,50 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         scheduleViewportRatings()
         scheduleViewportPrefetch()
+    }
+
+    private func restoreViewportAfterReflow(from previous: CGRect, to viewport: CGRect, previousThumbnailSize: CGFloat) {
+        guard allowsThumbnailWork, contactSheetViewportIsReady, pendingLayoutSnapshot == nil,
+              workspace.activeTab === tab, !previous.isEmpty, !viewport.isEmpty else { return }
+        let previousGrid = ContactSheetZoomSizing(width: previous.width).grid(forPreference: previousThumbnailSize)
+        let currentGrid = ContactSheetZoomSizing(width: viewport.width).grid(forPreference: layout.preferredWidth)
+        guard previousGrid.columns != currentGrid.columns || previousGrid.side != currentGrid.side else { return }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let anchor = if let context = viewportResizeContext, context.focus == tab.focus,
+                        scroll.inLiveResize || contactSheetSplitIsResizing || now - context.time < 0.25 {
+            Optional(context.anchor)
+        } else {
+            captureViewportResizeAnchor(in: previous, thumbnailSize: previousThumbnailSize)
+        }
+        guard var anchor, let index = data.indexPath(for: anchor.id) else { return }
+        viewportResizeContext = (anchor, tab.focus, now)
+
+        // The old document can have very different scroll limits after the rows wrap.
+        lastScrollSample = nil
+        let documentSize = layout.collectionViewContentSize
+        if sheet.frame.size != documentSize { sheet.setFrameSize(documentSize) }
+        anchor.viewportY = min(anchor.viewportY, max(0, scroll.documentVisibleRect.height - 1))
+        scrollToZoomAnchor(anchor, at: index)
+    }
+
+    private func captureViewportResizeAnchor(in viewport: CGRect, thumbnailSize: CGFloat) -> ThumbnailResizeAnchor? {
+        guard sheet.numberOfSections > 0 else { return nil }
+        // AppKit may already have prepared the new layout by the time the clip view posts its resize.
+        let geometry = OriginalAspectGeometry(itemCount: sheet.numberOfItems(inSection: 0), viewportExtent: viewport.width,
+                                              preferredWidth: thumbnailSize, aspectRatioAtIndex: { _ in nil })
+        if let selection = selectionZoomAnchor(in: viewport, frameAt: { geometry.frame(at: $0.item) }) {
+            return selection
+        }
+        guard let grid = geometry.contactSheet else { return nil }
+        func distanceToCenter(_ item: Int) -> CGFloat {
+            let frame = grid.frame(at: item)
+            return hypot(frame.midX - viewport.midX, frame.midY - viewport.midY)
+        }
+        guard let item = geometry.items(in: viewport).min(by: { distanceToCenter($0) < distanceToCenter($1) }),
+              let id = data.itemIdentifier(for: IndexPath(item: item, section: 0)) else { return nil }
+        let frame = grid.frame(at: item)
+        return ThumbnailResizeAnchor(id: id, frame: frame, pointY: frame.intersection(viewport).midY, viewport: viewport)
     }
 
     private func noteVerticalScroll(to y: CGFloat, viewportHeight: CGFloat) {
@@ -1086,7 +1330,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private func scheduleViewportRatings() {
         cancelViewportRatings()
-        guard allowsThumbnailWork, !tab.visible.isEmpty, isViewLoaded, view.window != nil else { return }
+        guard allowsThumbnailWork, thumbnailZoomPreview == nil, !tab.visible.isEmpty,
+              isViewLoaded, view.window != nil else { return }
         viewportRatingBatch = Task(priority: .utility) { [weak self] in
             do { try await Task.sleep(for: .milliseconds(160)) }
             catch { return }

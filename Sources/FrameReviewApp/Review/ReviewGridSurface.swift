@@ -11,6 +11,7 @@ final class GridScrollView: NSScrollView {
             super.scrollWheel(with: event)
             return
         }
+        owner.finishThumbnailZoomForInteraction()
         if !owner.folderShelfIsOpen { folderPull.close() }
         let delta = event.scrollingDeltaY
         let vertical = abs(delta) >= abs(event.scrollingDeltaX)
@@ -91,6 +92,7 @@ final class GridSurface: NSCollectionView {
         cancelArrangementPointer()
         photoPress = nil
         guard let owner, !owner.workspace.hasReviewModal else { return }
+        owner.finishThumbnailZoomForInteraction()
         let location = convert(event.locationInWindow, from: nil)
         guard let index = indexPathForItem(at: location) else {
             owner.workspace.clearSelection(surfaceMode: owner.surfaceMode)
@@ -286,6 +288,7 @@ final class GridSurface: NSCollectionView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        owner?.finishThumbnailZoomForInteraction()
         let point = convert(event.locationInWindow, from: nil)
         guard let index = indexPathForItem(at: point) else { return nil }
         return owner?.contextMenu(at: index)

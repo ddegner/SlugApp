@@ -397,7 +397,6 @@ private struct ContactSheetGridHost: View {
             }
         }
         }
-        .onChange(of: workspace.preferences.thumbnailSize) { _, _ in workspace.savePreferences() }
     }
 }
 
@@ -485,7 +484,7 @@ struct WorkspaceStatusBar: View {
                 .accessibilityHidden(true)
             ReviewZoomSlider(
                 value: Binding(get: { workspace.preferences.thumbnailSize }, set: workspace.setContactSheetThumbnailSize),
-                range: ReviewPreferences.thumbnailSizeRange, step: ReviewPreferences.thumbnailSizeStep, label: "Thumbnail Size"
+                range: ReviewPreferences.thumbnailSizeRange, step: 1, label: "Thumbnail Size"
             )
             .frame(width: 80)
             .accessibilityLabel("Thumbnail Size")
