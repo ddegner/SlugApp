@@ -24,7 +24,7 @@ private final class CaptureOneScriptCancellation: Sendable {
 @MainActor
 enum CaptureOneCatalog {
     private nonisolated static let bundleIdentifier = "com.captureone.captureone16"
-    private static let scriptQueue = DispatchQueue(label: "com.degner.framereview.capture-one", qos: .userInitiated)
+    private nonisolated static let scriptQueue = DispatchQueue(label: "com.degner.framereview.capture-one", qos: .userInitiated)
 
     static func create(name: String, in folder: URL, originals: [URL]) async throws -> URL {
         try await create(name: name, in: folder, originals: originals, beforeStage: nil)
@@ -49,9 +49,10 @@ enum CaptureOneCatalog {
             application = try installedApplication()
             processIdentifier = try await launchApplication(at: application)
             try await onScriptQueue { cancellation in
-                _ = try authorizedScript(application: application, processIdentifier: processIdentifier,
-                                         cancellation: cancellation)
+                let script = try authorizedScript(application: application, processIdentifier: processIdentifier,
+                                                  cancellation: cancellation)
                 try ensureAvailableCatalogPath(destination)
+                try checkOpenCatalogNames(destination, script: script, cancellation: cancellation)
             }
         } catch let error as CancellationError {
             throw error
@@ -192,7 +193,46 @@ enum CaptureOneCatalog {
               running.bundleURL?.resolvingSymlinksInPath().path == application.path else {
             throw CatalogError.captureOneNotReady
         }
+        // NSWorkspace can return while Capture One is still opening its launch window.
+        // Wait for launch to finish before the first document or import event.
+        let deadline = ContinuousClock.now + .seconds(45)
+        while !running.isFinishedLaunching {
+            guard !running.isTerminated, ContinuousClock.now < deadline else { throw CatalogError.captureOneNotReady }
+            try await Task.sleep(for: .milliseconds(100))
+        }
         return running.processIdentifier
+    }
+
+    /// Apple events can outlive their AppleScript timeout while Capture One is launching.
+    /// Expire the wait once, keep the receipt pending and prevent any later submission.
+    nonisolated static func waitForAutomation<T: Sendable>(
+        timeout: DispatchTimeInterval = .seconds(75), expire: @escaping @Sendable () -> Void,
+        submit: @escaping @Sendable (@escaping @Sendable (Result<T, any Error>) -> Void) -> Void
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            let pending = Mutex<CheckedContinuation<T, any Error>?>(continuation)
+            let finish: @Sendable (Result<T, any Error>) -> Void = { result in
+                pending.withLock { value in
+                    let once = value
+                    value = nil
+                    return once
+                }?.resume(with: result)
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                let waiter = pending.withLock { value in
+                    let once = value
+                    value = nil
+                    return once
+                }
+                if let waiter {
+                    expire()
+                    waiter.resume(throwing: CaptureOneVerificationPending(
+                        message: "Capture One did not respond. The operation could not be confirmed."
+                    ))
+                }
+            }
+            submit(finish)
+        }
     }
 
     private static func onScriptQueue<T: Sendable>(
@@ -201,9 +241,9 @@ enum CaptureOneCatalog {
         let cancellation = CaptureOneScriptCancellation()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return try await withCheckedThrowingContinuation { continuation in
+            return try await waitForAutomation(expire: { cancellation.cancel() }) { finish in
                 scriptQueue.async {
-                    continuation.resume(with: Result {
+                    finish(Result {
                         try cancellation.check()
                         return try work(cancellation)
                     })
@@ -454,6 +494,32 @@ enum CaptureOneCatalog {
         }
     }
 
+    /// Capture One can report the first document's ID for two open catalogs
+    /// with the same name. Detect the collision before creating a second package.
+    private nonisolated static func checkOpenCatalogNames(_ catalog: URL, script: NSAppleScript,
+                                                           cancellation: CaptureOneScriptCancellation) throws {
+        let documents: NSAppleEventDescriptor
+        do {
+            documents = try execute(script, handler: "catalogdocuments", with: [], cancellation: cancellation)
+        } catch let failure as ScriptFailure {
+            throw failure.preparationError()
+        }
+        guard documents.descriptorType == typeAEList else { throw CatalogError.catalogIdentityMismatch(catalog.path) }
+        for index in 0..<documents.numberOfItems {
+            guard let record = documents.atIndex(index + 1), let location = catalogLocation(record) else { continue }
+            var url = URL(filePath: location)
+            if url.pathExtension.lowercased() == "cocatalogdb" { url.deleteLastPathComponent() }
+            if url.lastPathComponent == catalog.lastPathComponent {
+                throw CatalogError.script("Close \(url.path) in Capture One before creating a catalog with the same name.")
+            }
+        }
+    }
+
+    private nonisolated static func catalogLocation(_ record: NSAppleEventDescriptor) -> String? {
+        guard record.descriptorType == typeAEList, let id = record.atIndex(1)?.stringValue, !id.isEmpty else { return nil }
+        return id.hasPrefix("/") ? id : record.atIndex(2)?.stringValue
+    }
+
     private nonisolated static func findCatalog(_ catalog: URL, script: NSAppleScript,
                                                 cancellation: CaptureOneScriptCancellation) throws -> String {
         func openDocumentID() throws -> String? {
@@ -475,10 +541,8 @@ enum CaptureOneCatalog {
     }
 
     private nonisolated static func matchingDocumentID(_ record: NSAppleEventDescriptor, catalog: URL) -> String? {
-        guard record.descriptorType == typeAEList, let id = record.atIndex(1)?.stringValue, !id.isEmpty else { return nil }
-        let location = id.hasPrefix("/") ? id : record.atIndex(2)?.stringValue
-        guard let location, matchesCatalogLocation(location, catalog: catalog) else { return nil }
-        return id
+        guard let location = catalogLocation(record), matchesCatalogLocation(location, catalog: catalog) else { return nil }
+        return record.atIndex(1)?.stringValue
     }
 
     nonisolated static func matchesCatalogLocation(_ location: String, catalog: URL) -> Bool {
@@ -576,7 +640,7 @@ enum CaptureOneCatalog {
     }
 
     private nonisolated static func pendingCreation(_ catalog: URL, detail: String) -> CaptureOneVerificationPending {
-        CaptureOneVerificationPending(message: "Capture One may still be creating \(catalog.path). Check that location in Capture One before trying again. \(detail)")
+        CaptureOneVerificationPending(message: "Capture One may still be creating \(catalog.path). \(detail)")
     }
 
     private nonisolated static func pendingCatalog(_ catalog: URL, detail: String? = nil) -> CaptureOneVerificationPending {
@@ -799,12 +863,12 @@ enum CaptureOneCatalog {
             case .catalogUnavailable(let path):
                 "Frame Review could not find a Capture One catalog database at \(path)."
             case .catalogIdentityMismatch(let path):
-                "Capture One could not confirm that it opened the catalog at \(path)."
+                "Capture One could not confirm that it opened the catalog at \(path). Another open catalog may have the same name."
             case .newCatalogNotEmpty(let path):
                 "The new catalog at \(path) already contains images."
             case .timedOut(let catalog):
                 if let catalog {
-                    "Capture One stopped responding. Check \(catalog) before trying again."
+                    "Capture One stopped responding. The result at \(catalog) is unknown."
                 } else {
                     "Capture One did not respond. Check for a macOS Automation prompt or an open dialog in Capture One."
                 }

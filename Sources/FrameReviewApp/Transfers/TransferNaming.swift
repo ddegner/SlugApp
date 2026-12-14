@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import FrameReviewCore
 
-/// One renderer for previews and planned paths. Only Ingest supplies capture-specific aliases.
+/// Shared token parser for previews, ingest, export and planned paths.
 struct TransferNaming: Sendable {
     enum Target {
         case folderOrPrefix
@@ -26,6 +26,14 @@ struct TransferNaming: Sendable {
         _ pattern: String, for target: Target, on date: Date, timeZone: TimeZone,
         additionalVariable: (String) throws -> String? = { _ in nil }
     ) throws -> String {
+        let result = try Self.expand(pattern) { name in
+            try namingValue(name, on: date, target: target, timeZone: timeZone) ?? additionalVariable(name)
+        }
+        try Self.validateComponent(result)
+        return result
+    }
+
+    static func expand(_ pattern: String, value: (String) throws -> String?) throws -> String {
         var remainder = pattern[...]
         var result = ""
         while let opening = remainder.firstIndex(where: { $0 == "{" || $0 == "}" }) {
@@ -35,19 +43,21 @@ struct TransferNaming: Sendable {
             }
             result += remainder[..<opening]
             let name = String(remainder[remainder.index(after: opening)..<closing])
-            guard let value = try namingValue(name, on: date, target: target, timeZone: timeZone)
-                ?? additionalVariable(name) else {
+            guard let value = try value(name) else {
                 throw TransferNamingError.unknownVariable(name)
             }
             result += value
             remainder = remainder[remainder.index(after: closing)...]
         }
         result += remainder
-        guard !result.isEmpty, result != ".", result != "..", !result.contains("/"), !result.contains(":"),
+        return result
+    }
+
+    static func validateComponent(_ result: String) throws {
+        guard !result.isEmpty, result != ".", result != "..", !result.utf8.contains(47), !result.utf8.contains(58),
               result.rangeOfCharacter(from: .controlCharacters) == nil, result.utf8.count <= Int(NAME_MAX) else {
             throw TransferNamingError.invalidName
         }
-        return result
     }
 
     private func namingValue(

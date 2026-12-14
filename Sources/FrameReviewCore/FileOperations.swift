@@ -439,6 +439,7 @@ public struct ReviewFileHistoryReceipt: Sendable {
         fileprivate let originalFolder: FolderScanRootIdentity
         fileprivate let movedFolder: FolderScanRootIdentity
         fileprivate let destinationAlreadyExisted: Bool
+        fileprivate var openedFile: (version: FileVersion, digest: String)?
     }
 
     public fileprivate(set) var members: [Member]
@@ -454,7 +455,10 @@ public struct ReviewFileHistoryReceipt: Sendable {
         guard expected.url == actual.url else { return }
         for index in members.indices {
             if members[index].original == expected { members[index].original = actual }
-            if members[index].moved == expected { members[index].moved = actual }
+            if members[index].moved == expected {
+                members[index].moved = actual
+                members[index].openedFile = nil
+            }
         }
     }
 }
@@ -1101,6 +1105,66 @@ public actor FileOperations {
         job.items[0].copyFinishAction = finish
         try persist(job)
         return job
+    }
+
+    /// Plan one verified move, even when a template splits the selection into
+    /// several folders. No file is published until all groups pass preflight.
+    public func previewPhotoMove(
+        _ destinations: [(folder: URL, captures: [PhotoCapture])], under root: URL,
+        expectedRoot: FolderScanRootIdentity
+    ) throws -> FileJob {
+        try checkCaptureOneProtectionAvailable()
+        let root = root.resolvingSymlinksInPath()
+        guard FolderScanRootIdentity.identity(at: root) == expectedRoot else { throw FileOperationError.changed(root) }
+        let captures = destinations.flatMap(\.captures)
+        guard !captures.isEmpty else { throw FileOperationError.noFiles }
+        if let changed = try PhotoLibrary.firstChangedReviewedCapture(captures) {
+            throw FileOperationError.changed(changed.primary.url)
+        }
+        var sources = Set<URL>()
+        var items: [FileJobItem] = []
+        var offset = 0
+        var plannedFolders = Set<String>()
+        for (folder, photos) in destinations {
+            try Task.checkCancellation()
+            let output = try JobDirectory(url: folder, writable: true)
+            guard PhotoLibrary.canonicalPath(for: output.url) == folder.path else { throw FileOperationError.changed(folder) }
+            guard plannedFolders.insert("\(output.device):\(output.identity.inode)").inserted else {
+                throw FileOperationError.duplicateDestination(folder)
+            }
+            var reviewed: [URL: PhotoFile] = [:]
+            let groups = try photos.map { capture in
+                try Task.checkCancellation()
+                guard !capture.hasAmbiguousCompanions else { throw FileOperationError.changed(capture.primary.url) }
+                return try capture.files.map { file in
+                    let source = resolveCopyPath(file.url)
+                    guard sources.insert(source).inserted else { throw FileOperationError.duplicateSource(file.url) }
+                    reviewed[source] = file
+                    return source
+                }
+            }
+            let plan = try makePlan(groups: groups, kind: .copy,
+                                    destinationFolders: [(.primary, output)], recipe: nil,
+                                    reviewedFiles: reviewed, startingGroup: offset)
+            for (parent, members) in Dictionary(grouping: plan.items, by: { $0.source.deletingLastPathComponent() }) {
+                let source = try JobDirectory(url: parent, writable: true)
+                guard source.url.pathComponents.starts(with: root.pathComponents),
+                      FileManager.default.isWritableFile(atPath: source.url.path) else {
+                    throw FileOperationError.unavailable(parent, "Choose a writable source folder.")
+                }
+                try source.checkCaptureOne()
+                for member in members {
+                    try checkCaptureOneSource(member.source, in: source)
+                    guard let file = reviewed[member.source] else { throw FileOperationError.changed(member.source) }
+                    try checkTrashSource(file, in: source)
+                }
+            }
+            try output.checkPathIdentity()
+            items += plan.items
+            offset += photos.count
+        }
+        items[0].manualPhotoCopy = true
+        return FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: items)
     }
 
     public func previewPhotoTransfer(groups: [PhotoCopyGroup], destination: URL) throws -> PhotoTransferPreview {
@@ -1762,7 +1826,8 @@ public actor FileOperations {
     }
 
     public func fileHistoryReceipt(for completed: FileJob, groups: Set<Int>? = nil,
-                                   renameSources: [URL: PhotoFile] = [:]) throws -> ReviewFileHistoryReceipt {
+                                   renameSources: [URL: PhotoFile] = [:],
+                                   opening: Set<URL> = []) throws -> ReviewFileHistoryReceipt {
         guard completed.isComplete else { throw FileOperationError.invalidRecipe }
         let isRename = completed.kind == .rename
         let items = completed.items.filter { (groups?.contains($0.group) ?? true) && $0.source != $0.destination }
@@ -1791,9 +1856,13 @@ public actor FileOperations {
                 }
                 original = file
             }
-            return .init(group: item.group, original: original, moved: moved,
-                         originalFolder: originalFolder, movedFolder: movedFolder,
-                         destinationAlreadyExisted: item.reviewedCopyOutput != nil)
+            var member = ReviewFileHistoryReceipt.Member(group: item.group, original: original, moved: moved,
+                originalFolder: originalFolder, movedFolder: movedFolder,
+                destinationAlreadyExisted: item.reviewedCopyOutput != nil)
+            if opening.contains(item.destination), let digest = item.verifiedSHA256 {
+                member.openedFile = (try FileVersion.read(item.destination, matching: moved), digest)
+            }
+            return member
         }
         return ReviewFileHistoryReceipt(members: members, isRename: isRename)
     }
@@ -1857,7 +1926,20 @@ public actor FileOperations {
             try input.checkCaptureOne()
             try output.checkCaptureOne()
             try checkCaptureOneSource(source.url, in: input)
-            let version = try FileVersion.read(source.url, matching: source)
+            let version: FileVersion
+            if direction == .undo, let opened = member.openedFile, !source.isCurrent() {
+                // Launch Services updates last-used attributes, changing ctime.
+                // Only accept the same physical file with unchanged time, size and bytes.
+                let file = try ReadFile(folder: input, name: source.url.lastPathComponent)
+                guard file.version.matchesAfterRename(opened.version),
+                      try file.consume(overlapHashing: true) == opened.digest,
+                      try FileVersion.read(source.url) == file.version else {
+                    throw FileOperationError.changed(source.url)
+                }
+                version = file.version
+            } else {
+                version = try FileVersion.read(source.url, matching: source)
+            }
             var item = FileJobItem(id: UUID(), group: member.group, source: source.url, destination: destination.url,
                                    role: receipt.isRename ? .rename : .primary, sourceVersion: version,
                                    folderIdentity: output.identity, volumeUUID: output.volumeUUID,
@@ -1976,7 +2058,10 @@ public actor FileOperations {
                 throw FileOperationError.changed(item.destination)
             }
             if direction == .undo { result.members[index].original = restored }
-            else { result.members[index].moved = restored }
+            else {
+                result.members[index].moved = restored
+                result.members[index].openedFile = nil
+            }
         }
         return result
     }
@@ -2430,7 +2515,7 @@ public actor FileOperations {
 
     private func makePlan(
         groups: [[URL]], kind: FileJobKind, destinationFolders: [(FileJobRole, JobDirectory)], recipe: RenameRecipe?,
-        reviewedFiles: [URL: PhotoFile] = [:]
+        reviewedFiles: [URL: PhotoFile] = [:], startingGroup: Int = 0
     ) throws -> FileJob {
         if kind == .rename { try checkCaptureOneProtectionAvailable() }
         var items: [FileJobItem] = []
@@ -2438,7 +2523,8 @@ public actor FileOperations {
         var destinationNames = Set<DestinationName>()
         var openedRenameFolders: [URL: JobDirectory] = [:]
 
-        for (group, files) in groups.enumerated() {
+        for (index, files) in groups.enumerated() {
+            let group = startingGroup + index
             for original in files {
                 try Task.checkCancellation()
                 let (source, version) = try readPlannedSource(original, seen: &sources, reviewed: reviewedFiles[original])

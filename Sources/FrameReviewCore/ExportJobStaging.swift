@@ -116,17 +116,22 @@ public struct ExportStagingRetryProof: Codable, Sendable {
 }
 
 public enum ExportJobStager {
+    public typealias FilenameStem = @Sendable (PhotoCapture, Int) throws -> String
+
     /// The caller retains the reviewed source-folder grants until staging finishes.
     /// Progress reports the number of verified captures, with intermediate updates coalesced.
     public static func prepare(
         captures: [PhotoCapture], descriptor: ExportPluginDescriptor, destination: String,
         options: [String: ExportOptionValue], jobID: UUID, jobsRoot: URL, embedSavedJPEG: Bool = false,
+        filenameStem: FilenameStem? = nil, disclosure: ExportDisclosure = .init(), batchID: UUID? = nil,
+        fileTypes: Set<ExportFileType>? = nil,
         progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
     ) async throws -> StagedExportJob {
         let worker = Task.detached(priority: .utility) {
             try await prepareOnWorker(captures: captures, descriptor: descriptor, destination: destination,
                                       options: options, jobID: jobID, jobsRoot: jobsRoot, embedSavedJPEG: embedSavedJPEG,
-                                      progress: progress)
+                                      filenameStem: filenameStem, disclosure: disclosure, batchID: batchID,
+                                      fileTypes: fileTypes, progress: progress)
         }
         return try await withTaskCancellationHandler {
             try await worker.value
@@ -138,30 +143,47 @@ public enum ExportJobStager {
     private static func prepareOnWorker(
         captures: [PhotoCapture], descriptor: ExportPluginDescriptor, destination: String,
         options: [String: ExportOptionValue], jobID: UUID, jobsRoot: URL, embedSavedJPEG: Bool,
+        filenameStem: FilenameStem?, disclosure: ExportDisclosure, batchID: UUID?, fileTypes: Set<ExportFileType>?,
         progress: @Sendable (Int, Int) -> Void
     ) async throws -> StagedExportJob {
         try Task.checkCancellation()
         try descriptor.validate()
+        try disclosure.validate(descriptor)
         guard (1...ExportProtocol.maximumCaptureCount).contains(captures.count),
               Set(captures.map(\.id)).count == captures.count else {
             throw ExportProtocolError.invalidManifest("Choose a valid set of photos to export.")
         }
-        let acceptedKinds = Set(descriptor.acceptedFileKinds)
-        let plans = try captures.map { capture in
+        let selected = fileTypes ?? descriptor.defaultTypes
+        try descriptor.validateSelection(selected)
+        var renamedFiles: Set<String> = []
+        let plans = try captures.enumerated().map { index, capture in
             try Task.checkCancellation()
             guard !capture.hasAmbiguousCompanions else {
                 throw ExportJobStagingError.changedCapture(capture.filename)
             }
-            let members = capture.files.filter { acceptedKinds.contains(ExportFileKind($0.kind)) }
-            guard members.contains(where: { $0.kind.isImage }) else {
+            let members = capture.files.filter { selected.contains(ExportFileType($0)) }
+            guard !members.isEmpty else {
                 throw ExportJobStagingError.unsupportedCapture(capture.filename)
             }
-            let sidecar = embedSavedJPEG && !acceptedKinds.contains(.xmp) ? capture.sidecar : nil
-            return CapturePlan(id: UUID(), members: members, sidecarToEmbed: sidecar)
+            let sidecar = embedSavedJPEG && selected.contains(.jpeg) && !selected.contains(.xmp) ? capture.sidecar : nil
+            let stem = try filenameStem?(capture, index)
+            let names = try members.map { file in
+                guard let stem else { return file.url.lastPathComponent }
+                let name = stem + "." + file.url.pathExtension
+                guard !stem.isEmpty, renamedFiles.insert(name.folding(options: .caseInsensitive, locale: nil)).inserted else {
+                    throw ExportProtocolError.invalidManifest("Choose a unique filename pattern. Try adding {sequence}.")
+                }
+                return name
+            }
+            return CapturePlan(id: UUID(), members: members, names: names, sidecarToEmbed: sidecar,
+                               metadata: disclosure.photos[capture.id])
         }
         func makeManifest(for captures: [ExportPreparedCapture]) throws -> ExportJobManifest {
-            let manifest = ExportJobManifest(jobID: jobID, extensionIdentifier: descriptor.identifier,
-                                             destination: destination, options: options, captures: captures)
+            let manifest = ExportJobManifest(protocolVersion: descriptor.protocolVersion, jobID: jobID,
+                                             extensionIdentifier: descriptor.identifier, destination: destination,
+                                             options: options, captures: captures,
+                                             context: disclosure.context.isEmpty ? nil : disclosure.context,
+                                             batchID: descriptor.protocolVersion == 2 ? batchID : nil)
             try manifest.validate(against: descriptor)
             return manifest
         }
@@ -241,7 +263,9 @@ public enum ExportJobStager {
         try Task.checkCancellation()
         let directory = plan.id.uuidString
         let folder = try files.create(directory)
-        let members = try plan.members.map { try copy($0, to: folder, savedSidecar: plan.sidecarToEmbed) }
+        let members = try zip(plan.members, plan.names).map {
+            try copy($0, named: $1, to: folder, savedSidecar: plan.sidecarToEmbed)
+        }
         try folder.synchronize()
         let proof = ExportStageCaptureProof(directory: directory, identity: folder.identity, members: members.map(\.proof))
         let updatedCapture = zip(members, plan.members).contains { $0.byteCount != $1.bytes }
@@ -252,13 +276,15 @@ public enum ExportJobStager {
     private struct CapturePlan: Sendable {
         let id: UUID
         let members: [PhotoFile]
+        let names: [String]
         let sidecarToEmbed: URL?
+        let metadata: [String: [String]]?
 
         func prepared(byteCounts: [Int64]? = nil) -> ExportPreparedCapture {
             ExportPreparedCapture(id: id, files: members.enumerated().map { index, member in
-                ExportPreparedFile(path: "files/\(id.uuidString)/\(member.url.lastPathComponent)",
+                ExportPreparedFile(path: "files/\(id.uuidString)/\(names[index])",
                                    kind: ExportFileKind(member.kind), byteCount: byteCounts?[index] ?? member.bytes)
-            })
+            }, metadata: metadata)
         }
     }
 
@@ -269,7 +295,7 @@ public enum ExportJobStager {
     }
 
     private static func copy(
-        _ source: PhotoFile, to folder: ExportStageDirectory, savedSidecar: URL?
+        _ source: PhotoFile, named leaf: String, to folder: ExportStageDirectory, savedSidecar: URL?
     ) throws -> (proof: ExportStageMemberProof, byteCount: Int64) {
         let sourceFD = open(source.url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard sourceFD >= 0 else { throw ExportJobStagingError.changedCapture(source.url.lastPathComponent) }
@@ -279,7 +305,6 @@ public enum ExportJobStager {
             return fstat(sourceFD, &state) == 0 && state.st_mode & S_IFMT == S_IFREG
                 && PhotoFile(url: source.url, kind: source.kind, fileState: state).revision == source.revision
         }
-        let leaf = source.url.lastPathComponent
         guard sourceIsCurrent() else { throw ExportJobStagingError.changedCapture(leaf) }
         let destination = try folder.createFile(leaf)
         defer { close(destination) }
@@ -348,7 +373,7 @@ public enum ExportJobStagingError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .changedCapture(let name): "\(name) changed while preparing the export. Review the selection and try again."
-        case .unsupportedCapture(let name): "The selected extension cannot export the image in \(name)."
+        case .unsupportedCapture(let name): "No file matches the destination’s file selection for \(name)."
         case .invalidStagingFolder: "Frame Review could not open the private export folder."
         case .couldNotVerify(let name): "Frame Review could not verify its export copy of \(name)."
         case .jpegMetadata(let name, let reason): "Couldn’t embed saved XMP in \(name). \(reason)"

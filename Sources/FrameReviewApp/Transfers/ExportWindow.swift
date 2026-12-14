@@ -3,217 +3,347 @@ import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct ExportWindowRegistration: NSViewRepresentable {
+    let workflow: ExportWorkflow
+
+    func makeNSView(context: Context) -> Registration {
+        let view = Registration()
+        view.workflow = workflow
+        return view
+    }
+
+    func updateNSView(_ view: Registration, context: Context) {}
+
+    final class Registration: NSView {
+        weak var workflow: ExportWorkflow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+            guard let window else { return }
+            window.tabbingMode = .disallowed
+            workflow?.pickerWindow = window
+            NotificationCenter.default.addObserver(self, selector: #selector(closing(_:)),
+                                                   name: NSWindow.willCloseNotification, object: window)
+        }
+
+        @objc private func closing(_ note: Notification) {
+            if let window = note.object as? NSWindow { workflow?.windowClosed(window) }
+        }
+    }
+}
+
 struct ExportWindowView: View {
     let workspace: Workspace
-    var dismissScene: (@MainActor () -> Void)? = nil
     @Environment(\.dismissWindow) private var dismissWindow
-    @State private var choosesFolder = false
-    @State private var folderPickerDraftID: UUID?
-    @State private var folderPickerPluginID: String?
+    @State private var editing: ExportDestination?
+    @State private var choosingApp = false
+    @State private var pendingAppPreset: (ExportNativePackage, ExportNativePackage.Preset)?
+    @State private var openingApp = false
+    @State private var confirmingRemoval = false
+    @FocusState private var listFocused: Bool
 
     private var workflow: ExportWorkflow { workspace.exports }
-    private var preparingExport: Bool { workflow.isPreparing }
-    private var readyWindowDismissalID: UUID? {
-        preparingExport ? nil : workflow.pendingWindowDismissalID
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let draft = workflow.draft { setup(draft) }
-            Divider()
-            footer
-        }
-        .padding(22)
-        .frame(minWidth: 520, minHeight: 345)
-        .windowDismissBehavior(preparingExport ? .disabled : .automatic)
-        .task(id: workflow.draft?.id) { await workflow.loadPlugins() }
-        .onAppear { workflow.windowVisible = true }
-        .onDisappear { workflow.windowClosed() }
-        .onChange(of: readyWindowDismissalID, initial: true) { _, dismissalID in
-            guard let dismissalID else { return }
-            DispatchQueue.main.async {
-                guard workflow.consumePendingWindowDismissal(dismissalID) else { return }
-                if let dismissScene { dismissScene() }
-                else { dismissWindow(id: "export") }
+        VStack(alignment: .leading, spacing: 10) {
+            if let draft = workflow.draft {
+                destinationList(draft)
+                    .disabled(workflow.isWorking || openingApp)
+                if let issue = draft.error ?? incompatibility(draft) {
+                    Text(verbatim: issue).foregroundStyle(.orange).font(.callout)
+                        .lineLimit(3).help(issue).textSelection(.enabled)
+                }
+                Divider()
+                footer(draft).disabled(openingApp)
+            } else {
+                Button("Close", action: close).keyboardShortcut(.cancelAction)
+                    .task {
+                        guard workflow.draft == nil, workflow.pickerWindow?.isVisible == true else { return }
+                        close()
+                    }
             }
         }
-        .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
-            defer { folderPickerDraftID = nil; folderPickerPluginID = nil }
-            guard let draft = workflow.draft, draft.id == folderPickerDraftID, draft.pluginID == folderPickerPluginID,
-                  !workflow.isWorking else { return }
+        .padding(14)
+        .frame(minWidth: 365, idealWidth: 420, maxWidth: 700, minHeight: 196, idealHeight: 298, maxHeight: 600)
+        .background { ExportWindowRegistration(workflow: workflow).allowsHitTesting(false) }
+        .windowFullScreenBehavior(.disabled)
+        .windowDismissBehavior(workflow.isPreparing || (openingApp && workflow.draft?.destinations.selected?.movesOriginals == true)
+                               ? .disabled : .automatic)
+        .task(id: workflow.draft?.id) {
+            guard workflow.draft != nil else { return }
+            workflow.windowVisible = true
+            listFocused = true
+            await workflow.loadPlugins()
+        }
+        .sheet(item: $editing, onDismiss: { listFocused = true }) { destination in
+            if let draft = workflow.draft {
+                ExportDestinationSetup(item: destination, draft: draft, workspace: workspace)
+            }
+        }
+        .sheet(item: Binding(get: { workflow.draft?.valuePrompt }, set: { workflow.draft?.valuePrompt = $0 })) { prompt in
+            if let draft = workflow.draft {
+                ExportValueSheet(prompt: prompt) { choice in
+                    draft.valuePrompt = nil
+                    draft.resolution = choice
+                    send(draft)
+                }
+            }
+        }
+        .fileImporter(isPresented: $choosingApp, allowedContentTypes: [.applicationBundle]) { result in
+            defer { pendingAppPreset = nil }
             do {
-                try draft.setDestinationFolder(result.get())
-            } catch {
-                draft.error = error.localizedDescription
+                guard let draft = workflow.draft else { return }
+                let url = try result.get()
+                var item: ExportDestination
+                if let (package, preset) = pendingAppPreset {
+                    item = try package.destination(preset, application: url)
+                } else { item = try ExportDestination.application(url) }
+                item.name = draft.destinations.proposedName(item.name)
+                editing = item
+            }
+            catch { if !isUserCancelledError(error) { workflow.draft?.error = error.localizedDescription } }
+        }
+        .fileDialogDefaultDirectory(URL(filePath: "/Applications", directoryHint: .isDirectory))
+        .alert("Remove \(workflow.draft?.destinations.selected?.name ?? "destination")?", isPresented: $confirmingRemoval) {
+            Button("Cancel", role: .cancel) { listFocused = true }
+            Button("Remove", role: .destructive) {
+                guard let draft = workflow.draft else { return }
+                draft.destinations.removeSelected()
+                draft.chooseDestination(draft.destinations.selection)
+                workspace.saveDestinations(draft)
+                listFocused = true
             }
         }
     }
 
-    private func setup(_ draft: ExportDraft) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(verbatim: draft.source.url.lastPathComponent)
-                        .lineLimit(1)
-                        .help(draft.source.url.path)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 8)
-                    Text("\(draft.captures.count) selected").monospacedDigit()
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                if workflow.loadingPlugins {
-                    ProgressView("Finding exporters…").controlSize(.small)
-                } else if draft.plugins.isEmpty {
-                    Text("No exporters installed").foregroundStyle(.secondary)
-                    HStack {
-                        Button("Open Exporters Folder", systemImage: "folder", action: revealExporters)
-                        Button("Reload Exporters", systemImage: "arrow.clockwise") { Task { await workflow.loadPlugins() } }
-                            .labelStyle(.iconOnly)
-                    }
-                } else if let descriptor = draft.plugin?.descriptor {
-                    Picker("Exporter", selection: Binding(get: { draft.pluginID }, set: draft.select)) {
-                        ForEach(draft.plugins) { plugin in Text(plugin.descriptor.displayName).tag(Optional(plugin.id)) }
-                    }
-                    destination(draft, descriptor: descriptor)
-                    ForEach(descriptor.options, id: \.key) { option in optionField(option, draft: draft) }
-                    if draft.offersSavedXMP {
-                        Toggle("Embed saved XMP", isOn: Binding(get: { draft.embedSavedXMP }, set: { draft.embedSavedXMP = $0 }))
-                            .toggleStyle(.checkbox)
-                            .help("Include saved captions, ratings, and other XMP fields in the exported JPEGs.")
-                    }
-                    scope(draft)
-                }
-                if let error = draft.error {
-                    Text(error).foregroundStyle(.orange).font(.callout)
-                }
-                if let warning = draft.resendWarning {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("A previous export may have left files at this destination. Check its result or inspect the destination before sending all \(draft.captures.count) selected photos again.")
-                        Text("\(warning.accepted) reported exported · \(warning.failed) failed · \(warning.pending) pending")
-                            .monospacedDigit()
-                        Button("Check Result") {
-                            workspace.openJobLog(jobID: warning.jobID)
-                            workspace.checkExportResult(warning.jobID)
+    private func close() {
+        guard !workflow.isPreparing else { return }
+        if let window = workflow.pickerWindow { window.close() }
+        else { dismissWindow(id: "export") }
+    }
+
+    private func incompatibility(_ draft: ExportDraft) -> String? {
+        let count = draft.scope.incompatibleCaptures
+        return count == 0 ? nil : "\(count) \(count == 1 ? "photo has" : "photos have") no matching files."
+    }
+
+    @ViewBuilder private func destinationList(_ draft: ExportDraft) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(draft.destinations.items) { item in
+                        let selected = draft.destinations.selection == item.id
+                        Button {
+                            listFocused = true
+                            draft.chooseDestination(item.id)
+                        } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: item.icon).frame(width: 18)
+                                Text(verbatim: item.name).lineLimit(1).truncationMode(.middle)
+                                    .layoutPriority(1)
+                                Spacer(minLength: 2)
+                                if let detail = item.previewTarget(in: draft) {
+                                    ExportTargetLabel(item: item, draft: draft, fallback: detail, selected: selected)
+                                }
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                            .background(selected ? Color.accentColor : Color.clear, in: .rect(cornerRadius: 7))
+                            .contentShape(Rectangle())
                         }
-                        .disabled(!workflow.canPerformJobAction)
+                        .buttonStyle(.plain).focusable(false)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("export-destination-\(item.id.uuidString)")
+                        .id(item.id)
                     }
-                    .foregroundStyle(.orange).font(.callout)
-                }
-                if !draft.pluginIssues.isEmpty {
-                    let issues = draft.pluginIssues.joined(separator: "\n")
-                    Text(verbatim: issues).foregroundStyle(.orange).font(.caption).lineLimit(2).help(issues)
+                    if draft.destinations.items.isEmpty {
+                        Text("Add a destination with +").foregroundStyle(.secondary)
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .focusable(interactions: .edit)
+            .focusEffectDisabled()
+            .focused($listFocused)
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard press.modifiers.intersection([.shift, .command, .control, .option]).isEmpty,
+                      let next = draft.destinations.moving(by: press.key == .downArrow ? 1 : -1) else { return .ignored }
+                if next != draft.destinations.selection { draft.chooseDestination(next) }
+                return .handled
+            }
+            .onKeyPress(.escape) { close(); return .handled }
+            .onChange(of: draft.destinations.selection, initial: true) { _, selection in
+                if let selection { proxy.scrollTo(selection) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Export destinations")
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .disabled(workflow.isWorking)
-    }
-
-    @ViewBuilder private func destination(_ draft: ExportDraft, descriptor: ExportPluginDescriptor) -> some View {
-        if descriptor.effectiveDestinationKind == .folder {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(descriptor.destinationLabel).font(.caption).foregroundStyle(.secondary)
-                Button("Choose Folder…") {
-                    folderPickerDraftID = draft.id
-                    folderPickerPluginID = draft.pluginID
-                    choosesFolder = true
-                }
-                if let path = draft.destinationFolder?.url.path {
-                    TransferDestinationPath(path)
-                }
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(descriptor.destinationLabel).font(.caption).foregroundStyle(.secondary)
-                TextField(descriptor.destinationLabel, text: Binding(get: { draft.destinationText }, set: { draft.destinationText = $0 }),
-                          prompt: Text(""))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel(descriptor.destinationLabel)
-            }
+        if !draft.filenamePattern.isEmpty, let capture = draft.captures.first {
+            ExportNamingSample(naming: draft.exportNaming(), capture: capture, filenameOnly: true)
         }
     }
 
-    @ViewBuilder private func optionField(_ option: ExportOptionDefinition, draft: ExportDraft) -> some View {
-        let text = Binding<String>(get: {
-            if case let .text(value) = draft.options[option.key] { return value }
-            return ""
-        }, set: { draft.options[option.key] = $0.isEmpty ? nil : .text($0) })
-        switch option.kind {
-        case .text:
-            TextField(option.label, text: text).textFieldStyle(.roundedBorder)
-        case .boolean:
-            Toggle(option.label, isOn: Binding(get: { draft.options[option.key] == .flag(true) },
-                                               set: { draft.options[option.key] = .flag($0) }))
-                .toggleStyle(.checkbox)
-        case .choice:
-            Picker(option.label, selection: text) {
-                Text("Choose…").tag("")
-                ForEach(option.choices ?? [], id: \.self) { Text(verbatim: $0).tag($0) }
-            }
-        }
-    }
-
-    private func scope(_ draft: ExportDraft) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("\(draft.scope.includedFiles) \(draft.scope.includedFiles == 1 ? "file" : "files") to export")
-                .foregroundStyle(.secondary)
-            if draft.scope.omittedFiles > 0 {
-                Text("\(draft.scope.omittedFiles) unsupported \(draft.scope.omittedFiles == 1 ? "file" : "files") excluded")
-                    .foregroundStyle(.secondary)
-            }
-            if draft.scope.incompatibleCaptures > 0 {
-                Text("\(draft.scope.incompatibleCaptures) \(draft.scope.incompatibleCaptures == 1 ? "frame has" : "frames have") no supported image.")
-                    .foregroundStyle(.orange)
-            }
-            DisclosureGroup("Selected Photos") {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(draft.captures.prefix(10)) { capture in Text(verbatim: capture.filename).lineLimit(1) }
-                    if draft.captures.count > 10 { Text("\(draft.captures.count - 10) more") }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .font(.callout)
-    }
-
-    private var footer: some View {
-        HStack {
-            if !workflow.isWorking {
-                Button("Recent Exports", systemImage: "clock.arrow.circlepath") { workspace.openJobLog(workflow: .export) }
-                    .labelStyle(.iconOnly).help("Recent Exports")
-            }
-            Spacer()
+    @ViewBuilder private func footer(_ draft: ExportDraft) -> some View {
+        HStack(spacing: 12) {
             if case let .preparing(id, completed, total) = workflow.activity {
                 ProgressView(workflow.waitingForMetadata ? "Saving metadata…" : "Preparing \(completed) of \(total)",
                              value: Double(completed), total: Double(total))
                     .controlSize(.small)
-                    .frame(maxWidth: 180)
                 Button("Stop") { Task { await workflow.stop(jobID: id) } }
-            } else if let draft = workflow.draft, let warning = draft.resendWarning {
-                Button("Resend All \(draft.captures.count) \(draft.captures.count == 1 ? "Frame" : "Frames")") {
-                    workspace.startExport(draft, confirmingResend: warning)
+            } else if openingApp, draft.destinations.selected?.movesOriginals == true {
+                if let count = workspace.dropJobStatus?.progress {
+                    ProgressView("Moving photos…", value: Double(count.completed), total: Double(count.total))
+                        .controlSize(.small)
+                } else {
+                    ProgressView("Preparing move…").controlSize(.small)
                 }
-                .disabled(!workflow.canPerformJobAction || !draft.canStart)
-            } else if let draft = workflow.draft {
-                Button("Export \(draft.captures.count) \(draft.captures.count == 1 ? "Frame" : "Frames")") {
-                    workspace.startExport(draft)
+            } else {
+                let item = draft.destinations.selected
+                HStack(spacing: 6) {
+                    addMenu(draft)
+                    Button { confirmingRemoval = true } label: {
+                        Label("Remove Destination", systemImage: "minus")
+                            .frame(width: 24, height: 24).contentShape(Rectangle())
+                    }
+                    .disabled(item == nil).help("Remove Destination")
+                    Button { editing = item } label: {
+                        Label("Edit Destination", systemImage: "pencil")
+                            .frame(width: 24, height: 24).contentShape(Rectangle())
+                    }
+                    .disabled(!draft.canEditSelectedDestination)
+                    .help("Edit Destination")
+                    pluginMenu(draft)
                 }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!workflow.canPerformJobAction || !draft.canStart)
+                Spacer(minLength: 0)
+                Button("Cancel") { close() }.keyboardShortcut(.cancelAction).labelStyle(.titleOnly)
+                    .buttonStyle(.bordered)
+                let title = item?.nativePlugin == nil ? "Export" : (item?.movesOriginals == true ? "Move and Open" : "Open")
+                Button(title) { send(draft) }
+                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).labelStyle(.titleOnly)
+                    .disabled(item == nil || !workflow.canPerformJobAction ||
+                              (item?.movesOriginals == true && (workflow.loadingPlugins || draft.destinationFolder == nil)) ||
+                              (item?.plugin != nil && (workflow.loadingPlugins || !draft.canStart)) ||
+                              (item?.nativePackage.map { workflow.loadingPlugins || !draft.nativePackages.contains($0) } ?? false))
+            }
+        }
+        .buttonStyle(.borderless).labelStyle(.iconOnly)
+    }
+
+    private func send(_ draft: ExportDraft) {
+        guard let item = draft.destinations.selected else { return }
+        if item.plugin != nil {
+            workspace.saveDestinations(draft)
+            workspace.startExport(draft)
+        } else if !openingApp {
+            draft.error = nil
+            openingApp = true
+            Task { @MainActor in
+                defer {
+                    openingApp = false
+                    draft.resolution = .init()
+                }
+                do {
+                    try await workspace.sendToApplication(draft)
+                    guard workflow.draft === draft else { return }
+                    workspace.saveDestinations(draft)
+                    close()
+                } catch let prompt as ExportValuePrompt {
+                    draft.valuePrompt = prompt
+                } catch is CancellationError {
+                    return
+                } catch { draft.error = error.localizedDescription }
             }
         }
     }
 
+    private func addMenu(_ draft: ExportDraft) -> some View {
+        Menu("Add Destination", systemImage: "plus") {
+            ForEach(NativeExportPlugin.allCases) { plugin in
+                Button("\(plugin.title)…") {
+                    switch plugin {
+                    case .openInApplication:
+                        pendingAppPreset = nil
+                        choosingApp = true
+                    case .captureOneCatalog:
+                        var item = plugin.preset(preferences: workspace.saved.externalEditorPreferences)
+                        item.catalogName = "{folder}"
+                        item.catalogBehavior = .addOrCreate
+                        item.name = draft.destinations.proposedName(item.name)
+                        editing = item
+                    }
+                }
+            }
+            Divider()
+            ForEach(draft.nativePackages) { package in
+                Menu(package.displayName) {
+                    ForEach(package.presets, id: \.name) { preset in
+                        Button(preset.name) {
+                            if package.action == .openInApplication {
+                                pendingAppPreset = (package, preset)
+                                choosingApp = true
+                            } else {
+                                do {
+                                    var item = try package.destination(preset)
+                                    item.name = draft.destinations.proposedName(item.name)
+                                    editing = item
+                                } catch { draft.error = error.localizedDescription }
+                            }
+                        }
+                    }
+                }
+            }
+            ForEach(draft.plugins) { plugin in
+                Button(plugin.descriptor.displayName) {
+                    let settings = ExportDestination.Plugin(descriptor: plugin.descriptor,
+                                                            embedSavedXMP: workspace.preferences.metadataWriteMode.embedsJPEG)
+                    editing = ExportDestination(name: draft.destinations.proposedName(plugin.descriptor.displayName),
+                                                target: .plugin(settings))
+                }
+            }
+            if !draft.plugins.isEmpty || !draft.nativePackages.isEmpty { Divider() }
+            Button("Duplicate Destination…") {
+                if let item = draft.destinations.selected { editing = draft.destinations.duplicate(item) }
+            }
+            .disabled(!draft.canEditSelectedDestination)
+        }
+        .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Add Destination")
+    }
+
+    private func pluginMenu(_ draft: ExportDraft) -> some View {
+        Menu("Plugins and History", systemImage: "ellipsis.circle") {
+            Button("Open Plugins Folder…", action: revealExporters)
+            Button("Reload Plugins") { Task { await workflow.loadPlugins() } }.disabled(workflow.loadingPlugins)
+            if !draft.pluginIssues.isEmpty {
+                Menu("Plugin Issues") {
+                    ForEach(draft.pluginIssues, id: \.self) { Text(verbatim: $0) }
+                }
+            }
+            Button("Copy Plugin Instructions for an Agent") {
+                do {
+                    guard let guide = ExportProtocol.pluginGuideURL else { throw CocoaError(.fileReadNoSuchFile) }
+                    let text = try String(contentsOf: guide, encoding: .utf8)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                } catch { draft.error = error.localizedDescription }
+            }
+            Divider()
+            Button("Recent Exports") { workspace.openJobLog(workflow: .export) }
+        }
+        .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Plugins and History")
+    }
+
     private func revealExporters() {
         do {
-            var directory = try ExportPluginRunner.scriptsDirectory()
-            while !FileManager.default.fileExists(atPath: directory.path), directory.path != "/" {
-                directory.deleteLastPathComponent()
+            let directory = try ExportPluginRunner.scriptsDirectory()
+            if FileManager.default.fileExists(atPath: directory.path) {
+                NSWorkspace.shared.open(directory)
+            } else {
+                NSWorkspace.shared.open(directory.deletingLastPathComponent())
+                workflow.draft?.error = "Create “\(directory.lastPathComponent)” in this folder for your plugins."
             }
-            NSWorkspace.shared.open(directory)
         } catch { workflow.draft?.error = error.localizedDescription }
     }
 }
@@ -223,6 +353,7 @@ struct JobLogExportDetails: View {
     let jobID: UUID
     let isSelected: @MainActor () -> Bool
     @State private var loadError: String?
+    @State private var composing = false
 
     private var workflow: ExportWorkflow { workspace.exports }
     private var record: ExportJobRecord? { workflow.record(for: jobID) }
@@ -232,14 +363,26 @@ struct JobLogExportDetails: View {
             if let record {
                 Text(verbatim: record.exporterName)
                     .font(.headline)
-                Text(verbatim: record.manifest.destination)
-                    .lineLimit(1).truncationMode(.middle).help(record.manifest.destination)
+                Text(verbatim: record.deliveryFolder)
+                    .lineLimit(1).truncationMode(.middle).help(record.deliveryFolder)
                     .textSelection(.enabled)
                 Text("\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending")
                     .monospacedDigit().foregroundStyle(.secondary)
                 stateNote(record)
+                if let values = record.values, !values.isEmpty {
+                    DisclosureGroup("Results") {
+                        ForEach(values.keys.sorted(), id: \.self) { key in
+                            LabeledContent(key, value: values[key] ?? "").textSelection(.enabled)
+                        }
+                    }
+                }
                 DisclosureGroup("Photo Results") { photoResults(record) }
                 actions(record)
+                if record.draftStatus == .saved {
+                    Text("Saved to iCloud Drafts").foregroundStyle(.secondary)
+                } else if record.draftStatus != nil {
+                    Text("Check iCloud Drafts for this link.").foregroundStyle(.secondary)
+                }
             } else if let loadError {
                 Text(verbatim: loadError).foregroundStyle(.secondary)
             } else {
@@ -266,7 +409,7 @@ struct JobLogExportDetails: View {
 
     @ViewBuilder private func stateNote(_ record: ExportJobRecord) -> some View {
         if record.deliveryUnknown, workflow.activity?.jobID != record.id {
-            Text("Delivery unknown. Check Result or inspect the destination.").foregroundStyle(.orange)
+            Text("Delivery could not be confirmed.").foregroundStyle(.orange)
         } else if JobStatus.exportOutcome(record).phase == .stopped {
             Text(JobStatus.Phase.stopped.title).foregroundStyle(.secondary)
         }
@@ -313,10 +456,38 @@ struct JobLogExportDetails: View {
 
     private func actions(_ record: ExportJobRecord) -> some View {
         HStack {
+            if let link = record.galleryURL, let url = URL(string: link) {
+                Button("Open Gallery") {
+                    if isSelected() { NSWorkspace.shared.open(url) }
+                }
+            }
+            if let path = record.catalogPath {
+                Button("Reveal Catalog") {
+                    if isSelected() { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)]) }
+                }
+            }
+            let links = record.finishedLinks
+            if !links.isEmpty {
+                Button(links.count == 1 ? "Copy Link" : "Copy Links", systemImage: "link") {
+                    guard isSelected() else { return }
+                    if workflow.copyLinks(links.joined(separator: "\n")) {
+                        let message = links.count == 1 ? "Link copied" : "\(links.count) links copied"
+                        workflow.copiedStatus = (message, record.id, links.count == 1)
+                        workspace.postReviewStatus(message)
+                    }
+                }
+                if let link = record.finishedLink, ExportEmailRequest.helper != nil {
+                    Button("Draft Email…") {
+                        if isSelected() { composing = true }
+                    }
+                    .disabled(record.draftStatus != nil)
+                    .sheet(isPresented: $composing) {
+                        ExportEmailSheet(workflow: workflow, record: record, link: link)
+                    }
+                }
+            }
             Spacer()
-            if workflow.checkingResultID == jobID {
-                ProgressView("Checking Result…").controlSize(.small)
-            } else if let activity = workflow.activity, activity.jobID == jobID {
+            if let activity = workflow.activity, activity.jobID == jobID {
                 if case .sending(_, true) = activity {
                     Text("Stop requested").foregroundStyle(.secondary)
                 } else {
@@ -325,12 +496,6 @@ struct JobLogExportDetails: View {
                         Task { await workflow.stop(jobID: jobID) }
                     }
                 }
-            } else {
-                Button("Check Result") {
-                    guard isSelected() else { return }
-                    workspace.checkExportResult(jobID)
-                }
-                .disabled(!workflow.canPerformJobAction || record.stoppedBeforeLaunch)
             }
         }
     }

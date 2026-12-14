@@ -20,6 +20,7 @@ struct ReviewKeyContext: Sendable {
     var singleSelection = false
     /// Signed native collection geometry, supplied for this particular up/down event.
     var verticalGridStep: Int?
+    var alternateExportShortcut: ShortcutChord?
     var bindings: [ShortcutCommand: ShortcutChord]
 }
 
@@ -57,6 +58,9 @@ enum ReviewKeyRouter {
             return .intent(.closePreview)
         }
         guard context.canReview else { return .ignored }
+        if chord == context.alternateExportShortcut {
+            return event.repeating ? .consumed : .intent(.command(.exportPhotos))
+        }
         if chord == ShortcutChord(key: "return"), context.surface == .grid, context.singleSelection {
             return event.repeating ? .consumed : .intent(.openPreview)
         }

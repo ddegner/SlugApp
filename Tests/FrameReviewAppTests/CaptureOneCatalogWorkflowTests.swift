@@ -8,6 +8,46 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct CaptureOneCatalogWorkflowTests {
+    @Test func catalogPluginReusesANamedCatalogAndSuggestsANewOneWithoutSwitchingClients() async throws {
+        let fixture = try Fixture(names: ["Pair.ARW", "Pair.JPG"])
+        defer { fixture.remove() }
+        let existing = try fixture.createCatalog("Client A")
+        _ = try fixture.createCatalog("Shoot Files")
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let pair = try #require(tab.visible.first)
+        tab.selection = [pair.id]
+        tab.focus = pair.id
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        var a = NativeExportPlugin.captureOneCatalog.preset(preferences: nil)
+        a.name = "Client A Selects"
+        a.catalogName = " Client A.cocatalog  "
+        a.files = .rawOnly
+        try draft.destinations.put(a)
+        var b = draft.destinations.duplicate(try #require(draft.destinations.selected))
+        #expect(b.catalogName == "Client A")
+        b.name = "Client B Selects"
+        b.catalogName = "../Client B"
+        #expect(throws: HandoffAdmissionError.self) { try draft.destinations.put(b) }
+        b.catalogName = "Client B"
+        b.files = .jpegOnly
+        try draft.destinations.put(b)
+        let data = try JSONEncoder().encode(draft.destinations)
+        draft.destinations = try JSONDecoder().decode(ExportDestinations.self, from: data)
+        for preset in [a, b] {
+            draft.chooseDestination(preset.id)
+            try await workspace.sendToApplication(draft) { _, _, _ in Issue.record("Expected the catalog chooser") }
+            let request = try #require(workspace.captureOneCatalogRequest)
+            #expect(request.defaultExistingCatalog == (preset.id == a.id ? existing : nil))
+            #expect(request.originals.map(\.url.lastPathComponent) == [preset.id == a.id ? "Pair.ARW" : "Pair.JPG"])
+            if preset.id == b.id { #expect(request.name == "Client B") }
+            workspace.catalogDelivery.dismissRequest()
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.photos.appending(path: "Client B.cocatalog").path))
+        #expect(workspace.captureOneCatalogReceipts.isEmpty)
+    }
+
     @Test func handsOffOnlyTheSelectedPrimaryOriginalsInReviewOrder() async throws {
         let fixture = try Fixture(names: ["01 RAW pair.ARW", "01 RAW pair.JPG", "02 Unselected.JPG", "03 Single.JPG"])
         defer { fixture.remove() }

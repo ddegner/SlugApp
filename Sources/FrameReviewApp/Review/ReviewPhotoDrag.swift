@@ -581,15 +581,19 @@ extension Workspace {
                                      titleOverride: finished), context: diagnostic)
             let touchedSources = Set(copy.items.filter { move && $0.group < originalGroupCount }
                 .map { $0.source.deletingLastPathComponent().resolvingSymlinksInPath() })
-            for tab in tabs where !tab.isLoading {
-                let folder = tab.lease.url.resolvingSymlinksInPath()
-                if (touchedSources.union([destinationURL])).contains(where: {
-                    Self.includesDirectory($0.pathComponents, under: folder.pathComponents, includingSubfolders: tab.includesSubfolders)
-                }) { scan(tab) }
-            }
+            refreshMovedPhotoFolders(touchedSources.union([destinationURL]))
         } catch {
             if diagnostic.failure == nil { diagnostic.failure = .init(stage: failureStage, error: error) }
             reportDropFailure(error, at: destination.requestedURL, title: title, id: id, context: diagnostic)
+        }
+    }
+
+    func refreshMovedPhotoFolders(_ touched: Set<URL>) {
+        for tab in tabs where !tab.isLoading {
+            let folder = tab.lease.url.resolvingSymlinksInPath()
+            if touched.contains(where: {
+                Self.includesDirectory($0.pathComponents, under: folder.pathComponents, includingSubfolders: tab.includesSubfolders)
+            }) { scan(tab) }
         }
     }
 

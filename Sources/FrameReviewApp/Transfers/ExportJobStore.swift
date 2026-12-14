@@ -2,16 +2,6 @@ import Darwin
 import Foundation
 import FrameReviewCore
 
-struct ExportResendWarning: Error, Equatable, Sendable {
-    let jobID: UUID
-    let revision: Int
-    let exporterID: String
-    let destination: String
-    let accepted: Int
-    let failed: Int
-    let pending: Int
-}
-
 struct ExportJobRecord: Codable, Identifiable, Sendable {
     let manifest: ExportJobManifest
     let exporterName: String
@@ -20,38 +10,40 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
     var preparedCopies: ExportPreparedCopiesOwnership? = nil
     var revision = 0
     var outcomes: [ExportCaptureResult] = []
+    var shareURL: String?
+    var shareURLs: [String]?
+    var expectsShareURL: Bool?
+    var draftStatus: ExportDraftStatus?
+    var galleryURL: String?
+    var catalogPath: String?
+    var values: [String: String]?
+    var batchID: UUID?
     var runnerReturned = false
     var stoppedBeforeLaunch = false
     var refusedBeforeLaunch: Bool? = nil
     var interruptedOnQuit: Bool? = nil
     var cooperativeStopRequested: Bool? = nil
     var runnerIssue: String?
-    var runnerIssueFromRetry: Bool? = nil
     var message: String?
+    // Read older logs without resuming their work or modifying their files.
     var retry: ExportRetryRegistration? = nil
-    var retryReceiptValid: Bool? = nil
-    var retryReceiptDigest: Data? = nil
 
     var id: UUID { manifest.jobID }
     var accepted: Int { outcomes.count { $0.status == .accepted } }
     var failed: Int { outcomes.count { $0.status == .failed } }
     var pending: Int { manifest.captures.count - accepted - failed }
     var logJob: JobLogSnapshot.Job {
-        .init(id: id, workflow: .export, date: createdAt, destination: exporterName)
+        let group = batchID == nil ? nil : deliveryFolder.split(separator: "/").last
+        let title = group.map { "\(exporterName) · \($0)" } ?? exporterName
+        return .init(id: id, workflow: .export, date: createdAt, destination: title)
     }
 
     fileprivate var needsLogAttention: Bool {
-        !stoppedBeforeLaunch && (!runnerReturned || pending > 0 || failed > 0)
+        !stoppedBeforeLaunch && (!runnerReturned || pending > 0 || failed > 0 || message != nil)
     }
 
     var deliveryUnknown: Bool {
         !stoppedBeforeLaunch && pending > 0
-    }
-
-    var resendWarning: ExportResendWarning? {
-        guard !stoppedBeforeLaunch, accepted < manifest.captures.count else { return nil }
-        return ExportResendWarning(jobID: id, revision: revision, exporterID: manifest.extensionIdentifier,
-                                   destination: manifest.destination, accepted: accepted, failed: failed, pending: pending)
     }
 
     fileprivate mutating func merge(_ result: ExportJobResult) {
@@ -60,12 +52,20 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
             byID[entry.id] = entry
         }
         outcomes = manifest.captures.compactMap { byID[$0.id] }
+        if accepted == manifest.captures.count {
+            if shareURL == nil, shareURLs == nil, result.outputIssue == nil {
+                shareURL = result.validatedShareURL
+                shareURLs = result.validatedShareURLs(for: manifest)
+            }
+            if galleryURL == nil { galleryURL = result.validatedGalleryURL }
+            if catalogPath == nil { catalogPath = result.validatedCatalogPath }
+            if let additions = result.validatedValues {
+                let combined = (values ?? [:]).merging(additions) { old, _ in old }
+                if combined.count <= 64 { values = combined }
+            }
+        }
     }
 
-    fileprivate func receiptPreservesAccepted(_ result: ExportJobResult) -> Bool {
-        let byID = Dictionary(uniqueKeysWithValues: result.captures.map { ($0.id, $0) })
-        return outcomes.allSatisfy { $0.status != .accepted || byID[$0.id] == $0 }
-    }
 }
 
 actor ExportJobStore {
@@ -83,17 +83,17 @@ actor ExportJobStore {
 
     func register(
         _ manifest: ExportJobManifest, exporterName: String, expectedStagingIdentity: String? = nil,
-        preparedCopies: ExportPreparedCopiesOwnership? = nil, resendConfirmation: ExportResendWarning? = nil
+        preparedCopies: ExportPreparedCopiesOwnership? = nil, batchID: UUID? = nil, expectsShareURL: Bool? = nil
     ) throws -> ExportJobRecord {
         try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         return try withRecordsLock { lock in
-            try validateResend(exporterID: manifest.extensionIdentifier, destination: manifest.destination,
-                               confirmation: resendConfirmation)
             let identity = try withJob(manifest.jobID, matching: expectedStagingIdentity) { _, identity in identity }
-            let record = ExportJobRecord(manifest: manifest, exporterName: exporterName, createdAt: Date(),
+            var record = ExportJobRecord(manifest: manifest, exporterName: exporterName, createdAt: Date(),
                                          stagingIdentity: identity, preparedCopies: preparedCopies)
             guard !FileManager.default.fileExists(atPath: recordURL(record.id).path) else { throw CocoaError(.fileWriteFileExists) }
+            record.batchID = batchID ?? manifest.batchID
+            record.expectsShareURL = expectsShareURL
             do { try save(record, in: lock) }
             catch {
                 if let written = try? load(record.id), written.stagingIdentity == identity {
@@ -126,26 +126,6 @@ actor ExportJobStore {
         }
     }
 
-    func resendWarning(exporterID: String, destination: String) throws -> ExportResendWarning? {
-        var latest: ExportJobRecord?
-        for id in try recordIDsNewestFirst() {
-            try Task.checkCancellation()
-            let record = try load(id)
-            guard !record.stoppedBeforeLaunch, record.manifest.extensionIdentifier == exporterID,
-                  record.manifest.destination == destination else { continue }
-            if let latest, latest.createdAt >= record.createdAt { continue }
-            latest = record
-        }
-        return latest?.resendWarning
-    }
-
-    func validateResend(exporterID: String, destination: String, confirmation: ExportResendWarning?) throws {
-        let current = try resendWarning(exporterID: exporterID, destination: destination)
-        guard current != confirmation else { return }
-        if let current { throw current }
-        throw HandoffAdmissionError(reason: "The previous export result changed. Review it in Log before starting again.")
-    }
-
     private nonisolated func recordIDsNewestFirst() throws -> [UUID] {
         guard FileManager.default.fileExists(atPath: records.path) else { return [] }
         let dates: Set<URLResourceKey> = [.creationDateKey]
@@ -167,27 +147,27 @@ actor ExportJobStore {
     func reconcile(_ id: UUID, runnerReturned: Bool = false, runnerIssue: String? = nil) throws -> ExportJobRecord {
         try withRecordsLock { lock in
             var record = try load(id)
-            guard !record.stoppedBeforeLaunch else { return record }
-            record.runnerReturned = record.runnerReturned || runnerReturned
-            if let runnerIssue {
-                record.runnerIssue = runnerIssue
-                record.runnerIssueFromRetry = record.retryReceiptDigest != nil ? true : nil
-            }
-            if runnerReturned { record.retryReceiptDigest = nil }
-            if record.retry != nil { record.retryReceiptValid = false }
+            // The runner's return seals the record. Opening history never imports
+            // late files or changes the delivery decision for a finished job.
+            guard !record.stoppedBeforeLaunch, !record.runnerReturned, record.retry == nil else { return record }
+            record.runnerReturned = runnerReturned
+            if let runnerIssue { record.runnerIssue = runnerIssue }
             do {
                 let receipt = try withJob(id, matching: record.stagingIdentity) { directory, _ in
                     try Self.readReceipt(in: directory, for: record.manifest)
                 }
-                if record.retry != nil, !record.receiptPreservesAccepted(receipt) {
-                    record.message = "The receipt changed or omitted previously accepted entries. Restore them, then choose Check Result."
-                } else {
-                    if record.retry != nil { record.retryReceiptValid = true }
-                    record.merge(receipt)
-                    let showRunnerIssue = record.runnerIssueFromRetry == true
-                        ? record.accepted < record.manifest.captures.count
-                        : record.pending > 0
-                    record.message = showRunnerIssue ? record.runnerIssue : nil
+                record.merge(receipt)
+                record.message = receipt.validatedOutputIssue ?? (record.pending > 0 ? record.runnerIssue : nil)
+                if record.message == nil, (receipt.shareURL != nil && receipt.validatedShareURL == nil) ||
+                    (receipt.shareURLs != nil && record.shareURLs == nil) {
+                    record.message = "The plugin returned an invalid sharing link."
+                } else if record.message == nil, receipt.hasInvalidOutputs {
+                    record.message = "The plugin returned an invalid optional result."
+                } else if record.message == nil, record.expectsShareURL == true, record.runnerIssue != nil {
+                    record.message = "The sharing plugin did not finish normally. Check the destination."
+                } else if record.message == nil, runnerReturned, record.expectsShareURL == true,
+                          record.accepted == record.manifest.captures.count, record.shareURL == nil, record.shareURLs == nil {
+                    record.message = "Photos uploaded. No sharing link was confirmed."
                 }
             } catch let error as POSIXError where error.code == .ENOENT {
                 record.message = record.runnerIssue ?? record.message
@@ -196,8 +176,8 @@ actor ExportJobStore {
             }
             record.revision += 1
             try save(record, in: lock)
-            let receiptAllowsCleanup = record.retry == nil || record.retryReceiptValid == true
-            if record.runnerReturned, record.pending == 0, receiptAllowsCleanup {
+            // Only release the current job's owned staging area once its process has exited.
+            if record.runnerReturned, record.preparedCopies != nil || record.pending == 0 {
                 try? withJob(id, matching: record.stagingIdentity) { directory, _ in
                     Self.removePreparedFiles(record, from: directory)
                 }
@@ -209,7 +189,7 @@ actor ExportJobStore {
     func finishBeforeLaunch(_ id: UUID, message: String, refused: Bool = false) throws -> ExportJobRecord {
         try withRecordsLock { lock in
             var record = try load(id)
-            guard !record.runnerReturned, record.retryReceiptDigest == nil else {
+            guard !record.runnerReturned, record.retry == nil else {
                 throw ExportProtocolError.invalidResult("The export already started.")
             }
             record.stoppedBeforeLaunch = true
@@ -270,6 +250,20 @@ actor ExportJobStore {
         return try action(job, identity)
     }
 
+    /// Reserve the one draft action before starting the external draft service.
+    func updateDraft(_ id: UUID, link: String, status: ExportDraftStatus) throws -> ExportJobRecord {
+        try withRecordsLock { lock in
+            var record = try load(id)
+            guard record.finishedLink == link, record.draftStatus == (status == .requested ? nil : .requested) else {
+                throw ExportProtocolError.invalidResult("Check the existing draft in iCloud.")
+            }
+            record.draftStatus = status
+            record.revision += 1
+            try save(record, in: lock)
+            return record
+        }
+    }
+
     private nonisolated func withRecordsLock<T>(_ action: (Int32) throws -> T) throws -> T {
         let lock = open(records.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard lock >= 0 else { throw Self.posixError() }
@@ -289,7 +283,7 @@ actor ExportJobStore {
         let data = try readFile(openat(directory, "result.json", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC),
                                 maximum: ExportProtocol.maximumEncodedBytes)
         let result = try JSONDecoder().decode(ExportJobResult.self, from: data)
-        try result.validate(against: manifest)
+        try result.validateDelivery(against: manifest)
         return result
     }
 
@@ -332,10 +326,16 @@ actor ExportJobStore {
         let file = open(recordURL(id).path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         let record = try JSONDecoder().decode(ExportJobRecord.self, from: Self.readFile(file, maximum: Self.recordLimit))
         guard record.id == id else { throw CocoaError(.fileReadCorruptFile) }
-        if !record.outcomes.isEmpty {
-            let result = ExportJobResult(jobID: id, extensionIdentifier: record.manifest.extensionIdentifier,
-                                         captures: record.outcomes)
+        let hasOutputs = record.shareURL != nil || record.shareURLs != nil || record.galleryURL != nil || record.catalogPath != nil || record.values != nil
+        if !record.outcomes.isEmpty || hasOutputs {
+            let result = ExportJobResult(protocolVersion: record.manifest.protocolVersion, jobID: id,
+                                         extensionIdentifier: record.manifest.extensionIdentifier,
+                                         captures: record.outcomes, shareURL: record.shareURL, shareURLs: record.shareURLs,
+                                         galleryURL: record.galleryURL, catalogPath: record.catalogPath, values: record.values)
             try result.validate(against: record.manifest)
+            guard !hasOutputs || (!record.manifest.captures.isEmpty && record.accepted == record.manifest.captures.count) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
         }
         return record
     }

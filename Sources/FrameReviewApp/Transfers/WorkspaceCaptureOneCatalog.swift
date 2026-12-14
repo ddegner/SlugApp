@@ -12,28 +12,28 @@ final class CaptureOneCatalogRequest {
     let originals: [PhotoFile]
     let unmatchedCount: Int
     let existingCatalogs: [URL]
+    let preferredName: String?
     var name: String
+    /// Set for Command-E exports. The standalone catalog chooser uses its own history.
+    var batchID: UUID?
+    @ObservationIgnored var afterVerification: (@MainActor () -> Void)?
 
-    init(tabID: UUID, window: ReviewWindow, source: FolderLease, captures: [PhotoCapture], files: ExternalEditorFiles) {
+    init(tabID: UUID, window: ReviewWindow, source: FolderLease, captures: [PhotoCapture], files: ExternalEditorFiles,
+         preferredName: String? = nil, inventory: CatalogInventory? = nil) {
         self.tabID = tabID
         self.window = window
         self.source = source
+        self.preferredName = preferredName
         reviewedCaptures = captures
         let matches = captures.map { ($0, files.files(for: $0)) }.filter { !$0.1.isEmpty }
         self.captures = matches.map(\.0)
         originals = matches.flatMap(\.1)
         unmatchedCount = captures.count - matches.count
-        let folderEntries = (try? FileManager.default.contentsOfDirectory(
-            at: source.url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
-        )) ?? []
-        existingCatalogs = folderEntries.filter(Self.isAvailableCatalog).map {
-            source.url.appendingPathComponent($0.lastPathComponent, isDirectory: true)
-        }.sorted {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
-        }
+        let inventory = inventory ?? CatalogInventory(source.url)
+        existingCatalogs = inventory.catalogs
         let folderName = source.url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseName = Self.validName(folderName) ? folderName : "Catalog"
-        let existingNames = Set(folderEntries.map { $0.lastPathComponent.lowercased() })
+        let baseName = preferredName ?? (Self.validName(folderName) ? folderName : "Catalog")
+        let existingNames = inventory.names
         var availableName = baseName
         var suffix = 2
         while existingNames.contains(availableName.lowercased() + ".cocatalog") {
@@ -44,11 +44,16 @@ final class CaptureOneCatalogRequest {
     }
 
     var defaultExistingCatalog: URL? {
+        if let preferredName {
+            return existingCatalogs.first { $0.deletingPathExtension().lastPathComponent == preferredName }
+        }
         let folderName = source.url.lastPathComponent
         return existingCatalogs.first { $0.deletingPathExtension().lastPathComponent == folderName } ?? existingCatalogs.first
     }
 
-    var catalogName: String? {
+    var catalogName: String? { Self.normalizedName(name) }
+
+    nonisolated static func normalizedName(_ name: String) -> String? {
         var name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.lowercased().hasSuffix(".cocatalog") {
             name = String(name.dropLast(".cocatalog".count)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,7 +61,7 @@ final class CaptureOneCatalogRequest {
         return Self.validName(name) ? name : nil
     }
 
-    private static func validName(_ name: String) -> Bool {
+    nonisolated private static func validName(_ name: String) -> Bool {
         !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains(":")
             && name.rangeOfCharacter(from: .controlCharacters) == nil
     }
@@ -90,13 +95,19 @@ extension Workspace {
 
     func beginCaptureOneCatalog() {
         guard canBeginCaptureOneCatalog, let tab = activeTab else { return }
-        let files = externalEditorFiles(for: .captureOne)
+        do {
+            try presentCaptureOneCatalog(tab: tab, window: keyReviewWindow, captures: currentSelection,
+                                         files: externalEditorFiles(for: .captureOne))
+        } catch { notice = error.localizedDescription }
+    }
+
+    func presentCaptureOneCatalog(tab: ReviewTab, window: ReviewWindow, captures: [PhotoCapture],
+                                  files: ExternalEditorFiles, preferredName: String? = nil) throws {
         let request = CaptureOneCatalogRequest(
-            tabID: tab.id, window: keyReviewWindow, source: tab.lease, captures: currentSelection, files: files
+            tabID: tab.id, window: window, source: tab.lease, captures: captures, files: files, preferredName: preferredName
         )
         guard !request.originals.isEmpty else {
-            notice = "There are no files matching \(files.title) in the photos you chose."
-            return
+            throw HandoffAdmissionError(reason: "There are no files matching \(files.title) in the photos you chose.")
         }
         catalogDelivery.request = request
     }
@@ -193,12 +204,14 @@ extension Workspace {
         let originalURLs = originals.map(\.url)
         let pathComparison: String.CompareOptions = PhotoLibrary.caseSensitiveNames(at: request.source.url) ? [] : .caseInsensitive
         let catalogPath = CaptureOneCatalog.canonicalPath(catalog)
+        // An Export reads the current catalog's exact referenced paths before adding
+        // anything. Only the standalone catalog chooser supports legacy job resumption.
         let pending = captureOneCatalogReceipts.values.filter {
-            $0.phase != .verified
+            request.batchID == nil && $0.batchID == nil && $0.phase != .verified
                 && CaptureOneCatalog.canonicalPath($0.catalog).compare(catalogPath, options: pathComparison) == .orderedSame
         }
         if !pending.isEmpty && (!addingToExisting || pending.contains(where: { !$0.canRetryImport })) {
-            notice = "This catalog has a previous handoff to check. Use Check Result in the Log."
+            notice = "This catalog has a previous handoff to check."
             catalogDelivery.request = nil
             return nil
         }
@@ -236,13 +249,17 @@ extension Workspace {
         let pendingReceipt = CaptureOneCatalogReceipt(
             id: jobID, catalog: catalog, originals: originalURLs,
             folderBookmark: retry?.folderBookmark ?? folderBookmark, startedAt: startedAt,
-            allowOtherImages: addingToExisting ? true : nil
+            allowOtherImages: addingToExisting ? true : nil, batchID: request.batchID ?? retry?.batchID
         )
         let task = Task {
             let attempt = CaptureOneAttemptState(recorded: hadPriorReceipt)
+            var verifiedImport = false
             defer {
                 withExtendedLifetime(lease) {}
                 finishCaptureOneTask(jobID)
+                let next = request.afterVerification
+                request.afterVerification = nil
+                if verifiedImport && !Task.isCancelled && !isQuitting { next?() }
             }
             let recordStage: @MainActor (CaptureOneSubmissionStage) async throws -> Void = { stage in
                 try Task.checkCancellation()
@@ -276,6 +293,7 @@ extension Workspace {
                 var verified = pendingReceipt
                 verified.phase = .verified
                 try await saveCaptureOneReceipt(verified, id: jobID)
+                verifiedImport = true
                 let result: String
                 if addingToExisting {
                     result = "Verified \(request.selectionLabel) in the catalog by reference."
@@ -306,7 +324,7 @@ extension Workspace {
         _ id: UUID,
         using checkCatalog: @escaping @MainActor (URL, [URL], Bool) async throws -> URL = CaptureOneCatalog.check
     ) -> Task<Void, Never>? {
-        guard canCheckCaptureOneResult, let receipt = captureOneCatalogReceipts[id], receipt.phase != .verified else {
+        guard canCheckCaptureOneResult, let receipt = captureOneCatalogReceipts[id], receipt.batchID == nil, receipt.phase != .verified else {
             return nil
         }
         catalogDelivery.status = JobStatus(
@@ -345,12 +363,12 @@ extension Workspace {
             let message: String
             switch (status.phase == .checking, stage) {
             case (true, _):
-                message = "Frame Review stopped checking the catalog. Use Check Result in the Log."
+                message = "Frame Review stopped checking the catalog."
             case (false, .importSubmitted):
-                message = "Frame Review stopped waiting for verification. Capture One may continue importing. Use Check Result in the Log."
+                message = "Frame Review stopped waiting for verification. Capture One may continue importing."
             case (false, .creatingCatalog):
                 let target = status.destination ?? "the Capture One catalog"
-                message = "Frame Review stopped while Capture One may have been creating \(target). Use Check Result in the Log."
+                message = "Frame Review stopped while Capture One may have been creating \(target)."
             case (false, .preflight):
                 message = ""
             }
@@ -411,8 +429,8 @@ extension Workspace {
     ) throws {
         guard var receipt = captureOneCatalogReceipts[id] else { return }
         let canRetry = importNotSubmitted || receipt.canRetryImport
-        receipt.phase = phase == .awaitingVerification && canRetry ? .needsAttention : phase
-        receipt.importNotSubmitted = receipt.phase == .needsAttention && canRetry ? true : nil
+        receipt.phase = phase == .awaitingVerification && (canRetry || receipt.batchID != nil) ? .needsAttention : phase
+        receipt.importNotSubmitted = receipt.batchID == nil && receipt.phase == .needsAttention && canRetry ? true : nil
         receipt.detail = detail
         var receipts = captureOneCatalogReceipts
         receipts[id] = receipt
@@ -437,7 +455,7 @@ extension Workspace {
         var detail = error.localizedDescription
         let phase: JobStatus.Phase
         if error is CaptureOneVerificationPending {
-            phase = .awaitingVerification
+            phase = captureOneCatalogReceipts[jobID]?.batchID == nil ? .awaitingVerification : .needsAttention
             if updateReceipt {
                 detail = updateCaptureOneReceiptOrAppendError(jobID, phase: .awaitingVerification, detail: detail)
             }

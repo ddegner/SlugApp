@@ -1,10 +1,10 @@
 {
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "identifier": "org.framereview.local-folder",
   "displayName": "Local Folder",
   "destinationKind": "folder",
   "destinationLabel": "Folder",
-  "supportsRetry": true,
+  "defaultFileTypes": ["jpeg"],
   "acceptedFileKinds": ["raw", "raster", "xmp", "adjustment", "audio"],
   "options": []
 }

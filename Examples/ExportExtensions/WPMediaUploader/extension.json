@@ -1,0 +1,10 @@
+{
+  "protocolVersion": 2,
+  "identifier": "org.framereview.wp-media-uploader",
+  "displayName": "WP Media Uploader",
+  "type": "nativeAction",
+  "action": "openInApplication",
+  "presets": [
+    { "name": "WP Media Uploader", "files": "jpegOnly" }
+  ]
+}

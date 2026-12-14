@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export prepared captures to an existing local folder using the Frame Review v1 protocol."""
+"""Export prepared captures to an existing local folder using the Frame Review protocol."""
 
 import argparse
 from contextlib import contextmanager
@@ -48,10 +48,11 @@ class Manifest:
     job_id: str
     destination: str
     captures: list[Capture]
+    version: int
 
     def receipt(self, captures):
         return {
-            "protocolVersion": VERSION,
+            "protocolVersion": self.version,
             "jobID": self.job_id,
             "extensionIdentifier": IDENTIFIER,
             "captures": captures,
@@ -93,8 +94,8 @@ def valid_leaf(name):
 
 def parse_manifest(document):
     if (not isinstance(document, dict) or type(document.get("protocolVersion")) is not int
-            or document["protocolVersion"] != VERSION or document.get("extensionIdentifier") != IDENTIFIER):
-        raise ValueError("Expected a v1 Local Folder manifest.")
+            or document["protocolVersion"] not in (VERSION, 2) or document.get("extensionIdentifier") != IDENTIFIER):
+        raise ValueError("Expected a v1 or v2 Local Folder manifest.")
     job_id = document.get("jobID")
     canonical_uuid(job_id)
     destination = document.get("destination")
@@ -141,7 +142,7 @@ def parse_manifest(document):
                 raise ValueError("Invalid prepared file size.")
             prepared.append(PreparedFile(name, byte_count))
         captures.append(Capture(capture_id, prepared))
-    return Manifest(job_id, str(Path(destination)), captures)
+    return Manifest(job_id, str(Path(destination)), captures, document["protocolVersion"])
 
 
 @contextmanager
@@ -234,37 +235,43 @@ def temporary_file(directory):
                 os.unlink(name, dir_fd=directory)
 
 
-def copy_file(prepared, destination, file, job_directory):
+def copy_file(prepared, destination, file, job_directory, *, exclusive=False):
     check_stop(job_directory)
     name, byte_count = file.name, file.byte_count
     with open_regular(prepared, name) as (source, info):
         if info.st_size != byte_count:
             raise ValueError(f"Prepared file size changed: {name}")
-        try:
-            verify_existing(source, destination, name, byte_count, job_directory)
-        except FileNotFoundError:
-            source.seek(0)
-            with temporary_file(destination) as (temporary, output):
-                remaining = byte_count
-                while remaining:
-                    check_stop(job_directory)
-                    data = source.read(min(remaining, CHUNK_SIZE))
-                    if not data:
-                        raise ValueError(f"Prepared file ended early: {name}")
-                    output.write(data)
-                    remaining -= len(data)
-                if source.read(1):
-                    raise ValueError(f"Prepared file grew: {name}")
-                output.flush()
-                os.fsync(output.fileno())
-                check_revision(prepared, name, info)
-                check_stop(job_directory)
-                try:
-                    # A new link publishes the finished copy and fails if its name is occupied.
-                    os.link(temporary, name, src_dir_fd=destination, dst_dir_fd=destination, follow_symlinks=False)
-                except FileExistsError:
-                    pass
+        if not exclusive:
+            try:
                 verify_existing(source, destination, name, byte_count, job_directory)
+            except FileNotFoundError:
+                pass
+            else:
+                check_revision(prepared, name, info)
+                return
+        source.seek(0)
+        with temporary_file(destination) as (temporary, output):
+            remaining = byte_count
+            while remaining:
+                check_stop(job_directory)
+                data = source.read(min(remaining, CHUNK_SIZE))
+                if not data:
+                    raise ValueError(f"Prepared file ended early: {name}")
+                output.write(data)
+                remaining -= len(data)
+            if source.read(1):
+                raise ValueError(f"Prepared file grew: {name}")
+            output.flush()
+            os.fsync(output.fileno())
+            check_revision(prepared, name, info)
+            check_stop(job_directory)
+            try:
+                # A new link publishes the finished copy and fails if its name is occupied.
+                os.link(temporary, name, src_dir_fd=destination, dst_dir_fd=destination, follow_symlinks=False)
+            except FileExistsError:
+                if exclusive:
+                    raise
+            verify_existing(source, destination, name, byte_count, job_directory)
         check_revision(prepared, name, info)
 
 
@@ -321,6 +328,46 @@ def perform(manifest, job_directory, already_accepted):
     for capture in remaining:
         outcomes.setdefault(capture.identifier, {"id": capture.identifier, "status": "pending"})
     return manifest.receipt([outcomes[capture.identifier] for capture in manifest.captures])
+
+
+def perform_flat(manifest, job_directory):
+    """The host has already resolved the protocol 2 destination and filenames."""
+    outcomes = []
+    active = False
+    try:
+        with open_directory("files", job_directory) as prepared_root, open_directory(manifest.destination) as destination:
+            def key(name):
+                return unicodedata.normalize("NFC", name.casefold())
+
+            occupied = set(map(key, os.listdir(destination)))
+            for capture in manifest.captures:
+                check_stop(job_directory)
+                with open_directory(capture.identifier, prepared_root) as prepared:
+                    for file in capture.files:
+                        if key(file.name) in occupied:
+                            raise ValueError(f"Filename already in use: {file.name}")
+                        occupied.add(key(file.name))
+                        with open_regular(prepared, file.name) as (_, info):
+                            if info.st_size != file.byte_count:
+                                raise ValueError(f"File size changed: {file.name}")
+            for capture in manifest.captures:
+                check_stop(job_directory)
+                check_directory(None, manifest.destination, destination)
+                with open_directory(capture.identifier, prepared_root) as prepared:
+                    active = True
+                    for file in capture.files:
+                        copy_file(prepared, destination, file, job_directory, exclusive=True)
+                    os.fsync(destination)
+                    check_directory(None, manifest.destination, destination)
+                    check_directory(prepared_root, capture.identifier, prepared)
+                outcomes.append(dict(id=capture.identifier, status="accepted", outputIdentifier=capture.files[0].name))
+                active = False
+    except (ExportStopped, KeyboardInterrupt, OSError, ValueError) as error:
+        for capture in manifest.captures[len(outcomes):]:
+            outcomes.append(dict(id=capture.identifier, status="pending" if active else "failed",
+                                 message=str(error)[:512] or "Stopped."))
+            active = False
+    return manifest.receipt(outcomes)
 
 
 def valid_receipt_text(value):
@@ -396,8 +443,13 @@ def main():
             except BlockingIOError as error:
                 raise ValueError("This export job is already running.") from error
             manifest = parse_manifest(read_json(directory, manifest_path.name))
-            previous, already_accepted = existing_receipt(directory, result_path.name, manifest)
-            receipt = perform(manifest, directory, already_accepted)
+            if manifest.version == 2:
+                publish_receipt(directory, result_path.name, manifest.receipt([]), None)
+                previous = os.stat(result_path.name, dir_fd=directory, follow_symlinks=False)
+                receipt = perform_flat(manifest, directory)
+            else:
+                previous, already_accepted = existing_receipt(directory, result_path.name, manifest)
+                receipt = perform(manifest, directory, already_accepted)
             check_directory(None, manifest_path.parent, directory)
             publish_receipt(directory, result_path.name, receipt, previous)
     except (OSError, ValueError, RecursionError) as error:

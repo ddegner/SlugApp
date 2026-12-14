@@ -15,6 +15,7 @@ struct SavedWorkspace: Codable {
     var captionTemplates: [CaptionTemplatePreset]?
     var copyPhotoOptions: CopyPhotoOptions?
     var copyPhotoPresets: [CopyPhotoPreset]?
+    var exportDestinations: ExportDestinations?
     var ingestOptions: IngestOptions?
     var creatorDefaults: CaptionTemplate?
     var creatorDefaultsOrder: [MetadataTemplateField]?
@@ -60,6 +61,7 @@ extension SavedWorkspace {
         captionTemplates = try container.decodeIfPresent([CaptionTemplatePreset].self, forKey: .captionTemplates)
         copyPhotoOptions = try? container.decodeIfPresent(CopyPhotoOptions.self, forKey: .copyPhotoOptions)
         copyPhotoPresets = try? container.decodeIfPresent([CopyPhotoPreset].self, forKey: .copyPhotoPresets)
+        exportDestinations = try? container.decodeIfPresent(ExportDestinations.self, forKey: .exportDestinations)
         ingestOptions = try? container.decodeIfPresent(IngestOptions.self, forKey: .ingestOptions)
         creatorDefaults = try container.decodeIfPresent(CaptionTemplate.self, forKey: .creatorDefaults)
         creatorDefaultsOrder = try? container.decodeIfPresent([MetadataTemplateField].self, forKey: .creatorDefaultsOrder)

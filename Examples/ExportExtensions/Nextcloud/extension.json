@@ -1,0 +1,50 @@
+{
+  "protocolVersion": 2,
+  "identifier": "org.framereview.nextcloud",
+  "displayName": "Nextcloud · Public Link",
+  "type": "executable",
+  "destinationKind": "text",
+  "destinationLabel": "Folder in Outgoing",
+  "acceptedFileKinds": [
+    "raster",
+    "raw",
+    "xmp"
+  ],
+  "providesShareURL": true,
+  "options": [
+    {
+      "key": "server",
+      "kind": "text",
+      "label": "Server URL",
+      "required": true
+    },
+    {
+      "key": "account",
+      "kind": "text",
+      "label": "Nextcloud user ID",
+      "required": true
+    },
+    {
+      "key": "access",
+      "kind": "choice",
+      "label": "Sharing",
+      "required": true,
+      "choices": [
+        "No public link",
+        "Anyone with link, no expiry",
+        "Anyone with link, 30 days"
+      ],
+      "defaultValue": "No public link",
+      "noShareValue": "No public link"
+    }
+  ],
+  "fileTypes": [
+    "jpeg",
+    "raw",
+    "xmp"
+  ],
+  "defaultFileTypes": [
+    "jpeg"
+  ],
+  "directDestination": "/Outgoing"
+}

@@ -122,7 +122,9 @@ struct JobStatus: Equatable, Identifiable {
 
     static func exportOutcome(_ record: ExportJobRecord) -> Self {
         let phase: Phase
-        if record.accepted == record.manifest.captures.count, record.runnerReturned, record.message == nil {
+        if record.accepted == record.manifest.captures.count, record.runnerReturned, record.message != nil {
+            phase = .needsAttention
+        } else if record.accepted == record.manifest.captures.count, record.runnerReturned, record.message == nil {
             phase = .done
         } else if record.refusedBeforeLaunch == true {
             phase = .failed
@@ -133,11 +135,11 @@ struct JobStatus: Equatable, Identifiable {
         } else if record.cooperativeStopRequested == true, record.runnerReturned {
             phase = .stopped
         } else {
-            phase = .awaitingResult
+            phase = record.runnerReturned ? .needsAttention : .awaitingResult
         }
         let count = "\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending"
         let message = record.deliveryUnknown
-            ? ["Delivery unknown. Check Result or inspect the destination.", count, record.message].compactMap { $0 }.joined(separator: " ")
+            ? ["Delivery unknown. The exporter did not confirm all photos.", count, record.message].compactMap { $0 }.joined(separator: " ")
             : record.message ?? count
         return JobStatus(id: record.id, workflow: .export, phase: phase,
                          destination: record.manifest.destination, message: message)

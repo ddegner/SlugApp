@@ -37,7 +37,7 @@ struct ExportQuitTests {
         #expect(settled.retry == nil)
         #expect(settled.accepted == 1)
         #expect(settled.pending == 1)
-        #expect(fixture.hasStaging(id))
+        #expect(!fixture.hasStaging(id))
 
         let settledQuit = await fixture.workspace.prepareToQuit(confirmExport: { _ in
             Issue.record("Quit requested an export warning after its helper returned.")
@@ -48,7 +48,7 @@ struct ExportQuitTests {
     }
 
     @Test(arguments: [false, true])
-    func quitAnywayRecordsTheActiveExportAndRetainsUnresolvedStaging(_ includesTransfer: Bool) async throws {
+    func quitAnywayRetainsStagingOnlyWhileTheExporterIsActive(_ includesTransfer: Bool) async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         let earlierID = try await fixture.start(hold: false)
@@ -87,9 +87,9 @@ struct ExportQuitTests {
         #expect(returned.interruptedOnQuit == true)
         #expect(returned.runnerReturned)
         #expect(returned.outcomes == interrupted.outcomes)
-        #expect(fixture.hasStaging(activeID))
+        #expect(!fixture.hasStaging(activeID))
         #expect(try await fixture.reopened.record(earlierID).outcomes == earlier.outcomes)
-        #expect(fixture.hasStaging(earlierID))
+        #expect(!fixture.hasStaging(earlierID))
     }
 
     private func unexpectedTransferWarning() -> Bool {
@@ -159,8 +159,7 @@ struct ExportQuitTests {
             draft.select(plugin.id)
             draft.destinationText = "/chosen/output"
             workflow.draft = draft
-            let confirmation = try await workflow.store.resendWarning(exporterID: plugin.id, destination: draft.destination)
-            workflow.start(draft, confirmingResend: confirmation, runPlugin: { _, manifestURL, resultURL, verifyStage in
+            workflow.start(draft, runPlugin: { _, manifestURL, resultURL, verifyStage in
                 try verifyStage()
                 let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
                 let outcome = ExportCaptureResult(id: manifest.captures[0].id, status: .accepted, outputIdentifier: "out/first")

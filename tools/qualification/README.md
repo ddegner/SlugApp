@@ -10,6 +10,8 @@ Build and run the macOS `FrameReviewUITests` scheme in Release, with parallel UI
 
 The timed filmstrip UI test explicitly skips when its runner cannot inject events. In that case run the trusted standalone `FilmstripProbe.swift`. Skipping event injection is not a passing timing trial.
 
+Run `bash tools/qualification/test-application-export.sh` to exercise Open in Application with a temporary local receiver and three generated JPEGs. The test sends arrow keys and Return to the export picker, checks that the window closes for each mode, verifies file order and sidecar locations, and undoes the move. The receiver reads only test JPEGs. This requires a logged-in Mac desktop.
+
 ## Standalone tools
 
 Compile each Swift tool with `swiftc -O -parse-as-library`, then run its executable with the arguments below. Native input needs Accessibility permission; pixel capture also needs Screen Recording permission.

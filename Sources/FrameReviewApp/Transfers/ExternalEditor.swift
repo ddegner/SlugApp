@@ -83,22 +83,37 @@ extension Workspace {
     }
 
     func openInEditor() {
-        openInEditor { [weak self] sources, application, lease in
-            Task { @MainActor in
-                defer { withExtendedLifetime(lease) {} }
-                let scoped = application.startAccessingSecurityScopedResource()
-                defer { if scoped { application.stopAccessingSecurityScopedResource() } }
-                do {
-                    let configuration = NSWorkspace.OpenConfiguration()
-                    configuration.allowsRunningApplicationSubstitution = false
-                    _ = try await NSWorkspace.shared.open(
-                        sources, withApplicationAt: application, configuration: configuration
-                    )
-                } catch {
-                    let subject = sources.count == 1 ? sources[0].lastPathComponent : "\(sources.count) files"
-                    let editor = ExternalEditorSelection(url: application).displayName
-                    self?.notice = "Couldn’t open \(subject) in \(editor). \(error.localizedDescription)"
+        openInEditor(launch: launchExternalEditor)
+    }
+
+    func launchExternalEditor(_ sources: [URL], _ application: URL, _ lease: FolderLease) {
+        launchExternalEditor(sources, application, lease, afterMove: false)
+    }
+
+    func launchExternalEditor(_ sources: [URL], _ application: URL, _ lease: FolderLease, afterMove: Bool) {
+        Task { @MainActor [weak self] in
+            defer { withExtendedLifetime(lease) {} }
+            let scoped = application.startAccessingSecurityScopedResource()
+            defer { if scoped { application.stopAccessingSecurityScopedResource() } }
+            do {
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.allowsRunningApplicationSubstitution = false
+                _ = try await NSWorkspace.shared.open(
+                    sources, withApplicationAt: application, configuration: configuration
+                )
+                // Launch Services may update a file’s last-used attribute even
+                // when the editor only reads it. Observe the resulting revisions.
+                if let self {
+                    let names = Set(sources.map(\.lastPathComponent))
+                    for tab in tabs where tab.lease === lease {
+                        scheduleRefresh(tab, change: names.count > 256 ? .fullScan : .files(names), immediately: true)
+                    }
                 }
+            } catch {
+                let subject = sources.count == 1 ? sources[0].lastPathComponent : "\(sources.count) files"
+                let editor = ExternalEditorSelection(url: application).displayName
+                let location = afterMove ? "Files moved to \(lease.url.path). " : ""
+                self?.notice = "\(location)Couldn’t open \(subject) in \(editor). \(error.localizedDescription)"
             }
         }
     }
