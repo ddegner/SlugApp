@@ -147,6 +147,38 @@ struct FolderSidebarNavigationTests {
         #expect(workspace.sidebarRoots.roots.count == 2)
     }
 
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func rightArrowKeepsTheHighlightOnTheFolderItExpands(role: ReviewWindow) async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let root = try fixture.folder("Shoot")
+        let child = try fixture.folder("Shoot/Selects/Delivery")
+        let workspace = fixture.workspace()
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        workspace.addTab(FolderLease(root))
+        await settle(workspace)
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults, role: role)
+        defer { window.close() }
+        let outline = try await outline(in: host)
+        try await wait(host) { outline.selectedRow == 2 && expandable(outline, at: 2) }
+        let rootItem: Any = try #require(outline.item(atRow: 2))
+        outline.expandItem(rootItem)
+        try await wait(host) { outline.numberOfRows == 6 && expandable(outline, at: 3) }
+
+        outline.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        try #require(window.makeFirstResponder(outline))
+        try await wait(host) { outline.selectedRow == 3 }
+        let history = workspace.browser.backHistory
+        try key(124, in: window)
+        try await wait(host) { outline.numberOfRows == 7 && outline.selectedRow == 3 }
+        #expect(workspace.browser.current?.reference.path == root.path)
+        #expect(workspace.browser.backHistory == history)
+
+        try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 4 && workspace.browser.current?.reference.path == child.path }
+    }
+
     @Test func removingASidebarRootKeepsItsCurrentReviewAndItsFavorite() async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()
