@@ -880,6 +880,16 @@ struct SettingsView: View {
                 Toggle("Advance after rating or tagging in Preview", isOn: $workspace.preferences.autoAdvance)
                 Toggle("Use paired JPEG for fit previews and thumbnails", isOn: $workspace.preferences.preferPairedJPEG)
                 Toggle("Show Details in the Contact Sheet", isOn: $workspace.preferences.showInspector)
+                Picker("Light Table Layout", selection: Binding(
+                    get: { workspace.preferences.lightTableOrientation },
+                    set: workspace.setLightTableOrientation
+                )) {
+                    ForEach(LightTableOrientation.allCases, id: \.self) { orientation in
+                        Text(orientation.title).tag(orientation)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("lightTableLayout")
             }
             Section("Metadata") {
                 Toggle("Write XMP Sidecars", isOn: $workspace.preferences.writeXMPSidecars)

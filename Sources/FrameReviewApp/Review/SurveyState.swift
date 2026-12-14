@@ -50,19 +50,24 @@ final class SurveyState {
         if focus == nil { isInspecting = false }
     }
 
-    func destination(_ delta: Int, vertical: Bool) -> String? {
+    func destination(_ delta: Int, acrossGroups: Bool = false, orientation: LightTableOrientation = .rows) -> String? {
         guard let i = focus.flatMap({ position[$0] }) else { return frames.first?.id }
-        if vertical, !isInspecting, tiles.count == frames.count {
-            let origin = tiles[i]
-            let candidates = tiles.indices.filter {
-                delta > 0 ? tiles[$0].midY > origin.maxY : tiles[$0].midY < origin.minY
+        if acrossGroups, !isInspecting, tiles.count == frames.count {
+            let orientedTiles = tiles.map(orientation.transpose)
+            let origin = orientedTiles[i]
+            let candidates = orientedTiles.indices.filter {
+                delta > 0 ? orientedTiles[$0].midY > origin.maxY : orientedTiles[$0].midY < origin.minY
             }
-            let nearest = candidates.min {
-                let a = tiles[$0], b = tiles[$1]
-                return (abs(a.midY - origin.midY), abs(a.midX - origin.midX))
-                     < (abs(b.midY - origin.midY), abs(b.midX - origin.midX))
+            guard let closest = candidates.min(by: {
+                abs(orientedTiles[$0].midY - origin.midY) < abs(orientedTiles[$1].midY - origin.midY)
+            }) else { return focus }
+            let group = orientedTiles[closest]
+            let nearest = candidates.filter {
+                orientedTiles[$0].minY < group.maxY && orientedTiles[$0].maxY > group.minY
+            }.min {
+                abs(orientedTiles[$0].midX - origin.midX) < abs(orientedTiles[$1].midX - origin.midX)
             }
-            return frames[nearest ?? i].id
+            return frames[nearest ?? closest].id
         }
         return frames[min(max(0, i + delta), frames.count - 1)].id
     }
@@ -98,15 +103,24 @@ final class SurveyGrouping {
     }
 }
 
-/// At a fixed height, packing each row greedily uses the fewest rows possible.
-/// This makes feasibility monotone, so a binary search can maximize the common height.
+/// Pick a grouping for the available space, then fit the photos by area.
 enum SurveyLayout {
-    static func frames(aspects: [CGFloat], in size: CGSize, rowCounts: [Int]? = nil) -> [CGRect] {
-        guard !aspects.isEmpty, size.width > 0, size.height > 0 else { return [] }
+    static func frames(aspects: [CGFloat], in size: CGSize, rowCounts: [Int]? = nil,
+                       orientation: LightTableOrientation = .rows) -> [CGRect] {
+        let ratios = aspects.map { aspect in
+            let ratio = orientation == .columns ? 1 / aspect : aspect
+            if ratio.isFinite && ratio > 0 { return ratio }
+            return orientation == .columns ? 1 / 1.5 : 1.5
+        }
+        return rowFrames(ratios: ratios, in: orientation.transpose(size), rowCounts: rowCounts)
+            .map(orientation.transpose)
+    }
+
+    private static func rowFrames(ratios: [CGFloat], in size: CGSize, rowCounts: [Int]?) -> [CGRect] {
+        guard !ratios.isEmpty, size.width > 0, size.height > 0 else { return [] }
         let shortSide = min(size.width, size.height)
         // Leave a consistent matte around each photograph, shrinking it for large sets.
-        let gap = min(24, max(12, shortSide * 0.022), shortSide / (6 * ceil(sqrt(CGFloat(aspects.count)))))
-        let ratios = aspects.map { $0.isFinite && $0 > 0 ? $0 : 1.5 }
+        let gap = min(24, max(12, shortSide * 0.022), shortSide / (6 * ceil(sqrt(CGFloat(ratios.count)))))
         if let rowCounts, rowCounts.allSatisfy({ $0 > 0 }), rowCounts.reduce(0, +) == ratios.count {
             return fitRows(rowCounts, ratios: ratios, in: size, gap: gap)
         }
@@ -151,8 +165,6 @@ enum SurveyLayout {
         return fitRows(lines.map(\.count), ratios: ratios, in: size, gap: gap)
     }
 
-    // Give each row an equal share. Once a wide group runs out of width, redistribute
-    // the space it cannot use between the other groups. Never wrap a deliberate row.
     private static func fitRows(_ counts: [Int], ratios: [CGFloat], in size: CGSize, gap: CGFloat) -> [CGRect] {
         let gap = min(gap, size.width / CGFloat(2 * (1 + (counts.max() ?? 1))),
                       size.height / CGFloat(2 * (1 + counts.count)))
@@ -161,32 +173,53 @@ enum SurveyLayout {
             defer { offset += count }
             return offset..<(offset + count)
         }
-        var heights = lines.map { row in
-            (size.width - CGFloat(row.count + 1) * gap) / ratios[row].reduce(0, +)
+        // Start with one unit of area per photo. Scaling both sides together keeps it uncropped.
+        let unitSizes = ratios.map { ratio in
+            let width = ratio.squareRoot()
+            return CGSize(width: width, height: 1 / width)
         }
-        var available = size.height - CGFloat(counts.count + 1) * gap
-        for (n, i) in heights.indices.sorted(by: { heights[$0] < heights[$1] }).enumerated() {
-            heights[i] = min(heights[i], available / CGFloat(counts.count - n))
-            available -= heights[i]
+        let rowSizes = lines.map { row in
+            unitSizes[row].reduce(into: CGSize.zero) { result, photo in
+                result.width += photo.width
+                result.height = max(result.height, photo.height)
+            }
         }
-        return place(lines, heights: heights, ratios: ratios, in: size, gap: gap)
+        let widthLimits = zip(lines, rowSizes).map { row, dimensions in
+            (size.width - CGFloat(row.count + 1) * gap) / dimensions.width
+        }
+        var remainingUnitHeight = rowSizes.reduce(0) { $0 + $1.height }
+        var availableHeight = size.height - CGFloat(counts.count + 1) * gap
+        let commonScale = min(widthLimits.min() ?? 0, availableHeight / remainingUnitHeight)
+        // Once a group runs out of width, share its spare height without letting a photo dominate.
+        let largestScale = commonScale * CGFloat(2).squareRoot()
+        var scales = widthLimits
+        for i in widthLimits.indices.sorted(by: { widthLimits[$0] < widthLimits[$1] }) {
+            let height = rowSizes[i].height
+            scales[i] = min(widthLimits[i], largestScale, availableHeight / remainingUnitHeight)
+            availableHeight -= scales[i] * height
+            remainingUnitHeight -= height
+        }
+        return place(lines, rowSizes: rowSizes, scales: scales, unitSizes: unitSizes, in: size, gap: gap)
     }
 
-    private static func place(_ lines: [Range<Int>], heights: [CGFloat], ratios: [CGFloat],
+    private static func place(_ lines: [Range<Int>], rowSizes: [CGSize], scales: [CGFloat], unitSizes: [CGSize],
                               in size: CGSize, gap: CGFloat) -> [CGRect] {
+        let heights = zip(rowSizes, scales).map { $0.height * $1 }
         var y = (size.height - heights.reduce(0, +) - CGFloat(lines.count - 1) * gap) / 2
         var result: [CGRect] = []
-        for (row, height) in zip(lines, heights) {
-            let w = ratios[row].reduce(0, +) * height + CGFloat(row.count - 1) * gap
+        for (line, row) in lines.enumerated() {
+            let scale = scales[line], rowHeight = heights[line]
+            let w = rowSizes[line].width * scale + CGFloat(row.count - 1) * gap
             // Give every photo an equal share of unused width, half on either
             // side. A single photo stays centered and sparse rows span the display.
             let extra = max(0, size.width - w - gap * 2) / CGFloat(row.count)
             var x = gap + extra / 2
             for i in row {
-                result.append(CGRect(x: x, y: y, width: ratios[i] * height, height: height))
-                x += ratios[i] * height + gap + extra
+                let width = unitSizes[i].width * scale, height = unitSizes[i].height * scale
+                result.append(CGRect(x: x, y: y + (rowHeight - height) / 2, width: width, height: height))
+                x += width + gap + extra
             }
-            y += height + gap
+            y += rowHeight + gap
         }
         return result
     }

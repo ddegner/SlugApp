@@ -113,6 +113,10 @@ extension Workspace {
         return true
     }
 
+    var resetLightTableGroupsTitle: String {
+        "Reset \(ShortcutCommand.survey.title) \(preferences.lightTableOrientation.title)"
+    }
+
     func resetSurveyRows() {
         guard let tab = activeTab, tab.mode == .survey, tab.survey.grouping.rows != nil,
               !hasReviewModal, !isQuitting, !tab.arrangementLoading else { return }
@@ -120,7 +124,7 @@ extension Workspace {
     }
 
     private func changeSurveyRows(_ change: SurveyRowChange) {
-        let action = beginReviewAction("\(ReviewMode.survey.rawValue) rows", leases: [], targets: [])
+        let action = beginReviewAction("\(ReviewMode.survey.rawValue) layout", leases: [], targets: [])
         change.apply(.redo)
         reviewUndoHistory.finish(action, with: .surveyRows(change))
     }

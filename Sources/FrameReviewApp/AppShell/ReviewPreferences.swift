@@ -13,6 +13,13 @@ struct ReviewPreferences: Codable, Equatable {
     var thumbnailSize: Double = 174
     var showInspector = false
     var preferPairedJPEG = true
+    private var lightTableLayout: String?
+
+    var lightTableOrientation: LightTableOrientation {
+        get { lightTableLayout.flatMap(LightTableOrientation.init(rawValue:)) ?? .rows }
+        set { lightTableLayout = newValue.rawValue }
+    }
+
     private var opensIngestOnMount: Bool?
 
     var opensIngestForMemoryCards: Bool {

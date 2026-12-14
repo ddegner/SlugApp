@@ -8,6 +8,39 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct SurveyTests {
+    @Test func columnsSaveTheirOrientationAndArrowKeysFollowTheLayout() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        let legacy = Data(#"{"autoAdvance":false,"thumbnailSize":202,"showInspector":false,"preferPairedJPEG":false}"#.utf8)
+        #expect(try JSONDecoder().decode(ReviewPreferences.self, from: legacy).lightTableOrientation == .rows)
+
+        workspace.setPicked(true, for: photos, in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.chooseSurvey(photos[0].id)
+        let groups = [photos.prefix(3).map(\.id), photos.suffix(2).map(\.id)]
+        try #require(workspace.moveSurveyPhotos(into: groups, in: tab))
+        workspace.setLightTableOrientation(.columns)
+
+        let restored = testWorkspace(supportDirectory: fixture.root.appending(path: "Reopened"),
+                                     defaults: workspace.defaults)
+        #expect(restored.preferences.lightTableOrientation == .columns)
+        #expect(tab.survey.rowCounts == [3, 2])
+        #expect(tab.survey.frames == photos)
+        #expect(tab.selection == [photos[0].id])
+
+        tab.survey.tiles = SurveyLayout.frames(aspects: [0.7, 1, 1.3, 1.25, 0.8],
+                                              in: CGSize(width: 1200, height: 800), rowCounts: [3, 2], orientation: .columns)
+        #expect(fixture.key("rightArrow", mode: .survey))
+        #expect(tab.survey.focus == photos[3].id)
+        #expect(fixture.key("downArrow", mode: .survey))
+        #expect(tab.survey.focus == photos[4].id)
+        #expect(fixture.key("leftArrow", mode: .survey))
+        #expect(tab.survey.focus == photos[2].id)
+        #expect(fixture.key("upArrow", mode: .survey))
+        #expect(tab.survey.focus == photos[1].id)
+    }
+
     @Test func photoContextMenuOpensTheTaggedSetWithoutChangingSelection() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
@@ -328,10 +361,12 @@ struct SurveyTests {
         try #require(await waitFor { commands.presentation[.toggleDetails]?.isChecked == true })
     }
 
-    @Test func hostedDragPreviewsWithoutEditingAndCommitsOnlyTheFinalLayout() async throws {
+    @Test(arguments: LightTableOrientation.allCases)
+    func hostedDragPreviewsWithoutEditingAndCommitsOnlyTheFinalLayout(_ orientation: LightTableOrientation) async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.setLightTableOrientation(orientation)
         workspace.setPicked(true, for: photos, in: tab, surfaceMode: .grid)
         workspace.showSurvey()
         workspace.chooseSurvey(photos[0].id)
@@ -351,10 +386,15 @@ struct SurveyTests {
         }
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let surface = try #require(descendants(host).compactMap { $0 as? SurveyPointerSurface.Surface }.first)
+        #expect(surface.input?.orientation == orientation)
+        let originalTiles = tab.survey.tiles
+        try #require(originalTiles.count == photos.count)
         let first = try #require(tab.survey.tiles.first)
+        let last = orientation.transpose(try #require(tab.survey.tiles.last))
+        let size = orientation.transpose(surface.bounds.size)
         let start = CGPoint(x: first.midX, y: first.midY)
-        let end = CGPoint(x: surface.bounds.midX, y: surface.bounds.maxY - 4)
-        let right = CGPoint(x: surface.bounds.maxX - 5, y: first.midY)
+        let end = orientation.transpose(CGPoint(x: size.width / 2, y: size.height - 4))
+        let groupEnd = orientation.transpose(CGPoint(x: size.width - 5, y: last.midY))
         func event(_ type: NSEvent.EventType, at p: CGPoint) throws -> NSEvent {
             try #require(NSEvent.mouseEvent(with: type, location: surface.convert(p, to: nil), modifierFlags: [],
                 timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
@@ -363,10 +403,10 @@ struct SurveyTests {
         let previousSort = tab.sort
         let previousSelection = tab.selection
         surface.mouseDown(with: try event(.leftMouseDown, at: start))
-        surface.mouseDragged(with: try event(.leftMouseDragged, at: right))
+        surface.mouseDragged(with: try event(.leftMouseDragged, at: groupEnd))
         let held = try #require(surface.input?.lift)
         #expect(held.changed)
-        #expect(held.slots[photos[1].id] != tab.survey.tiles[1])
+        #expect(photos.indices.dropFirst().contains { held.slots[photos[$0].id] != originalTiles[$0] })
         surface.mouseDragged(with: try event(.leftMouseDragged, at: end))
         #expect(held.board.rows.last == [photos[0].id])
         #expect(tab.survey.frames == original && tab.survey.rowCounts == nil)
@@ -378,7 +418,7 @@ struct SurveyTests {
         #expect(tab.sort == previousSort && tab.selection == previousSelection && tab.arrangementTask == nil)
 
         surface.mouseDown(with: try event(.leftMouseDown, at: start))
-        surface.mouseDragged(with: try event(.leftMouseDragged, at: right))
+        surface.mouseDragged(with: try event(.leftMouseDragged, at: groupEnd))
         surface.mouseDragged(with: try event(.leftMouseDragged, at: end))
         let preview = try #require(surface.input?.lift?.board)
         surface.mouseUp(with: try event(.leftMouseUp, at: end))
@@ -406,15 +446,18 @@ struct SurveyTests {
         #expect(tiles[3].maxX <= size.width - 24 && tiles[3].maxY <= size.height - 24)
     }
 
-    @Test func eachRowFitsUncroppedWithoutOverlap() throws {
+    @Test(arguments: LightTableOrientation.allCases)
+    func eachGroupFitsUncroppedWithoutOverlap(_ orientation: LightTableOrientation) throws {
         for count in [1, 2, 3, 5, 6, 7, 32, 60, 100] {
             for size in [CGSize(width: 600, height: 840), CGSize(width: 1490, height: 750), CGSize(width: 320, height: 250)] {
                 let ratios: [CGFloat] = (0..<count).map { [0.67, 1, 1.5, 2.4, 0.45][$0 % 5] }
-                let tiles = SurveyLayout.frames(aspects: ratios, in: size)
+                let tiles = SurveyLayout.frames(aspects: ratios, in: size, orientation: orientation)
                 try #require(tiles.count == count)
+                let areas = tiles.map { $0.width * $0.height }
+                let smallest = try #require(areas.min())
                 for (i, tile) in tiles.enumerated() {
                     #expect(tile.height > 0)
-                    if i > 0, tile.minY == tiles[i - 1].minY { #expect(tile.height == tiles[i - 1].height) }
+                    #expect(areas[i] <= smallest * 2.0001)
                     #expect(abs(tile.width / tile.height - ratios[i]) < 0.0001)
                     #expect(CGRect(origin: .zero, size: size).contains(tile))
                     #expect(!tiles.prefix(i).contains { $0.intersects(tile) })

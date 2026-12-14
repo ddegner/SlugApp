@@ -71,7 +71,7 @@ extension Workspace {
                surface == .canvas || surface == .filmstrip, event.chord.modifiers.isEmpty,
                ["leftArrow", "rightArrow"].contains(event.chord.key),
                !preset.bindings.values.contains(event.chord) {
-                moveFocus(by: event.chord.key == "leftArrow" ? -1 : 1, surfaceMode: .survey)
+                moveLightTableFocus(by: event.chord.key == "leftArrow" ? -1 : 1, key: event.chord.key)
                 return true
             }
             return false
@@ -82,13 +82,14 @@ extension Workspace {
             case .command(let command):
                 let action = reviewCommandAction(command, surfaceMode: mode)
                 guard action.isEnabled else { return false }
-                action.perform()
+                if mode == .survey, command == .previousFrame || command == .nextFrame {
+                    moveLightTableFocus(by: command == .previousFrame ? -1 : 1, key: event.chord.key)
+                } else {
+                    action.perform()
+                }
             case .move(let delta, let extend, let choosesSingle):
-                if mode == .survey, let tab = activeTab {
-                    let vertical = ["upArrow", "downArrow"].contains(event.chord.key)
-                    if let id = tab.survey.destination(delta, vertical: vertical) {
-                        chooseSurvey(id, modifiers: extend ? .shift : [])
-                    }
+                if mode == .survey {
+                    moveLightTableFocus(by: delta, key: event.chord.key, extend: extend)
                 } else if choosesSingle, let tab = activeTab,
                    let capture = tab.navigationTarget(by: delta, surfaceMode: mode, allowsCurrent: true) {
                     select(capture.id, modifiers: [], surfaceMode: mode)

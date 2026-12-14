@@ -94,6 +94,15 @@ struct ReviewCommands: Commands {
         CommandGroup(before: .toolbar) {
             checked(.survey, selected: workspace.activeTab?.mode == .survey)
             item(.surveyOnSecondDisplay)
+            Menu("Light Table Layout") {
+                ForEach(LightTableOrientation.allCases, id: \.self) { orientation in
+                    Toggle(orientation.title, isOn: Binding(
+                        get: { workspace.preferences.lightTableOrientation == orientation },
+                        set: { _ in workspace.setLightTableOrientation(orientation) }
+                    ))
+                }
+            }
+            .disabled(!canUseReviewCommands)
             Divider()
             item(.folderBack)
             item(.folderForward)
@@ -139,7 +148,7 @@ struct ReviewCommands: Commands {
             item(.toggleTag)
             item(.removeFromSurvey)
             if let tab = workspace.activeTab, tab.mode == .survey {
-                Button("Reset \(ShortcutCommand.survey.title) Rows", action: workspace.resetSurveyRows)
+                Button(workspace.resetLightTableGroupsTitle, action: workspace.resetSurveyRows)
                     .disabled(!canUseReviewCommands || tab.survey.grouping.rows == nil || tab.arrangementLoading)
             }
             item(.untagAll)
