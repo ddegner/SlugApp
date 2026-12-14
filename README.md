@@ -80,6 +80,8 @@ xcodebuild -project FrameReview.xcodeproj -scheme FrameReview -configuration Rel
 swift test --no-parallel
 ```
 
+Release builds strip unused code and symbols before signing. Keep `FrameReview.app.dSYM` and `FrameReviewRawPreviewService.xpc.dSYM` from the same build for crash reports. Xcode writes both beside the app. Use Debug when attaching the debugger.
+
 The Release app links the `FrameReviewCore` Swift package. The test suite exercises progressive folder scans, companion grouping, stale source protection, media decoding and caches, XMP round-trips, and interrupted APFS operations. Use disposable media and destination folders for additional tests.
 
 Format smoke tests covered Sony a7 III ARW, Canon EOS R CR3, Nikon Z 6 NEF, Fujifilm X-T4 RAF, and Ricoh GR III DNG. Other camera models depend on macOS decoder support.
