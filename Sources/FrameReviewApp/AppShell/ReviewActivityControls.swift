@@ -14,63 +14,65 @@ struct ReviewActivityPresentation: Equatable {
     let returnsToAnchor: Bool
 }
 
-struct ReviewActivityControls: View {
+struct ReviewActivityControl: View {
     let workspace: Workspace
     let window: ReviewWindow
-    @FocusState private var focusedAnchor: ReviewActivityPane?
+    let pane: ReviewActivityPane
+    @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            anchored(.issues) {
-                ReviewIssueControl(activity: workspace.reviewActivity) { toggle(.issues) }
-            } details: {
-                ReviewIssuesPopover(workspace: workspace, window: window) { jobID in openLog(jobID) }
-            }
-            anchored(.progress) {
-                ReviewProgressControl(workspace: workspace) { toggle(.progress) }
-            } details: {
-                ReviewProgressPopover(workspace: workspace, window: window) { jobID in openLog(jobID) }
-            }
-        }
-        .onDisappear {
-            if let presentation = workspace.activityPresentation, presentation.window == window {
-                workspace.dismissActivityDetails(presentation)
-            }
-        }
-    }
-
-    private func anchored<Control: View, Details: View>(
-        _ pane: ReviewActivityPane, @ViewBuilder control: () -> Control, @ViewBuilder details: @escaping () -> Details
-    ) -> some View {
-        let opened = presentation(for: pane)
-        return control()
-            .focused($focusedAnchor, equals: pane)
+        let opened = presentation
+        control
+            .focused($isFocused)
             .popover(isPresented: Binding(
-                get: { presentation(for: pane) != nil },
+                get: { presentation != nil },
                 set: { visible in
                     if !visible, let opened { workspace.dismissActivityDetails(opened) }
                 }
             ), arrowEdge: .bottom) {
-                if let opened = presentation(for: pane) {
-                    details()
+                if let opened = presentation {
+                    details
                         .onExitCommand { workspace.dismissActivityDetails(opened, fromKeyboard: true) }
                         .onDisappear {
-                            workspace.restoreActivityFocusAfterClose(opened) { focusedAnchor = pane }
+                            workspace.restoreActivityFocusAfterClose(opened) { isFocused = true }
                         }
                 }
             }
+            .onDisappear {
+                if let presentation { workspace.dismissActivityDetails(presentation) }
+            }
     }
 
-    private func presentation(for pane: ReviewActivityPane) -> ReviewActivityPresentation? {
+    @ViewBuilder
+    private var control: some View {
+        switch pane {
+        case .progress:
+            ReviewProgressControl(workspace: workspace, showDetails: toggle)
+        case .issues:
+            ReviewIssueControl(activity: workspace.reviewActivity, showDetails: toggle)
+        }
+    }
+
+    @ViewBuilder
+    private var details: some View {
+        switch pane {
+        case .progress:
+            ReviewProgressPopover(workspace: workspace, window: window, openLog: openLog)
+        case .issues:
+            ReviewIssuesPopover(workspace: workspace, window: window, openLog: openLog)
+        }
+    }
+
+    private var presentation: ReviewActivityPresentation? {
         guard let current = workspace.activityPresentation, current.window == window, current.pane == pane else { return nil }
         return current
     }
 
-    private func toggle(_ pane: ReviewActivityPane) {
-        if let opened = presentation(for: pane) {
+    private func toggle() {
+        if let opened = presentation {
             workspace.dismissActivityDetails(opened)
         } else {
-            workspace.presentActivityDetails(in: window, pane: pane, returnsToAnchor: focusedAnchor == pane)
+            workspace.presentActivityDetails(in: window, pane: pane, returnsToAnchor: isFocused)
         }
     }
 

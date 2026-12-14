@@ -51,7 +51,7 @@ struct PreviewWindowView: View {
         let details = panelBinding(isSurvey ? $surveyShowsDetails : $showsDetails, pane: .details)
         let filmstrip = panelBinding(isSurvey ? $surveyShowsFilmstrip : $showsFilmstrip, pane: filmstripPosition == .bottom ? .filmstripBottom : .filmstripLeft)
         previewSurface(content, tab: tab, folders: folders, details: details, filmstrip: filmstrip)
-            .toolbar(id: "frame-review.preview") {
+            .toolbar(id: ReviewWindow.preview.toolbarIdentifier) {
                 reviewToolbarItem("preview.filename", in: colorScheme) {
                     PreviewFilename(workspace: workspace, tab: tab)
                 }
@@ -85,11 +85,7 @@ struct PreviewWindowView: View {
                         .disabled(commandsBlocked || tab?.canReviewPhotos != true)
                     }
                     ToolbarSpacer(.fixed, placement: .automatic)
-                    reviewToolbarItem("preview.filter", in: colorScheme) {
-                        ReviewToolbarFilters(workspace: workspace, tab: tab)
-                            .disabled(commandsBlocked || tab?.canReviewPhotos != true)
-                    }
-                    .visibilityPriority(.high)
+                    reviewToolbarFilterItems(in: .preview, workspace: workspace, colorScheme: colorScheme)
                     reviewToolbarItem("preview.sort", in: colorScheme) {
                         ReviewToolbarSortMenu(workspace: workspace, tab: tab, surfaceMode: mode)
                             .disabled(commandsBlocked || tab?.canReviewPhotos != true)
@@ -221,14 +217,8 @@ struct PreviewWindowView: View {
             ).equatable()
                 .overlay(alignment: .top) { if !isSurvey { ReviewToolbarShadow() } }
             if !isSurvey {
-                ReviewFooter(workspace: workspace, window: .preview, height: 34) {
-                    HStack(spacing: 10) {
-                        FolderBrowserNavigationBar(workspace: workspace, window: .preview)
-                        if let content {
-                            PreviewInformationBar(content: content)
-                                .layoutPriority(1)
-                        }
-                    }
+                ReviewFooter(workspace: workspace, window: .preview, height: 34, showsViewControls: content != nil) { item in
+                    if let content { content.statusBarItem(item) }
                 }
             }
         }
@@ -327,11 +317,6 @@ private struct PreviewFilename: View {
         )
         .fixedSize()
     }
-}
-
-private struct PreviewInformationBar: View {
-    let content: PreviewContent
-    var body: some View { content.informationBar }
 }
 
 /// Updating a filename in the window chrome does not resubmit the hosted pane tree.
@@ -534,30 +519,38 @@ private struct PreviewContent {
         ]
     }
 
-    var informationBar: some View {
-        HStack(spacing: 6) {
-            if mode == .compare {
-                Toggle("Link Zoom", isOn: Binding(get: { session.linked }, set: setLinked))
-                    .toggleStyle(.checkbox)
-                    .help(workspace.shortcutHelp("Link zoom and pan across both photos", for: .linkZoom))
+    func statusBarItem(_ item: ReviewStatusBarItem) -> some View {
+        Group {
+            switch item {
+            case .linkZoom:
+                if mode == .compare {
+                    Toggle("Link Zoom", isOn: Binding(get: { session.linked }, set: setLinked))
+                        .toggleStyle(.checkbox)
+                        .help(workspace.shortcutHelp("Link zoom and pan across both photos", for: .linkZoom))
+                }
+            case .previewZoom: zoomControl
+            case .framePosition: framePosition
+            default: EmptyView()
             }
-            HStack(spacing: 6) {
-                Button(fitEndpointTitle, action: fit)
-                    .fontWeight(session.magnification == .fit ? .semibold : .regular)
-                    .help(workspace.shortcutHelp("Fit the whole photo in the viewer", for: .fit))
-                ReviewZoomSlider(value: zoomProgress, range: 0...1, label: "Zoom from Fit to 100%")
-                    .frame(width: 56)
-                    .accessibilityLabel("Zoom from Fit to 100%")
-                    .accessibilityValue(zoomDescription)
-                Button(actualEndpointTitle) { setZoom(.pixels) }
-                    .fontWeight(session.magnification == .pixels ? .semibold : .regular)
-                    .help(workspace.shortcutHelp("Show one photo pixel per display pixel", for: .actualSize))
-            }
-            .disabled(tab.previewFocused == nil)
-            framePosition
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
+    }
+
+    private var zoomControl: some View {
+        HStack(spacing: 6) {
+            Button(fitEndpointTitle, action: fit)
+                .fontWeight(session.magnification == .fit ? .semibold : .regular)
+                .help(workspace.shortcutHelp("Fit the whole photo in the viewer", for: .fit))
+            ReviewZoomSlider(value: zoomProgress, range: 0...1, label: "Zoom from Fit to 100%")
+                .frame(width: 56)
+                .accessibilityLabel("Zoom from Fit to 100%")
+                .accessibilityValue(zoomDescription)
+            Button(actualEndpointTitle) { setZoom(.pixels) }
+                .fontWeight(session.magnification == .pixels ? .semibold : .regular)
+                .help(workspace.shortcutHelp("Show one photo pixel per display pixel", for: .actualSize))
+        }
+        .disabled(tab.previewFocused == nil)
     }
 
     private var framePosition: some View {
