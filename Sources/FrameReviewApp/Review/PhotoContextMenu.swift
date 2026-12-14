@@ -101,7 +101,7 @@ struct PhotoContextActions {
         if window == .contactSheet || tab.mode != .survey {
             layout.append(.item(Item(title: ShortcutCommand.survey.title, action: .survey, enabled: surveyAction.isEnabled)))
         } else if tab.survey.grouping.rows != nil {
-            layout.append(.item(Item(title: "Reset \(ShortcutCommand.survey.title) Rows",
+            layout.append(.item(Item(title: workspace.resetLightTableGroupsTitle,
                                      action: .resetSurveyRows, enabled: !tab.arrangementLoading)))
         }
         return layout + [

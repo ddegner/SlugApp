@@ -18,6 +18,26 @@ extension Workspace {
         if tab.survey.frames.isEmpty, previewSession?.magnification != .fit { previewSession?.fit() }
     }
 
+    func setLightTableOrientation(_ orientation: LightTableOrientation) {
+        guard preferences.lightTableOrientation != orientation else { return }
+        activeTab?.survey.cancelDrag?()
+        activeTab?.survey.tiles = []
+        preferences.lightTableOrientation = orientation
+        savePreferences()
+    }
+
+    func moveLightTableFocus(by delta: Int, key: String, extend: Bool = false) {
+        let orientation = preferences.lightTableOrientation
+        let acrossGroups = switch (orientation, key) {
+        case (.rows, "upArrow"), (.rows, "downArrow"),
+             (.columns, "leftArrow"), (.columns, "rightArrow"): true
+        default: false
+        }
+        if let id = activeTab?.survey.destination(delta, acrossGroups: acrossGroups, orientation: orientation) {
+            chooseSurvey(id, modifiers: extend ? .shift : [])
+        }
+    }
+
     func showSurvey(onSecondDisplay: Bool = false) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         if tab.mode != .survey {

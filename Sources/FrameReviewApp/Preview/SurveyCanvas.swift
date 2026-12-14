@@ -15,12 +15,18 @@ struct SurveyCanvas: View {
 
     var body: some View {
         let survey = tab.survey
+        let orientation = workspace.preferences.lightTableOrientation
         GeometryReader { proxy in
             let captures = survey.frames
             // Keep image requests and source geometry stable while only the display slots move.
-            let held = lift.flatMap { $0.source.size == proxy.size && $0.source.ids == captures.map(\.id) ? $0 : nil }
-            let tiles = held?.source.tiles ?? SurveyLayout.frames(aspects: captures.map { aspects[$0.primary] ?? 1.5 },
-                                                                 in: proxy.size, rowCounts: survey.rowCounts)
+            let held = lift.flatMap {
+                $0.source.size == proxy.size && $0.source.orientation == orientation &&
+                    $0.source.ids == captures.map(\.id) ? $0 : nil
+            }
+            let tiles = held?.source.tiles ?? SurveyLayout.frames(
+                aspects: captures.map { aspects[$0.primary] ?? 1.5 }, in: proxy.size,
+                rowCounts: survey.rowCounts, orientation: orientation
+            )
             ZStack(alignment: .topLeading) {
                 Color(nsColor: ReviewTheme.canvas)
                 if captures.isEmpty {
@@ -63,7 +69,8 @@ struct SurveyCanvas: View {
                             .transition(.opacity)
                     }
                 }
-                SurveyPointerSurface(workspace: workspace, tab: tab, photos: captures, tiles: tiles, lift: $lift)
+                SurveyPointerSurface(workspace: workspace, tab: tab, photos: captures, tiles: tiles,
+                                     orientation: orientation, lift: $lift)
                     .accessibilityHidden(true)
                 if let line = held?.pendingRow?.indicator {
                     Capsule().fill(.tint).frame(width: line.width, height: line.height)
@@ -100,6 +107,10 @@ struct SurveyCanvas: View {
                 }
             }
             .onChange(of: tiles, initial: true) { _, rects in survey.tiles = rects }
+            .onChange(of: orientation) {
+                survey.tiles = tiles
+                hover = nil
+            }
             .onChange(of: survey.layoutGeneration) { _, _ in
                 survey.tiles = tiles
                 hover = nil
@@ -237,6 +248,7 @@ struct SurveyPointerSurface: NSViewRepresentable {
     let tab: ReviewTab
     let photos: [PhotoCapture]
     let tiles: [CGRect]
+    let orientation: LightTableOrientation
     @Binding var lift: SurveyLift?
 
     func makeNSView(context: Context) -> Surface { Surface() }
@@ -322,7 +334,8 @@ struct SurveyPointerSurface: NSViewRepresentable {
             if gesture == nil {
                 guard !input.tab.arrangementLoading,
                       let layout = SurveyDrag(ids: input.photos.map(\.id), tiles: input.tiles, size: bounds.size,
-                                              grabbed: press.photo.id, selection: input.tab.selection),
+                                              grabbed: press.photo.id, selection: input.tab.selection,
+                                              orientation: input.orientation),
                       let lift = SurveyLift(source: layout, grabbed: press.photo.id, start: press.point) else { return }
                 gesture = lift
                 input.lift = lift
@@ -346,6 +359,7 @@ struct SurveyPointerSurface: NSViewRepresentable {
 
         private func canMove(_ gesture: SurveyLift, input: SurveyPointerSurface) -> Bool {
             gesture.source.ids == input.photos.map(\.id) && gesture.source.size == bounds.size &&
+                gesture.source.orientation == input.orientation &&
                 input.tab.mode == .survey && input.workspace.activeTab === input.tab &&
                 !input.tab.arrangementLoading && !input.workspace.hasReviewModal
         }

@@ -1517,7 +1517,7 @@ final class Workspace {
     func moveFocus(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         if (surfaceMode ?? tab.mode) == .survey {
-            if let id = tab.survey.destination(delta, vertical: false) {
+            if let id = tab.survey.destination(delta) {
                 chooseSurvey(id, modifiers: extend ? .shift : [])
             }
             return

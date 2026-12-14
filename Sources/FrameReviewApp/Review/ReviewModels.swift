@@ -190,6 +190,26 @@ enum ReviewPreviewLayout: Equatable {
     case vertical
 }
 
+enum LightTableOrientation: String, CaseIterable, Sendable {
+    case rows
+    case columns
+
+    var title: String { self == .rows ? "Rows" : "Columns" }
+
+    // Column layouts use the same geometry as rows with the screen axes exchanged.
+    func transpose(_ point: CGPoint) -> CGPoint {
+        self == .rows ? point : CGPoint(x: point.y, y: point.x)
+    }
+
+    func transpose(_ size: CGSize) -> CGSize {
+        self == .rows ? size : CGSize(width: size.height, height: size.width)
+    }
+
+    func transpose(_ rect: CGRect) -> CGRect {
+        self == .rows ? rect : CGRect(origin: transpose(rect.origin), size: transpose(rect.size))
+    }
+}
+
 struct ContactSheetRevealRequest: Equatable {
     let captureID: String
     let token = UUID()

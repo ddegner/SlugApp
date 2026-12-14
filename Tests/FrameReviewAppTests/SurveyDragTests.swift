@@ -11,18 +11,26 @@ struct SurveyDragTests {
         return try #require(SurveyDrag(ids: ids, tiles: tiles, size: size, grabbed: id, selection: selected))
     }
 
-    @Test func oneBoundaryOffersThreeDistinctDrops() throws {
-        let move = try drag("a")
-        let last = move.tiles[2], next = move.tiles[3]
-        let end = try #require(move.target(at: CGPoint(x: size.width - 5, y: last.midY)))
-        let beginning = try #require(move.target(at: CGPoint(x: 5, y: next.midY)))
-        let between = try #require(move.target(at: CGPoint(x: 600, y: (last.maxY + next.minY) / 2)))
+    @Test(arguments: LightTableOrientation.allCases)
+    func oneBoundaryOffersThreeDistinctDrops(_ orientation: LightTableOrientation) throws {
+        let canvas = orientation.transpose(size)
+        let aspect: CGFloat = orientation == .columns ? 2.0 / 3 : 1.5
+        let tiles = SurveyLayout.frames(aspects: Array(repeating: aspect, count: ids.count), in: canvas,
+                                        rowCounts: [3, 3], orientation: orientation)
+        let move = try #require(SurveyDrag(ids: ids, tiles: tiles, size: canvas, grabbed: "a",
+                                           selection: [], orientation: orientation))
+        let last = orientation.transpose(tiles[2]), next = orientation.transpose(tiles[3])
+        let end = try #require(move.target(at: orientation.transpose(CGPoint(x: size.width - 5, y: last.midY))))
+        let beginning = try #require(move.target(at: orientation.transpose(CGPoint(x: 5, y: next.midY))))
+        let between = try #require(move.target(at: orientation.transpose(CGPoint(x: 600, y: (last.maxY + next.minY) / 2))))
         #expect(end.rows == [["b", "c", "a"], ["d", "e", "f"]])
         #expect(beginning.rows == [["b", "c"], ["a", "d", "e", "f"]])
         #expect(between.rows == [["b", "c"], ["a"], ["d", "e", "f"]])
-        #expect(!end.makesRow && !beginning.makesRow && between.makesRow)
-        #expect(between.indicator.minY > last.maxY && between.indicator.maxY < next.minY)
-        #expect(end.indicator.minX > last.maxX && beginning.indicator.maxX < next.minX)
+        #expect(!end.createsGroup && !beginning.createsGroup && between.createsGroup)
+        let divider = orientation.transpose(between.indicator)
+        #expect(divider.minY > last.maxY && divider.maxY < next.minY)
+        #expect(orientation.transpose(end.indicator).minX > last.maxX)
+        #expect(orientation.transpose(beginning.indicator).maxX < next.minX)
     }
 
     @Test func dropAcrossTheBreakCanChangeOnlyTheGrouping() throws {
@@ -42,7 +50,7 @@ struct SurveyDragTests {
             let last = try #require(move.target(at: CGPoint(x: x, y: size.height - 1)))
             #expect(first.rows == [["c"], ["a", "b"], ["d", "e", "f"]])
             #expect(last.rows == [["a", "b"], ["d", "e", "f"], ["c"]])
-            #expect(first.makesRow && last.makesRow)
+            #expect(first.createsGroup && last.createsGroup)
         }
         let merge = try drag("a", counts: [1, 2, 3])
         let joined = try #require(merge.target(at: CGPoint(x: 1, y: merge.tiles[1].midY)))
@@ -75,18 +83,23 @@ struct SurveyDragTests {
         #expect(atGap.rows == [["a", "c"], ["d", "b", "e", "f"]])
     }
 
-    @Test func manualGroupsSurviveResizingAndMixedOrientations() throws {
+    @Test(arguments: LightTableOrientation.allCases)
+    func manualGroupsSurviveResizingAndMixedOrientations(_ orientation: LightTableOrientation) throws {
         for counts in [[4, 2], [1, 4, 1], [6], [1, 1, 1, 1, 1, 1], [2, 3, 1]] {
             for canvas in [size, CGSize(width: 500, height: 960), CGSize(width: 2280, height: 780)] {
                 let ratios: [CGFloat] = [0.66, 1.7, 1.5, 0.75, 1.5, 1.4]
-                let tiles = SurveyLayout.frames(aspects: ratios, in: canvas, rowCounts: counts)
+                let tiles = SurveyLayout.frames(aspects: ratios, in: canvas, rowCounts: counts, orientation: orientation)
                 try #require(tiles.count == ratios.count)
+                let rowTiles = tiles.map(orientation.transpose)
+                let rowSize = orientation.transpose(canvas)
                 var start = 0
+                var previousBottom: CGFloat = 0
                 for count in counts {
-                    let line = tiles[start..<(start + count)]
-                    #expect(Set(line.map(\.minY)).count == 1)
-                    #expect(abs(tiles[start].minX + tiles[start + count - 1].maxX - canvas.width) < 0.001)
-                    if start > 0 { #expect(tiles[start].minY > tiles[start - 1].maxY) }
+                    let line = rowTiles[start..<(start + count)]
+                    #expect(line.allSatisfy { abs($0.midY - rowTiles[start].midY) < 0.001 })
+                    #expect(abs(rowTiles[start].minX + rowTiles[start + count - 1].maxX - rowSize.width) < 0.001)
+                    #expect(line.allSatisfy { $0.minY > previousBottom })
+                    previousBottom = line.map(\.maxY).max() ?? 0
                     start += count
                 }
                 for (i, tile) in tiles.enumerated() {
@@ -94,8 +107,24 @@ struct SurveyDragTests {
                     #expect(abs(tile.width / tile.height - ratios[i]) < 0.001)
                     #expect(!tiles.prefix(i).contains { $0.intersects(tile) })
                 }
+                let drag = try #require(SurveyDrag(ids: ids, tiles: tiles, size: canvas, grabbed: "a",
+                                                   selection: [], orientation: orientation))
+                #expect(drag.rows.map(\.count) == counts)
             }
         }
+    }
+
+    @Test(arguments: LightTableOrientation.allCases)
+    func sparseGroupsUseSpareRoomWithoutOversizingTheirPhotos(_ orientation: LightTableOrientation) throws {
+        let ratios: [CGFloat] = [1.5, 1.5, 4.0 / 3, 0.75, 16.0 / 9, 0.67]
+        let aspects = orientation == .columns ? ratios.map { 1 / $0 } : ratios
+        let canvas = orientation.transpose(CGSize(width: 1620, height: 3840))
+        let tiles = SurveyLayout.frames(aspects: aspects, in: canvas, rowCounts: [3, 2, 1], orientation: orientation)
+        let areas = tiles.map { $0.width * $0.height }
+        let smallest = try #require(areas.min())
+        let largest = try #require(areas.max())
+        #expect(areas.prefix(3).allSatisfy { abs($0 / smallest - 1) < 0.0001 })
+        #expect(abs(largest / smallest - 2) < 0.0001)
     }
 
     @Test func sparseRowsSpreadAcrossTheDisplayAndKeepASingletonCentered() {
@@ -209,20 +238,25 @@ extension SurveyDragTests {
         #expect(!cancel.changed)
     }
 
-    @Test func aStraightDragDoesNotBounceBetweenRowsAsTheirHeightsChange() throws {
-        // Four mixed-orientation photos over two. Moving the third down makes
-        // the new boundary drop by more than 100 points in one frame.
+    @Test(arguments: LightTableOrientation.allCases)
+    func aStraightDragDoesNotBounceBetweenGroupsAsTheyResize(_ orientation: LightTableOrientation) throws {
+        // Drag through the next mixed-size group to the edge, then reverse direction.
         let size = CGSize(width: 1280, height: 800)
         let aspects: [CGFloat] = [4.0/3, 1.5, 1.5, 0.75, 16.0/9, 0.67]
-        let tiles = SurveyLayout.frames(aspects: aspects, in: size, rowCounts: [4, 2])
-        let source = try #require(SurveyDrag(ids: ids, tiles: tiles, size: size, grabbed: "c", selection: []))
-        let start = CGPoint(x: tiles[2].midX, y: tiles[2].midY)
+        let canvas = orientation.transpose(size)
+        let ratios = orientation == .columns ? aspects.map { 1 / $0 } : aspects
+        let tiles = SurveyLayout.frames(aspects: ratios, in: canvas, rowCounts: [4, 2], orientation: orientation)
+        let source = try #require(SurveyDrag(ids: ids, tiles: tiles, size: canvas, grabbed: "c",
+                                             selection: [], orientation: orientation))
+        let start = orientation.transpose(CGPoint(x: tiles[2].midX, y: tiles[2].midY))
         for steps in [25, 49, 95, 160] {
-            let lift = try #require(SurveyLift(source: source, grabbed: "c", start: start))
+            let lift = try #require(SurveyLift(source: source, grabbed: "c", start: orientation.transpose(start)))
             var positions = [0]
             func move(_ i: Int) throws {
                 let t = (1 - cos(.pi * Double(i) / Double(steps))) / 2
-                lift.move(to: CGPoint(x: start.x + t * (550 - start.x), y: start.y + t * (775 - start.y)))
+                lift.move(to: orientation.transpose(
+                    CGPoint(x: start.x + t * (550 - start.x), y: start.y + t * (size.height - 2 - start.y))
+                ))
                 let row = try #require(lift.board.rows.firstIndex { $0.contains("c") })
                 if positions.last != row { positions.append(row) }
             }
@@ -275,7 +309,9 @@ extension SurveyDragTests {
         let tiles = SurveyLayout.frames(aspects: aspects, in: size, rowCounts: [1, 3, 2])
         let source = try #require(SurveyDrag(ids: ids, tiles: tiles, size: size, grabbed: "a", selection: []))
         let start = CGPoint(x: tiles[0].midX, y: tiles[0].midY)
-        let gap = CGPoint(x: 550, y: (tiles[3].maxY + tiles[4].minY) / 2)
+        let bottom = try #require(tiles[1...3].map(\.maxY).max())
+        let top = try #require(tiles[4...5].map(\.minY).min())
+        let gap = CGPoint(x: 550, y: (bottom + top) / 2)
         func crossMiddle() throws -> SurveyLift {
             let lift = try #require(SurveyLift(source: source, grabbed: "a", start: start))
             lift.move(to: CGPoint(x: 550, y: tiles[2].midY))
