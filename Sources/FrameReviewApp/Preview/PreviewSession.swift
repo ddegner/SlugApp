@@ -104,6 +104,9 @@ final class PreviewSession {
     let panes = ReviewSplitPresentation()
     let candidateLoader = PreviewLoader()
     let referenceLoader = PreviewLoader()
+    private(set) var isSteppingFit = false
+    @ObservationIgnored private var fitNavigationTarget: PreviewMarkTarget?
+    @ObservationIgnored private var fitSettleTask: Task<Void, Never>?
 
     func loader(isReference: Bool) -> PreviewLoader { isReference ? referenceLoader : candidateLoader }
     var focus: PreviewFocus = .canvas
@@ -113,6 +116,26 @@ final class PreviewSession {
     var fitPercentage: CGFloat?
     var commandGeneration = 0
     @ObservationIgnored var filmstripVisibleIDs: [String] = []
+
+    func updateFitNavigation(_ target: PreviewMarkTarget?) {
+        guard fitNavigationTarget != target else { return }
+        let previous = fitNavigationTarget
+        fitNavigationTarget = target
+        fitSettleTask?.cancel()
+        guard let previous, let target, previous.tabID == target.tabID, previous.leaseID == target.leaseID,
+              previous.captureID != target.captureID else {
+            isSteppingFit = false
+            fitSettleTask = nil
+            return
+        }
+        isSteppingFit = true
+        fitSettleTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            guard let self, !Task.isCancelled, self.fitNavigationTarget == target else { return }
+            self.isSteppingFit = false
+            self.fitSettleTask = nil
+        }
+    }
 
     func cancelInteractions() {
         candidate.cancel()

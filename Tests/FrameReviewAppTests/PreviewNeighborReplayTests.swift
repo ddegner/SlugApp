@@ -9,6 +9,100 @@ import UniformTypeIdentifiers
 @MainActor
 @Suite(.serialized)
 struct PreviewNeighborReplayTests {
+    @Test func wideSinglePreviewUsesTheBrowsingTierAndSettlesToFullFit() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "preview-fit-tiers-" + UUID().uuidString)
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let context = try #require(CGContext(
+            data: nil, width: 5120, height: 1600, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        for index in 0..<15 {
+            context.setFillColor(CGColor(red: CGFloat(index) / 15, green: 0.4, blue: 0.6, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 5120, height: 1600))
+            let url = photos.appending(path: String(format: "photo-%02d.jpg", index))
+            let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+            try #require(CGImageDestinationFinalize(destination))
+        }
+
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.defaults.set(false, forKey: "reviewPreviewShowsDetails")
+        let tab = ReviewTab(lease: FolderLease(photos))
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
+        tab.isLoading = false
+        tab.mode = .preview
+        defer { workspace.close(tab) }
+        for try await batch in PhotoLibrary.scan(photos) where batch.isComplete {
+            tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
+        }
+        try #require(tab.visible.count == 15)
+        let initial = tab.visible[5]
+        workspace.select(initial.id, surfaceMode: .preview)
+
+        let frame = NSRect(x: 0, y: 0, width: 2600, height: 1100)
+        let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace).environment(\.displayScale, 2))
+        host.frame = frame
+        let window = PreviewReplayWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.contentView = host
+        workspace.windowRouter.register(window, as: .preview)
+
+        func waitFor(_ resolved: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                if resolved() { return }
+                try await Task.sleep(for: .milliseconds(5))
+            } while ContinuousClock.now < deadline
+            try #require(resolved())
+        }
+
+        let viewer = workspace.previewPresentation
+        let browsingPixels = MediaPipeline.browsingFitPixelLimit
+        let fullPixels = 4800
+        func cachedFit(_ capture: PhotoCapture, pixels: Int) -> CGImage? {
+            let request = reviewRequest(capture, representation: .fit, pixels: pixels,
+                                        pairedJPEG: workspace.preferences.preferPairedJPEG)
+            return workspace.media.peekCachedImage(for: request)?.image
+        }
+        let nearby = Array(tab.visible[1...4]) + tab.visible[6...13]
+        try await waitFor {
+            guard let full = cachedFit(initial, pixels: fullPixels), viewer.image === full else { return false }
+            return nearby.allSatisfy { cachedFit($0, pixels: browsingPixels) != nil }
+        }
+        #expect(cachedFit(tab.visible[0], pixels: browsingPixels) == nil)
+        #expect(cachedFit(tab.visible[14], pixels: browsingPixels) == nil)
+
+        for capture in tab.visible[6...7] {
+            let browsing = try #require(cachedFit(capture, pixels: browsingPixels))
+            #expect(cachedFit(capture, pixels: fullPixels) == nil)
+            workspace.moveFocus(by: 1, surfaceMode: .preview)
+            #expect(viewer.target == PreviewMarkTarget(tab: tab, capture: capture))
+            #expect(viewer.image === browsing)
+            #expect(viewer.image?.width == browsingPixels)
+            #expect(workspace.previewSession?.isSteppingFit == true)
+        }
+        let settled = tab.visible[7]
+        try await waitFor {
+            guard let full = cachedFit(settled, pixels: fullPixels), viewer.image === full,
+                  viewer.target == PreviewMarkTarget(tab: tab, capture: settled) else { return false }
+            return (viewer.surface?.layer?.sublayers?.first?.contents as AnyObject?) === full
+        }
+        #expect(viewer.image?.width == fullPixels)
+        #expect(workspace.previewSession?.isSteppingFit == false)
+
+        try await waitFor { cachedFit(initial, pixels: browsingPixels) != nil }
+        let firstBrowsing = try #require(cachedFit(initial, pixels: browsingPixels))
+        try #require(cachedFit(initial, pixels: fullPixels) != nil)
+        workspace.moveFocus(by: -1, surfaceMode: .preview)
+        workspace.moveFocus(by: -1, surfaceMode: .preview)
+        #expect(viewer.target == PreviewMarkTarget(tab: tab, capture: initial))
+        #expect(viewer.image === firstBrowsing)
+    }
+
     @Test(arguments: [ReviewMode.preview, .compare], [1, -1])
     func warmsTheSameArrowTargetThatNavigationSelects(_ mode: ReviewMode, _ direction: Int) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "preview-neighbors-" + UUID().uuidString)

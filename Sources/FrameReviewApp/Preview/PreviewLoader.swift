@@ -26,7 +26,7 @@ final class PreviewLoader {
     @ObservationIgnored private var generation: UInt64 = 0
 
     /// Called by the model at navigation commitment, before SwiftUI constructs the next body.
-    func accept(_ capture: PhotoCapture?, in tab: ReviewTab, using media: MediaPipeline) {
+    func accept(_ capture: PhotoCapture?, in tab: ReviewTab, using media: MediaPipeline, isSteppingFit: Bool = false) {
         guard let capture else { suspend(); return }
         let next = Target(capture: capture, tabID: tab.id, lease: ObjectIdentifier(tab.lease),
                           navigation: tab.navigationGeneration, traceID: tab.navigationTraceID)
@@ -43,21 +43,22 @@ final class PreviewLoader {
             original = media.peekCachedInspectionRequest(for: detail) ?? detail.cachedInspectionRequest()
         }
         let plan = PreviewRequestPlan(capture: capture, demand: demand, knownOriginal: original)
+        let request = isSteppingFit ? PreviewRequestPlan.browsingFit(for: plan.fit) : plan.primary
         ReviewTrace.record("target_published", id: next.traceID, capture: capture.filename, generation: next.navigation)
         ReviewTrace.$interaction.withValue(next.traceID) {
-            load(plan.primary, quick: plan.quick, using: media, priority: .preview)
+            load(request, quick: plan.quick, using: media, priority: .preview)
         }
     }
 
     func configure(capture: PhotoCapture, in tab: ReviewTab, demand: PreviewRenditionDemand,
                    request: ReviewImageRequest, quick: ReviewImageRequest?, using media: MediaPipeline,
-                   priority: ReviewImagePriority, isReference: Bool) {
+                   priority: ReviewImagePriority, isReference: Bool, isSteppingFit: Bool = false) {
         // An old view update must never replace a target already committed by a newer key event.
         guard tab.byID[capture.id] == capture,
               (isReference ? tab.pinned : tab.previewFocused) == capture else { return }
         self.demand = demand
         if target?.capture != capture || target?.lease != ObjectIdentifier(tab.lease) || target?.tabID != tab.id {
-            accept(capture, in: tab, using: media)
+            accept(capture, in: tab, using: media, isSteppingFit: isSteppingFit)
         }
         ReviewTrace.$interaction.withValue(target?.traceID ?? 0) {
             load(request, quick: quick, using: media, priority: priority)
