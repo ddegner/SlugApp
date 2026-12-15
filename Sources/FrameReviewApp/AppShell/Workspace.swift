@@ -251,10 +251,10 @@ final class Workspace {
     var dropJobStatus: JobStatus?
     var photoTransferConflictAlert: NSAlert?
     var photoTrashRequest: PhotoTrashRequest?
+    var folderActionPrompt: FolderActionPrompt?
     var trashingPhotoIDs: Set<PhotoCapture.ID> = []
     var pendingTrashCaptureIDs: Set<PhotoCapture.ID> = []
     @ObservationIgnored var dropTransferTask: Task<Void, Never>?
-    @ObservationIgnored private var folderRenameTask: Task<Void, Never>?
     var folderRenameInProgress = false
 
     var keyReviewWindow: ReviewWindow {
@@ -274,7 +274,7 @@ final class Workspace {
         return selectionMetadataState.departure != nil || editorialDiscardRequest != nil || externalEditorPicker != nil
             || folderRenameInProgress || dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker
             || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil || pairedJPEGImport != nil
-            || photoTransferConflictAlert != nil || photoTrashRequest != nil
+            || photoTransferConflictAlert != nil || photoTrashRequest != nil || folderActionPrompt != nil
     }
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
@@ -534,7 +534,6 @@ final class Workspace {
             await transferCommitTask?.value
             await transferTask?.value
             await dropTransferTask?.value
-            await folderRenameTask?.value
             await reviewUndoTask?.value
             await drainMetadataAutosaves()
             let saved = await flushPendingSaves(confirmUnsavedReviewState: confirmUnsavedReviewState)?.value ?? true
@@ -620,7 +619,7 @@ final class Workspace {
     }
 
     var canAcceptFolderTransfer: Bool {
-        canAcceptPhotoDrop && operations != nil && folderRenameTask == nil
+        canAcceptPhotoDrop && operations != nil && dropJobStatus == nil
             && !exports.isWorking && captureOneCatalogTask == nil && dialog == nil
     }
 
@@ -691,78 +690,6 @@ final class Workspace {
             }
         }
         return true
-    }
-
-    func renameFolderInline(_ tab: ReviewTab, name: String) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let source = tab.lease.url
-        guard !isQuitting, !hasReviewModal, activeTab === tab, tab.canWrite, name != source.lastPathComponent else { return }
-        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains(":"), !name.utf8.contains(0) else {
-            notice = "Enter a valid folder name."
-            return
-        }
-        if deferSelectionMetadataDeparture(resume: { [weak self, weak tab] in
-            guard let tab else { return }
-            self?.renameFolderInline(tab, name: name)
-        }) { return }
-        guard let identity = FolderScanRootIdentity.identity(at: source) else { return }
-        let parentURL = source.deletingLastPathComponent()
-        let destination = parentURL.appendingPathComponent(name, isDirectory: true)
-        if let parent = try? access.authorization(for: parentURL) {
-            performFolderRename(tab, source: source, destination: destination, identity: identity, parent: parent)
-        } else {
-            pickFolders("Authorize the parent folder to rename “\(source.lastPathComponent)”",
-                        prompt: "Allow Rename", startingAt: parentURL, allowingNewFolders: false) { [weak self, weak tab] urls in
-                guard let self, let tab, let url = urls.first, url.standardizedFileURL.path == parentURL.path else {
-                    self?.notice = "Choose the parent folder to authorize the rename."
-                    return
-                }
-                performFolderRename(tab, source: source, destination: destination, identity: identity,
-                                    parent: access.authorize(url))
-            }
-        }
-    }
-
-    private func performFolderRename(_ tab: ReviewTab, source: URL, destination: URL,
-                                     identity: FolderScanRootIdentity, parent: FolderLease) {
-        guard let operations, !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking,
-              dropJobStatus == nil, folderRenameTask == nil, reviewFileReplayID == nil,
-              tab.lease.url == source, activeTab === tab else { return }
-        let affected = tabs.filter {
-            PhotoLibrary.fileURL($0.lease.url, isWithin: source, allowsEqual: true)
-        }
-        let captures = affected.flatMap(\.captures)
-        let originalLease = tab.lease
-        for capture in captures { finishMetadataAutosave(for: capture.id) }
-        let history = beginReviewAction("folder rename", leases: [originalLease, parent], targets: [])
-        folderRenameTask = Task {
-            defer {
-                folderRenameTask = nil
-                reviewUndoHistory.finish(history, with: nil)
-            }
-            do {
-                try await awaitMetadataForDelivery(captures)
-                guard !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking, dropJobStatus == nil,
-                      tab.lease === originalLease, activeTab === tab,
-                      affected.allSatisfy({ candidate in tabs.contains(where: { $0 === candidate }) }) else { return }
-                if let block = folderMutationBlock(for: [source]) {
-                    throw HandoffAdmissionError(reason: block)
-                }
-                let canonicalSource = reviewDirectory(for: source)
-                let oldCase = PhotoLibrary.caseSensitiveNames(at: canonicalSource)
-                folderRenameInProgress = true
-                defer { folderRenameInProgress = false }
-                let change = try folderHistory(from: source, to: destination, originalLease: parent, movedLease: parent)
-                try await operations.renameReviewFolder(source, to: destination, identity: identity)
-                let newLease = FolderLease(destination, parent: parent)
-                relocateReviewFolder(from: source, into: newLease,
-                                     canonicalSource: canonicalSource, caseSensitive: oldCase)
-                reviewUndoHistory.finish(history, with: .folders([change]))
-            } catch {
-                showJobOutcome(JobStatus(id: UUID(), workflow: .rename, phase: .failed, destination: source.path,
-                                         message: error.localizedDescription, titleOverride: "Rename Folder"))
-            }
-        }
     }
 
     func relocateReviewFolder(from source: URL, into newLease: FolderLease,
@@ -1021,7 +948,7 @@ final class Workspace {
         releaseFolderBrowserContext(tab)
     }
 
-    func releaseFolderBrowserContext(_ tab: ReviewTab) {
+    func releaseFolderBrowserContext(_ tab: ReviewTab, clearsBrowserLocation: Bool = true) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         browser.release(tab)
         discardSelectionMetadata(in: tab.id)
@@ -1043,7 +970,7 @@ final class Workspace {
         if activeID == tab.id {
             cancelSidebarFolderOpen()
             folderTabs.activate(nil)
-            browser.clear()
+            if clearsBrowserLocation { browser.clear() }
             loadFocusedMetadata()
         }
     }
@@ -1608,6 +1535,7 @@ final class Workspace {
     func reviewWindowDidClose(_ role: ReviewWindow) {
         extendedMetadataWindows.remove(role)
         if photoTrashRequest?.window == role { photoTrashRequest = nil }
+        if folderActionPrompt?.window == role { folderActionPrompt = nil }
         switch role {
         case .contactSheet: windowRouter.register(nil, as: .contactSheet)
         case .preview:

@@ -14,10 +14,15 @@ final class PhotoContextMenuUITests: XCTestCase {
         try await fixture.wait { second.exists && second.isHittable }
         XCUIElement.perform(withKeyModifiers: .command) { second.click() }
 
-        let trash = app.menuItems["Move 2 Photos to Trash…"]
+        let trash = app.menuItems["Move 2 Photos to Trash"]
         let confirm = app.buttons["Move to Trash"]
         let cancel = app.buttons["Cancel"]
         second.rightClick()
+        try await fixture.wait { trash.exists && trash.isEnabled }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !trash.exists }
+
+        XCUIElement.perform(withKeyModifiers: .control) { second.click() }
         try await fixture.wait { trash.exists && trash.isEnabled }
         trash.click()
         try await fixture.wait { confirm.exists && cancel.exists }
@@ -32,6 +37,11 @@ final class PhotoContextMenuUITests: XCTestCase {
         try await fixture.wait { confirm.exists && cancel.exists }
         cancel.click()
         try await fixture.wait { !confirm.exists }
+
+        XCUIElement.perform(withKeyModifiers: .control) { viewer.click() }
+        try await fixture.wait { trash.exists && trash.isEnabled }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !trash.exists }
 
         viewer.click()
         app.typeKey(.delete, modifierFlags: .command)

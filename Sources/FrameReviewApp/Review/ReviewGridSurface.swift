@@ -88,10 +88,14 @@ final class GridSurface: NSCollectionView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
         cancelArrangementPointer()
         photoPress = nil
         guard let owner, !owner.workspace.hasReviewModal else { return }
+        if event.modifierFlags.contains(.control) {
+            if let menu = menu(for: event) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+            return
+        }
+        window?.makeFirstResponder(self)
         owner.finishThumbnailZoomForInteraction()
         let location = convert(event.locationInWindow, from: nil)
         guard let index = indexPathForItem(at: location) else {
@@ -99,7 +103,7 @@ final class GridSurface: NSCollectionView {
             return
         }
         guard let capture = owner.capture(at: index) else { return }
-        let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        let modifiers: NSEvent.ModifierFlags = [.command, .option, .shift]
         if event.clickCount == 2, event.modifierFlags.intersection(modifiers).isEmpty,
            owner.beginFilenameEditing(at: index, event: event) { return }
         if event.clickCount < 2, event.modifierFlags.intersection(modifiers).isEmpty,
@@ -113,7 +117,7 @@ final class GridSurface: NSCollectionView {
             monitorArrangementPointer()
             return
         }
-        if event.clickCount == 1, event.modifierFlags.intersection([.shift, .control]).isEmpty {
+        if event.clickCount == 1, !event.modifierFlags.contains(.shift) {
             let alreadySelected = owner.tab.selection.contains(capture.id)
             let defers = alreadySelected || event.modifierFlags.contains(.command)
             if !defers { owner.choose(at: index, modifiers: event.modifierFlags) }

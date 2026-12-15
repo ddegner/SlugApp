@@ -140,6 +140,22 @@ final class FolderBrowserState {
         persistLastLocation()
     }
 
+    func forgetFolders(matching includes: (URL) -> Bool) {
+        backHistory.removeAll { includes($0.reference.url) }
+        forwardHistory.removeAll { includes($0.reference.url) }
+        snapshots = snapshots.filter { !includes(URL(filePath: $0.key)) }
+        if let current, includes(current.reference.url) {
+            self.current = nil
+            preferredSelection = nil
+            error = nil
+        }
+        if let lastLocation, includes(lastLocation.reference.url) {
+            self.lastLocation = nil
+            error = nil
+            persistLastLocation()
+        }
+    }
+
     func relocate(from source: URL, to destination: URL, remapID: (String) -> String = { $0 }) {
         current = current.map { Self.relocated($0, from: source, to: destination) }
         lastLocation = lastLocation.map { Self.relocated($0, from: source, to: destination) }

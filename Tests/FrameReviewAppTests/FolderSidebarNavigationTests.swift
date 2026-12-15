@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import FrameReviewCore
 import SwiftUI
 import Testing
 @testable import FrameReviewApp
@@ -27,8 +28,13 @@ struct FolderSidebarNavigationTests {
 
         let childMenu = try contextMenu(in: outline, row: 3, window: window)
         #expect(childMenu.items.filter { !$0.isSeparatorItem }.map(\.title) == [
-            "Open Folder", "Open Folder in Finder", "Include Subfolders", "Copy Full Folder Path",
+            "Open in \(AppMetadata.displayName)", "Open in Finder", "Move to Trash", "Get Info", "Rename", "Duplicate",
+            "Include Subfolders", "Copy Full Folder Path",
         ])
+        let trash = try #require(childMenu.item(withTitle: "Move to Trash"))
+        #expect(trash.image != nil)
+        let trashIndex = childMenu.index(of: trash)
+        #expect(childMenu.items[trashIndex - 1].isSeparatorItem && childMenu.items[trashIndex + 1].isSeparatorItem)
         #expect(workspace.browser.current?.reference.path == root.path)
         try openFolder(from: childMenu)
         await settle(workspace)
@@ -47,7 +53,7 @@ struct FolderSidebarNavigationTests {
         #expect(workspace.browser.backHistory == history)
 
         let rootMenu = try contextMenu(in: outline, row: 2, window: window)
-        #expect(rootMenu.item(withTitle: "Open Folder in Finder") != nil)
+        #expect(rootMenu.item(withTitle: "Open in Finder") != nil)
         #expect(rootMenu.items.last?.title == "Remove from Folders")
         try openFolder(from: rootMenu)
         await settle(workspace)
@@ -260,7 +266,7 @@ struct FolderSidebarNavigationTests {
     }
 
     private func openFolder(from menu: NSMenu) throws {
-        let item = try #require(menu.item(withTitle: "Open Folder"))
+        let item = try #require(menu.item(withTitle: "Open in \(AppMetadata.displayName)"))
         try #require(item.isEnabled)
         menu.performActionForItem(at: menu.index(of: item))
     }

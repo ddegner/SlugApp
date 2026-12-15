@@ -59,6 +59,11 @@ struct PhotoContextActions {
         let action: Action
         var enabled = true
         var checked: Bool?
+
+        var systemImage: String? {
+            if case .trash = action { return "trash" }
+            return nil
+        }
     }
 
     enum Entry {
@@ -105,6 +110,21 @@ struct PhotoContextActions {
                                      action: .resetSurveyRows, enabled: !tab.arrangementLoading)))
         }
         return layout + [
+            .submenu("Open With", [
+                Item(title: editorName, action: .editor, enabled: canUseEditor),
+                Item(title: "macOS Preview", action: .systemPreview),
+            ]),
+            .item(Item(title: "Reveal in Finder", action: .reveal)),
+            .separator,
+            .item(Item(title: count == 1 ? "Move to Trash" : "Move \(subject) to Trash", action: .trash,
+                       enabled: workspace.canMovePhotosToTrash(captures, in: tab))),
+            .separator,
+            .item(Item(title: "Rename \(subject)…", action: .rename, enabled: canRename)),
+            .item(Item(title: count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", action: .copyMetadata,
+                       enabled: workspace.canCopyEditorialMetadata(from: capture))),
+            .item(Item(title: count == 1 ? "Paste Metadata" : "Paste Metadata to \(subject)", action: .pasteMetadata,
+                       enabled: canWriteMarks && workspace.editorialClipboard != nil)),
+            .item(Item(title: "Batch Template…", action: .batchTemplate, enabled: canSelect && tab.canWrite)),
             .separator,
             .item(Item(title: "\(tagPhotos ? "Tag" : "Untag") \(count == 1 ? "Frame" : subject)", action: .tag,
                        enabled: canSelect && workspace.tagSaveIssue == nil)),
@@ -124,22 +144,6 @@ struct PhotoContextActions {
                                                                  local: entry.localMark?.label ?? .none) == color
                             })
             }),
-            .separator,
-            .item(Item(title: count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", action: .copyMetadata,
-                       enabled: workspace.canCopyEditorialMetadata(from: capture))),
-            .item(Item(title: count == 1 ? "Paste Metadata" : "Paste Metadata to \(subject)", action: .pasteMetadata,
-                       enabled: canWriteMarks && workspace.editorialClipboard != nil)),
-            .item(Item(title: "Batch Template…", action: .batchTemplate, enabled: canSelect && tab.canWrite)),
-            .separator,
-            .submenu("Open With", [
-                Item(title: editorName, action: .editor, enabled: canUseEditor),
-                Item(title: "macOS Preview", action: .systemPreview),
-            ]),
-            .item(Item(title: "Rename \(subject)…", action: .rename, enabled: canRename)),
-            .item(Item(title: "Reveal in Finder", action: .reveal)),
-            .separator,
-            .item(Item(title: count == 1 ? "Move to Trash…" : "Move \(subject) to Trash…", action: .trash,
-                       enabled: workspace.canMovePhotosToTrash(captures, in: tab))),
         ]
     }
 
@@ -245,60 +249,22 @@ struct PhotoContextMenu: View {
                 Menu(title) {
                     ForEach(items, id: \.title) { button($0) }
                 }
+                .disabled(!items.contains(where: \.enabled))
             }
         }
     }
 
     @ViewBuilder private func button(_ item: PhotoContextActions.Item) -> some View {
-        if let checked = item.checked {
-            Toggle(item.title, isOn: Binding(get: { checked }, set: { _ in actions.perform(item.action) }))
-                .disabled(!item.enabled)
-        } else {
-            Button(item.title, role: isTrash(item) ? .destructive : nil) { actions.perform(item.action) }
-                .disabled(!item.enabled)
-        }
-    }
-
-    private func isTrash(_ item: PhotoContextActions.Item) -> Bool {
-        if case .trash = item.action { return true }
-        return false
-    }
-}
-
-@MainActor
-final class ReviewPhotoMenu: NSMenu {
-    static func make(for actions: PhotoContextActions) -> NSMenu {
-        let menu = ReviewPhotoMenu()
-        menu.autoenablesItems = false
-        func menuItem(_ command: PhotoContextActions.Item) -> NSMenuItem {
-            let item = NSMenuItem(title: command.title, action: #selector(performPhotoMenuAction(_:)), keyEquivalent: "")
-            item.representedObject = (actions, command.action)
-            item.target = menu
-            item.isEnabled = command.enabled
-            item.state = command.checked == true ? .on : .off
-            return item
-        }
-        for entry in actions.entries {
-            switch entry {
-            case .item(let command): menu.addItem(menuItem(command))
-            case .separator: menu.addItem(.separator())
-            case .submenu(let title, let commands):
-                let submenu = NSMenu(title: title)
-                submenu.autoenablesItems = false
-                commands.forEach { submenu.addItem(menuItem($0)) }
-                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                item.submenu = submenu
-                item.isEnabled = commands.contains(where: \.enabled)
-                menu.addItem(item)
+        Group {
+            if let checked = item.checked {
+                Toggle(item.title, isOn: Binding(get: { checked }, set: { _ in actions.perform(item.action) }))
+            } else if let symbol = item.systemImage {
+                Button(item.title, systemImage: symbol) { actions.perform(item.action) }
+                    .labelStyle(.titleAndIcon)
+            } else {
+                Button(item.title) { actions.perform(item.action) }
             }
         }
-        return menu
-    }
-
-    @objc private func performPhotoMenuAction(_ sender: NSMenuItem) {
-        guard sender.isEnabled,
-              let (actions, action) = sender.representedObject as? (PhotoContextActions, PhotoContextActions.Action)
-        else { return }
-        actions.perform(action)
+        .disabled(!item.enabled)
     }
 }

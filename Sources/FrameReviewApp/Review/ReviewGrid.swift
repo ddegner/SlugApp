@@ -1340,7 +1340,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
     }
 
-    func contextMenu(at index: IndexPath) -> NSMenu? {
+    func contextMenu(at index: IndexPath) -> NSHostingMenu<PhotoContextMenu>? {
         guard !workspace.hasReviewModal, workspace.activeID == tab.id,
               let id = data.itemIdentifier(for: index), let position = tab.position[id] else {
             return nil
@@ -1357,6 +1357,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             }
         }
         let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: capture, window: .contactSheet)
-        return ReviewPhotoMenu.make(for: actions)
+        return NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
     }
 }

@@ -55,12 +55,16 @@ struct SurveyTests {
         #expect(!tab.visible.contains(frames[3]))
 
         // Right-click the untagged photo in the selection.
-        let menu = ReviewPhotoMenu.make(for: PhotoContextActions(
-            workspace: workspace, tab: tab, capture: frames[1], window: .contactSheet
-        ))
-        #expect(menu.items.prefix(2).map(\.title) == ["Preview", "Light Table"])
-        #expect(menu.items[1].isEnabled)
-        menu.performActionForItem(at: 1)
+        let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: frames[1], window: .contactSheet)
+        let menu = NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
+        #expect(menu.items.prefix(7).map(\.title) == [
+            "Preview", "Light Table", "Open With", "Reveal in Finder", "", "Move 2 Photos to Trash", "",
+        ])
+        let trash = try #require(menu.item(withTitle: "Move 2 Photos to Trash"))
+        #expect(trash.image != nil && trash.preferredImageVisibility == .visible)
+        let lightTable = try #require(menu.item(withTitle: "Light Table"))
+        #expect(lightTable.isEnabled)
+        menu.performActionForItem(at: menu.index(of: lightTable))
 
         #expect(tab.mode == .survey)
         #expect(tab.survey.frames == tagged)
