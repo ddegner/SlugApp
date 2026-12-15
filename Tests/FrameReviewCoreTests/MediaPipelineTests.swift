@@ -44,6 +44,9 @@ struct MediaPipelineTests {
         await #expect(throws: CancellationError.self) {
             _ = try await pipeline.image(for: request, priority: .prefetch)
         }
+        await #expect(throws: CancellationError.self) {
+            _ = try await pipeline.image(for: request, priority: .previewFitLookahead)
+        }
         let foreground = try await pipeline.image(for: request, priority: .preview)
         #expect(foreground.pixelWidth == displayed.pixelWidth)
         await pipeline.handleMemoryPressure(.normal)
@@ -120,6 +123,16 @@ struct MediaPipelineTests {
                 .prefetch, activeWorkers: 1, gridWorkers: 1, gridWorkerLimit: limit
             ))
         }
+    }
+
+    @Test func browsingFitAdmitsTwoBackgroundWorkersAndKeepsAForegroundSlot() {
+        #expect(MediaPipeline.canStartImageIO(.previewFitLookahead, activeWorkers: 2, gridWorkers: 2,
+                                               gridWorkerLimit: 8, fitLookaheadWorkers: 1))
+        #expect(!MediaPipeline.canStartImageIO(.previewFitLookahead, activeWorkers: 2, gridWorkers: 2,
+                                                gridWorkerLimit: 8, fitLookaheadWorkers: 2))
+        #expect(!MediaPipeline.canStartImageIO(.previewFitLookahead, activeWorkers: 3, gridWorkers: 3,
+                                                gridWorkerLimit: 8, fitLookaheadWorkers: 0))
+        #expect(MediaPipeline.canStartImageIO(.preview, activeWorkers: 3, gridWorkers: 3, gridWorkerLimit: 8))
     }
 
     @Test
@@ -343,6 +356,47 @@ struct MediaPipelineTests {
             let decodedPixels = try #require(cached.image.dataProvider?.data)
             let encodedPixels = try #require(encoded.dataProvider?.data)
             #expect(CFEqual(decodedPixels, encodedPixels))
+        }
+    }
+
+    @Test func preparedBrowsingFitSurvivesCacheEvictionAndUsesTheFileRevision() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = folder.appendingPathComponent("cache", isDirectory: true)
+        let url = folder.appendingPathComponent("portrait.jpg")
+        try writeRaster(at: url, type: .jpeg, width: 4000, height: 2400, orientation: .right)
+        let request = ReviewImageRequest(url: url, revision: "original", isRAW: false, representation: .fit,
+                                         maximumPixelSize: MediaPipeline.browsingFitPixelLimit)
+        let pipeline = MediaPipeline(cacheDirectory: cache)
+        let original = try await pipeline.image(for: request, priority: .previewFitLookahead)
+        #expect(original.pixelHeight == 3072)
+        #expect(original.image.bytesPerRow * original.image.height > 16 * 1024 * 1024)
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        var prepared: CGImageSource?
+        repeat {
+            let files = try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)
+            if let file = files?.first(where: { $0.pathExtension == "tiff" }),
+               let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+               let source = CGImageSourceCreateWithData(data as CFData, nil),
+               CGImageSourceGetStatus(source) == .statusComplete {
+                prepared = source
+            }
+            if prepared != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        try #require(prepared != nil)
+        try FileManager.default.removeItem(at: url)
+        await pipeline.discardDecodedImages()
+
+        let cached = try await MediaPipeline(cacheDirectory: cache).image(for: request, priority: .preview)
+        #expect(cached.source == original.source)
+        #expect(cached.pixelWidth == original.pixelWidth)
+        #expect(cached.pixelHeight == original.pixelHeight)
+        let replacement = ReviewImageRequest(url: url, revision: "replacement", isRAW: false, representation: .fit,
+                                             maximumPixelSize: request.maximumPixelSize)
+        await #expect(throws: ReviewMediaError.imageUnavailable) {
+            _ = try await pipeline.image(for: replacement, priority: .preview)
         }
     }
 

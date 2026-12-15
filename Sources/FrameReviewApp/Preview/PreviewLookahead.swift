@@ -1,0 +1,86 @@
+import Foundation
+import FrameReviewCore
+
+struct PreviewLookaheadWork: Equatable {
+    struct Scope: Equatable {
+        let tabID: UUID
+        let leaseID: ObjectIdentifier
+        let layout: Int
+        let mode: ReviewMode
+        let prefersPairedJPEG: Bool
+        let pixels: Int
+    }
+
+    let scope: Scope
+    let position: Int
+    let current: ReviewImageRequest
+    let forward: [ReviewImageRequest]
+    let backward: [ReviewImageRequest]
+}
+
+@MainActor
+final class PreviewLookahead {
+    static let thumbnailPixels = 384
+    static let thumbnailDistance = 3
+    static let fitDistance = 8
+    private static let fitReverseDistance = 4
+
+    enum Kind { case thumbnail, fit }
+
+    private let kind: Kind
+    private var previous: PreviewLookaheadWork?
+    private var forwardFirst = true
+    private var queued: [ReviewImageRequest] = []
+    private var active: [ReviewImageRequest: (id: UUID, task: Task<Void, Never>)] = [:]
+
+    init(_ kind: Kind) { self.kind = kind }
+
+    func update(_ work: PreviewLookaheadWork?, using media: MediaPipeline, lease: FolderLease) {
+        guard let work else { cancel(); return }
+        if let previous, previous.scope == work.scope {
+            if previous.position != work.position { forwardFirst = work.position > previous.position }
+        } else {
+            cancel()
+        }
+        previous = work
+        let preferForward = work.backward.isEmpty || (forwardFirst && !work.forward.isEmpty)
+        let ahead = preferForward ? work.forward : work.backward
+        let behind = preferForward ? work.backward : work.forward
+        let reverseCount = kind == .fit ? Self.fitReverseDistance : behind.count
+        queued = [ahead.first, behind.first].compactMap { $0 } + ahead.dropFirst() + behind.prefix(reverseCount).dropFirst()
+
+        // Preserve work that the new selection can join, then replan the unstarted requests.
+        for request in Array(active.keys) where request != work.current && !queued.contains(request) {
+            active.removeValue(forKey: request)?.task.cancel()
+        }
+        drain(using: media, lease: lease)
+    }
+
+    func cancel() {
+        for worker in active.values { worker.task.cancel() }
+        active.removeAll()
+        previous = nil
+        queued.removeAll()
+        forwardFirst = true
+    }
+
+    private func drain(using media: MediaPipeline, lease: FolderLease) {
+        let workers = kind == .fit ? 2 : 1
+        let priority: ReviewImagePriority = kind == .fit ? .previewFitLookahead : .previewLookahead
+        while active.count < workers, !queued.isEmpty {
+            let request = queued.removeFirst()
+            guard active[request] == nil, media.peekCachedImage(for: request) == nil else { continue }
+            let id = UUID()
+            let task = Task(priority: .utility) { [weak self] in
+                _ = try? await media.image(for: request, priority: priority)
+                withExtendedLifetime(lease) {}
+                guard let self, active[request]?.id == id else { return }
+                active.removeValue(forKey: request)
+                drain(using: media, lease: lease)
+            }
+            active[request] = (id, task)
+        }
+    }
+
+    isolated deinit { cancel() }
+}

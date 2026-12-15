@@ -20,6 +20,12 @@ struct PreviewRequestPlan: Equatable {
                               pairedJPEG: demand.prefersPairedJPEG)
         primary = demand.wantsOriginal ? knownOriginal ?? fit : fit
     }
+
+    static func browsingFit(for fit: ReviewImageRequest) -> ReviewImageRequest {
+        guard fit.maximumPixelSize > MediaPipeline.browsingFitPixelLimit else { return fit }
+        return ReviewImageRequest(url: fit.url, revision: fit.revision, isRAW: fit.isRAW, representation: .fit,
+                                  maximumPixelSize: MediaPipeline.browsingFitPixelLimit)
+    }
 }
 
 struct PreviewLoadedFrame {

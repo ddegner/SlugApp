@@ -5,7 +5,10 @@ extension Workspace {
         guard let session = previewSession, previewPresentation.isActive,
               let tab = activeTab, tab.canReviewPhotos, tab.mode != .survey else { return }
         let current = tab.focus.flatMap { tab.byID[$0] }
-        session.candidateLoader.accept(current, in: tab, using: media)
+        let stepsInFit = tab.previewMode == .preview && session.magnification == .fit && session.candidate.gestureZoom == nil
+        session.updateFitNavigation(stepsInFit ? current.map { PreviewMarkTarget(tab: tab, capture: $0) } : nil)
+        session.candidateLoader.accept(current, in: tab, using: media,
+                                       isSteppingFit: stepsInFit && session.isSteppingFit)
         if tab.mode != .compare, session.magnification == .fit, session.candidate.gestureZoom == nil,
            let current, let frame = session.candidateLoader.rendered {
             previewPresentation.surface?.showCachedFit(frame, for: current, in: tab)

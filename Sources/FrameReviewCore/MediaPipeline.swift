@@ -17,8 +17,13 @@ public enum ReviewImageRepresentation: String, Hashable, Sendable {
 public enum ReviewImagePriority: Int, Comparable, Sendable {
     case prefetch
     case visible
+    case previewFitLookahead
     case previewLookahead
     case preview
+
+    fileprivate var isSpeculative: Bool {
+        self == .prefetch || self == .previewLookahead || self == .previewFitLookahead
+    }
 
     public static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -152,6 +157,10 @@ public struct ReviewImageRequest: Hashable, Sendable {
 
     public var inspectedLongSide: Int? { inspectedDimensions?.longSide }
 
+    fileprivate var supportsPreparedFit: Bool {
+        representation == .fit && maximumPixelSize <= MediaPipeline.browsingFitPixelLimit
+    }
+
     fileprivate var reservation: Int {
         // Reserve for 16-bit RGBA and alignment before the decoder tells us the row stride.
         if let inspectedDimensions { return inspectedDimensions.reservation }
@@ -237,6 +246,7 @@ private enum FitDecodeProfile {
 
 public actor MediaPipeline {
     public static let maximumGridThumbnailPixelSize = 768
+    public static let browsingFitPixelLimit = 3072
 
     private enum Lane: Sendable {
         case imageIO
@@ -455,6 +465,7 @@ public actor MediaPipeline {
     private var diskWriteCost = 0
     private var imageIOWorkers = 0
     private var gridWorkers = 0
+    private var fitLookaheadWorkers = 0
     private var localGridWorkers = 0
     private var rawWorkers = 0
     private var memoryPressure = ReviewMemoryPressure.normal
@@ -477,7 +488,7 @@ public actor MediaPipeline {
     ) async throws -> ReviewImage {
         try Task.checkCancellation()
         ReviewTrace.record("decode_requested", id: ReviewTrace.interaction, capture: request.url.lastPathComponent)
-        if memoryPressure != .normal, priority == .prefetch || priority == .previewLookahead {
+        if memoryPressure != .normal, priority.isSpeculative {
             throw CancellationError()
         }
         #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -601,7 +612,7 @@ public actor MediaPipeline {
         guard pressure != .normal else { schedule(); return }
         let speculative = jobs.flatMap { request, job in
             job.subscribers.compactMap { id, subscriber in
-                subscriber.priority == .prefetch || subscriber.priority == .previewLookahead ? (request, id) : nil
+                subscriber.priority.isSpeculative ? (request, id) : nil
             }
         }
         for (request, id) in speculative { cancel(for: request, subscriberID: id) }
@@ -645,7 +656,7 @@ public actor MediaPipeline {
         }
 
         for (request, _, priority) in queued {
-            if memoryPressure != .normal, priority == .prefetch || priority == .previewLookahead { continue }
+            if memoryPressure != .normal, priority.isSpeculative { continue }
             guard var job = jobs[request] else { continue }
             let useLocalGridParallelism = priority == .visible && job.subscribers.values.contains(where: \.useLocalGridParallelism)
             guard canStart(lane: job.lane, priority: priority, useLocalGridParallelism: useLocalGridParallelism),
@@ -655,7 +666,8 @@ public actor MediaPipeline {
             evictDecodedImages(toFit: request.reservation)
             reservedCost += request.reservation
             let worker = UUID()
-            let decodeInterest = job.lane == .rawPreviewFallback || (priority == .visible && request.representation == .thumbnail)
+            let decodeInterest = job.lane == .rawPreviewFallback || priority == .previewFitLookahead
+                || (priority == .visible && request.representation == .thumbnail)
                 ? OSAllocatedUnfairLock(initialState: true) : nil
             job.worker = worker
             job.decodeInterest = decodeInterest
@@ -671,11 +683,12 @@ public actor MediaPipeline {
                 if priority < .preview {
                     gridWorkers += 1
                 }
+                if priority == .previewFitLookahead { fitLookaheadWorkers += 1 }
                 if useLocalGridParallelism { localGridWorkers += 1 }
                 switch priority {
                 case .preview: queue = previewQueue
                 case .visible: queue = gridQueue
-                case .prefetch, .previewLookahead: queue = prefetchQueue
+                case .prefetch, .previewLookahead, .previewFitLookahead: queue = prefetchQueue
                 }
             }
 
@@ -722,14 +735,14 @@ public actor MediaPipeline {
             Self.canStartImageIO(
                 priority, activeWorkers: imageIOWorkers, gridWorkers: gridWorkers,
                 gridWorkerLimit: Self.machineGridWorkerLimit, useLocalGridParallelism: useLocalGridParallelism,
-                hasActiveLocalGridWork: localGridWorkers > 0
+                hasActiveLocalGridWork: localGridWorkers > 0, fitLookaheadWorkers: fitLookaheadWorkers
             )
         }
     }
 
     static func canStartImageIO(
         _ priority: ReviewImagePriority, activeWorkers: Int, gridWorkers: Int, gridWorkerLimit: Int,
-        useLocalGridParallelism: Bool = false, hasActiveLocalGridWork: Bool = false
+        useLocalGridParallelism: Bool = false, hasActiveLocalGridWork: Bool = false, fitLookaheadWorkers: Int = 0
     ) -> Bool {
         let useMachineLimit = (priority == .visible && useLocalGridParallelism) ||
             (priority == .preview && hasActiveLocalGridWork)
@@ -739,6 +752,7 @@ public actor MediaPipeline {
         switch priority {
         case .preview: return activeWorkers - gridWorkers < 3
         case .visible: return gridWorkers < limit
+        case .previewFitLookahead: return gridWorkers < limit && fitLookaheadWorkers < 2
         case .prefetch, .previewLookahead: return gridWorkers < 1
         }
     }
@@ -763,6 +777,7 @@ public actor MediaPipeline {
             if priority < .preview {
                 gridWorkers -= 1
             }
+            if priority == .previewFitLookahead { fitLookaheadWorkers -= 1 }
             if usedLocalGridParallelism { localGridWorkers -= 1 }
         }
         defer { schedule() }
@@ -806,7 +821,10 @@ public actor MediaPipeline {
                 subscriber.continuation.resume(returning: value)
             }
             if !fromDisk {
-                persist(value, for: request)
+                let preparesFit = priority == .previewFitLookahead || job.subscribers.values.contains {
+                    $0.priority == .previewFitLookahead
+                }
+                persist(value, for: request, preparesFit: preparesFit)
             }
         }
     }
@@ -818,15 +836,19 @@ public actor MediaPipeline {
         withExtendedLifetime(evicted) {}
     }
 
-    private func persist(_ value: ReviewImage, for request: ReviewImageRequest) {
+    private func persist(_ value: ReviewImage, for request: ReviewImageRequest, preparesFit: Bool) {
         // A disposable cache must never back-pressure review or retain a write backlog.
         guard let disk, !value.skipsDiskCache, diskWriteCost == 0, request.representation != .detail,
-              value.cost <= 16 * 1024 * 1024,
               value.cost <= memoryLimit - reservedCost - memory.withLock({ $0.cost })
         else { return }
 
+        let usePreparedFit = preparesFit && memoryPressure == .normal && request.supportsPreparedFit
+            && ReviewPreviewDiskCache.supportsUncompressedTIFF(value.image)
+            && value.cost <= request.reservation / 2
+        let format: ReviewPreviewDiskCache.Format = usePreparedFit ? .tiff : .png
+        guard usePreparedFit || value.cost <= 16 * 1024 * 1024 else { return }
         diskWriteCost = value.cost
-        disk.write(value, for: request) {
+        disk.write(value, for: request, format: format) {
             Task { await self.didPersist() }
         }
     }
@@ -1061,6 +1083,8 @@ private final class ReviewRAWRenderer: @unchecked Sendable {
 }
 
 private final class ReviewPreviewDiskCache: @unchecked Sendable {
+    enum Format: String { case png, tiff }
+
     private struct Entry {
         let bytes: Int
         let modified: Date
@@ -1085,7 +1109,21 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         var found = false
         defer { FitDecodeProfile.record(.diskRead, request, startedAt: startedAt, count: found ? 1 : 0) }
         #endif
-        let path = fileURL(for: request, source: source, decoderBuild: decoderBuild)
+        let formats: [Format] = request.supportsPreparedFit ? [.tiff, .png] : [.png]
+        for format in formats {
+            let path = fileURL(for: request, source: source, decoderBuild: decoderBuild, format: format)
+            if let bitmap = read(path, format: format, for: request, source: source, decoderBuild: decoderBuild) {
+                #if FRAME_REVIEW_PROFILE_PREVIEW
+                found = true
+                #endif
+                return bitmap
+            }
+        }
+        return nil
+    }
+
+    private func read(_ path: URL, format: Format, for request: ReviewImageRequest, source: ReviewImageSource,
+                      decoderBuild: String?) -> ReviewImage? {
         // A cold or evicted cache entry is an ordinary miss. Read it before asking
         // ImageIO to decode so missing files don't produce decoder errors. Keeping
         // the data also lets an in-flight decode survive eviction of its path.
@@ -1100,15 +1138,17 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
                 decoder, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
               )
         else { return nil }
+        if format == .tiff {
+            guard Self.supportsUncompressedTIFF(image), image.bytesPerRow * image.height <= request.reservation / 2 else {
+                return nil
+            }
+            return ReviewImage(image: image, source: source, decoderBuild: decoderBuild)
+        }
         // Old PNG renditions can contain the untransformed extended-precision JPEG.
         if source == .raster, image.bitsPerComponent > 8, JPEGXMPLayout.hasJPEGExtension(request.url),
            MediaPipeline.hasJPEGStart(at: request.url) != false {
             return nil
         }
-
-        #if FRAME_REVIEW_PROFILE_PREVIEW
-        found = true
-        #endif
 
         // ImageIO may leave a disk PNG lazy. Let the worker decode its pixels before
         // the Fit image can reach Core Animation. Budget for both pixel buffers.
@@ -1118,6 +1158,11 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
             return ReviewImage(image: bitmap, source: source, decoderBuild: decoderBuild)
         }
         return ReviewImage(image: image, source: source, decoderBuild: decoderBuild)
+    }
+
+    static func supportsUncompressedTIFF(_ image: CGImage) -> Bool {
+        !image.isMask && image.bitsPerComponent == 8 && (24...32).contains(image.bitsPerPixel)
+            && image.contentHeadroom == 1
     }
 
     private static func materializedBitmap(_ image: CGImage, maximumBytes: Int) -> CGImage? {
@@ -1141,17 +1186,18 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
     func write(
         _ image: ReviewImage,
         for request: ReviewImageRequest,
+        format: Format,
         finished: @escaping @Sendable () -> Void
     ) {
         queue.async {
             defer { finished() }
             autoreleasepool {
-                self.writeImpl(image, for: request)
+                self.writeImpl(image, for: request, format: format)
             }
         }
     }
 
-    private func writeImpl(_ image: ReviewImage, for request: ReviewImageRequest) {
+    private func writeImpl(_ image: ReviewImage, for request: ReviewImageRequest, format: Format) {
         let manager = FileManager.default
         do {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1162,12 +1208,17 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
             loadInventory(manager)
         }
 
-        let path = fileURL(for: request, source: image.source, decoderBuild: image.decoderBuild)
+        let path = fileURL(for: request, source: image.source, decoderBuild: image.decoderBuild, format: format)
         let data = NSMutableData()
+        let type: UTType = format == .tiff ? .tiff : .png
         guard let encoder = CGImageDestinationCreateWithData(
-            data, UTType.png.identifier as CFString, 1, nil
+            data, type.identifier as CFString, 1, nil
         ) else { return }
-        CGImageDestinationAddImage(encoder, image.image, nil)
+        // Browsing Fit is resized and oriented already. An uncompressed SDR preview avoids
+        // paying the camera JPEG or PNG decode cost again on a disk hit.
+        let properties = format == .tiff
+            ? [kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 1]] as CFDictionary : nil
+        CGImageDestinationAddImage(encoder, image.image, properties)
         guard CGImageDestinationFinalize(encoder), data.length <= limit else { return }
 
         let replacedBytes = inventory?[path]?.bytes ?? 0
@@ -1200,7 +1251,7 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
             at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
         )) ?? []
         inventory = [:]
-        for url in urls where url.lastPathComponent.hasPrefix(Self.prefix) && url.pathExtension == "png" {
+        for url in urls where url.lastPathComponent.hasPrefix(Self.prefix) && Format(rawValue: url.pathExtension) != nil {
             guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
                   let size = values.fileSize
             else { continue }
@@ -1209,7 +1260,8 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         }
     }
 
-    private func fileURL(for request: ReviewImageRequest, source: ReviewImageSource, decoderBuild: String?) -> URL {
+    private func fileURL(for request: ReviewImageRequest, source: ReviewImageSource, decoderBuild: String?,
+                         format: Format) -> URL {
         var fields = [
             request.url.path, request.revision, request.representation.rawValue,
             String(request.maximumPixelSize), source.rawValue, ProcessInfo.processInfo.operatingSystemVersionString
@@ -1217,6 +1269,6 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         if let decoderBuild { fields.append(decoderBuild) }
         let digest = SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent(Self.prefix + hex + ".png")
+        return directory.appendingPathComponent(Self.prefix + hex + "." + format.rawValue)
     }
 }
