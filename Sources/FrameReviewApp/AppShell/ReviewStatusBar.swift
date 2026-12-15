@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum ReviewStatusBarItem: String, Identifiable {
-    case progress, statusMessages, folderPath, findMatches, browseOnly, thumbnailSize, photoCount
+    case progress, statusMessages, folderPath, alignmentDivider, thumbnailSize, photoCount
     case linkZoom, previewZoom, framePosition, log
 
     var id: Self { self }
@@ -11,8 +11,7 @@ enum ReviewStatusBarItem: String, Identifiable {
         case .progress: "Progress"
         case .statusMessages: "Status Messages"
         case .folderPath: "Folder Path"
-        case .findMatches: "Find Matches"
-        case .browseOnly: "Browse Only"
+        case .alignmentDivider: "Alignment Divider"
         case .thumbnailSize: "Thumbnail Size"
         case .photoCount: "Photos in View"
         case .linkZoom: "Link Zoom"
@@ -26,20 +25,14 @@ enum ReviewStatusBarItem: String, Identifiable {
 extension ReviewWindow {
     var statusBarLayoutKey: String { "reviewStatusBar.\(rawValue).layout" }
 
-    fileprivate var statusBarItems: [ReviewStatusBarItem] {
-        [.progress, .statusMessages, .folderPath] + statusBarControls + [.log]
-    }
-
-    fileprivate var statusBarControls: [ReviewStatusBarItem] {
+    fileprivate var optionalStatusBarItems: [ReviewStatusBarItem] {
         switch self {
         case .contactSheet:
-            [.findMatches, .browseOnly, .thumbnailSize, .photoCount]
+            [.thumbnailSize, .photoCount]
         case .preview:
             [.linkZoom, .previewZoom, .framePosition]
         }
     }
-
-    fileprivate var statusBarControlSpacing: CGFloat { self == .preview ? 6 : 10 }
 }
 
 struct ReviewStatusBarLayout: Equatable {
@@ -52,11 +45,28 @@ struct ReviewStatusBarLayout: Equatable {
     private var hidden: Set<ReviewStatusBarItem>
 
     init(window: ReviewWindow, data: Data = Data()) {
-        let saved = try? JSONDecoder().decode(Saved.self, from: data)
-        let savedOrder = (saved?.order ?? []).compactMap(ReviewStatusBarItem.init(rawValue:))
-        var remaining = Set(window.statusBarItems)
-        order = (savedOrder + window.statusBarItems).filter { remaining.remove($0) != nil }
-        hidden = Set((saved?.hidden ?? []).compactMap(ReviewStatusBarItem.init(rawValue:))).intersection(order)
+        let left: [ReviewStatusBarItem] = [.progress, .folderPath]
+        let extras = window.optionalStatusBarItems
+        order = left + [.alignmentDivider, .statusMessages] + extras + [.log]
+        hidden = Set(extras)
+
+        guard let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        var remaining = Set(order)
+        let savedOrder = saved.order.compactMap(ReviewStatusBarItem.init(rawValue:))
+            .filter { remaining.remove($0) != nil }
+        let savedHidden = Set(saved.hidden.compactMap(ReviewStatusBarItem.init(rawValue:)))
+            .intersection(order).subtracting([.alignmentDivider])
+        let previousDefault: [ReviewStatusBarItem] = [.progress, .statusMessages, .folderPath] + extras + [.log]
+        if savedOrder == previousDefault && savedHidden.isEmpty { return }
+
+        hidden = savedHidden.union(hidden.intersection(remaining))
+        let needsDivider = !savedOrder.isEmpty && remaining.remove(.alignmentDivider) != nil
+        order = savedOrder + order.filter { remaining.contains($0) }
+        if needsDivider {
+            // Keep the order of customized layouts from before the alignment divider.
+            let lastLeft = order.lastIndex { left.contains($0) } ?? -1
+            order.insert(.alignmentDivider, at: lastLeft + 1)
+        }
     }
 
     var data: Data {
@@ -66,14 +76,10 @@ struct ReviewStatusBarLayout: Equatable {
 
     var visibleItems: [ReviewStatusBarItem] { order.filter { !hidden.contains($0) } }
 
-    func isDefault(for window: ReviewWindow) -> Bool {
-        hidden.isEmpty && order == window.statusBarItems
-    }
-
     func isVisible(_ item: ReviewStatusBarItem) -> Bool { order.contains(item) && !hidden.contains(item) }
 
     mutating func setVisible(_ visible: Bool, for item: ReviewStatusBarItem) {
-        guard order.contains(item) else { return }
+        guard item != .alignmentDivider, order.contains(item) else { return }
         if visible { hidden.remove(item) }
         else { hidden.insert(item) }
     }
@@ -87,19 +93,17 @@ struct ReviewFooter<Content: View>: View {
     let workspace: Workspace
     let window: ReviewWindow
     let height: CGFloat
-    let showsViewControls: Bool
     @ViewBuilder let content: (ReviewStatusBarItem) -> Content
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage private var layoutData: Data
     @State private var isCustomizing = false
     @State private var emailRecord: ExportJobRecord?
 
-    init(workspace: Workspace, window: ReviewWindow, height: CGFloat, showsViewControls: Bool,
+    init(workspace: Workspace, window: ReviewWindow, height: CGFloat,
          @ViewBuilder content: @escaping (ReviewStatusBarItem) -> Content) {
         self.workspace = workspace
         self.window = window
         self.height = height
-        self.showsViewControls = showsViewControls
         self.content = content
         _layoutData = AppStorage(wrappedValue: Data(), window.statusBarLayoutKey, store: workspace.defaults)
     }
@@ -121,8 +125,6 @@ struct ReviewFooter<Content: View>: View {
                     ReviewStatusBarEditor(layout: Binding(get: { layout }, set: { layout = $0 }), window: window) {
                         isCustomizing = false
                     }
-                } else if layout.isDefault(for: window) {
-                    defaultRow
                 } else {
                     HStack(spacing: 8) {
                         ForEach(layout.visibleItems) { item in
@@ -164,27 +166,6 @@ struct ReviewFooter<Content: View>: View {
         }
     }
 
-    // Keep the standard groups and their compression priorities when using the default layout.
-    private var defaultRow: some View {
-        HStack(spacing: 8) {
-            itemView(.progress)
-            statusMessage
-            HStack(spacing: 10) {
-                itemView(.folderPath)
-                if showsViewControls {
-                    HStack(spacing: window.statusBarControlSpacing) {
-                        ForEach(window.statusBarControls) { item in
-                            content(item)
-                        }
-                    }
-                    .layoutPriority(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            itemView(.log)
-        }
-    }
-
     private func customize() {
         guard canCustomize else { return }
         isCustomizing = true
@@ -199,6 +180,8 @@ struct ReviewFooter<Content: View>: View {
             HStack(spacing: 8) { statusMessage }
         case .folderPath:
             FolderBrowserNavigationBar(workspace: workspace, window: window, customizeStatusBar: customize)
+        case .alignmentDivider:
+            Spacer(minLength: 0)
         case .log:
             ReviewActivityControl(workspace: workspace, window: window, pane: .issues)
         default:
@@ -237,29 +220,23 @@ private struct ReviewStatusBarEditor: View {
     var body: some View {
         let items = layout.visibleItems
         HStack(spacing: 8) {
-            if items.isEmpty {
-                Text("No items shown")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(items) { item in
-                            dragItem(item, among: items)
-                        }
-                        .reorderable()
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(items) { item in
+                        dragItem(item, among: items)
                     }
-                    .reorderContainer(for: ReviewStatusBarItem.self) { difference in
-                        let target: ReviewStatusBarItem? = switch difference.destination.position {
-                        case .before(let item): item
-                        case .end: nil
-                        }
-                        layout.move(difference.sources, before: target)
+                    .reorderable()
+                }
+                .reorderContainer(for: ReviewStatusBarItem.self) { difference in
+                    let target: ReviewStatusBarItem? = switch difference.destination.position {
+                    case .before(let item): item
+                    case .end: nil
                     }
+                    layout.move(difference.sources, before: target)
                 }
             }
             Menu("Show Items") {
-                ForEach(layout.order) { item in
+                ForEach(layout.order.filter { $0 != .alignmentDivider }) { item in
                     Toggle(item.title, isOn: Binding(
                         get: { layout.isVisible(item) },
                         set: { layout.setVisible($0, for: item) }
@@ -280,16 +257,30 @@ private struct ReviewStatusBarEditor: View {
 
     private func dragItem(_ item: ReviewStatusBarItem, among items: [ReviewStatusBarItem]) -> some View {
         let index = items.firstIndex(of: item)
-        return Label(item.title, systemImage: "line.3.horizontal")
+        let divider = item == .alignmentDivider
+        return Group {
+            if divider {
+                HStack(spacing: 4) {
+                    Label("Left", systemImage: "arrow.left")
+                    Rectangle().fill(.secondary.opacity(0.5)).frame(width: 1, height: 13)
+                    Text("Right")
+                    Image(systemName: "arrow.right")
+                }
+                .foregroundStyle(.secondary)
+            } else {
+                Label(item.title, systemImage: "line.3.horizontal")
+            }
+        }
             .fixedSize()
             .padding(.horizontal, 7)
             .frame(height: 24)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+            .background(.quaternary.opacity(divider ? 0.5 : 1), in: RoundedRectangle(cornerRadius: 5))
             .contentShape(Rectangle())
             .pointerStyle(.grabIdle)
-            .help("Drag to reorder \(item.title)")
+            .help(divider ? "Items on each side align with that edge of the window." : "Drag to reorder \(item.title)")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(item.title)
+            .accessibilityHint(divider ? "Items before the divider align left. Items after it align right." : "")
             .accessibilityActions {
                 if let index, index > 0 {
                     Button("Move Earlier") { layout.move([item], before: items[index - 1]) }

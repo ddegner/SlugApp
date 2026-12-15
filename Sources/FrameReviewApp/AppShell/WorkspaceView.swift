@@ -315,6 +315,7 @@ private struct ContactSheetReviewArea: View {
     let tab: ReviewTab
     @Binding var filenameFocus: (tabID: UUID, request: UUID)?
     let restoreFocus: (ReviewTab) -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
@@ -347,6 +348,18 @@ private struct ContactSheetReviewArea: View {
                 onCancel: { workspace.closeFilenameFind(in: tab) }
             )
             .frame(minWidth: 100, maxWidth: .infinity)
+
+            if let status = tab.filenameFindStatus {
+                Text(verbatim: status)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(ReviewTheme.text(in: colorScheme))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .layoutPriority(1)
+                    .help(status)
+                    .accessibilityIdentifier("filenameFindMatchCount")
+            }
 
             Button("Close Find", systemImage: "xmark") { workspace.closeFilenameFind(in: tab) }
         }
@@ -424,7 +437,7 @@ struct WorkspaceStatusBar: View {
 
     var body: some View {
         let tab = workspace.activeTab.flatMap { $0.canReviewPhotos ? $0 : nil }
-        ReviewFooter(workspace: workspace, window: .contactSheet, height: 32, showsViewControls: tab != nil) { item in
+        ReviewFooter(workspace: workspace, window: .contactSheet, height: 32) { item in
             if let tab {
                 statusBarItem(item, tab: tab)
                     .font(.caption)
@@ -436,27 +449,9 @@ struct WorkspaceStatusBar: View {
     @ViewBuilder
     private func statusBarItem(_ item: ReviewStatusBarItem, tab: ReviewTab) -> some View {
         switch item {
-        case .findMatches: findCount(tab.showsFilenameFind ? tab.filenameFindStatus : nil)
-        case .browseOnly:
-            if !tab.canWrite { Label("Browse only", systemImage: "lock").fixedSize() }
         case .thumbnailSize: thumbnailSizeControl
         case .photoCount: photoCount(tab)
         default: EmptyView()
-        }
-    }
-
-    @ViewBuilder
-    private func findCount(_ status: String?) -> some View {
-        if let status {
-            Text(verbatim: status)
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(ReviewTheme.text(in: colorScheme))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .layoutPriority(1)
-                .help(status)
-                .accessibilityIdentifier("filenameFindMatchCount")
         }
     }
 
