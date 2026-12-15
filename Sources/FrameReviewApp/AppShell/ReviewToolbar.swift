@@ -48,6 +48,39 @@ extension ReviewWindow {
     var toolbarTitleLabel: String { self == .contactSheet ? "Folder Name" : "Filename" }
 }
 
+// SwiftUI lists every default spacer in the palette. Each kind is reusable, so
+// offer it once while leaving the default layout and item creation to SwiftUI.
+final class ReviewToolbarPalette: NSObject, NSToolbarDelegate {
+    private weak var toolbar: NSToolbar?
+    private weak var original: (any NSToolbarDelegate)?
+
+    @MainActor
+    func attach(to toolbar: NSToolbar?) {
+        if let current = self.toolbar, current.delegate === self {
+            guard current !== toolbar else { return }
+            current.delegate = original
+        }
+        self.toolbar = toolbar
+        original = toolbar?.delegate
+        if original != nil { toolbar?.delegate = self }
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        let allowed = original?.toolbarAllowedItemIdentifiers?(toolbar) ?? []
+        var spacers = Set<NSToolbarItem.Identifier>()
+        return allowed.filter { id in
+            guard id == .space || id == .flexibleSpace else { return true }
+            return spacers.insert(id).inserted
+        }
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || original?.responds(to: selector) == true
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? { original }
+}
+
 enum ReviewToolbarFilter: String, CaseIterable {
     case tag, stars, colors
 
@@ -55,7 +88,7 @@ enum ReviewToolbarFilter: String, CaseIterable {
         "\(window.toolbarItemPrefix).filter-\(rawValue)"
     }
 
-    // Update AppKit's saved layout before it drops the retired item identifier.
+    // Migrate before AppKit reconciles the saved toolbar against the new defaults.
     static func migrateSavedLayouts(in defaults: UserDefaults) {
         for window in [ReviewWindow.contactSheet, .preview] {
             let key = "NSToolbar Configuration \(window.toolbarIdentifier)"
@@ -66,6 +99,20 @@ enum ReviewToolbarFilter: String, CaseIterable {
             for field in ["TB Item Identifiers", "TB Default Item Identifiers"] {
                 guard let items = configuration[field] as? [String], items.contains(oldItem) else { continue }
                 configuration[field] = items.flatMap { $0 == oldItem ? newItems : [$0] }
+                changed = true
+            }
+            // Otherwise AppKit inserts the two new spaces into customized layouts too,
+            // even when the photographer removed the filters.
+            if window == .contactSheet,
+               let previous = configuration["TB Default Item Identifiers"] as? [String],
+               previous.contains(newItems) {
+                let space = NSToolbarItem.Identifier.space.rawValue
+                let spaced = [tag.identifier(in: window), space, stars.identifier(in: window), space, colors.identifier(in: window)]
+                let updated = previous.replacing(newItems, with: spaced)
+                if configuration["TB Item Identifiers"] as? [String] == previous {
+                    configuration["TB Item Identifiers"] = updated
+                }
+                configuration["TB Default Item Identifiers"] = updated
                 changed = true
             }
             if changed { defaults.set(configuration, forKey: key) }
@@ -80,6 +127,9 @@ func reviewToolbarFilterItems(
     let tab = workspace.activeTab
     let disabled = workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
     return ForEach(ReviewToolbarFilter.allCases, id: \.self) { filter in
+        if window == .contactSheet && filter != .tag {
+            ToolbarSpacer(.fixed, placement: .automatic)
+        }
         reviewToolbarItem(filter.identifier(in: window), in: colorScheme) {
             ReviewToolbarFilterControl(filter: filter, workspace: workspace, tab: tab)
                 .disabled(disabled)

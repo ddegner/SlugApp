@@ -618,7 +618,7 @@ struct ReviewToolbarFilterControl: View {
             ForEach(stars, id: \.self) { rating in
                 let included = enabled.contains(rating)
                 let command = ReviewFilterCommand.rating(rating)
-                let commandClick = included && enabled.count == 1 ? "⌘-click for all ratings" : "⌘-click for only this rating"
+                let isolation = included && enabled.count == 1 ? "all ratings" : "only this rating"
                 Button {
                     apply(command)
                 } label: {
@@ -635,7 +635,7 @@ struct ReviewToolbarFilterControl: View {
                 .accessibilityValue(included ? "On" : "Off")
                 .accessibilityAddTraits(included ? .isSelected : [])
                 .help(filterHelp("\(included ? "Hide" : "Show") \(rating)-star photos",
-                                 command: command) + ". " + commandClick + ".")
+                                 command: command, isolation: isolation))
             }
         }
         .background {
@@ -674,7 +674,7 @@ struct ReviewToolbarFilterControl: View {
         let included = enabled.contains(option)
         let title = ReviewFilterCommand.label(option).title
         let photos = "\(title.lowercased())-labeled photos"
-        let commandClick = included && enabled.count == 1 ? "⌘-click for all colors" : "⌘-click for only this color"
+        let isolation = included && enabled.count == 1 ? "all colors" : "only this color"
         let diameter = size.symbolSize - 2
         let swatch = Color(nsColor: color)
         let unfilledRing = option == .trash && colorScheme == .dark ? Color(nsColor: ReviewTheme.zoom) : swatch
@@ -691,15 +691,14 @@ struct ReviewToolbarFilterControl: View {
         .accessibilityLabel(title)
         .accessibilityValue(included ? "On" : "Off")
         .accessibilityAddTraits(included ? .isSelected : [])
-        .help(filterHelp("\(included ? "Hide" : "Show") \(photos)", command: .label(option))
-              + ". " + commandClick + ".")
+        .help(filterHelp("\(included ? "Hide" : "Show") \(photos)", command: .label(option), isolation: isolation))
     }
 
-    private func filterHelp(_ title: String, command: ReviewFilterCommand) -> String {
+    private func filterHelp(_ title: String, command: ReviewFilterCommand, isolation: String) -> String {
         let bindings = ShortcutCommand.filterScopeCommands + ShortcutCommand.filterRatingCommands
             + ShortcutCommand.filterColorCommands
-        guard let binding = bindings.first(where: { $0.filter == command }) else { return title }
-        return workspace.shortcutHelp(title, for: binding)
+        let help = bindings.first { $0.filter == command }.map { workspace.shortcutHelp(title, for: $0) } ?? title
+        return "\(help). ⌥-click or ⌘-click for \(isolation)."
     }
 
     private func apply(_ command: ReviewFilterCommand) {
