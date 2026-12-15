@@ -46,60 +46,68 @@ struct TransferTemplatePicker<Template: Equatable>: View {
     @State private var hovering = false
     @FocusState private var focused: Bool
 
+    private var disclosureButton: some View {
+        Button { expanded.toggle() } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .frame(width: 12).foregroundStyle(.secondary)
+                Image(systemName: symbol)
+                    .font(.system(size: 21)).foregroundStyle(.cyan)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: detail).foregroundStyle(.secondary).font(.system(size: 12))
+                    Text(verbatim: result.isEmpty ? "…" : result).font(.system(size: 14, weight: .semibold))
+                }
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 56)
+            .background(.primary.opacity(hovering ? 0.045 : 0))
+            .contentShape(Rectangle())
+        }
+        .onHover { hovering = $0 }
+        .buttonStyle(.plain)
+        .focused($focused)
+        .focusEffectDisabled()
+        .keyboardShortcut("d", modifiers: [.shift, .command])
+        .accessibilityLabel(expanded ? "Hide \(action) options" : "Show \(action) options")
+        .accessibilityValue(detail + ", " + result)
+        .help(detail + "\n" + result + "\n⇧⌘D")
+    }
+
+    private var templateMenu: some View {
+        Menu {
+            ForEach(templates.values.enumerated(), id: \.offset) { index, template in
+                let name = title(template)
+                Button {
+                    choose(template)
+                } label: {
+                    if index == templates.selectedIndex {
+                        Label(name, systemImage: "checkmark")
+                    } else {
+                        Text(verbatim: name)
+                    }
+                }
+                .keyboardShortcut(shortcut(index))
+            }
+        } label: {
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 40, height: 52).contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 44)
+        .disabled(templates.values.isEmpty)
+        .accessibilityLabel("Choose \(action) template")
+        .help("Choose \(action) template")
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            Button { expanded.toggle() } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .frame(width: 12).foregroundStyle(.secondary)
-                    Image(systemName: symbol)
-                        .font(.system(size: 21)).foregroundStyle(.cyan)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: detail).foregroundStyle(.secondary).font(.system(size: 12))
-                        Text(verbatim: result.isEmpty ? "…" : result).font(.system(size: 14, weight: .semibold))
-                    }
-                    .lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 56)
-                .background(.primary.opacity(hovering ? 0.045 : 0))
-                .contentShape(Rectangle())
-            }
-            .onHover { hovering = $0 }
-            .buttonStyle(.plain)
-            .focused($focused)
-            .focusEffectDisabled()
-            .keyboardShortcut("d", modifiers: [.shift, .command])
-            .accessibilityLabel(expanded ? "Hide \(action) options" : "Show \(action) options")
-            .accessibilityValue(detail + ", " + result)
-            .help(detail + "\n" + result + "\n⇧⌘D")
+            disclosureButton
             Divider().frame(height: 33)
-            Menu {
-                ForEach(templates.values.enumerated(), id: \.offset) { index, template in
-                    let name = title(template)
-                    Button {
-                        choose(template)
-                    } label: {
-                        if index == templates.selectedIndex {
-                            Label(name, systemImage: "checkmark")
-                        } else {
-                            Text(verbatim: name)
-                        }
-                    }
-                    .keyboardShortcut(shortcut(index))
-                }
-            } label: {
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 40, height: 52).contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 44)
-            .disabled(templates.values.isEmpty)
-            .accessibilityLabel("Choose \(action) template")
-            .help("Choose \(action) template")
+            templateMenu
         }
         .transferField()
         .background {
