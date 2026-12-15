@@ -21,7 +21,7 @@ struct PreviewLookaheadWork: Equatable {
 @MainActor
 final class PreviewLookahead {
     static let thumbnailDistance = 3
-    static let fitDistance = 12
+    static let fitDistance = 36
     private static let fitReverseDistance = 5
 
     enum Kind { case thumbnail, fit }
