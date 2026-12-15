@@ -46,7 +46,8 @@ final class PreviewLoader {
         let request = isSteppingFit ? PreviewRequestPlan.browsingFit(for: plan.fit) : plan.primary
         ReviewTrace.record("target_published", id: next.traceID, capture: capture.filename, generation: next.navigation)
         ReviewTrace.$interaction.withValue(next.traceID) {
-            load(request, quick: plan.quick, using: media, priority: .preview)
+            load(request, quick: plan.quick, using: media, priority: .preview,
+                 cachedFit: isSteppingFit ? plan.fit : nil)
         }
     }
 
@@ -65,11 +66,19 @@ final class PreviewLoader {
         }
     }
 
-    private func load(_ request: ReviewImageRequest, quick quickRequest: ReviewImageRequest?,
-                      using media: MediaPipeline, priority: ReviewImagePriority) {
+    private func load(_ preferred: ReviewImageRequest, quick quickRequest: ReviewImageRequest?,
+                      using media: MediaPipeline, priority: ReviewImagePriority, cachedFit: ReviewImageRequest? = nil) {
         guard let target, let lease else { return }
-        let alreadyLoaded = rendered?.request == request && rendered?.captureID == target.capture.id
-        let cached = alreadyLoaded ? nil : media.peekCachedImage(for: request)
+        let alreadyLoaded = rendered?.request == preferred && rendered?.captureID == target.capture.id
+        let exact = alreadyLoaded ? nil : media.peekCachedImage(for: preferred)
+        let fallback: (request: ReviewImageRequest, image: ReviewImage)? = if !alreadyLoaded, exact == nil,
+            let cachedFit, cachedFit != preferred, let full = media.peekCachedImage(for: cachedFit) {
+            (cachedFit, full)
+        } else {
+            nil
+        }
+        let request = fallback?.request ?? preferred
+        let cached = exact ?? fallback?.image
         if let cached {
             ReviewTrace.record("loader_memory_hit", id: target.traceID, capture: target.capture.filename)
             rendered = PreviewLoadedFrame(captureID: target.capture.id, request: request,

@@ -1207,7 +1207,7 @@ private struct PreviewPane: View {
 
     private func navigationThumbnail(_ capture: PhotoCapture, pairedJPEG: Bool) -> ReviewImageRequest {
         reviewRequest(
-            capture, representation: .thumbnail, pixels: PreviewLookahead.thumbnailPixels, pairedJPEG: pairedJPEG)
+            capture, representation: .thumbnail, pixels: PreviewRequestPlan.quickPixels, pairedJPEG: pairedJPEG)
     }
 
     private func neighborWork(current: ReviewImageRequest, pairedJPEG: Bool, distance: Int) -> PreviewLookaheadWork? {

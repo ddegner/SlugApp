@@ -9,6 +9,8 @@ struct PreviewRenditionDemand: Equatable {
 
 struct PreviewRequestPlan: Equatable {
     static let quickPixels = 384
+    // Cap decode and display cost while navigation is moving the rolling cache.
+    static let browsingFitPixelLimit = 1280
     let primary: ReviewImageRequest
     let quick: ReviewImageRequest
     let fit: ReviewImageRequest
@@ -22,9 +24,9 @@ struct PreviewRequestPlan: Equatable {
     }
 
     static func browsingFit(for fit: ReviewImageRequest) -> ReviewImageRequest {
-        guard fit.maximumPixelSize > MediaPipeline.browsingFitPixelLimit else { return fit }
+        guard fit.maximumPixelSize > browsingFitPixelLimit else { return fit }
         return ReviewImageRequest(url: fit.url, revision: fit.revision, isRAW: fit.isRAW, representation: .fit,
-                                  maximumPixelSize: MediaPipeline.browsingFitPixelLimit)
+                                  maximumPixelSize: browsingFitPixelLimit)
     }
 }
 

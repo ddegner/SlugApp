@@ -20,15 +20,14 @@ struct PreviewLookaheadWork: Equatable {
 
 @MainActor
 final class PreviewLookahead {
-    static let thumbnailPixels = 384
     static let thumbnailDistance = 3
-    static let fitDistance = 8
-    private static let fitReverseDistance = 4
+    static let fitDistance = 12
+    private static let fitReverseDistance = 5
 
     enum Kind { case thumbnail, fit }
 
     private let kind: Kind
-    private var previous: PreviewLookaheadWork?
+    private var previous: (scope: PreviewLookaheadWork.Scope, position: Int)?
     private var forwardFirst = true
     private var queued: [ReviewImageRequest] = []
     private var active: [ReviewImageRequest: (id: UUID, task: Task<Void, Never>)] = [:]
@@ -42,12 +41,16 @@ final class PreviewLookahead {
         } else {
             cancel()
         }
-        previous = work
+        previous = (work.scope, work.position)
         let preferForward = work.backward.isEmpty || (forwardFirst && !work.forward.isEmpty)
         let ahead = preferForward ? work.forward : work.backward
         let behind = preferForward ? work.backward : work.forward
-        let reverseCount = kind == .fit ? Self.fitReverseDistance : behind.count
-        queued = [ahead.first, behind.first].compactMap { $0 } + ahead.dropFirst() + behind.prefix(reverseCount).dropFirst()
+        switch kind {
+        case .fit:
+            queued = ahead + behind.prefix(Self.fitReverseDistance)
+        case .thumbnail:
+            queued = [ahead.first, behind.first].compactMap { $0 } + ahead.dropFirst() + behind.dropFirst()
+        }
 
         // Preserve work that the new selection can join, then replan the unstarted requests.
         for request in Array(active.keys) where request != work.current && !queued.contains(request) {
@@ -65,7 +68,7 @@ final class PreviewLookahead {
     }
 
     private func drain(using media: MediaPipeline, lease: FolderLease) {
-        let workers = kind == .fit ? 2 : 1
+        let workers = kind == .fit ? MediaPipeline.previewFitLookaheadWorkerLimit : 1
         let priority: ReviewImagePriority = kind == .fit ? .previewFitLookahead : .previewLookahead
         while active.count < workers, !queued.isEmpty {
             let request = queued.removeFirst()

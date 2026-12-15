@@ -158,7 +158,7 @@ public struct ReviewImageRequest: Hashable, Sendable {
     public var inspectedLongSide: Int? { inspectedDimensions?.longSide }
 
     fileprivate var supportsPreparedFit: Bool {
-        representation == .fit && maximumPixelSize <= MediaPipeline.browsingFitPixelLimit
+        representation == .fit && maximumPixelSize <= MediaPipeline.maximumPreparedFitPixelSize
     }
 
     fileprivate var reservation: Int {
@@ -246,7 +246,9 @@ private enum FitDecodeProfile {
 
 public actor MediaPipeline {
     public static let maximumGridThumbnailPixelSize = 768
-    public static let browsingFitPixelLimit = 3072
+    public static let previewFitLookaheadWorkerLimit = 3
+    // Older browsing previews at 3,072 pixels are still readable from the disk cache.
+    fileprivate static let maximumPreparedFitPixelSize = 3072
 
     private enum Lane: Sendable {
         case imageIO
@@ -752,7 +754,7 @@ public actor MediaPipeline {
         switch priority {
         case .preview: return activeWorkers - gridWorkers < 3
         case .visible: return gridWorkers < limit
-        case .previewFitLookahead: return gridWorkers < limit && fitLookaheadWorkers < 2
+        case .previewFitLookahead: return gridWorkers < limit && fitLookaheadWorkers < previewFitLookaheadWorkerLimit
         case .prefetch, .previewLookahead: return gridWorkers < 1
         }
     }
