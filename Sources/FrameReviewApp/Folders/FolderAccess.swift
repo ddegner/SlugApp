@@ -482,6 +482,14 @@ final class FolderAccess {
         }
     }
 
+    func forgetFolders(matching includes: (URL) -> Bool) {
+        for key in ListKey.allCases {
+            let entries = load(key)
+            let remaining = entries.filter { !includes($0.url) }
+            if remaining != entries { save(remaining, key: key) }
+        }
+    }
+
     private func replaceSavedReference(at path: String, with item: FolderReference, in key: ListKey) {
         var items = load(key)
         if item.path != path { items.removeAll { $0.path == item.path } }

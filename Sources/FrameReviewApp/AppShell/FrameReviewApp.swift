@@ -349,6 +349,7 @@ private struct PhotoReviewDialogs: ViewModifier {
             } message: { request in
                 Text(request.details)
             }
+            .modifier(FolderActionDialogs(workspace: workspace, window: role))
     }
 
     private var renameDraft: Binding<TransferDraft?> {

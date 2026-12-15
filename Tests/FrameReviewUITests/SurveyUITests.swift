@@ -34,6 +34,16 @@ final class SurveyUITests: XCTestCase {
         screenshot.name = "Mixed portrait and landscape Light Table"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        let moveToTrash = app.menuItems["Move to Trash"]
+        photo.rightClick()
+        try await fixture.wait { moveToTrash.exists && moveToTrash.isEnabled }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !moveToTrash.exists }
+
+        XCUIElement.perform(withKeyModifiers: .control) { photo.click() }
+        try await fixture.wait { moveToTrash.exists && moveToTrash.isEnabled }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !moveToTrash.exists }
         photo.doubleClick()
         try await fixture.wait { viewer.exists }
         app.typeKey(.escape, modifierFlags: [])

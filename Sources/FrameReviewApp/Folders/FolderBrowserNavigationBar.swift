@@ -128,12 +128,7 @@ struct FolderBrowserNavigationBar: View {
                     .accessibilityIdentifier("folder-navigation-ancestors")
                     separator
                 }
-                Text(verbatim: folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(folder.path)
-                    .accessibilityLabel("Current folder")
-                    .accessibilityValue(folder.path)
+                if let current = components.last { componentView(current, current: folder) }
             }
         }
         .disabled(interactionBlocked)
@@ -142,29 +137,50 @@ struct FolderBrowserNavigationBar: View {
         .accessibilityLabel("Folder Path")
         .accessibilityValue(folder.path)
         .accessibilityIdentifier("review-folder-path")
-        .contextMenu {
-            Button("Copy Full Folder Path") { ReviewPasteboard.copy(folder.path) }
-            Divider()
-            Button("Customize Status Bar…", action: customizeStatusBar)
-                .disabled(interactionBlocked)
+    }
+
+    private func componentView(_ component: FolderPathComponent, current folder: URL) -> some View {
+        let isCurrent = component.id == folder.standardizedFileURL.path
+        return Group {
+            if isCurrent {
+                Text(verbatim: component.title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityLabel("Current folder")
+                    .accessibilityValue(component.url.path)
+                    .accessibilityIdentifier("folder-navigation-current")
+            } else {
+                Button { navigate(to: component.url) } label: { Text(verbatim: component.title) }
+                    .focusable(false)
+                    .accessibilityLabel(Text(verbatim: "Open \(component.title)"))
+                    .accessibilityValue(component.url.path)
+                    .accessibilityIdentifier("folder-navigation-ancestor-\(component.url.path)")
+            }
         }
+        .help(component.url.path)
+        .contentShape(Rectangle())
+        .contextMenu { componentMenu(component, isCurrent: isCurrent) }
     }
 
     @ViewBuilder
-    private func componentView(_ component: FolderPathComponent, current folder: URL) -> some View {
-        if component.url.standardizedFileURL == folder.standardizedFileURL {
-            Text(verbatim: component.title)
-                .accessibilityLabel("Current folder")
-                .accessibilityValue(component.url.path)
-        } else {
-            Button { navigate(to: component.url) } label: {
-                Text(verbatim: component.title)
-            }
-            .focusable(false)
-            .accessibilityLabel(Text(verbatim: "Open \(component.title)"))
-            .accessibilityValue(component.url.path)
-            .accessibilityIdentifier("folder-navigation-ancestor-\(component.url.path)")
-        }
+    private func componentMenu(_ component: FolderPathComponent, isCurrent: Bool) -> some View {
+        FolderContextMenu(workspace: workspace, window: window, location: location(for: component),
+                          open: isCurrent ? nil : { navigate(to: component.url) },
+                          unavailable: isCurrent && currentFolderUnavailable)
+        Divider()
+        Button("Copy Full Folder Path") { ReviewPasteboard.copy(component.url.path) }
+        Button("Customize Status Bar…", action: customizeStatusBar)
+            .disabled(interactionBlocked)
+    }
+
+    private func location(for component: FolderPathComponent) -> FolderBrowserLocation {
+        let known = workspace.browser.current ?? workspace.browser.lastLocation
+        let grant = known?.authorization.flatMap { reference in
+            component.url.pathComponents.starts(with: reference.url.pathComponents) ? reference : nil
+        } ?? workspace.sidebarRoots.root(containing: component.url)?.reference
+        let reference = [known?.reference, grant].compactMap { $0 }.first { $0.path == component.id }
+            ?? FolderReference(path: component.id, bookmark: nil)
+        return FolderBrowserLocation(reference: reference, authorization: grant)
     }
 
     private var separator: some View {

@@ -1679,22 +1679,42 @@ public actor FileOperations {
         let oldLeaf = source.lastPathComponent
         let newLeaf = destination.lastPathComponent
         guard destination.deletingLastPathComponent() == source.deletingLastPathComponent(),
-              !newLeaf.isEmpty, !newLeaf.hasPrefix("."), !newLeaf.contains(":"), newLeaf.utf8.count <= Int(NAME_MAX),
-              let state = try parent.state(oldLeaf), state.st_mode & S_IFMT == S_IFDIR,
-              FolderScanRootIdentity.identity(at: source) == identity else {
+              !newLeaf.isEmpty, !newLeaf.hasPrefix("."), !newLeaf.contains(":"), newLeaf.utf8.count <= Int(NAME_MAX) else {
             throw FileOperationError.invalidRecipe
         }
-        let sourceFolder = parent.url.appendingPathComponent(oldLeaf, isDirectory: true)
+        let (sourceFolder, state) = try checkedReviewFolder(source, in: parent, identity: identity)
         try checkUnfinishedJobs(affecting: sourceFolder,
                                 message: "Finish the interrupted transfer in Log before renaming this folder.")
-        try checkCaptureOneProtectionAvailable()
-        let sourcePath = PhotoLibrary.identifierComponent(sourceFolder.path, caseSensitive: false)
-        if let reference = captureOneProtectedPaths?.folded.first(where: { $0.hasPrefix(sourcePath + "/") }) {
-            throw FileOperationError.captureOneReferencedOriginal(URL(fileURLWithPath: reference))
-        }
+        try checkCaptureOneReferences(in: sourceFolder)
         try parent.move(oldLeaf, to: newLeaf, expectedSource: FileIdentity(state))
         guard FolderScanRootIdentity.identity(at: destination) == identity else {
             throw FileOperationError.changed(destination)
+        }
+    }
+
+    private func checkedReviewFolder(_ source: URL, in parent: JobDirectory,
+                                     identity: FolderScanRootIdentity) throws -> (URL, stat) {
+        let leaf = source.lastPathComponent
+        guard source.path != "/", source.path != "/Volumes", !leaf.isEmpty, leaf != ".", leaf != ".." else {
+            throw FileOperationError.unavailable(source, "Choose a folder inside a writable volume.")
+        }
+        let folder = parent.url.appendingPathComponent(leaf, isDirectory: true)
+        guard let state = try parent.state(leaf), state.st_mode & S_IFMT == S_IFDIR,
+              FolderScanRootIdentity.identity(at: folder) == identity else {
+            throw FileOperationError.changed(source)
+        }
+        let values = try folder.resourceValues(forKeys: [.isVolumeKey, .isPackageKey])
+        guard state.st_dev == parent.device, values.isVolume != true, values.isPackage != true else {
+            throw FileOperationError.unavailable(source, "Choose a folder inside a writable volume.")
+        }
+        return (folder, state)
+    }
+
+    private func checkCaptureOneReferences(in folder: URL) throws {
+        try checkCaptureOneProtectionAvailable()
+        let sourcePath = PhotoLibrary.identifierComponent(folder.path, caseSensitive: false)
+        if let reference = captureOneProtectedPaths?.folded.first(where: { $0.hasPrefix(sourcePath + "/") }) {
+            throw FileOperationError.captureOneReferencedOriginal(URL(fileURLWithPath: reference))
         }
     }
 
@@ -1764,13 +1784,9 @@ public actor FileOperations {
         // An unopened folder can still contain sources or outputs reserved by an interrupted job.
         try checkUnfinishedJobs(affecting: plan.source,
                                 message: "Finish the interrupted transfer in Log before moving this folder.")
-        try checkCaptureOneProtectionAvailable()
+        try checkCaptureOneReferences(in: plan.source)
         try parent.checkCaptureOne()
         try checked.output.checkCaptureOne()
-        let sourcePath = PhotoLibrary.identifierComponent(plan.source.path, caseSensitive: false)
-        if let reference = captureOneProtectedPaths?.folded.first(where: { $0.hasPrefix(sourcePath + "/") }) {
-            throw FileOperationError.captureOneReferencedOriginal(URL(fileURLWithPath: reference))
-        }
         try Task.checkCancellation()
         try parent.checkPathIdentity()
         try checked.output.checkPathIdentity()
@@ -1791,8 +1807,51 @@ public actor FileOperations {
         let outputURL = plan.destination.deletingLastPathComponent()
         let checked = try Self.checkedReviewFolderTransfer(plan.source, into: outputURL, action: .copy)
         guard checked.plan == plan else { throw FileOperationError.changed(plan.source) }
+        try copyReviewFolder(plan, into: checked.output)
+    }
+
+    public func duplicateReviewFolder(_ source: URL, identity: FolderScanRootIdentity) throws -> URL {
+        let parent = try JobDirectory(url: source.deletingLastPathComponent(), writable: true)
+        let (folder, _) = try checkedReviewFolder(source, in: parent, identity: identity)
+        guard let parentIdentity = FolderScanRootIdentity.identity(at: parent.url) else {
+            throw FileOperationError.changed(parent.url)
+        }
+        var number = 1
+        while true {
+            try Task.checkCancellation()
+            let suffix = number == 1 ? " copy" : " copy \(number)"
+            let prefix = copyStemPrefix(folder.lastPathComponent, extensionBytes: 0, suffixBytes: suffix.utf8.count)
+            let leaf = prefix + suffix
+            if try parent.state(leaf) == nil {
+                let destination = parent.url.appendingPathComponent(leaf, isDirectory: true)
+                let plan = ReviewFolderTransfer(source: folder, destination: destination, action: .copy,
+                    sourceIdentity: identity, sourceParentIdentity: parentIdentity, destinationParentIdentity: parentIdentity)
+                try copyReviewFolder(plan, into: parent)
+                return destination
+            }
+            number += 1
+        }
+    }
+
+    public func trashReviewFolder(_ source: URL, identity: FolderScanRootIdentity) throws {
+        let parent = try JobDirectory(url: source.deletingLastPathComponent(), writable: false)
+        let (folder, state) = try checkedReviewFolder(source, in: parent, identity: identity)
+        try checkUnfinishedJobs(affecting: folder,
+                                message: "Finish the interrupted transfer in Log before moving this folder to the Trash.")
+        try checkCaptureOneReferences(in: folder)
+        try parent.checkWritableMount()
+        try parent.checkCaptureOne()
+        try JobDirectory(url: folder, writable: false).checkCaptureOne()
         try Task.checkCancellation()
-        let output = checked.output
+        try parent.checkPathIdentity()
+        guard let current = try parent.state(folder.lastPathComponent), FileIdentity(current) == FileIdentity(state) else {
+            throw FileOperationError.changed(source)
+        }
+        try FileManager.default.trashItem(at: folder, resultingItemURL: nil)
+    }
+
+    private func copyReviewFolder(_ plan: ReviewFolderTransfer, into output: JobDirectory) throws {
+        try Task.checkCancellation()
         let temporaryName = ".frame-review-folder-copy-\(UUID().uuidString)"
         let staging = try output.createSubfolder(temporaryName)
         let leaf = plan.destination.lastPathComponent

@@ -279,11 +279,16 @@ struct SurveyPointerSurface: NSViewRepresentable {
             if !input.tab.selection.contains(photo.id), !input.workspace.hasUncommittedSelectionMetadata(in: input.tab.id) {
                 input.workspace.chooseSurvey(photo.id)
             }
-            return ReviewPhotoMenu.make(for: PhotoContextActions(workspace: input.workspace, tab: input.tab, capture: photo))
+            let actions = PhotoContextActions(workspace: input.workspace, tab: input.tab, capture: photo)
+            return NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
         }
 
         override func mouseDown(with event: NSEvent) {
             finishDrag()
+            if event.modifierFlags.contains(.control) {
+                if let menu = menu(for: event) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+                return
+            }
             let point = convert(event.locationInWindow, from: nil)
             guard let input, let window, input.workspace.permitsReviewInteraction(in: window),
                   let index = input.tiles.firstIndex(where: { $0.contains(point) }) else { return }

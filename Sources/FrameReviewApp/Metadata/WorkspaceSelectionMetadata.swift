@@ -302,6 +302,12 @@ extension Workspace {
         }
     }
 
+    func uncommittedSelectionMetadataScope(in folder: URL) -> SelectionMetadataScope? {
+        selectionMetadataState.sessions.values.first { session in
+            session.isDirty && session.scope.captureIDs.contains { PhotoLibrary.captureID($0, isWithin: folder) }
+        }?.scope
+    }
+
     func invalidateReadSelectionMetadata(for captureID: String) {
         let state = selectionMetadataState
         if state.presentedScope?.captureIDs.contains(captureID) == true { cancelSelectionMetadataLoad() }

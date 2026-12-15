@@ -739,28 +739,30 @@ struct FolderSidebarView: View {
     private func openChildRow(_ child: FolderReference, of root: SidebarFolderRoot, problem: String?) -> some View {
         let row = RowID.openChild(parent: root.id, path: child.path)
         let open = { activateRow(row) { workspace.openSidebarRoot(root, selectionPath: child.path) } }
+        let problem = workspace.folderReconnectProblems[child.path] ?? problem
         return FolderSidebarRow(name: child.name, path: child.path,
-                                problem: workspace.folderReconnectProblems[child.path] ?? problem,
+                                problem: problem,
                                 active: selection == row,
                                 includesSubfolders: workspace.folderIncludesSubfolders(at: child.url),
                                 activate: open) { EmptyView() }
         .reviewPhotoDrop(workspace: workspace, into: child.url)
         .contextMenu {
-            folderMenuActions(child, within: root.reference, open: open)
+            folderMenuActions(child, within: root.reference, open: open, unavailable: problem != nil)
         }
     }
 
     private func favoriteChildRow(_ child: FolderReference, within root: FolderReference, problem: String?) -> some View {
         let row = RowID.favoriteChild(root: root.path, path: child.path)
         let open = { activateRow(row) { workspace.openSidebarFavorite(child, within: root) } }
+        let problem = workspace.folderReconnectProblems[child.path] ?? problem
         return FolderSidebarRow(name: child.name, path: child.path,
-                                problem: workspace.folderReconnectProblems[child.path] ?? problem,
+                                problem: problem,
                                 active: selection == row,
                                 includesSubfolders: workspace.folderIncludesSubfolders(at: child.url),
                                 activate: open) { EmptyView() }
         .reviewPhotoDrop(workspace: workspace, into: child.url)
         .contextMenu {
-            folderMenuActions(child, within: root, open: open)
+            folderMenuActions(child, within: root, open: open, unavailable: problem != nil)
         }
     }
 
@@ -809,7 +811,7 @@ struct FolderSidebarView: View {
     @ViewBuilder
     private func folderMenuActions(
         _ reference: FolderReference, within root: FolderReference? = nil, open: @escaping () -> Void,
-        reconnect: (() -> Void)? = nil
+        unavailable: Bool = false, reconnect: (() -> Void)? = nil
     ) -> some View {
         if let reconnect {
             Button("Reconnect \(reference.name)", systemImage: "link", action: reconnect)
@@ -817,12 +819,10 @@ struct FolderSidebarView: View {
                 workspace.browseFolderRevision += 1
                 open()
             }
-        } else {
-            Button("Open Folder", systemImage: "folder", action: open)
         }
-        Button("Open Folder in Finder", systemImage: "macwindow") {
-            workspace.openFolderInFinder(reference, within: root ?? reference)
-        }
+        FolderContextMenu(workspace: workspace, window: window,
+                          location: FolderBrowserLocation(reference: reference, authorization: root),
+                          open: reconnect == nil ? open : nil, unavailable: unavailable || reconnect != nil)
         Divider()
         includeSubfolders(reference.url)
         Button("Copy Full Folder Path", systemImage: "doc.on.doc") {

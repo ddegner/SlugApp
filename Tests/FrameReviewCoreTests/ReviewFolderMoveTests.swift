@@ -53,6 +53,28 @@ struct ReviewFolderMoveTests {
         #expect(try Data(contentsOf: plan.destination.appending(path: "Keep.JPG")) == Data([99]))
     }
 
+    @Test func duplicateCopiesTheWholeFolderUnderAnUnusedSiblingName() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let files = FileManager.default
+        let nested = fixture.source.appending(path: "Nested", directoryHint: .isDirectory)
+        try files.createDirectory(at: nested, withIntermediateDirectories: false)
+        try Data([4, 5]).write(to: nested.appending(path: "Notes.txt"))
+        let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
+        let operations = try FileOperations(journalURL: fixture.root.appending(path: "Transfers.sqlite"))
+
+        let first = try await operations.duplicateReviewFolder(fixture.source, identity: identity)
+        let second = try await operations.duplicateReviewFolder(fixture.source, identity: identity)
+        #expect(first.lastPathComponent == "Source copy")
+        #expect(second.lastPathComponent == "Source copy 2")
+        for folder in [first, second] {
+            #expect(folder.deletingLastPathComponent().path == fixture.source.deletingLastPathComponent().resolvingSymlinksInPath().path)
+            #expect(try Data(contentsOf: folder.appending(path: "Keep.JPG")) == fixture.bytes)
+            #expect(try Data(contentsOf: folder.appending(path: "Nested/Notes.txt")) == Data([4, 5]))
+        }
+        #expect(FolderScanRootIdentity.identity(at: fixture.source) == identity)
+    }
+
     @Test func selfDescendantSameParentAndSymlinkSourcesAreRejected() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -76,6 +98,9 @@ struct ReviewFolderMoveTests {
         let operations = try FileOperations(journalURL: fixture.root.appending(path: "Transfers.sqlite"),
                                             captureOneProtectedSources: protected)
         await #expect(throws: (any Error).self) { try await operations.moveReviewFolder(plan) }
+        await #expect(throws: (any Error).self) {
+            try await operations.trashReviewFolder(fixture.source, identity: plan.sourceIdentity)
+        }
         #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
         #expect(!FileManager.default.fileExists(atPath: plan.destination.path))
     }
@@ -91,6 +116,9 @@ struct ReviewFolderMoveTests {
         let renamed = fixture.source.deletingLastPathComponent().appending(path: "Renamed", directoryHint: .isDirectory)
         await #expect(throws: (any Error).self) {
             try await operations.renameReviewFolder(fixture.source, to: renamed, identity: identity)
+        }
+        await #expect(throws: (any Error).self) {
+            try await operations.trashReviewFolder(fixture.source, identity: identity)
         }
         #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
         #expect(!FileManager.default.fileExists(atPath: plan.destination.path))

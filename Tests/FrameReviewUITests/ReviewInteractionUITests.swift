@@ -92,13 +92,13 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { childRow.exists && childRow.isHittable }
 
         childRow.rightClick()
-        let open = app.menuItems["Open Folder"]
+        let open = app.menuItems["Open in Slug:"]
         try await fixture.wait { open.exists && open.isEnabled }
         XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
         open.click()
         try await fixture.wait { contact.title == child.lastPathComponent && childPhoto.exists }
 
-        rootRow.rightClick()
+        XCUIElement.perform(withKeyModifiers: .control) { rootRow.click() }
         try await fixture.wait { open.exists && open.isEnabled }
         open.click()
         try await fixture.wait { contact.title == fixture.root.lastPathComponent && !childPhoto.exists }
@@ -125,13 +125,81 @@ final class ReviewInteractionUITests: XCTestCase {
         let row = sidebar.buttons[folderName]
         try await fixture.wait { row.exists && row.isHittable }
         row.rightClick()
-        let open = app.menuItems["Open Folder in Finder"]
+        let open = app.menuItems["Open in Finder"]
         try await fixture.wait { open.exists && open.isEnabled }
         open.click()
 
         let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
         try await fixture.wait { finder.windows[folderName].exists }
         XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
+    }
+
+    func testFolderActionsFromTheSidebarAndStatusBar() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let files = FileManager.default
+        let child = fixture.root.appending(path: "Child", directoryHint: .isDirectory)
+        let name = "Renamed " + UUID().uuidString
+        let renamed = fixture.root.appending(path: name, directoryHint: .isDirectory)
+        let copy = fixture.root.appending(path: "Child copy", directoryHint: .isDirectory)
+        let photo = "Child Photo.jpg"
+        try files.copyItem(at: fixture.root.appending(path: ReviewUIFixture.filename(1)), to: child.appending(path: photo))
+        let trash = try files.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: child, create: false)
+            .appending(path: name, directoryHint: .isDirectory)
+        defer { try? files.removeItem(at: trash) }
+
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let contact = app.windows["review"]
+        let sidebar = contact.outlines["folderSidebar"]
+        let rootDisclosure = sidebar.disclosureTriangles.firstMatch
+        let row = sidebar.buttons[child.lastPathComponent]
+        try await fixture.wait { rootDisclosure.exists && rootDisclosure.isHittable }
+        rootDisclosure.click()
+        try await fixture.wait { row.exists && row.isHittable }
+
+        row.rightClick()
+        let duplicate = app.menuItems["Duplicate"]
+        try await fixture.wait { duplicate.exists && duplicate.isEnabled }
+        duplicate.click()
+        try await fixture.wait { files.fileExists(atPath: copy.appending(path: photo).path) }
+        XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
+
+        row.click()
+        let current = contact.staticTexts["folder-navigation-current"]
+        try await fixture.wait { contact.title == child.lastPathComponent && current.exists && current.isHittable }
+        let breadcrumb = current.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        breadcrumb.rightClick()
+        let info = app.menuItems["Get Info"]
+        try await fixture.wait { info.exists && info.isEnabled }
+        info.click()
+        let done = app.buttons["Done"]
+        try await fixture.wait { done.exists && done.isHittable }
+        done.click()
+
+        breadcrumb.rightClick()
+        let rename = app.menuItems["Rename"]
+        try await fixture.wait { rename.exists && rename.isEnabled }
+        rename.click()
+        let field = app.textFields["folderRenameName"]
+        try await fixture.wait { field.exists && field.isHittable }
+        field.click()
+        app.typeKey("a", modifierFlags: .command)
+        field.typeText(name)
+        contact.sheets.firstMatch.buttons["Rename"].click()
+        try await fixture.wait { contact.title == name && files.fileExists(atPath: renamed.appending(path: photo).path) }
+        XCTAssertFalse(files.fileExists(atPath: child.path))
+
+        breadcrumb.rightClick()
+        let move = app.menuItems["Move to Trash"]
+        try await fixture.wait { move.exists && move.isEnabled }
+        move.click()
+        let confirm = app.buttons["Move to Trash"]
+        try await fixture.wait { confirm.exists && confirm.isEnabled }
+        confirm.click()
+        try await fixture.wait { !files.fileExists(atPath: renamed.path) && files.fileExists(atPath: trash.appending(path: photo).path) }
+        try await fixture.wait { !current.exists && !sidebar.buttons[name].exists }
+        XCTAssertTrue(files.fileExists(atPath: copy.appending(path: photo).path))
     }
 
     private func finderWindows() -> [AXUIElement]? {
