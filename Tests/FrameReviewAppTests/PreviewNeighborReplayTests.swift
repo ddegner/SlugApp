@@ -18,8 +18,11 @@ struct PreviewNeighborReplayTests {
             data: nil, width: 5120, height: 1600, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ))
-        for index in 0..<20 {
-            context.setFillColor(CGColor(red: CGFloat(index) / 20, green: 0.4, blue: 0.6, alpha: 1))
+        let initialIndex = 6
+        let lastAheadIndex = initialIndex + 36
+        let photoCount = lastAheadIndex + 2
+        for index in 0..<photoCount {
+            context.setFillColor(CGColor(red: CGFloat(index) / CGFloat(photoCount), green: 0.4, blue: 0.6, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: 5120, height: 1600))
             let url = photos.appending(path: String(format: "photo-%02d.jpg", index))
             let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
@@ -38,8 +41,8 @@ struct PreviewNeighborReplayTests {
         for try await batch in PhotoLibrary.scan(photos) where batch.isComplete {
             tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
         }
-        try #require(tab.visible.count == 20)
-        let initial = tab.visible[6]
+        try #require(tab.visible.count == photoCount)
+        let initial = tab.visible[initialIndex]
         workspace.select(initial.id, surfaceMode: .preview)
 
         let frame = NSRect(x: 0, y: 0, width: 2600, height: 1100)
@@ -68,13 +71,13 @@ struct PreviewNeighborReplayTests {
                                         pairedJPEG: workspace.preferences.preferPairedJPEG)
             return workspace.media.peekCachedImage(for: request)?.image
         }
-        let nearby = Array(tab.visible[1...5]) + tab.visible[7...18]
+        let nearby = Array(tab.visible[(initialIndex - 5)..<initialIndex]) + tab.visible[(initialIndex + 1)...lastAheadIndex]
         try await waitFor {
             guard let full = cachedFit(initial, pixels: fullPixels), viewer.image === full else { return false }
             return nearby.allSatisfy { cachedFit($0, pixels: browsingPixels) != nil }
         }
         #expect(cachedFit(tab.visible[0], pixels: browsingPixels) == nil)
-        #expect(cachedFit(tab.visible[19], pixels: browsingPixels) == nil)
+        #expect(cachedFit(tab.visible[lastAheadIndex + 1], pixels: browsingPixels) == nil)
 
         for capture in tab.visible[7...8] {
             let browsing = try #require(cachedFit(capture, pixels: browsingPixels))
@@ -151,10 +154,13 @@ struct PreviewNeighborReplayTests {
         let window = PreviewReplayWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
         defer { window.orderOut(nil); window.contentView = nil }
 
+        func fitRequest(for capture: PhotoCapture, at bucket: Int) -> ReviewImageRequest {
+            reviewRequest(capture, representation: .fit, pixels: bucket,
+                          pairedJPEG: workspace.preferences.preferPairedJPEG)
+        }
+
         func cachedFit(for capture: PhotoCapture, at bucket: Int) -> CGImage? {
-            let request = reviewRequest(capture, representation: .fit, pixels: bucket,
-                                        pairedJPEG: workspace.preferences.preferPairedJPEG)
-            return workspace.media.peekCachedImage(for: request)?.image
+            workspace.media.peekCachedImage(for: fitRequest(for: capture, at: bucket))?.image
         }
 
         // Preview rounds the physical viewport to a 256-pixel bucket, capped at 4,800.
@@ -190,7 +196,9 @@ struct PreviewNeighborReplayTests {
         let prefetched = try await waitFor { () -> CGImage? in
             // Initial split-pane layout can settle after the first Fit image arrives.
             guard let current = displayedFit(current, in: viewer) else { return nil }
-            return cachedFit(for: target, at: current.bucket)
+            let fit = fitRequest(for: target, at: current.bucket)
+            let request = mode == .preview ? PreviewRequestPlan.browsingFit(for: fit) : fit
+            return workspace.media.peekCachedImage(for: request)?.image
         }
         #expect(prefetched != nil, "Expected the actual arrow target in the Fit cache before stepping.")
         #expect(tab.focus == current.id)
