@@ -217,7 +217,7 @@ struct PreviewWindowView: View {
             ).equatable()
                 .overlay(alignment: .top) { if !isSurvey { ReviewToolbarShadow() } }
             if !isSurvey {
-                ReviewFooter(workspace: workspace, window: .preview, height: 34, showsViewControls: content != nil) { item in
+                ReviewFooter(workspace: workspace, window: .preview, height: 34) { item in
                     if let content { content.statusBarItem(item) }
                 }
             }

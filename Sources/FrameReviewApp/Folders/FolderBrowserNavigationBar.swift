@@ -52,10 +52,17 @@ struct FolderBrowserNavigationBar: View {
     var body: some View {
         HStack(spacing: 8) {
             if let folder = currentFolder {
-                path(for: folder)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    path(for: folder)
+                    if let tab = workspace.activeTab, tab.canReviewPhotos, !tab.canWrite,
+                       tab.lease.url.standardizedFileURL.path == folder.standardizedFileURL.path {
+                        Label("Browse only", systemImage: "lock")
+                            .fixedSize()
+                            .layoutPriority(1)
+                            .help("Saving file edits requires a writable local APFS volume.")
+                            .accessibilityIdentifier("folder-navigation-browse-only")
+                    }
+                }
             }
             if workspace.browser.requestID != nil {
                 ProgressView()
