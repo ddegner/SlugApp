@@ -32,14 +32,19 @@ struct PreviewLoaderTests {
         let firstPlan = PreviewRequestPlan(capture: first, demand: demand)
         let lastPlan = PreviewRequestPlan(capture: last, demand: demand)
         let cached = try await media.image(for: lastPlan.primary, priority: .preview)
+        let browsing = PreviewRequestPlan.browsingFit(for: lastPlan.fit)
+        try #require(browsing != lastPlan.fit)
+        #expect(media.peekCachedImage(for: browsing) == nil)
         let loader = PreviewLoader()
         tab.choose(first.id, extending: false, toggling: false)
         loader.accept(first, in: tab, using: media)
         tab.choose(last.id, extending: false, toggling: false)
-        loader.accept(last, in: tab, using: media)
-        // No render turn, suspension, or timer is necessary to publish an accepted cache hit.
+        loader.accept(last, in: tab, using: media, isSteppingFit: true)
+        // A cached full Fit is immediate even when this capture's browsing rendition is cold.
         #expect(loader.rendered?.captureID == last.id)
+        #expect(loader.rendered?.request == lastPlan.fit)
         #expect(loader.rendered?.image.image === cached.image)
+        #expect(loader.quickPreview == nil)
         loader.configure(capture: first, in: tab, demand: .init(fitPixels: 768), request: firstPlan.primary,
                          quick: firstPlan.quick, using: media, priority: .preview, isReference: false)
         _ = try await media.image(for: firstPlan.primary, priority: .preview)

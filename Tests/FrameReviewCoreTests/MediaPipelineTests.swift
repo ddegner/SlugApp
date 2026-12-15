@@ -125,11 +125,13 @@ struct MediaPipelineTests {
         }
     }
 
-    @Test func browsingFitAdmitsTwoBackgroundWorkersAndKeepsAForegroundSlot() {
+    @Test func browsingFitAdmitsThreeBackgroundWorkersAndKeepsAForegroundSlot() {
         #expect(MediaPipeline.canStartImageIO(.previewFitLookahead, activeWorkers: 2, gridWorkers: 2,
                                                gridWorkerLimit: 8, fitLookaheadWorkers: 1))
-        #expect(!MediaPipeline.canStartImageIO(.previewFitLookahead, activeWorkers: 2, gridWorkers: 2,
-                                                gridWorkerLimit: 8, fitLookaheadWorkers: 2))
+        #expect(MediaPipeline.canStartImageIO(.previewFitLookahead, activeWorkers: 2, gridWorkers: 2,
+                                               gridWorkerLimit: 8, fitLookaheadWorkers: 2))
+        #expect(!MediaPipeline.canStartImageIO(.previewFitLookahead, activeWorkers: 3, gridWorkers: 3,
+                                                gridWorkerLimit: 8, fitLookaheadWorkers: 3))
         #expect(!MediaPipeline.canStartImageIO(.previewFitLookahead, activeWorkers: 3, gridWorkers: 3,
                                                 gridWorkerLimit: 8, fitLookaheadWorkers: 0))
         #expect(MediaPipeline.canStartImageIO(.preview, activeWorkers: 3, gridWorkers: 3, gridWorkerLimit: 8))
@@ -366,7 +368,7 @@ struct MediaPipelineTests {
         let url = folder.appendingPathComponent("portrait.jpg")
         try writeRaster(at: url, type: .jpeg, width: 4000, height: 2400, orientation: .right)
         let request = ReviewImageRequest(url: url, revision: "original", isRAW: false, representation: .fit,
-                                         maximumPixelSize: MediaPipeline.browsingFitPixelLimit)
+                                         maximumPixelSize: 3072)
         let pipeline = MediaPipeline(cacheDirectory: cache)
         let original = try await pipeline.image(for: request, priority: .previewFitLookahead)
         #expect(original.pixelHeight == 3072)

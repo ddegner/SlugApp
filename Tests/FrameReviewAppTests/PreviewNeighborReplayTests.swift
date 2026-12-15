@@ -18,8 +18,8 @@ struct PreviewNeighborReplayTests {
             data: nil, width: 5120, height: 1600, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ))
-        for index in 0..<15 {
-            context.setFillColor(CGColor(red: CGFloat(index) / 15, green: 0.4, blue: 0.6, alpha: 1))
+        for index in 0..<20 {
+            context.setFillColor(CGColor(red: CGFloat(index) / 20, green: 0.4, blue: 0.6, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: 5120, height: 1600))
             let url = photos.appending(path: String(format: "photo-%02d.jpg", index))
             let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
@@ -38,8 +38,8 @@ struct PreviewNeighborReplayTests {
         for try await batch in PhotoLibrary.scan(photos) where batch.isComplete {
             tab.replaceCaptures(batch.captures, complete: true, marks: [:], ratings: [:])
         }
-        try #require(tab.visible.count == 15)
-        let initial = tab.visible[5]
+        try #require(tab.visible.count == 20)
+        let initial = tab.visible[6]
         workspace.select(initial.id, surfaceMode: .preview)
 
         let frame = NSRect(x: 0, y: 0, width: 2600, height: 1100)
@@ -61,22 +61,22 @@ struct PreviewNeighborReplayTests {
         }
 
         let viewer = workspace.previewPresentation
-        let browsingPixels = MediaPipeline.browsingFitPixelLimit
+        let browsingPixels = 1280
         let fullPixels = 4800
         func cachedFit(_ capture: PhotoCapture, pixels: Int) -> CGImage? {
             let request = reviewRequest(capture, representation: .fit, pixels: pixels,
                                         pairedJPEG: workspace.preferences.preferPairedJPEG)
             return workspace.media.peekCachedImage(for: request)?.image
         }
-        let nearby = Array(tab.visible[1...4]) + tab.visible[6...13]
+        let nearby = Array(tab.visible[1...5]) + tab.visible[7...18]
         try await waitFor {
             guard let full = cachedFit(initial, pixels: fullPixels), viewer.image === full else { return false }
             return nearby.allSatisfy { cachedFit($0, pixels: browsingPixels) != nil }
         }
         #expect(cachedFit(tab.visible[0], pixels: browsingPixels) == nil)
-        #expect(cachedFit(tab.visible[14], pixels: browsingPixels) == nil)
+        #expect(cachedFit(tab.visible[19], pixels: browsingPixels) == nil)
 
-        for capture in tab.visible[6...7] {
+        for capture in tab.visible[7...8] {
             let browsing = try #require(cachedFit(capture, pixels: browsingPixels))
             #expect(cachedFit(capture, pixels: fullPixels) == nil)
             workspace.moveFocus(by: 1, surfaceMode: .preview)
@@ -85,7 +85,7 @@ struct PreviewNeighborReplayTests {
             #expect(viewer.image?.width == browsingPixels)
             #expect(workspace.previewSession?.isSteppingFit == true)
         }
-        let settled = tab.visible[7]
+        let settled = tab.visible[8]
         try await waitFor {
             guard let full = cachedFit(settled, pixels: fullPixels), viewer.image === full,
                   viewer.target == PreviewMarkTarget(tab: tab, capture: settled) else { return false }
