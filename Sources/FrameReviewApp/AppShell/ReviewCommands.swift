@@ -86,6 +86,9 @@ struct ReviewCommands: Commands {
             Divider()
             item(.moveToTrash)
         }
+        CommandGroup(replacing: .printItem) {
+            item(.printPhotos)
+        }
         CommandGroup(after: .pasteboard) {
             item(.deselectPhotos)
             item(.findByFilename)

@@ -116,6 +116,16 @@ struct FrameReviewApp: App {
         .windowResizability(.contentSize)
         .commandsRemoved()
 
+        Window("Print Layout", id: PrintLayoutModel.windowID) {
+            PrintLayoutView(workspace: workspace)
+                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+        }
+        .defaultSize(width: 1_000, height: 700)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
         Window("Log", id: JobLogView.windowID) {
             JobLogView(workspace: workspace)
                 .frame(minWidth: 660, minHeight: 350)
@@ -541,6 +551,7 @@ private struct ReviewScene: ViewModifier {
         workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
         workspace.presentBatchTemplateWindow = { [openWindow] in openWindow(id: TemplateEditor.windowID) }
         workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
+        workspace.presentPrintLayout = { [openWindow] in openWindow(id: PrintLayoutModel.windowID) }
         workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
         workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
         workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }

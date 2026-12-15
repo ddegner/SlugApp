@@ -30,6 +30,7 @@ final class Workspace {
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let access: FolderAccess
     @ObservationIgnored let media: MediaPipeline
+    let printLayout: PrintLayoutModel
     @ObservationIgnored private var memoryPressureObserver: ReviewMemoryPressureObserver?
     @ObservationIgnored let metadata: XMPStore
     // An unrelated sidecar publication can block the writer on slow storage.
@@ -205,6 +206,7 @@ final class Workspace {
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
     @ObservationIgnored var presentBatchTemplateWindow: (() -> Void)?
     @ObservationIgnored var presentExportWindow: (() -> Void)?
+    @ObservationIgnored var presentPrintLayout: (() -> Void)?
     @ObservationIgnored var presentJobLogWindow: (() -> Void)?
     var jobLogRequest = JobLogRequest(jobID: nil)
     @ObservationIgnored var dismissPreviewWindow: (() -> Void)?
@@ -367,6 +369,7 @@ final class Workspace {
         reviewActivity = ReviewActivityState(restored: delivery.unverifiedOutcomes)
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory), jobLog: jobLog)
         media = MediaPipeline(cacheDirectory: cache)
+        printLayout = PrintLayoutModel(defaults: defaults, media: media)
         if let data = defaults.data(forKey: "reviewPreferences"),
            let decoded = try? JSONDecoder().decode(ReviewPreferences.self, from: data) {
             preferences = decoded

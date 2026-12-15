@@ -175,7 +175,7 @@ extension ShortcutCommand {
         if scope == .application { return true }
         switch self {
         case .findByFilename, .findCommands, .recheckFolder, .rename, .untagAll,
-             .copyPhotos, .exportPhotos, .openInEditor, .batchTemplate, .toggleFolders,
+             .copyPhotos, .exportPhotos, .printPhotos, .openInEditor, .batchTemplate, .toggleFolders,
              .toggleDetails, .togglePanels, .folderBack, .folderForward:
             return true
         default:
@@ -304,6 +304,7 @@ extension Workspace {
         case .rename: return action(canRename) { self.beginRename(in: window) }
         case .copyPhotos: return action(canBeginCopyPhotos) { self.beginCopyPhotos() }
         case .exportPhotos: return action(canBeginExport) { self.beginExport() }
+        case .printPhotos: return action(canBeginPrintLayout) { self.beginPrintLayout() }
         case .openInEditor: return action(canOpenInEditor) { self.openInEditor() }
         case .revealInFinder:
             guard let capture, canReview else { return .unavailable }
